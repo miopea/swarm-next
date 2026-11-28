@@ -32,6 +32,10 @@ pub const QUEEN_RELEASES_SETTING_KEY: &str = "swarmQueenReleases";
 /// Whether a worker may read production for its own task unasked (ADR 0146),
 /// written by the API beside a worker's config and read by the terminal host.
 pub const TASK_READS_SETTING_KEY: &str = "swarmTaskReads";
+/// The extension of the plugin folder holding Swarm's skills for one worker
+/// (ADR 0191): `<worker>.skills` beside `<worker>.json`. The API writes it and
+/// the terminal host loads it with `--plugin-dir` when it holds a plugin.
+pub const SKILLS_PLUGIN_EXTENSION: &str = "skills";
 mod resources;
 mod startup_failure;
 mod state;

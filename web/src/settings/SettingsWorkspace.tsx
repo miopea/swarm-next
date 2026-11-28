@@ -14,6 +14,7 @@ import CheckGateSettings from "./CheckGateSettings";
 import WorkerModelSettings from "./WorkerModelSettings";
 import QueenReleasesSettings from "./QueenReleasesSettings";
 import TaskReadsSettings from "./TaskReadsSettings";
+import WorkerSkillsSettings from "./WorkerSkillsSettings";
 import QueenGrantsSettings from "./QueenGrantsSettings";
 import WorkerRemoteControlSettings from "./WorkerRemoteControlSettings";
 import TerminalHistorySettings from "./TerminalHistorySettings";
@@ -479,6 +480,7 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
         <WorkerAccessSettings workers={workers} onShowWorker={(workerId) => { setShownWorker(workerId); onOpenSection("settings-workers"); }} />
       )}
       {shows("settings-worker-model") && operatorToken && <WorkerModelSettings operatorToken={operatorToken} />}
+      {shows("settings-worker-skills") && operatorToken && <WorkerSkillsSettings operatorToken={operatorToken} />}
       {shows("settings-worker-remote-control") && operatorToken && <WorkerRemoteControlSettings operatorToken={operatorToken} />}
       {shows("settings-usage") && operatorToken ? (
         <UsageSettings operatorToken={operatorToken} visible={shows("settings-usage")} />

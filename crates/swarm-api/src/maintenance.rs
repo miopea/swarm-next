@@ -435,13 +435,25 @@ struct WorkerBehindSettingsView {
     settings: Vec<&'static str>,
 }
 
+/// What each role is offered of the skills the operator turned off now
+/// (ADR 0191), for the restart check to compare launches with.
+fn skills_off_now(
+    store: &swarm_persistence::TaskStore,
+) -> Result<swarm_persistence::SkillsOffNow, ApiError> {
+    let off = store
+        .disabled_worker_skills()
+        .map_err(|error| task_store_error(&error))?;
+    Ok(crate::worker_skills::skills_off_now(&off))
+}
+
 pub(super) async fn settings_restart(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<SettingsRestartView>, ApiError> {
     authorize(&state, &headers)?;
-    let workers = task_store(&state)?
-        .workers_behind_settings()
+    let store = task_store(&state)?;
+    let workers = store
+        .workers_behind_settings(&skills_off_now(store)?)
         .map_err(|error| task_store_error(&error))?
         .into_iter()
         .map(|worker| WorkerBehindSettingsView {
@@ -469,8 +481,9 @@ pub(super) async fn restart_workers_for_settings(
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers)?;
     let guard = state.worker_lifecycle.lock().await;
-    let workers = task_store(&state)?
-        .workers_behind_settings()
+    let store = task_store(&state)?;
+    let workers = store
+        .workers_behind_settings(&skills_off_now(store)?)
         .map_err(|error| task_store_error(&error))?
         .into_iter()
         .map(|worker| worker.worker_id)
@@ -1322,11 +1335,12 @@ mod tests {
                 .record_worker_launch_choices(
                     worker.id,
                     session,
-                    swarm_persistence::LaunchChoices {
+                    &swarm_persistence::LaunchChoices {
                         remote_control: Some(false),
                         queen_releases: Some(name == "current"),
                         task_reads: Some(false),
                         system_access: Some(swarm_domain::SystemAccess::None),
+                        swarm_skills_off: Some(String::new()),
                     },
                     0,
                 )

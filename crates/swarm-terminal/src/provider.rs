@@ -140,7 +140,7 @@ impl ClaudeCodeAdapter {
         conversation: ClaudeConversationStart,
         mcp_config: Option<&Path>,
         settings: Option<&Path>,
-        plugin_dir: Option<&Path>,
+        plugin_dirs: &[&Path],
         model: Option<&str>,
     ) -> Result<ProviderCommand, ProviderCommandError> {
         let mut command = self.command_for_with_mcp(workspace, conversation, mcp_config)?;
@@ -151,9 +151,10 @@ impl ClaudeCodeAdapter {
             command.arguments.push("--settings".into());
             command.arguments.push(settings.into());
         }
-        // Swarm's grant mod (ADR 0129). A folder Claude loads for this session
-        // alone, so it never touches the operator's own plugins or settings.
-        if let Some(plugin_dir) = plugin_dir {
+        // Swarm's grant mod (ADR 0129) and Swarm's skills (ADR 0191), in that
+        // order. Folders Claude loads for this session alone, so they never
+        // touch the operator's own plugins or settings.
+        for plugin_dir in plugin_dirs {
             let plugin_dir = plugin_dir
                 .to_str()
                 .ok_or(ProviderCommandError::ClaudeSettingsNotUtf8)?;
@@ -690,7 +691,7 @@ mod tests {
                 ClaudeConversationStart::Continue,
                 Some(Path::new("/state/swarm/agents/worker.json")),
                 Some(Path::new("/home/operator/.claude/settings.json")),
-                None,
+                &[],
                 Some("sonnet"),
             )
             .unwrap();
@@ -712,7 +713,7 @@ mod tests {
                 ClaudeConversationStart::Continue,
                 Some(Path::new("/state/swarm/agents/worker.json")),
                 None,
-                Some(Path::new("/state/swarm/agents/worker.grant-mod")),
+                &[Path::new("/state/swarm/agents/worker.grant-mod")],
                 None,
             )
             .unwrap();
@@ -727,6 +728,38 @@ mod tests {
         );
     }
 
+    /// ADR 0191: Swarm's skills load as a second plugin, each folder after its
+    /// own `--plugin-dir`, so neither is read as the other's value.
+    #[test]
+    fn every_plugin_folder_reaches_the_launched_command_in_order() {
+        let command = ClaudeCodeAdapter
+            .command_for_with_configuration(
+                absolute_workspace(),
+                ClaudeConversationStart::Continue,
+                Some(Path::new("/state/swarm/agents/worker.json")),
+                None,
+                &[
+                    Path::new("/state/swarm/agents/worker.grant-mod"),
+                    Path::new("/state/swarm/agents/worker.skills"),
+                ],
+                None,
+            )
+            .unwrap();
+        let loaded: Vec<&str> = command
+            .arguments
+            .windows(2)
+            .filter(|pair| pair[0] == "--plugin-dir")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(
+            loaded,
+            [
+                "/state/swarm/agents/worker.grant-mod",
+                "/state/swarm/agents/worker.skills"
+            ]
+        );
+    }
+
     /// A worker with no model of its own is launched exactly as before, so this
     /// cannot become a fleet-wide downgrade nobody asked for.
     #[test]
@@ -737,7 +770,7 @@ mod tests {
                 ClaudeConversationStart::Continue,
                 Some(Path::new("/state/swarm/agents/worker.json")),
                 None,
-                None,
+                &[],
                 Some("sonnet"),
             )
             .unwrap();
@@ -747,7 +780,7 @@ mod tests {
                 ClaudeConversationStart::Continue,
                 Some(Path::new("/state/swarm/agents/worker.json")),
                 None,
-                None,
+                &[],
                 None,
             )
             .unwrap();
@@ -761,7 +794,7 @@ mod tests {
                 ClaudeConversationStart::Continue,
                 Some(Path::new("/state/swarm/agents/worker.json")),
                 None,
-                None,
+                &[],
                 Some("   "),
             )
             .unwrap();
@@ -777,7 +810,7 @@ mod tests {
                 ClaudeConversationStart::Continue,
                 Some(Path::new("/state/swarm/agents/worker.json")),
                 Some(Path::new("/home/operator/.claude/settings.json")),
-                None,
+                &[],
                 None,
             )
             .unwrap();

@@ -561,11 +561,12 @@ mod tests {
             .record_worker_launch_choices(
                 worker.id,
                 previous,
-                crate::LaunchChoices {
+                &crate::LaunchChoices {
                     remote_control: Some(false),
                     queen_releases: Some(false),
                     task_reads: Some(false),
                     system_access: Some(swarm_domain::SystemAccess::None),
+                    swarm_skills_off: Some(String::new()),
                 },
                 1,
             )
@@ -583,7 +584,9 @@ mod tests {
                 )
                 .unwrap()
         );
-        let behind = store.workers_behind_settings().unwrap();
+        let behind = store
+            .workers_behind_settings(&crate::SkillsOffNow::default())
+            .unwrap();
         assert_eq!(behind.len(), 1);
         assert_eq!(
             behind[0].settings,

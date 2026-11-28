@@ -1060,6 +1060,12 @@ fn start_claude_session(
     );
     let settings = claude_settings_for(mcp_config);
     let grant_mod = claude_grant_mod_for(mcp_config);
+    let skills = mcp_config.and_then(skills_plugin_beside);
+    let plugin_dirs: Vec<&Path> = grant_mod
+        .iter()
+        .chain(skills.iter())
+        .map(PathBuf::as_path)
+        .collect();
     let model = worker_model_beside(mcp_config);
     let command = ClaudeCodeAdapter
         .command_for_with_configuration(
@@ -1067,7 +1073,7 @@ fn start_claude_session(
             selection.conversation,
             mcp_config,
             settings.as_deref(),
-            grant_mod.as_deref(),
+            &plugin_dirs,
             model.as_deref(),
         )
         .map_err(|error| error.to_string())?;
@@ -1080,7 +1086,7 @@ fn start_claude_session(
                 },
                 mcp_config,
                 settings.as_deref(),
-                grant_mod.as_deref(),
+                &plugin_dirs,
                 // The recovery launch too: a fallback that quietly ran a
                 // different model from the session it replaces would make the
                 // cost control depend on whether a resume happened to succeed.
@@ -2055,6 +2061,21 @@ fn worker_settings_beside(mcp_config: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+/// `<worker>.json` -> `<worker>.skills`, Swarm's skills for this worker
+/// (ADR 0191), when that folder holds a plugin.
+///
+/// The API writes it before each start and removes it when the worker is
+/// offered no skill, so a folder without a manifest is one it is still
+/// writing or never finished: the worker starts without skills rather than
+/// with a half-written plugin.
+fn skills_plugin_beside(mcp_config: &Path) -> Option<PathBuf> {
+    let candidate = mcp_config.with_extension(swarm_terminal::SKILLS_PLUGIN_EXTENSION);
+    candidate
+        .join(".claude-plugin/plugin.json")
+        .is_file()
+        .then_some(candidate)
+}
+
 /// Writes one file holding the operator's settings with the worker's allow
 /// rules folded in.
 fn merged_settings(global: Option<&Path>, grants: &Path) -> Result<PathBuf, String> {
@@ -2101,7 +2122,7 @@ fn merged_settings(global: Option<&Path>, grants: &Path) -> Result<PathBuf, Stri
 
 #[cfg(test)]
 mod grant_settings_tests {
-    use super::{merged_settings, worker_settings_beside};
+    use super::{merged_settings, skills_plugin_beside, worker_settings_beside};
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("swarm-grant-{name}"));
@@ -2121,6 +2142,31 @@ mod grant_settings_tests {
         let grants = root.join("worker-7.settings.json");
         std::fs::write(&grants, "{}").unwrap();
         assert_eq!(worker_settings_beside(&mcp), Some(grants));
+    }
+
+    /// ADR 0191: Swarm's skills are found beside the MCP config, the same way,
+    /// and only once the folder holds a plugin's manifest.
+    #[test]
+    fn the_skills_plugin_is_derived_from_the_mcp_config_path_once_it_has_a_manifest() {
+        let root = scratch("skills");
+        let mcp = root.join("worker-7.json");
+        std::fs::write(&mcp, "{}").unwrap();
+        assert_eq!(skills_plugin_beside(&mcp), None, "absent means no skills");
+        let folder = root.join("worker-7.skills");
+        std::fs::create_dir_all(folder.join("skills/task")).unwrap();
+        std::fs::write(
+            folder.join("skills/task/SKILL.md"),
+            "---\nname: task\n---\n",
+        )
+        .unwrap();
+        assert_eq!(
+            skills_plugin_beside(&mcp),
+            None,
+            "a folder with no manifest is not a plugin Claude can load"
+        );
+        std::fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+        std::fs::write(folder.join(".claude-plugin/plugin.json"), "{}").unwrap();
+        assert_eq!(skills_plugin_beside(&mcp), Some(folder));
     }
 
     /// THE OPERATOR'S OWN SETTINGS SURVIVE. A worker with one approved command
@@ -2196,7 +2242,7 @@ mod worker_model_tests {
                 ClaudeConversationStart::Continue,
                 Some(&config),
                 None,
-                None,
+                &[],
                 model.as_deref(),
             )
             .unwrap();
@@ -2416,7 +2462,7 @@ mod conversation_oracle_tests {
                 start.conversation,
                 Some(Path::new("/state/worker.json")),
                 Some(Path::new("/state/settings.json")),
-                None,
+                &[],
                 None,
             )
             .unwrap();

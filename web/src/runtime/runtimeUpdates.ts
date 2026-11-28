@@ -217,6 +217,7 @@ const SETTING_NAME: Record<RestartBoundSetting, string> = {
   queen_releases: "Queen releases",
   task_reads: "Task reads",
   system_access: "System access",
+  swarm_skills: "Swarm skills",
 };
 
 /**

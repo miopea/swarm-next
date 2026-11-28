@@ -21,6 +21,8 @@ pub enum RestartBoundSetting {
     TaskReads,
     /// How far into the machine one worker may reach.
     SystemAccess,
+    /// Which of Swarm's skills the operator turned off (ADR 0191).
+    SwarmSkills,
 }
 
 impl RestartBoundSetting {
@@ -32,6 +34,7 @@ impl RestartBoundSetting {
             Self::QueenReleases => "queen_releases",
             Self::TaskReads => "task_reads",
             Self::SystemAccess => "system_access",
+            Self::SwarmSkills => "swarm_skills",
         }
     }
 }

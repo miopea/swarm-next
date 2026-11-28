@@ -469,7 +469,7 @@ fn record_launch_choices(
         && let Err(error) = store.record_worker_launch_choices(
             worker_id,
             session_id,
-            choices,
+            &choices,
             crate::unix_timestamp(),
         )
     {
@@ -534,11 +534,21 @@ fn write_claude_launch_settings(
         tracing::warn!(%error, "could not write the task reads choice for this worker");
         None
     });
+    // Swarm's skills for this worker's role (ADR 0191). A folder that cannot
+    // be written leaves the worker starting with no skills, where every
+    // session was before they existed.
+    let swarm_skills_off = bridge
+        .apply_worker_skills(worker_id, profile.role)
+        .map_err(|error| {
+            tracing::warn!(%error, "could not write Swarm's skills for this worker");
+        })
+        .ok();
     Some(swarm_persistence::LaunchChoices {
         remote_control,
         queen_releases,
         task_reads,
         system_access,
+        swarm_skills_off,
     })
 }
 
