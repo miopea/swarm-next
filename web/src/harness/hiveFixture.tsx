@@ -121,6 +121,15 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
   if (path === "/api/v1/runtime/queen-grants") {
     return { enabled: new URLSearchParams(window.location.search).get("queenGrants") === "on" };
   }
+  // Swarm's own skills (ADR 0191). ?swarmSkills=off has the operator's
+  // checkpoint turned off.
+  if (path === "/api/v1/runtime/worker-skills") {
+    const checkpoint = new URLSearchParams(window.location.search).get("swarmSkills") !== "off";
+    return { skills: [
+      { name: "task", summary: "Files work raised in the middle of other work to the board as a draft, so the ask survives and the current work carries on.", roles: ["queen", "worker"], enabled: true },
+      { name: "swarm-checkpoint", summary: "Runs the project's checks, then commits only what the worker changed, or commits nothing and says what failed.", roles: ["worker"], enabled: checkpoint },
+    ] };
+  }
   // ?taskReads=on is a Hive whose workers read production for their task unasked (ADR 0146).
   if (path === "/api/v1/runtime/task-reads") {
     return { enabled: new URLSearchParams(window.location.search).get("taskReads") === "on" };

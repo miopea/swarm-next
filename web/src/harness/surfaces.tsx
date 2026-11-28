@@ -15,6 +15,7 @@ import ProviderUpdatesFixture from "./ProviderUpdatesFixture";
 import SettingsRestartFixture from "./SettingsRestartFixture";
 import QueenReleasesSettings from "../settings/QueenReleasesSettings";
 import TaskReadsSettings from "../settings/TaskReadsSettings";
+import WorkerSkillsSettings from "../settings/WorkerSkillsSettings";
 import QueenGrantsSettings from "../settings/QueenGrantsSettings";
 import WorkerRemoteControlSettings from "../settings/WorkerRemoteControlSettings";
 import TerminalHistorySettings from "../settings/TerminalHistorySettings";
@@ -325,6 +326,7 @@ export const SURFACES: Surface[] = [
   { id: "worker-remote-control", title: "Remote Control", why: "Off, as a Hive starts; add ?remoteControl=on for one whose workers connect to it. Nothing is saved.", render: () => <WorkerRemoteControlSettings operatorToken="fixture" /> },
   { id: "queen-releases", title: "Queen releases", why: "Off, as a Hive starts; add ?queenReleases=on for one where Queen's review releases code. Nothing is saved.", render: () => <QueenReleasesSettings operatorToken="fixture" /> },
   { id: "queen-grants", title: "Queen grants", why: "Off, as a Hive starts; add ?queenGrants=on for one whose Queen grants command cards for reviewed work. Nothing is saved.", render: () => <QueenGrantsSettings operatorToken="fixture" /> },
+  { id: "worker-skills", title: "Swarm skills", why: "Both of Swarm's skills on, as a Hive starts; add ?swarmSkills=off for one whose checkpoint is off. Nothing is saved.", render: () => <WorkerSkillsSettings operatorToken="fixture" /> },
   { id: "task-reads", title: "Task reads", why: "Off, as a Hive starts; add ?taskReads=on for one whose workers read production for their task unasked. Nothing is saved.", render: () => <TaskReadsSettings operatorToken="fixture" /> },
   { id: "settings-restart", title: "Settings need a restart", why: "One worker started before Queen releases was turned on; ?settings=several for three workers behind five settings. Nothing is restarted.", render: () => <SettingsRestartFixture /> },
   { id: "engine-auto-update", title: "Worker engine updates itself", why: "A waiting engine update held up by a worker mid-turn; ?state=off, ?state=updated, ?state=partway, ?state=day or ?state=restart (the engine named four workers: Swarm vouches for one, says why three hold it, and brought back one it stopped) for the other states and the Needs you item. Nothing is stopped.", render: () => <EngineAutoUpdateFixture /> },

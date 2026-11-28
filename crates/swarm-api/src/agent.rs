@@ -332,6 +332,38 @@ impl AgentBridge {
         self.write_worker_choice(worker_id, swarm_terminal::TASK_READS_SETTING_KEY, enabled)
     }
 
+    /// Writes Swarm's skills for this worker beside its config before it
+    /// starts (ADR 0191), and returns what its launch records of them: the
+    /// skills its role serves that the operator turned off.
+    ///
+    /// The skills name Swarm's tools under the server name this worker's config
+    /// actually uses. A config written before the rename still says
+    /// `swarm-next`, so a fixed prefix would name tools that session lacks.
+    ///
+    /// # Errors
+    /// Returns an error when the choice cannot be read or the folder cannot be
+    /// written privately.
+    pub fn apply_worker_skills(
+        &self,
+        worker_id: WorkerId,
+        role: WorkerRole,
+    ) -> Result<String, AgentBridgeError> {
+        let off = self.tasks.store().disabled_worker_skills()?;
+        let config = self.config_root.join(format!("{worker_id}.json"));
+        let server = std::fs::read_to_string(&config)
+            .ok()
+            .and_then(|contents| config_server_name(&contents))
+            .unwrap_or(CONFIG_SERVER_NAME);
+        std::fs::create_dir_all(self.config_root.as_ref())?;
+        set_private_directory(self.config_root.as_ref())?;
+        crate::worker_skills::write_skills_plugin(
+            &crate::worker_skills::skills_folder(&config),
+            &crate::worker_skills::offered(role, &off),
+            server,
+        )?;
+        Ok(crate::worker_skills::off_for(role, &off))
+    }
+
     /// Writes one operator choice into this worker's settings file, leaving
     /// every other key as it was, and returns the value the file now carries.
     fn write_worker_choice(
@@ -7197,6 +7229,14 @@ fn config_server_names() -> [&'static str; 2] {
     [CONFIG_SERVER_NAME, "swarm-next"]
 }
 
+/// The name this config files Swarm's server under, of the ones it may use.
+fn config_server_name(contents: &str) -> Option<&'static str> {
+    let config: Value = serde_json::from_str(contents).ok()?;
+    config_server_names()
+        .into_iter()
+        .find(|name| config.pointer(&format!("/mcpServers/{name}")).is_some())
+}
+
 fn config_value<'a>(config: &'a Value, suffix: &str) -> Option<&'a Value> {
     config_server_names()
         .into_iter()
@@ -7221,7 +7261,7 @@ fn config_uses_stdio_bridge(contents: &str) -> bool {
         && config_value(&config, "command").and_then(Value::as_str) == Some(MCP_BRIDGE_COMMAND)
 }
 
-fn write_private_atomic(path: &Path, payload: &[u8]) -> Result<(), std::io::Error> {
+pub(crate) fn write_private_atomic(path: &Path, payload: &[u8]) -> Result<(), std::io::Error> {
     let temporary = path.with_extension("json.tmp");
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -8607,6 +8647,65 @@ mod tests {
         assert!(
             !written.contains("Bash(sudo systemctl:*)"),
             "a wildcard here would also permit masking sshd: {written}"
+        );
+    }
+
+    /// ADR 0191: a start writes the skills its role is offered, naming Swarm's
+    /// tools under the server name the worker's own config uses, and returns
+    /// which of that role's skills were off for the launch to record.
+    #[test]
+    fn a_start_writes_the_skills_its_role_is_offered_under_its_own_server_name() {
+        let (bridge, store, queen_id, worker_id, directory) = setup();
+        let config = bridge.ensure_worker_config(worker_id).unwrap();
+        // A config written before the rename files the server as swarm-next.
+        let renamed = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("\"swarm\":", "\"swarm-next\":");
+        assert!(renamed.contains("\"swarm-next\":"), "{renamed}");
+        std::fs::write(&config, renamed).unwrap();
+
+        assert_eq!(
+            bridge
+                .apply_worker_skills(worker_id, WorkerRole::Worker)
+                .unwrap(),
+            ""
+        );
+        let folder = directory.path().join(format!("{worker_id}.skills"));
+        let task = std::fs::read_to_string(folder.join("skills/task/SKILL.md")).unwrap();
+        assert!(
+            task.contains("  - mcp__swarm-next__swarm_create_task\n"),
+            "{task}"
+        );
+        assert!(folder.join("skills/swarm-checkpoint/SKILL.md").is_file());
+
+        store
+            .set_worker_skill_enabled("swarm-checkpoint", false, 10)
+            .unwrap();
+        assert_eq!(
+            bridge
+                .apply_worker_skills(worker_id, WorkerRole::Worker)
+                .unwrap(),
+            "swarm-checkpoint"
+        );
+        assert!(!folder.join("skills/swarm-checkpoint").exists());
+
+        // Queen is never offered the checkpoint, so it being off is not hers,
+        // and a Queen with no config yet is given the name Swarm writes today.
+        assert_eq!(
+            bridge
+                .apply_worker_skills(queen_id, WorkerRole::Queen)
+                .unwrap(),
+            ""
+        );
+        let queen_task = std::fs::read_to_string(
+            directory
+                .path()
+                .join(format!("{queen_id}.skills/skills/task/SKILL.md")),
+        )
+        .unwrap();
+        assert!(
+            queen_task.contains("  - mcp__swarm__swarm_create_task\n"),
+            "{queen_task}"
         );
     }
 

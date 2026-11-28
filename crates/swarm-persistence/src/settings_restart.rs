@@ -10,7 +10,7 @@ use swarm_domain::{
     session_behind_setting,
 };
 
-use crate::{TaskStore, TaskStoreError, worker_model};
+use crate::{TaskStore, TaskStoreError, worker_model, worker_skills};
 
 pub(crate) fn migrate_worker_launch_choices(
     transaction: &rusqlite::Transaction<'_>,
@@ -31,12 +31,28 @@ pub(crate) fn migrate_worker_launch_choices(
 
 /// The choices Swarm wrote beside a Claude worker's config before it started.
 /// `None` is a choice it could not write.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LaunchChoices {
     pub remote_control: Option<bool>,
     pub queen_releases: Option<bool>,
     pub task_reads: Option<bool>,
     pub system_access: Option<SystemAccess>,
+    /// The skills this worker's role is offered that the operator had turned
+    /// off when Swarm wrote its skills folder (ADR 0191), as
+    /// [`SkillsOffNow`] spells them.
+    pub swarm_skills_off: Option<String>,
+}
+
+/// For each role, the skills it is offered that the operator has turned off
+/// now, sorted and joined by commas (ADR 0191).
+///
+/// The API knows which skill serves which role; this store only compares what
+/// a launch carried with this. Spelled per role, so turning off a skill Queen
+/// is never offered asks nothing of her.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SkillsOffNow {
+    pub queen: String,
+    pub worker: String,
 }
 
 /// A running worker that started on an older value of at least one setting it
@@ -85,6 +101,7 @@ struct RunningClaudeWorker {
     queen_releases: Option<bool>,
     task_reads: Option<bool>,
     launched_system_access: Option<SystemAccess>,
+    swarm_skills_off: Option<String>,
 }
 
 fn running_claude_workers(
@@ -99,7 +116,7 @@ fn running_claude_workers(
                  WHERE change.worker_id = worker.id),
                 launch.session_id = session.session_id,
                 launch.remote_control, launch.queen_releases, launch.system_access,
-                launch.task_reads
+                launch.task_reads, launch.swarm_skills_off
          FROM worker_sessions AS session
          JOIN worker_profiles AS worker ON worker.id = session.worker_id
          LEFT JOIN worker_launch_choices AS launch ON launch.worker_id = session.worker_id
@@ -123,17 +140,37 @@ fn running_claude_workers(
                 .get::<_, Option<String>>(9)?
                 .map(|stored| SystemAccess::from_stored(&stored)),
             task_reads: row.get(10)?,
+            swarm_skills_off: row.get(11)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-fn behind_from(connection: &Connection) -> Result<Vec<WorkerBehindSettings>, TaskStoreError> {
+/// What a session's launch carried of the skills that were off.
+///
+/// ⚠️ A MISSING VALUE IS JUDGED BY TIME, NOT AS ONE SWARM COULD NOT WRITE. A
+/// launch recorded by a release from before this one has no value here, and
+/// reading that as "not written" would ask the operator to restart every
+/// running worker the moment the release lands, for a choice nobody made. A
+/// folder the API could not write records no value either, and is judged the
+/// same way: behind only once a skill has changed since it started.
+fn launched_skills_off(worker: &RunningClaudeWorker) -> LaunchedValue<String> {
+    match (worker.recorded, &worker.swarm_skills_off) {
+        (true, Some(off)) => LaunchedValue::Wrote(off.clone()),
+        _ => LaunchedValue::Unrecorded,
+    }
+}
+
+fn behind_from(
+    connection: &Connection,
+    skills_off_now: &SkillsOffNow,
+) -> Result<Vec<WorkerBehindSettings>, TaskStoreError> {
     let (remote_control, remote_control_changed) =
         hive_choice(connection, "worker_remote_control_settings")?;
     let (queen_releases, queen_releases_changed) =
         hive_choice(connection, "queen_release_settings")?;
     let (task_reads, task_reads_changed) = hive_choice(connection, "task_read_settings")?;
+    let skills_changed = worker_skills::last_changed(connection)?;
     let short_of_model =
         worker_model::workers_short_of(connection, worker_model::effective_model(connection)?)?;
     let mut behind = Vec::new();
@@ -184,6 +221,19 @@ fn behind_from(connection: &Connection) -> Result<Vec<WorkerBehindSettings>, Tas
         ) {
             settings.push(RestartBoundSetting::SystemAccess);
         }
+        let skills_off = if worker.is_queen {
+            &skills_off_now.queen
+        } else {
+            &skills_off_now.worker
+        };
+        if session_behind_setting(
+            launched_skills_off(&worker),
+            skills_off,
+            skills_changed,
+            worker.started_at,
+        ) {
+            settings.push(RestartBoundSetting::SwarmSkills);
+        }
         if !settings.is_empty() {
             behind.push(WorkerBehindSettings {
                 worker_id,
@@ -205,21 +255,22 @@ impl TaskStore {
         &self,
         worker_id: WorkerId,
         session_id: WorkerSessionId,
-        choices: LaunchChoices,
+        choices: &LaunchChoices,
         now: i64,
     ) -> Result<(), TaskStoreError> {
         self.connection()?.execute(
             "INSERT INTO worker_launch_choices
                  (worker_id, session_id, remote_control, queen_releases, system_access, launched_at,
-                  task_reads)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                  task_reads, swarm_skills_off)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(worker_id) DO UPDATE SET
                  session_id = excluded.session_id,
                  remote_control = excluded.remote_control,
                  queen_releases = excluded.queen_releases,
                  system_access = excluded.system_access,
                  launched_at = excluded.launched_at,
-                 task_reads = excluded.task_reads",
+                 task_reads = excluded.task_reads,
+                 swarm_skills_off = excluded.swarm_skills_off",
             params![
                 worker_id.to_string(),
                 session_id.to_string(),
@@ -227,7 +278,8 @@ impl TaskStore {
                 choices.queen_releases,
                 choices.system_access.map(SystemAccess::as_str),
                 now,
-                choices.task_reads
+                choices.task_reads,
+                choices.swarm_skills_off.as_deref()
             ],
         )?;
         Ok(())
@@ -238,9 +290,12 @@ impl TaskStore {
     ///
     /// # Errors
     /// Returns persistence failures and stored identities that do not parse.
-    pub fn workers_behind_settings(&self) -> Result<Vec<WorkerBehindSettings>, TaskStoreError> {
+    pub fn workers_behind_settings(
+        &self,
+        skills_off_now: &SkillsOffNow,
+    ) -> Result<Vec<WorkerBehindSettings>, TaskStoreError> {
         let connection = self.connection()?;
-        behind_from(&connection)
+        behind_from(&connection, skills_off_now)
     }
 }
 
@@ -270,11 +325,12 @@ mod tests {
             .record_worker_launch_choices(
                 worker,
                 session,
-                LaunchChoices {
+                &LaunchChoices {
                     remote_control: Some(store.worker_remote_control().unwrap()),
                     queen_releases: Some(store.queen_releases().unwrap()),
                     task_reads: Some(store.task_reads().unwrap()),
                     system_access: Some(store.get_worker_profile(worker).unwrap().system_access),
+                    swarm_skills_off: Some(String::new()),
                 },
                 0,
             )
@@ -282,8 +338,15 @@ mod tests {
     }
 
     fn behind(store: &TaskStore) -> Vec<(String, Vec<RestartBoundSetting>)> {
+        behind_with(store, &SkillsOffNow::default())
+    }
+
+    fn behind_with(
+        store: &TaskStore,
+        skills_off_now: &SkillsOffNow,
+    ) -> Vec<(String, Vec<RestartBoundSetting>)> {
         store
-            .workers_behind_settings()
+            .workers_behind_settings(skills_off_now)
             .unwrap()
             .into_iter()
             .map(|worker| (worker.name, worker.settings))
@@ -340,11 +403,12 @@ mod tests {
             .record_worker_launch_choices(
                 worker,
                 session,
-                LaunchChoices {
+                &LaunchChoices {
                     remote_control: Some(false),
                     queen_releases: None,
                     task_reads: Some(false),
                     system_access: Some(SystemAccess::None),
+                    swarm_skills_off: None,
                 },
                 0,
             )
@@ -406,11 +470,12 @@ mod tests {
             .record_worker_launch_choices(
                 petal.0,
                 petal.1,
-                LaunchChoices {
+                &LaunchChoices {
                     remote_control: Some(false),
                     queen_releases: Some(false),
                     task_reads: None,
                     system_access: Some(SystemAccess::None),
+                    swarm_skills_off: None,
                 },
                 0,
             )
@@ -470,6 +535,89 @@ mod tests {
                     vec![RestartBoundSetting::SystemAccess]
                 ),
             ]
+        );
+    }
+
+    /// ADR 0191: turning a skill off asks only the running workers whose role
+    /// is offered it, and a restart onto the new choice clears it.
+    #[test]
+    fn a_skill_turned_off_asks_only_the_roles_it_serves() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        let queen_session = WorkerSessionId::new();
+        store.bind_worker_session(queen.id, queen_session).unwrap();
+        launch(&store, (queen.id, queen_session));
+        let petal = running(&store, "petal");
+        launch(&store, petal);
+
+        // The checkpoint is a worker's skill, and Queen is never offered it.
+        store
+            .set_worker_skill_enabled("swarm-checkpoint", false, 10)
+            .unwrap();
+        let now = SkillsOffNow {
+            queen: String::new(),
+            worker: "swarm-checkpoint".to_owned(),
+        };
+        assert_eq!(
+            behind_with(&store, &now),
+            vec![("petal".to_owned(), vec![RestartBoundSetting::SwarmSkills])]
+        );
+
+        store
+            .record_worker_launch_choices(
+                petal.0,
+                petal.1,
+                &LaunchChoices {
+                    remote_control: Some(false),
+                    queen_releases: Some(false),
+                    task_reads: Some(false),
+                    system_access: Some(SystemAccess::None),
+                    swarm_skills_off: Some("swarm-checkpoint".to_owned()),
+                },
+                0,
+            )
+            .unwrap();
+        assert_eq!(behind_with(&store, &now), vec![]);
+    }
+
+    /// ADR 0191: a launch an earlier release recorded carries nothing of the
+    /// skills, and is not read as one Swarm failed to write, which would ask
+    /// for every running worker to restart the moment the release lands.
+    #[test]
+    fn a_launch_that_recorded_no_skills_is_judged_by_when_a_skill_changed() {
+        let store = TaskStore::in_memory().unwrap();
+        let (worker, session) = running(&store, "petal");
+        store
+            .record_worker_launch_choices(
+                worker,
+                session,
+                &LaunchChoices {
+                    remote_control: Some(false),
+                    queen_releases: Some(false),
+                    task_reads: Some(false),
+                    system_access: Some(SystemAccess::None),
+                    swarm_skills_off: None,
+                },
+                0,
+            )
+            .unwrap();
+        let now = SkillsOffNow {
+            queen: String::new(),
+            worker: "task".to_owned(),
+        };
+        assert_eq!(
+            behind_with(&store, &now),
+            vec![],
+            "nothing has changed since it started"
+        );
+
+        // Long after the session started: started_at is now, by the clock.
+        store
+            .set_worker_skill_enabled("task", false, i64::MAX)
+            .unwrap();
+        assert_eq!(
+            behind_with(&store, &now),
+            vec![("petal".to_owned(), vec![RestartBoundSetting::SwarmSkills])]
         );
     }
 }

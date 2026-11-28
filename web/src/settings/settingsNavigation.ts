@@ -80,6 +80,8 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
     keywords: ["worker access", "system access", "commands", "sudo", "without asking", "read the whole board", "board", "privilege", "permissions", "audit"] },
   { id: "settings-worker-model", section: "settings-workers", title: "Worker model",
     keywords: ["worker model", "model", "opus", "sonnet", "haiku", "claude", "cost", "cheaper"] },
+  { id: "settings-worker-skills", section: "settings-workers", title: "Swarm skills",
+    keywords: ["swarm skills", "skills", "/task", "task", "checkpoint", "swarm-checkpoint", "slash command", "plugin", "turn off"] },
   { id: "settings-worker-remote-control", section: "settings-workers", title: "Remote Control",
     keywords: ["remote control", "/rc", "claude app", "claude.ai", "follow", "restart", "update", "new version"] },
   { id: "settings-answers", section: "settings-authority", title: "Terminal answers",

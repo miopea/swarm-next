@@ -1,0 +1,385 @@
+//! Swarm's own skills, handed to each Claude worker it starts (ADR 0191).
+//!
+//! The text is compiled into the API, so editing a skill ships with the API
+//! alone and never needs a worker engine update. Before each start the API
+//! writes the skills a worker is offered into `<worker>.skills`, beside its MCP
+//! config, as a plugin named `swarm`. The terminal host loads that folder with
+//! `--plugin-dir` once it holds the plugin's manifest.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use axum::{
+    Json,
+    extract::{Path as RoutePath, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use swarm_domain::WorkerRole;
+use swarm_persistence::SkillsOffNow;
+
+use super::{ApiError, AppState, authorize, task_store, task_store_error, unix_timestamp};
+
+/// The placeholder a skill's text uses for the name its worker's MCP config
+/// gives Swarm's server, so its `allowed-tools` name the tools that session
+/// actually has.
+const SERVER_PLACEHOLDER: &str = "{{SWARM_SERVER}}";
+
+/// One of Swarm's skills.
+pub(crate) struct WorkerSkill {
+    /// The skill's name, as its `SKILL.md` declares it and `/` invokes it.
+    pub(crate) name: &'static str,
+    /// What it is for, in the operator's words, for Settings.
+    pub(crate) summary: &'static str,
+    /// The roles it is offered to.
+    pub(crate) roles: &'static [WorkerRole],
+    text: &'static str,
+}
+
+/// Every skill Swarm ships, in the order Settings lists them.
+pub(crate) const WORKER_SKILLS: &[WorkerSkill] = &[
+    WorkerSkill {
+        name: "task",
+        summary: "Files work raised in the middle of other work to the board as a draft, so the ask survives and the current work carries on.",
+        roles: &[WorkerRole::Queen, WorkerRole::Worker],
+        text: include_str!("../skills/task/SKILL.md"),
+    },
+    // Queen does not commit work, so the checkpoint is not hers.
+    WorkerSkill {
+        name: "swarm-checkpoint",
+        summary: "Runs the project's checks, then commits only what the worker changed, or commits nothing and says what failed.",
+        roles: &[WorkerRole::Worker],
+        text: include_str!("../skills/swarm-checkpoint/SKILL.md"),
+    },
+];
+
+fn find(name: &str) -> Option<&'static WorkerSkill> {
+    WORKER_SKILLS.iter().find(|skill| skill.name == name)
+}
+
+/// The skills a role is offered while the named ones are off.
+pub(crate) fn offered(role: WorkerRole, off: &BTreeSet<String>) -> Vec<&'static WorkerSkill> {
+    WORKER_SKILLS
+        .iter()
+        .filter(|skill| skill.roles.contains(&role) && !off.contains(skill.name))
+        .collect()
+}
+
+/// The skills a role serves that are off, sorted and joined by commas: what a
+/// launch records and what the restart check compares (ADR 0132).
+pub(crate) fn off_for(role: WorkerRole, off: &BTreeSet<String>) -> String {
+    let mut names: Vec<&str> = WORKER_SKILLS
+        .iter()
+        .filter(|skill| skill.roles.contains(&role) && off.contains(skill.name))
+        .map(|skill| skill.name)
+        .collect();
+    names.sort_unstable();
+    names.join(",")
+}
+
+/// [`off_for`] for each role.
+pub(crate) fn skills_off_now(off: &BTreeSet<String>) -> SkillsOffNow {
+    SkillsOffNow {
+        queen: off_for(WorkerRole::Queen, off),
+        worker: off_for(WorkerRole::Worker, off),
+    }
+}
+
+/// Writes the skills one worker is offered as the `swarm` plugin at `folder`,
+/// naming Swarm's tools under `server`. With none offered, the folder is
+/// removed, so a stale one never outlives the choice that made it.
+///
+/// Each file is replaced whole, and the manifest is written last, so a
+/// folder seen without one is a first write still under way: the terminal
+/// host loads only a folder that has it.
+///
+/// A rewrite that fails removes the folder. Left half rewritten, it could
+/// still hold a skill the operator turned off, behind the manifest an earlier
+/// start wrote, and the worker would start with it while its launch records
+/// nothing about skills.
+///
+/// # Errors
+/// Returns the first file that could not be written or removed.
+pub(crate) fn write_skills_plugin(
+    folder: &Path,
+    skills: &[&WorkerSkill],
+    server: &str,
+) -> std::io::Result<()> {
+    if skills.is_empty() {
+        return remove_folder(folder);
+    }
+    write_offered(folder, skills, server).inspect_err(|_| {
+        if let Err(error) = remove_folder(folder) {
+            tracing::warn!(%error, "could not remove a skills folder Swarm failed to rewrite");
+        }
+    })
+}
+
+fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn write_offered(folder: &Path, skills: &[&WorkerSkill], server: &str) -> std::io::Result<()> {
+    let skills_root = folder.join("skills");
+    private_directory(&skills_root)?;
+    // Bounded by the skills Swarm ships: a folder holds no others.
+    for entry in std::fs::read_dir(&skills_root)? {
+        let entry = entry?;
+        let kept = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| skills.iter().any(|skill| skill.name == name));
+        if !kept {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    for skill in skills {
+        let directory = skills_root.join(skill.name);
+        private_directory(&directory)?;
+        let text = skill.text.replace(SERVER_PLACEHOLDER, server);
+        crate::agent::write_private_atomic(&directory.join("SKILL.md"), text.as_bytes())?;
+    }
+    let manifest = serde_json::json!({
+        "name": "swarm",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "Swarm's own skills for this session.",
+    })
+    .to_string();
+    let manifest_directory = folder.join(".claude-plugin");
+    private_directory(&manifest_directory)?;
+    crate::agent::write_private_atomic(&manifest_directory.join("plugin.json"), manifest.as_bytes())
+}
+
+fn private_directory(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+/// Where one worker's skills folder lives: `<worker>.skills` beside its MCP
+/// config, the path the terminal host derives.
+pub(crate) fn skills_folder(config: &Path) -> PathBuf {
+    config.with_extension(swarm_terminal::SKILLS_PLUGIN_EXTENSION)
+}
+
+#[derive(Serialize)]
+struct WorkerSkillView {
+    name: &'static str,
+    summary: &'static str,
+    roles: Vec<&'static str>,
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+struct WorkerSkillsView {
+    skills: Vec<WorkerSkillView>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SetWorkerSkillRequest {
+    enabled: bool,
+}
+
+fn skills_view(off: &BTreeSet<String>) -> Response {
+    let skills = WORKER_SKILLS
+        .iter()
+        .map(|skill| WorkerSkillView {
+            name: skill.name,
+            summary: skill.summary,
+            roles: skill
+                .roles
+                .iter()
+                .map(|role| match role {
+                    WorkerRole::Queen => "queen",
+                    WorkerRole::Worker => "worker",
+                })
+                .collect(),
+            enabled: !off.contains(skill.name),
+        })
+        .collect();
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(WorkerSkillsView { skills }),
+    )
+        .into_response()
+}
+
+/// Swarm's skills, who each serves, and which the operator turned off.
+pub(super) async fn worker_skills(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let off = task_store(&state)?
+        .disabled_worker_skills()
+        .map_err(|error| task_store_error(&error))?;
+    Ok(skills_view(&off))
+}
+
+/// The operator turning one of Swarm's skills on or off for the whole Hive.
+/// It needs the operator's own credential, like every other choice about what
+/// a worker is given.
+pub(super) async fn set_worker_skill(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    RoutePath(name): RoutePath<String>,
+    Json(request): Json<SetWorkerSkillRequest>,
+) -> Result<Response, ApiError> {
+    crate::auth::authorize_operator_credential(&state, &headers)?;
+    let Some(skill) = find(&name) else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "unknown_skill",
+            "Swarm has no skill by that name",
+        ));
+    };
+    let store = task_store(&state)?;
+    store
+        .set_worker_skill_enabled(skill.name, request.enabled, unix_timestamp())
+        .map_err(|error| task_store_error(&error))?;
+    state.control_room_notify.notify_waiters();
+    let off = store
+        .disabled_worker_skills()
+        .map_err(|error| task_store_error(&error))?;
+    Ok(skills_view(&off))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(skills: &[&WorkerSkill]) -> Vec<&'static str> {
+        skills.iter().map(|skill| skill.name).collect()
+    }
+
+    /// Every skill's text declares the name Swarm offers it under. Claude
+    /// loads a skill by its folder and its frontmatter, so a mismatch would
+    /// offer one skill under two names.
+    #[test]
+    fn each_skill_declares_the_name_it_is_offered_under() {
+        for skill in WORKER_SKILLS {
+            assert!(
+                skill
+                    .text
+                    .starts_with(&format!("---\nname: {}\n", skill.name)),
+                "{} must open with its own name",
+                skill.name
+            );
+        }
+    }
+
+    #[test]
+    fn queen_is_offered_only_the_skills_that_serve_her() {
+        let none = BTreeSet::new();
+        assert_eq!(names(&offered(WorkerRole::Queen, &none)), ["task"]);
+        assert_eq!(
+            names(&offered(WorkerRole::Worker, &none)),
+            ["task", "swarm-checkpoint"]
+        );
+    }
+
+    /// ADR 0191: a skill the operator turned off is left out, and it is
+    /// counted only against the roles it serves.
+    #[test]
+    fn a_skill_turned_off_is_left_out_and_counted_only_where_it_serves() {
+        let off = BTreeSet::from(["swarm-checkpoint".to_owned()]);
+        assert_eq!(names(&offered(WorkerRole::Worker, &off)), ["task"]);
+        assert_eq!(
+            skills_off_now(&off),
+            SkillsOffNow {
+                queen: String::new(),
+                worker: "swarm-checkpoint".to_owned(),
+            }
+        );
+        let both = BTreeSet::from(["task".to_owned(), "swarm-checkpoint".to_owned()]);
+        assert_eq!(off_for(WorkerRole::Worker, &both), "swarm-checkpoint,task");
+    }
+
+    /// The folder Claude loads: a manifest, and each offered skill with
+    /// Swarm's tools named under the server this worker's config uses.
+    #[test]
+    fn the_written_folder_is_a_plugin_holding_the_offered_skills() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = skills_folder(&directory.path().join("worker.json"));
+        assert!(folder.ends_with("worker.skills"));
+
+        write_skills_plugin(
+            &folder,
+            &offered(WorkerRole::Worker, &BTreeSet::new()),
+            "swarm",
+        )
+        .unwrap();
+
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(folder.join(".claude-plugin/plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["name"], "swarm");
+        let task = std::fs::read_to_string(folder.join("skills/task/SKILL.md")).unwrap();
+        assert!(
+            task.contains("  - mcp__swarm__swarm_create_task\n"),
+            "{task}"
+        );
+        assert!(!task.contains(SERVER_PLACEHOLDER), "{task}");
+        assert!(folder.join("skills/swarm-checkpoint/SKILL.md").is_file());
+    }
+
+    /// A skill turned off since the last start leaves the folder, and a
+    /// worker offered none has no folder at all for the host to load.
+    #[test]
+    fn a_rewrite_removes_what_is_no_longer_offered() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = skills_folder(&directory.path().join("worker.json"));
+        write_skills_plugin(
+            &folder,
+            &offered(WorkerRole::Worker, &BTreeSet::new()),
+            "swarm",
+        )
+        .unwrap();
+
+        let off = BTreeSet::from(["swarm-checkpoint".to_owned()]);
+        write_skills_plugin(&folder, &offered(WorkerRole::Worker, &off), "swarm-next").unwrap();
+        assert!(!folder.join("skills/swarm-checkpoint").exists());
+        let task = std::fs::read_to_string(folder.join("skills/task/SKILL.md")).unwrap();
+        assert!(
+            task.contains("  - mcp__swarm-next__swarm_create_task\n"),
+            "{task}"
+        );
+
+        write_skills_plugin(&folder, &[], "swarm").unwrap();
+        assert!(!folder.exists());
+        // Removing a folder that is already gone is not a failure.
+        write_skills_plugin(&folder, &[], "swarm").unwrap();
+    }
+
+    /// A rewrite that fails part way leaves no folder, so the skill the
+    /// operator just turned off is not loaded behind the old manifest.
+    #[test]
+    fn a_rewrite_that_fails_leaves_no_folder_behind() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = skills_folder(&directory.path().join("worker.json"));
+        write_skills_plugin(
+            &folder,
+            &offered(WorkerRole::Worker, &BTreeSet::new()),
+            "swarm",
+        )
+        .unwrap();
+        // The task skill's folder is now a file, so it cannot be rewritten.
+        std::fs::remove_dir_all(folder.join("skills/task")).unwrap();
+        std::fs::write(folder.join("skills/task"), "").unwrap();
+
+        let off = BTreeSet::from(["swarm-checkpoint".to_owned()]);
+        assert!(write_skills_plugin(&folder, &offered(WorkerRole::Worker, &off), "swarm").is_err());
+        assert!(!folder.exists());
+    }
+}

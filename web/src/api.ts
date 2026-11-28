@@ -2850,7 +2850,7 @@ export async function restartSupersededWorkers(operatorToken: string): Promise<{
 }
 
 /** A setting a running worker reads only when it starts (ADR 0132). */
-export type RestartBoundSetting = "worker_model" | "remote_control" | "queen_releases" | "task_reads" | "system_access";
+export type RestartBoundSetting = "worker_model" | "remote_control" | "queen_releases" | "task_reads" | "system_access" | "swarm_skills";
 /** A running worker still on an older value of one or more of those settings. */
 export type WorkerBehindSettings = { worker_id: string; name: string; settings: RestartBoundSetting[] };
 export type SettingsRestart = { workers: WorkerBehindSettings[] };
@@ -3045,6 +3045,24 @@ export async function setTaskReads(operatorToken: string, enabled: boolean): Pro
     body: JSON.stringify({ enabled }),
   });
   return response.json() as Promise<TaskReads>;
+}
+
+/** One of Swarm's own skills, who it serves, and whether the operator left it on (ADR 0191). */
+export type WorkerSkill = { name: string; summary: string; roles: ("queen" | "worker")[]; enabled: boolean };
+export type WorkerSkills = { skills: WorkerSkill[] };
+
+export async function fetchWorkerSkills(operatorToken: string, signal?: AbortSignal): Promise<WorkerSkills> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/runtime/worker-skills", { signal });
+  return response.json() as Promise<WorkerSkills>;
+}
+
+export async function setWorkerSkill(operatorToken: string, name: string, enabled: boolean): Promise<WorkerSkills> {
+  const response = await authenticatedFetch(operatorToken, `/api/v1/runtime/worker-skills/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  return response.json() as Promise<WorkerSkills>;
 }
 
 /** Whether Queen may grant a worker's command card for reviewed work (ADR 0158). */

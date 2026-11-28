@@ -72,9 +72,10 @@ pub use release_waits::{
 };
 mod settings_restart;
 mod task_reads;
-pub use settings_restart::{LaunchChoices, WorkerBehindSettings};
+pub use settings_restart::{LaunchChoices, SkillsOffNow, WorkerBehindSettings};
 mod worker_model;
 mod worker_remote_control;
+mod worker_skills;
 pub use worker_model::WorkerModelSetting;
 mod terminal_history;
 pub use terminal_history::TerminalHistorySetting;
@@ -529,7 +530,10 @@ const COMMAND_SCRIPT_SNAPSHOTS_SCHEMA_MARKER: i64 = 234;
 /// A recorded commit says whether its repository's default branch held it
 /// (ADR 0189).
 const COMMIT_DEFAULT_BRANCH_SCHEMA_MARKER: i64 = 235;
-const CURRENT_SCHEMA_VERSION: i64 = COMMIT_DEFAULT_BRANCH_SCHEMA_MARKER;
+/// Which of Swarm's skills the operator turned off, and what each launch
+/// carried of that (ADR 0191).
+const WORKER_SKILLS_SCHEMA_MARKER: i64 = 236;
+const CURRENT_SCHEMA_VERSION: i64 = WORKER_SKILLS_SCHEMA_MARKER;
 
 /// How long a terminal is left alone after coordination has written to it.
 ///
@@ -5275,6 +5279,21 @@ fn migrate_queen_release_schema_steps(
             "INTEGER CHECK (on_default_branch IN (0, 1))",
             COMMIT_DEFAULT_BRANCH_SCHEMA_MARKER,
         )?;
+    }
+    migrate_worker_skill_schema_steps(transaction, schema_version)
+}
+
+/// The steps from Swarm's own skills onwards (ADR 0191).
+///
+/// Split from `migrate_queen_release_schema_steps` for the reason that one was
+/// split from the function before it: adding a step took it past the length
+/// limit.
+fn migrate_worker_skill_schema_steps(
+    transaction: &rusqlite::Transaction<'_>,
+    schema_version: i64,
+) -> rusqlite::Result<()> {
+    if schema_version < WORKER_SKILLS_SCHEMA_MARKER {
+        crate::worker_skills::migrate_worker_skills(transaction, WORKER_SKILLS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -11814,6 +11833,18 @@ mod tests {
             undo_sql: "ALTER TABLE task_commits DROP COLUMN on_default_branch",
             probe_sql: "SELECT COUNT(*) = 1 FROM pragma_table_info('task_commits')
                 WHERE name = 'on_default_branch'",
+        },
+        // Which of Swarm's skills are off, and what each launch carried of
+        // that (ADR 0191): one table and one column.
+        SchemaStep {
+            table: "worker_skill_settings",
+            artifact: "swarm_skills_off",
+            undo_sql: "DROP TABLE worker_skill_settings;
+                ALTER TABLE worker_launch_choices DROP COLUMN swarm_skills_off;",
+            probe_sql: "SELECT (SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
+                    AND name = 'worker_skill_settings')
+                AND (SELECT COUNT(*) = 1 FROM pragma_table_info('worker_launch_choices')
+                    WHERE name = 'swarm_skills_off')",
         },
     ];
 

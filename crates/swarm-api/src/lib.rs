@@ -100,6 +100,7 @@ mod web_push;
 mod worker_description_ai;
 mod worker_model_routes;
 mod worker_runtime;
+mod worker_skills;
 mod workers;
 
 #[cfg(test)]
@@ -5214,6 +5215,14 @@ fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/runtime/queen-releases",
             get(provider_updates::queen_releases).put(provider_updates::set_queen_releases),
+        )
+        .route(
+            "/api/v1/runtime/worker-skills",
+            get(worker_skills::worker_skills),
+        )
+        .route(
+            "/api/v1/runtime/worker-skills/{name}",
+            put(worker_skills::set_worker_skill),
         )
         .route(
             "/api/v1/runtime/worker-engine-auto-update",
@@ -16381,6 +16390,74 @@ mod tests {
     #[tokio::test]
     async fn only_the_operators_credential_turns_on_queen_releases() {
         only_the_operators_credential_turns_on("/api/v1/runtime/queen-releases").await;
+    }
+
+    /// ADR 0191: Swarm's skills are on until the operator turns one off, only
+    /// the operator's credential changes one, and a name Swarm does not ship
+    /// is refused before it reaches the store.
+    #[tokio::test]
+    async fn only_the_operators_credential_turns_a_swarm_skill_off() {
+        let app = router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(TaskStore::in_memory().unwrap()),
+        );
+        let enabled = |view: serde_json::Value, name: &str| {
+            view["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|skill| skill["name"] == name)
+                .map(|skill| skill["enabled"].clone())
+        };
+        let listed =
+            response_json(authorized_get(app.clone(), "/api/v1/runtime/worker-skills").await).await;
+        assert_eq!(
+            enabled(listed.clone(), "task"),
+            Some(serde_json::json!(true))
+        );
+        assert_eq!(listed["skills"][1]["roles"], serde_json::json!(["worker"]));
+
+        let from_this_machine = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/v1/runtime/worker-skills/task")
+                    .header("host", "127.0.0.1:8420")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "enabled": false }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(from_this_machine.status(), StatusCode::UNAUTHORIZED);
+
+        let off = send_json(
+            app.clone(),
+            "PUT",
+            "/api/v1/runtime/worker-skills/task",
+            serde_json::json!({ "enabled": false }),
+        )
+        .await;
+        assert_eq!(off.status(), StatusCode::OK);
+        assert_eq!(
+            enabled(response_json(off).await, "task"),
+            Some(serde_json::json!(false))
+        );
+
+        let unknown = send_json(
+            app.clone(),
+            "PUT",
+            "/api/v1/runtime/worker-skills/not-a-skill",
+            serde_json::json!({ "enabled": false }),
+        )
+        .await;
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+        let read = response_json(authorized_get(app, "/api/v1/runtime/worker-skills").await).await;
+        assert_eq!(read["skills"].as_array().unwrap().len(), 2, "{read}");
     }
 
     /// ⚠️ ADR 0146: a worker reading production for its own task unasked is off
