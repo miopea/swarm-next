@@ -12,6 +12,14 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.27.0
+
+One database update (236): one new table and one new column, nothing rewritten. Your Hive backs up its database by itself before applying it. Installing it keeps your workers running: the app restarts and drives the engine you have. It brings a new worker engine build, which applies by itself the next time every worker is resting, or from Settings with Apply worker engine update, which restarts loaded workers. Swarm's skills reach sessions only once that update is applied. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### New features
+- Swarm now gives its own skills to every Claude session it starts. /task files work you raise in the middle of other work to the board as a draft, and /swarm-checkpoint runs the project's checks, then commits only what the worker changed. Queen gets /task, and workers get both. They come with Swarm, so they no longer need to live in a shared Claude configuration. While yours still has its own copies, a bare /task uses those, and /swarm:task always uses Swarm's. (after the worker engine update)
+- Settings › Workers › Swarm skills lists each skill and who it is for, and turns any of them off for the whole Hive. A change reaches each worker the next time it starts, and the left panel lists the workers still on the old setting and can restart them.
+
 ## 1.26.1
 
 No database update. Installing it keeps your workers running: the app restarts and drives the engine you have, and there is no new worker engine. Engine protocol 19, unchanged: install with `swarm-package update`.
