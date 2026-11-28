@@ -1,36 +1,36 @@
 {
   "payload": {
     "schema_version": 1,
-    "issued_at": 1795794559,
+    "issued_at": 1795897947,
     "releases": [
       {
-        "version": "1.26.1",
+        "version": "1.27.0",
         "protocol": "19",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.26.1/swarm-1.26.1-linux-x86_64.tar.gz",
-        "artifact_sha256": "daed36448837957015d3459bf22589476e45be6546c30322353365b5e60a52c9",
-        "artifact_bytes": 24343387,
-        "worker_engine_build_id": "6f64478adfcb2d75336164c83fd926d1f320b3beeef9ed42ccda8e2cf55d9dee",
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.27.0/swarm-1.27.0-linux-x86_64.tar.gz",
+        "artifact_sha256": "591990464c9c51b393204356baef097063e4cd8fad6a4bdb9fbfcef2f0b58a61",
+        "artifact_bytes": 24341846,
+        "worker_engine_build_id": "5234527b6ffa05bd979a6bfb462c8b9846ab37e70ac83363c493be94f01c77a4",
         "notes_url": null
       },
       {
-        "version": "1.26.1",
+        "version": "1.27.0",
         "protocol": "18",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.26.1/swarm-1.26.1-linux-x86_64.tar.gz",
-        "artifact_sha256": "daed36448837957015d3459bf22589476e45be6546c30322353365b5e60a52c9",
-        "artifact_bytes": 24343387,
-        "worker_engine_build_id": "6f64478adfcb2d75336164c83fd926d1f320b3beeef9ed42ccda8e2cf55d9dee",
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.27.0/swarm-1.27.0-linux-x86_64.tar.gz",
+        "artifact_sha256": "591990464c9c51b393204356baef097063e4cd8fad6a4bdb9fbfcef2f0b58a61",
+        "artifact_bytes": 24341846,
+        "worker_engine_build_id": "5234527b6ffa05bd979a6bfb462c8b9846ab37e70ac83363c493be94f01c77a4",
         "notes_url": null
       },
       {
-        "version": "1.26.1",
+        "version": "1.27.0",
         "protocol": "17",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.26.1/swarm-1.26.1-linux-x86_64.tar.gz",
-        "artifact_sha256": "daed36448837957015d3459bf22589476e45be6546c30322353365b5e60a52c9",
-        "artifact_bytes": 24343387,
-        "worker_engine_build_id": "6f64478adfcb2d75336164c83fd926d1f320b3beeef9ed42ccda8e2cf55d9dee",
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.27.0/swarm-1.27.0-linux-x86_64.tar.gz",
+        "artifact_sha256": "591990464c9c51b393204356baef097063e4cd8fad6a4bdb9fbfcef2f0b58a61",
+        "artifact_bytes": 24341846,
+        "worker_engine_build_id": "5234527b6ffa05bd979a6bfb462c8b9846ab37e70ac83363c493be94f01c77a4",
         "notes_url": null
       }
     ]
   },
-  "signature": "WU9saa2wa0VhgnaCXpFbQW02UWfVMLUCsl0aVIipOwwJxRTdNUAs_YvjyKOHuHlVWXYdL3F2s3lAk7ONUTLoDA"
+  "signature": "Os6_JwkWp7LDaTn0wIcRRUIL_e5F0-1_MkLuX3gKNjROx8u_RTXCUamdfbIKygMxyg2Au57t3cYuU80V87lTCw"
 }
