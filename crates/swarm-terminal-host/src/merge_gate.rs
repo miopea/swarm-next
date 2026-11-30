@@ -90,11 +90,12 @@ async fn gate(config: &Path, input: &[u8], gh: &GhCli) -> Verdict {
         Ok(read) => read,
         Err(error) => return Verdict::Refuse(could_not_check(&error)),
     };
-    let merges = match merges_in(&command, cwd.as_deref().map(Path::new), 0) {
-        Parsed::Merges(merges) => merges,
+    let merges = match read_command(&command, cwd.as_deref().map(Path::new), 0) {
+        Ok(merges) => merges,
         // Held as a merge whose head is unnamed, which is always refused:
         // nothing here asks GitHub or the operator.
-        Parsed::Unclear => return Verdict::Refuse(could_not_read(&command)),
+        Err(Unread::Text) => return Verdict::Refuse(could_not_read(&command)),
+        Err(Unread::Part) => return Verdict::Refuse(cannot_read_a_part(&command)),
     };
     let mut judged = Vec::with_capacity(merges.len());
     for merge in merges {
@@ -162,6 +163,17 @@ enum Parsed {
     /// nesting deeper than `MAX_NESTING`, or a shell that reads its commands
     /// from a pipe.
     Unclear,
+}
+
+/// Why a command that mentions a merge is held unread. Both are refused;
+/// they differ only in what the refusal says.
+#[derive(Debug, PartialEq, Eq)]
+enum Unread {
+    /// It does not parse as shell (`Parsed::Unclear`).
+    Text,
+    /// It parses, but a part bash computes or evaluates, or a program that
+    /// may run a word or text it is given, decides what runs (ADR 0190).
+    Part,
 }
 
 /// What GitHub says about one merge.
@@ -272,6 +284,18 @@ fn name_the_head(which: &str) -> String {
 fn could_not_read(command: &str) -> String {
     format!(
         "Swarm held this command as a possible merge (ADR 0179), though it found no merge in it. It could not read the command as shell, and the command's text mentions a merge ({}), so it holds it as if it merged a pull request someone else opened. Sending it again gets the same answer. If it does merge someone else's pull request in the operator's own public repositories, write it so Swarm can read it, add --match-head-commit with the head's full SHA, and ask the operator for that exact command with swarm_request_decision. If it merges nothing, the mention is most likely data, such as a message or a body, in text Swarm cannot read as commands: write that text with your editor and pass the file by name, or give its heredoc a command of its own. Do not merge it any other way.",
+        mention(command)
+    )
+}
+
+/// A command Swarm reads as shell, whose text mentions a merge, and where a
+/// part it cannot read decides what runs (ADR 0190). The part may be a
+/// merge, so the hold is the same as for text it cannot read, and so is the
+/// answer however often it is sent. Run from a script file, the command
+/// would run unread, as the gate never reads a script's contents.
+fn cannot_read_a_part(command: &str) -> String {
+    format!(
+        "Swarm held this command as a possible merge (ADR 0179). It can read the command as shell, and the command's text mentions a merge ({}), but a part of it that Swarm cannot read decides what runs (ADR 0190). That is a word bash computes, such as an unquoted $VAR or a $(...), where it decides what runs or what gh or curl does; or a program that may run a word or text it is given, such as eval, xargs or a git command Swarm does not know runs nothing, where that word or text spells gh or curl and a merge. Swarm holds it as if it merged a pull request someone else opened. Sending it again gets the same answer. Write a computed word out as plain text, such as the address or the pull request's number, or run the part Swarm cannot read as a command of its own whose text spells no merge. Do not move the command into a script file: Swarm does not read a script's contents, so it would run unread. If it does merge someone else's pull request in the operator's own public repositories, write it out with --match-head-commit and the head's full SHA, and ask the operator for that exact command with swarm_request_decision. Do not merge it any other way.",
         mention(command)
     )
 }
@@ -2227,8 +2251,16 @@ fn expansions(body: &str) -> Option<Vec<Token>> {
     Some(found)
 }
 
-/// Every merge `command` makes, and the folder each runs in.
+/// Every merge `command` makes, and the folder each runs in, with either
+/// reason it is held unread read as `Parsed::Unclear`.
+#[cfg(test)]
 fn merges_in(command: &str, cwd: Option<&Path>, depth: usize) -> Parsed {
+    read_command(command, cwd, depth).map_or(Parsed::Unclear, Parsed::Merges)
+}
+
+/// Every merge `command` makes, and the folder each runs in, or why it is
+/// held unread.
+fn read_command(command: &str, cwd: Option<&Path>, depth: usize) -> Result<Vec<Merge>, Unread> {
     let scope = Scope {
         depth,
         plain: true,
@@ -2240,11 +2272,12 @@ fn merges_in(command: &str, cwd: Option<&Path>, depth: usize) -> Parsed {
             Cdpath::Unset
         },
     };
-    // In a command that mentions a merge, a part bash computes or evaluates
-    // where it decides what runs may be that merge (ADR 0190).
     match merges_within(command, cwd, scope) {
-        (_, true) if mentions_a_merge(command) => Parsed::Unclear,
-        (parsed, _) => parsed,
+        (Parsed::Unclear, _) => Err(Unread::Text),
+        // In a command that mentions a merge, a part bash computes or
+        // evaluates where it decides what runs may be that merge (ADR 0190).
+        (Parsed::Merges(_), true) if mentions_a_merge(command) => Err(Unread::Part),
+        (Parsed::Merges(merges), _) => Ok(merges),
     }
 }
 
@@ -9038,6 +9071,67 @@ mod tests {
                 assert!(why.contains(said), "missing {said}: {why}");
             }
             assert!(!why.contains("Try again"), "{why}");
+        }
+    }
+
+    /// A command Swarm reads as shell, held because a part it cannot read
+    /// decides what runs (ADR 0190), says that, and how to write the part
+    /// out. It is still refused. It does not say the command could not be
+    /// read, that the mention is data to pass in a file, or that no merge
+    /// was found, and it says not to run the command from a script file,
+    /// whose contents the gate never reads.
+    #[tokio::test]
+    async fn a_command_held_for_a_part_bash_computes_says_so() {
+        let directory = tempfile::tempdir().unwrap();
+        let unanswered = grant_config(directory.path(), "http://127.0.0.1:9/mcp");
+        let missing = GhCli {
+            program: directory.path().join("no-such-gh"),
+        };
+        for (command, quoted) in [
+            // An unquoted variable in gh api's address, where bash may split
+            // it into more words, and a field name that says merge.
+            (
+                "H=abc; gh api repos/o/r/commits/$H/check-runs --jq '.check_runs | length'; gh pr view 187 --json mergeStateStatus",
+                "\"…ength'; gh pr view 187 --json mergeStateStatus\"",
+            ),
+            // A merge whose pull request is a word bash computes.
+            (
+                "gh pr merge $N --repo o/r --merge --match-head-commit abc1234",
+                "\"gh pr merge $N --repo o/r --merge --match…\"",
+            ),
+            // A git command the gate does not know to run nothing it is
+            // given, with a branch name that spells gh and merge.
+            (
+                "git rev-list --count origin/main..fix/merge-gate-gh-reads",
+                "\"…list --count origin/main..fix/merge-gate-gh-reads\"",
+            ),
+        ] {
+            let Verdict::Refuse(why) =
+                gate(&unanswered, &input(command, directory.path()), &missing).await
+            else {
+                panic!("held: {command}");
+            };
+            for said in [
+                "It can read the command as shell",
+                "a word bash computes",
+                "a program that may run a word or text it is given",
+                quoted,
+                "Sending it again gets the same answer",
+                "Do not move the command into a script file",
+                "--match-head-commit",
+                "swarm_request_decision",
+                "Do not merge it any other way.",
+            ] {
+                assert!(why.contains(said), "missing {said}: {why}");
+            }
+            for unsaid in [
+                "could not read the command as shell",
+                "pass the file by name",
+                "though it found no merge in it",
+                "Try again",
+            ] {
+                assert!(!why.contains(unsaid), "says {unsaid}: {why}");
+            }
         }
     }
 
