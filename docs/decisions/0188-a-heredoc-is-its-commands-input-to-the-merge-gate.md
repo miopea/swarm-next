@@ -59,7 +59,8 @@ bodies as commands, and changes only what an unreadable body means.
 
   Every simple command in it must also be one of the following:
   - `cat`, `tee`, `echo`, `printf`, `cd`, `pwd`, `true`, `false`, `:`,
-    `mkdir`, `ls` or `rm`;
+    `mkdir`, `ls` or `rm`, and since the amendment below, `head`, `tail`,
+    `wc`, `cut`, `tr` or `sleep`;
   - `gh` with `pr`, `issue`, `release`, `gist`, `api`, `label`, `search` or
     `repo`;
   - `git`, after nothing but `-C <folder>` or `--no-pager`, with `add`,
@@ -557,3 +558,30 @@ each made a named test fail.
   serve it.
 - The change is in `swarm-terminal-host`. It reaches a worker only after the
   worker engine update, which stops running sessions.
+
+## Amendment, 2026-11-30: six programs that only read text
+
+The operator ruled that `head`, `tail`, `wc`, `cut`, `tr` and `sleep` join
+the programs above that run nothing they are given. None of them has an
+option that runs another program, so they carry the same risk as `cat`.
+`sort` (`--compress-program`), `sed` (its `e` command), `awk`, `find`
+(`-exec`) and `xargs` can, and stay off the list.
+
+- **Newly passed.** A command that mentions a merge and holds a heredoc the
+  gate cannot read, where every program is on the list, now including these
+  six. The case that prompted it: a pull request body with an apostrophe,
+  written with `cat`, on a line that also runs `git push … | tail -1`.
+- **Still held.**
+  - The same command with any program that may run what it is given: a
+    shell, a script, `sort`, `sed`, `awk`, `xargs`, `find`, `cargo`, `make`,
+    `npm` or `env`.
+  - One of the six not named as written, as `./tail` or `busybox tail`.
+  - Any unreadable command that is itself a merge, as
+    `gh pr merge 5 --subject "it's | tail -1`.
+- **Read as before.** A merge beside the six is still a merge, as in
+  `gh pr merge 5 | tail -1`, `sleep 60; gh pr merge 5`, or
+  `head <<EOF` with `$(gh pr merge 5)` in its unquoted body.
+- **Not adopted.** Two wider changes were considered and not taken: trusting
+  a shell variable's value, and ignoring "merge" inside quotes.
+- Like the rest of this decision, it reaches a worker only after the worker
+  engine update.

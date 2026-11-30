@@ -2861,10 +2861,13 @@ fn runs_nothing_it_is_given(tokens: &[Token]) -> bool {
         })
 }
 
-/// Programs that run nothing they read and no file they are named.
+/// Programs that run nothing they read and no file they are named. None has
+/// an option that runs another program, as `sort --compress-program`,
+/// `sed`'s `e` and `find -exec` do; that is why those are not here. The
+/// operator ruled the last six in (ADR 0188).
 const INERT: &[&str] = &[
     "cat", "tee", "echo", "printf", "cd", "pwd", "true", "false", ":", "mkdir", "ls", "rm", "grep",
-    "egrep", "fgrep",
+    "egrep", "fgrep", "head", "tail", "wc", "cut", "tr", "sleep",
 ];
 /// gh's commands that send what they are given as text or as a request.
 const GH_INERT: &[&str] = &[
@@ -5284,6 +5287,82 @@ mod tests {
                 merges_in(unclear, Some(Path::new("/srv")), 0),
                 Parsed::Unclear,
                 "{unclear}"
+            );
+        }
+    }
+
+    /// head, tail, wc, cut, tr and sleep run nothing they are given, so an
+    /// unreadable heredoc beside them is data, as beside cat (ADR 0188). A
+    /// program on the line that can run what it is given still holds the
+    /// command, and a merge beside the six is read as before.
+    #[test]
+    fn six_text_readers_keep_an_unreadable_heredoc_as_data() {
+        // The reported shape: a body with an apostrophe, then a command
+        // whose output one of the six trims.
+        let body = "cat > body.md <<'EOF'\nIt's red, so no pull request can merge yet.\nEOF\n";
+        for reader in [
+            "git push -q origin fix 2>&1 | tail -1",
+            "git log --oneline | head -n 3",
+            "git diff --stat | wc -l",
+            "git rev-parse HEAD | cut -c1-8",
+            "git status --short | tr -d ' '",
+            "sleep 60",
+        ] {
+            let command = format!("{body}{reader}; gh pr create --body-file body.md");
+            assert_eq!(
+                merges_in(&command, Some(Path::new("/srv")), 0),
+                Parsed::Merges(Vec::new()),
+                "{command}"
+            );
+        }
+        for data in [
+            "head -n 1 <<'EOF'\nDon't merge yet.\nEOF",
+            "/usr/bin/tail -n 1 <<'EOF'\nIt's unmerged.\nEOF",
+            "cat <<'EOF' | wc -w\nIt's not a merge.\nEOF",
+            "cut -d: -f1 <<'EOF'\nit's: a merge note\nEOF",
+            "tr a-z A-Z <<'EOF'\nDon't merge.\nEOF",
+        ] {
+            assert_eq!(
+                merges_in(data, Some(Path::new("/srv")), 0),
+                Parsed::Merges(Vec::new()),
+                "{data}"
+            );
+        }
+
+        // A program that may run what it is given, or one not named as
+        // written, still holds the line.
+        for runner in [
+            "sh",
+            "bash",
+            "./run.sh",
+            "sort",
+            "sed -n 1p",
+            "awk 1",
+            "xargs echo",
+            "find . -name x",
+            "cargo test",
+            "make",
+            "npm test",
+            "env",
+            "./tail -n 1",
+            "busybox tail -n 1",
+        ] {
+            let command = format!("{body}git push -q origin fix 2>&1 | tail -1; {runner}");
+            assert!(unclear(&command), "{command}");
+        }
+        assert!(unclear("cat <<'EOF' | head -n 5 | sh\nit's a merge\nEOF"));
+        assert!(unclear("gh pr merge 5 --subject \"it's | tail -1"));
+
+        for (merge, number) in [
+            ("gh pr merge 5 --squash | tail -1", "5"),
+            ("sleep 60; gh pr merge 6", "6"),
+            ("gh pr view 7 --json state | head -1 && gh pr merge 7", "7"),
+            ("head -n 1 <<EOF\n$(gh pr merge 8)\nEOF", "8"),
+        ] {
+            assert_eq!(
+                only_merge(merge, "/srv").pull_request.as_deref(),
+                Some(number),
+                "{merge}"
             );
         }
     }
@@ -8378,8 +8457,8 @@ mod tests {
             program: directory.path().join("no-such-gh"),
         };
         // A pull request's body, with an apostrophe, written beside a
-        // program the gate does not know runs nothing it is given.
-        let opening = "cat > body.md <<'EOF'\nIt's red, so no pull request can merge yet.\nEOF\ngit push -q origin fix 2>&1 | tail -1; gh pr create --body-file body.md";
+        // program that may run what it is given (sed's `e`).
+        let opening = "cat > body.md <<'EOF'\nIt's red, so no pull request can merge yet.\nEOF\ngit push -q origin fix 2>&1 | sed -n 1p; gh pr create --body-file body.md";
         for (command, quoted) in [
             (
                 opening,
