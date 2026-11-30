@@ -128,6 +128,7 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
     return { skills: [
       { name: "task", summary: "Files work raised in the middle of other work to the board as a draft, so the ask survives and the current work carries on.", roles: ["queen", "worker"], enabled: true },
       { name: "swarm-checkpoint", summary: "Runs the project's checks, then commits only what the worker changed, or commits nothing and says what failed.", roles: ["worker"], enabled: checkpoint },
+      { name: "coordinate", summary: "Queen's procedures for triaging, routing and recovering work when she is not in a review, the same ones each review's prompt carries.", roles: ["queen"], enabled: true },
     ] };
   }
   // ?taskReads=on is a Hive whose workers read production for their task unasked (ADR 0146).
