@@ -92,17 +92,9 @@ async fn gate(config: &Path, input: &[u8], gh: &GhCli) -> Verdict {
     };
     let merges = match merges_in(&command, cwd.as_deref().map(Path::new), 0) {
         Parsed::Merges(merges) => merges,
-        Parsed::Unclear => {
-            return judge_or_grant(
-                config,
-                input,
-                vec![Judged::Unread {
-                    what: "the command mentions a merge but cannot be read".into(),
-                    head: Head::Unnamed,
-                }],
-            )
-            .await;
-        }
+        // Held as a merge whose head is unnamed, which is always refused:
+        // nothing here asks GitHub or the operator.
+        Parsed::Unclear => return Verdict::Refuse(could_not_read(&command)),
     };
     let mut judged = Vec::with_capacity(merges.len());
     for merge in merges {
@@ -272,6 +264,46 @@ fn name_the_head(which: &str) -> String {
     format!(
         "Swarm refused this merge (ADR 0179). {which}. A merge of someone else's pull request in the operator's own public repositories must name the commit it merges, so the operator's decision covers that head and nothing pushed after it. Add --match-head-commit with the head's full SHA (for the merge API, the sha field), then ask the operator for that exact command with swarm_request_decision. Do not merge it any other way."
     )
+}
+
+/// A command whose text mentions a merge and that Swarm could not read. No
+/// merge was found in it: the hold is on what could not be read, so the
+/// same text gets the same answer however often it is sent.
+fn could_not_read(command: &str) -> String {
+    format!(
+        "Swarm held this command as a possible merge (ADR 0179), though it found no merge in it. It could not read the command as shell, and the command's text mentions a merge ({}), so it holds it as if it merged a pull request someone else opened. Sending it again gets the same answer. If it does merge someone else's pull request in the operator's own public repositories, write it so Swarm can read it, add --match-head-commit with the head's full SHA, and ask the operator for that exact command with swarm_request_decision. If it merges nothing, the mention is most likely data, such as a message or a body, in text Swarm cannot read as commands: write that text with your editor and pass the file by name, or give its heredoc a command of its own. Do not merge it any other way.",
+        mention(command)
+    )
+}
+
+/// Where the command's own text says merge, quoted briefly, so its reader
+/// is not sent looking for a merge they did not write.
+fn mention(command: &str) -> String {
+    const AROUND: usize = 30;
+    // ASCII lowercasing keeps every byte where it was.
+    let lower = command.to_ascii_lowercase();
+    let Some((at, word)) = ["merge", "enqueuepullrequest"]
+        .iter()
+        .filter_map(|word| lower.find(word).map(|at| (at, word.len())))
+        .min()
+    else {
+        return "in a spelling its quotes or escapes make".to_owned();
+    };
+    let mut start = at.saturating_sub(AROUND);
+    while !command.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (at + word + AROUND).min(command.len());
+    while !command.is_char_boundary(end) {
+        end += 1;
+    }
+    let quoted = command[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let before = if start > 0 { "…" } else { "" };
+    let after = if end < command.len() { "…" } else { "" };
+    format!("at \"{before}{quoted}{after}\"")
 }
 
 fn could_not_check(error: &str) -> String {
@@ -8312,10 +8344,13 @@ mod tests {
             );
         }
         for (hidden, why_refused) in [
-            ("gh pr merge 5 --subject \"it's", "cannot be read"),
+            (
+                "gh pr merge 5 --subject \"it's",
+                "could not read the command as shell",
+            ),
             (
                 "bash <<'EOF'\ngh pr merge 5 --subject \"it's\nEOF",
-                "cannot be read",
+                "could not read the command as shell",
             ),
             (
                 "cat > m.sh <<'EOF'\ngh pr merge 5\nEOF\n./m.sh",
@@ -8329,6 +8364,74 @@ mod tests {
             };
             assert!(why.contains(why_refused), "{why}");
         }
+    }
+
+    /// A command held only because it mentions a merge and cannot be read
+    /// says so, and where it says merge, rather than claiming a merge. It is
+    /// still refused, with the steps for a real merge, and nothing in the
+    /// refusal invites sending the same text again.
+    #[tokio::test]
+    async fn a_command_held_for_what_it_cannot_read_says_so_and_where() {
+        let directory = tempfile::tempdir().unwrap();
+        let unanswered = grant_config(directory.path(), "http://127.0.0.1:9/mcp");
+        let missing = GhCli {
+            program: directory.path().join("no-such-gh"),
+        };
+        // A pull request's body, with an apostrophe, written beside a
+        // program the gate does not know runs nothing it is given.
+        let opening = "cat > body.md <<'EOF'\nIt's red, so no pull request can merge yet.\nEOF\ngit push -q origin fix 2>&1 | tail -1; gh pr create --body-file body.md";
+        for (command, quoted) in [
+            (
+                opening,
+                "\"…s red, so no pull request can merge yet. EOF git push -q origin f…\"",
+            ),
+            (
+                "gh pr merge 5 --subject \"it's",
+                "\"gh pr merge 5 --subject \"it's\"",
+            ),
+        ] {
+            let Verdict::Refuse(why) =
+                gate(&unanswered, &input(command, directory.path()), &missing).await
+            else {
+                panic!("held: {command}");
+            };
+            for said in [
+                "though it found no merge in it",
+                "could not read the command as shell",
+                quoted,
+                "Sending it again gets the same answer",
+                "--match-head-commit",
+                "swarm_request_decision",
+                "Do not merge it any other way.",
+            ] {
+                assert!(why.contains(said), "missing {said}: {why}");
+            }
+            assert!(!why.contains("Try again"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_mention_is_quoted_from_the_text_or_said_to_be_spelled() {
+        assert_eq!(mention("gh pr merge 5"), "at \"gh pr merge 5\"");
+        let long = format!(
+            "{} echo 'closed unmerged'{}",
+            "x".repeat(40),
+            " y".repeat(30)
+        );
+        assert_eq!(
+            mention(&long),
+            "at \"…xxxxxxxxxxxxxx echo 'closed unmerged' y y y y y y y y y y y y y y…\""
+        );
+        // A window that would end or begin inside a character moves out of it.
+        let wide = format!("{}MERGE{}", "→".repeat(20), "→".repeat(20));
+        assert!(mention(&wide).contains("MERGE"));
+        assert_eq!(
+            mention("mer''ge"),
+            "in a spelling its quotes or escapes make"
+        );
+        assert!(
+            mention("gh api graphql -f query=enqueuePullRequest").contains("enqueuePullRequest")
+        );
     }
 
     #[tokio::test]
