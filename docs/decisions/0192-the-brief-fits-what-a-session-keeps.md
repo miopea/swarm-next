@@ -8,6 +8,8 @@
   stay in the brief and never depend on a skill being loaded.
 - Amends: ADR 0053, which fixed a session's instructions when it connects.
   Builds on ADR 0191: Queen gets a second skill.
+- Amended by: ADR 0194. A resumed conversation keeps the brief it was first
+  given until it is compacted, so each start also hands it the brief.
 
 ## Context
 
