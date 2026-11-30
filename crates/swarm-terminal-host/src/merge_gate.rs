@@ -5352,6 +5352,26 @@ mod tests {
         }
         assert!(unclear("cat <<'EOF' | head -n 5 | sh\nit's a merge\nEOF"));
         assert!(unclear("gh pr merge 5 --subject \"it's | tail -1"));
+        // A file one of the six writes, which the same line then runs, and
+        // a function of the same name that runs something else.
+        for written in [
+            "tail -n +1 > m.sh <<'EOF'\nit's gh pr merge 5\nEOF\nsh m.sh",
+            "head -n 99 <<'EOF' > m.sh\nit's gh pr merge 5\nEOF\nchmod +x m.sh && ./m.sh",
+            "cut -c1- <<'EOF' > m.sh\nit's a merge\nEOF\nsource m.sh",
+            "tr -d x <<'EOF' > m.sh\nit's a merge\nEOF\n. m.sh",
+            "cat <<'EOF' | wc -c > m.sh\nit's a merge\nEOF\nbash m.sh",
+            "tail() { bash; }; cat <<'EOF' | tail\nit's a merge\nEOF",
+            "function head { sh; }; head <<'EOF'\nit's a merge\nEOF",
+        ] {
+            assert!(unclear(written), "{written}");
+        }
+        assert_eq!(
+            only_merge("tail -n +1 > m.sh <<'EOF'\ngh pr merge 9\nEOF", "/srv")
+                .pull_request
+                .as_deref(),
+            Some("9"),
+            "a readable body is read as commands, as a file written from it may run"
+        );
 
         for (merge, number) in [
             ("gh pr merge 5 --squash | tail -1", "5"),

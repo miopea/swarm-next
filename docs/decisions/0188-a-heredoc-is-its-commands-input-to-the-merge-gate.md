@@ -567,6 +567,11 @@ option that runs another program, so they carry the same risk as `cat`.
 `sort` (`--compress-program`), `sed` (its `e` command), `awk`, `find`
 (`-exec`) and `xargs` can, and stay off the list.
 
+How that was checked, on GNU coreutils 9.4: none of the six binaries
+imports an exec, spawn or fork function, `system`, `popen` or `dlopen`,
+where `sort` imports `execlp` and `fork`. None of their `--help` texts
+names a command or program, where `sort`'s names `--compress-program`.
+
 - **Newly passed.** A command that mentions a merge and holds a heredoc the
   gate cannot read, where every program is on the list, now including these
   six. The case that prompted it: a pull request body with an apostrophe,
@@ -576,6 +581,10 @@ option that runs another program, so they carry the same risk as `cat`.
     shell, a script, `sort`, `sed`, `awk`, `xargs`, `find`, `cargo`, `make`,
     `npm` or `env`.
   - One of the six not named as written, as `./tail` or `busybox tail`.
+  - A file one of the six writes that the same line then runs, as
+    `tail -n +1 > m.sh <<'EOF'` followed by `sh m.sh`, `./m.sh`,
+    `source m.sh` or `. m.sh`, and a function of the same name, as
+    `tail() { bash; }`. Each runs a program not on the list.
   - Any unreadable command that is itself a merge, as
     `gh pr merge 5 --subject "it's | tail -1`.
 - **Read as before.** A merge beside the six is still a merge, as in
