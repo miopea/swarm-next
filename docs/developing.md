@@ -75,6 +75,10 @@ without anyone remembering to run it.
   directory, and not from a profile's `deps/`, `.fingerprint/`, `build/`,
   `examples/` or `incremental/` to wherever that leads.
 - A failed prune warns and the build goes ahead: `target/` is a cache.
+- What cannot be deleted is named with the reason, and only what actually went
+  is counted as freed. A unit stops at the first path that cannot go, so a
+  fingerprint that stays keeps its outputs. The same holds for a side
+  worktree's `target/` below.
 - Each run appends its sizes before and after to `target/prune-target.log`,
   kept to the newest thousand runs, so the bound can be checked over weeks.
 - Debug builds keep line tables rather than full debug info (`Cargo.toml`),

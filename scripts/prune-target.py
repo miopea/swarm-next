@@ -200,22 +200,59 @@ def unlock(held: list[int]) -> None:
         os.close(fd)
 
 
-def remove(path: str) -> None:
+def reason_left(path: str) -> str | None:
+    """Why `path` is still there: what is left under it, tried again deepest first.
+
+    rmtree reports an entry by its name alone, relative to a directory it has
+    open, so each one is retried here by its full path to name it properly.
+    Returns None when the retry removes all of it after all.
+    """
+    for root, dirs, files in os.walk(path, topdown=False):
+        for name in files + dirs:
+            entry = os.path.join(root, name)
+            try:
+                if os.path.isdir(entry) and not os.path.islink(entry):
+                    os.rmdir(entry)
+                else:
+                    os.unlink(entry)
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                return str(error)
+    try:
+        os.rmdir(path)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        return str(error)
+    return None
+
+
+def remove(path: str) -> str | None:
+    """Removes `path`. Returns why it could not, while any of it is still there."""
     if os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path, ignore_errors=True)
-    else:
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
+        return reason_left(path) if os.path.lexists(path) else None
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        return str(error)
+    return None
 
 
-def evict(unit: Unit) -> None:
+def evict(unit: Unit) -> str | None:
+    """Removes the unit, fingerprint first. Returns why it stopped, if it did."""
     # The fingerprint goes first. If this is interrupted partway, cargo finds
     # no record of the unit and builds it again, instead of trusting a record
-    # whose outputs are half gone.
+    # whose outputs are half gone. For the same reason it stops at the first
+    # path that cannot go: a fingerprint still there keeps its outputs.
     for path in sorted(unit.paths, key=lambda path: f"{os.sep}.fingerprint{os.sep}" not in path):
-        remove(path)
+        failure = remove(path)
+        if failure is not None:
+            return failure
+    return None
 
 
 def gib(size: float) -> str:
@@ -279,11 +316,16 @@ def prune(target: str, limit: int, now: float, dry_run: bool = False) -> int:
         candidates.sort(key=lambda unit: unit.last_used)
         freed = 0
         evicted = 0
+        failed = 0
         for unit in candidates:
             if total - freed <= goal:
                 break
             if not dry_run:
-                evict(unit)
+                failure = evict(unit)
+                if failure is not None:
+                    print(f"prune-target: could not evict a build unit: {failure}")
+                    failed += 1
+                    continue
             freed += unit.freed
             evicted += 1
     finally:
@@ -291,6 +333,8 @@ def prune(target: str, limit: int, now: float, dry_run: bool = False) -> int:
             unlock(held)
     verb = "would evict" if dry_run else "evicted"
     print(f"prune-target: {verb} {evicted} unused build units, {gib(freed)}")
+    if failed:
+        print(f"prune-target: could not evict {failed} more; none of their size is counted as freed")
     if not dry_run:
         remaining = disk_usage(target)
         print(f"prune-target: {target} is now {gib(remaining)}")
@@ -393,6 +437,7 @@ def prune_worktrees(repo: str, now: float, dry_run: bool = False) -> int:
             print(f"prune-target: kept {target}: a build used it {idle / 3600:.0f} hours ago")
             continue
         locks: list[list[int]] = []
+        failure: str | None = None
         try:
             busy = None
             for profile in profiles(target):
@@ -406,10 +451,16 @@ def prune_worktrees(repo: str, now: float, dry_run: bool = False) -> int:
                 continue
             size = disk_usage(target)
             if not dry_run:
-                shutil.rmtree(target, ignore_errors=True)
+                failure = remove(target)
         finally:
             for held in locks:
                 unlock(held)
+        if failure is not None:
+            # Only what actually went counts.
+            left = disk_usage(target) if os.path.isdir(target) else 0
+            print(f"prune-target: could not remove {target}: {failure}; {gib(size - left)} of {gib(size)} went")
+            freed += size - left
+            continue
         print(
             f"prune-target: {verb} {target} ({gib(size)}): its commit is in {branch}, nothing is "
             f"uncommitted, and no build used it for {idle / 86400:.0f} days"
