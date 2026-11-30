@@ -718,4 +718,63 @@ mod tests {
         assert!(payload.upgrade_for(&current).is_none());
         assert!(payload.newest_offer().is_none());
     }
+
+    /// The manifest this repository publishes verifies with the key every
+    /// Hive is built with. Only a real signature can show that an upgrade of
+    /// the signature library kept keys and signatures byte-compatible; if it
+    /// did not, every Hive would refuse every release.
+    #[test]
+    fn the_published_manifest_verifies_with_the_published_key() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let key = std::fs::read_to_string(root.join("packaging/release-verifying-key")).unwrap();
+        let published = std::fs::read_to_string(root.join("releases.json")).unwrap();
+        let document: SignedReleaseManifest = serde_json::from_str(&published).unwrap();
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
+
+        let payload = verify_release_manifest(&document, Some(key.trim()), now).unwrap();
+        assert!(!payload.releases.is_empty());
+
+        // The same check refuses the document once one byte of it changes.
+        let mut altered = document.clone();
+        altered.payload.issued_at -= 1;
+        assert_eq!(
+            verify_release_manifest(&altered, Some(key.trim()), now).unwrap_err(),
+            ReleaseManifestError::SignatureRejected
+        );
+    }
+
+    /// Ed25519 signing is deterministic, so a Hive on an older build accepts
+    /// what the release tool signs only while the library still gives the
+    /// standard's own answer. This is test 1 of RFC 8032, section 7.1.
+    #[test]
+    fn signing_gives_the_rfc_8032_answer() {
+        let hex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+                .collect()
+        };
+        let seed: [u8; 32] =
+            hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+                .try_into()
+                .unwrap();
+        let key = SigningKey::from_bytes(&seed);
+        assert_eq!(
+            key.verifying_key().as_bytes().to_vec(),
+            hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        );
+        assert_eq!(
+            key.sign(b"").to_bytes().to_vec(),
+            hex(concat!(
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+                "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+            ))
+        );
+    }
 }
