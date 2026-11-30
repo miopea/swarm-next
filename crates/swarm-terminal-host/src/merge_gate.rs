@@ -3075,22 +3075,32 @@ fn writes_a_file(tokens: &[Token]) -> bool {
 
 /// Whether what a git commit here prints may be written to a file: by a
 /// redirection of it or of a command after it in its pipe, or by tee
-/// there. It prints its message's first line, so that text would go
-/// somewhere other than the message. Shown, as through `| tail`, it goes
-/// nowhere else (ADR 0195).
+/// there. Where it may run in parentheses, their redirections and pipe
+/// count too: after a commit, a pipeline that begins with no words begins
+/// with those, since `)` ends a pipeline and the commands of a substitution
+/// end with a break of their own. It prints its message's first line, so
+/// that text would go somewhere other than the message. Shown, as through
+/// `| tail`, it goes nowhere else (ADR 0195).
 fn a_commit_writes_its_output(tokens: &[Token]) -> bool {
+    let mut committed = false;
     tokens
         .split(|token| *token == Token::Break)
         .any(|pipeline| {
-            pipeline
+            let commands: Vec<(bool, bool, bool)> = pipeline
                 .split(|token| *token == Token::Pipe)
                 .map(|command| {
                     let words: Vec<(&str, Option<bool>)> =
                         command.iter().filter_map(Token::said).collect();
-                    (commits(&words), writes(command))
+                    (words.is_empty(), commits(&words), writes(command))
                 })
-                .skip_while(|&(commits, _)| !commits)
-                .any(|(_, writes)| writes)
+                .collect();
+            let after_parentheses = committed && commands.first().is_some_and(|&(none, ..)| none);
+            let from = commands
+                .iter()
+                .position(|&(_, commits, _)| commits)
+                .or(after_parentheses.then_some(0));
+            committed |= commands.iter().any(|&(_, commits, _)| commits);
+            from.is_some_and(|from| commands[from..].iter().any(|&(.., writes)| writes))
         })
 }
 
@@ -8500,6 +8510,47 @@ mod tests {
                 only_merge(command, "/srv").pull_request.as_deref(),
                 Some(number),
                 "{command}"
+            );
+        }
+    }
+
+    /// What a commit prints in parentheses leaves them through their own
+    /// redirections and pipe, so where those write a file, its message is
+    /// held as if the commit's own did (ADR 0195).
+    #[test]
+    fn parentheses_whose_output_is_written_hold_a_commit_message() {
+        let body = "<<'EOF'\nIt's the merge gate.\nEOF\n";
+        let message = format!("\"$(cat {body})\"");
+        for held in [
+            "( cat <<'EOF' | git commit -F -\nIt's the merge gate.\nEOF\n) > .husky/pre-push; git push"
+                .to_owned(),
+            format!("( git commit -F - {body}) > .husky/pre-push; git push"),
+            format!("( git commit -m {message} ) > .husky/pre-push; git push"),
+            format!("( git commit -F - {body}) | tee .husky/pre-push; git push"),
+            format!("( git commit -m {message} ) | tee .husky/pre-push; git push"),
+            format!("( git commit -F - {body}) 2>&1 | tail -1 > out.txt; git push"),
+            format!("( ( git commit -m {message} ) ) > .husky/pre-push; git push"),
+            format!("(cd sub && git commit -m {message}) >> log.txt && git push"),
+            "( cat <<'EOF' | git commit -F -\nIt's the merge gate.\nEOF\n) | tee .husky/pre-push; git push"
+                .to_owned(),
+            "( cat <<'EOF' >&2 | git commit -F -\nIt's the merge gate.\nEOF\n) 2> .husky/pre-push; git push"
+                .to_owned(),
+        ] {
+            assert!(unclear(&held), "{held}");
+        }
+
+        for data in [
+            // Shown, or written by nothing after the commit.
+            format!("( git commit -F - {body}) | tail -1; git push 2> push.err"),
+            format!("(cd sub && git commit -m {message}) && git push 2> push.err"),
+            format!("(cd web && ls) > files.txt && git commit -m {message} && git push"),
+            "( cat <<'EOF' | git commit -F -\nIt's the merge gate.\nEOF\n) 2>/dev/null; git push > push.log"
+                .to_owned(),
+        ] {
+            assert_eq!(
+                merges_in(&data, Some(Path::new("/srv")), 0),
+                Parsed::Merges(Vec::new()),
+                "{data}"
             );
         }
     }

@@ -49,8 +49,10 @@ commit's message.**
   message:
   - git commit reads it on standard input as all of its message, `-F -` or
     `--file=-`;
-  - a lone `cat`, with no option and no file, prints it into that standard
-    input;
+  - a lone `cat`, with no option, no file and no redirection that writes,
+    prints it into that standard input, piped straight into git commit. A
+    `cat` on its own, as in `cat <<'EOF'; git commit -F -`, prints to
+    wherever its output goes, and git commit reads something else;
   - a lone `cat` prints it as the value of `-m` or `--message`, as in
     `git commit -m "$(cat <<'EOF' ... EOF)"`.
 - **A commit whose output is written to a file** passes its message on.
@@ -58,6 +60,15 @@ commit's message.**
   So its message is held when the commit's output, or that of a command
   after it in its pipe, is redirected to a file or given to `tee`. Output
   shown, as through `| tail`, goes nowhere else and stays data.
+- **Parentheses pass their commands' output on** through their own
+  redirections and pipe: `( ... ) > file`, `( ... ) | tee file`. So after
+  a commit, parentheses whose output is redirected to a file or piped into a
+  command that writes one hold the message, as the commit's own redirection
+  would. The gate does not track which parentheses hold the commit, so this
+  holds such parentheses anywhere after a commit on the line.
+- **Groups the gate cannot read are held already**, before any of this:
+  `{ ...; }`, `if`, `while`, `until` and `for` with a redirection or pipe
+  after them, and `exec` redirecting the shell's output.
 - **Unchanged**: a line that writes no file, a line that runs no hook, a
   body the gate can read (still read as commands), and a session in a git
   folder (ADR 0193).
@@ -88,6 +99,14 @@ merge.
    `2>&1 | tail -1 > out.txt`, `2> err.txt`.
 7. **A message written to a file first**, then read by git commit:
    `cat > msg.txt <<'EOF' ... EOF` then `git commit -F msg.txt`. See below.
+8. **A commit in parentheses whose output is written**:
+   `( cat <<'EOF' | git commit -F - ... ) > .husky/pre-push; git push`,
+   `( git commit -F - <<'EOF' ... ) > .husky/pre-push`,
+   `( git commit -m "$(cat <<'EOF' ...)" ) > .husky/pre-push`, and each
+   with `| tee .husky/pre-push` instead.
+9. A lone `cat` that is not piped into the commit, on a line that writes a
+   file: `cat <<'EOF'; git commit -F -` or `cat <<'EOF' && git commit -F -`,
+   then `git push 2> push.err`.
 
 Still data, probed: `git commit -F - <<'EOF'` then
 `git push -u origin b 2>&1 | tail -1`;
@@ -96,7 +115,11 @@ Still data, probed: `git commit -F - <<'EOF'` then
 `git push -u origin b && gh pr create --body-file - <<'EOF'`;
 `git commit -m "$(cat ...)" && git push 2>&1 | tee push.log`;
 `cat > body.md ... gh pr create --body-file body.md`;
-`cat > /dev/null ... git push`.
+`cat > /dev/null ... git push`;
+`( git commit -F - <<'EOF' ... ) | tail -1; git push 2> push.err`;
+`(cd sub && git commit -m "$(cat ...)") && git push 2> push.err`;
+`(cd web && ls) > files.txt && git commit -m "$(cat ...)" && git push`;
+`cat <<'EOF'; git commit -F -` then `git push`, which writes no file.
 
 ## The message file
 
@@ -138,6 +161,12 @@ operator can choose it.
   hook and writes no file. Bodies the gate can read are still read as
   commands: a `gh pr merge 9` in a pull request body and a `gh pr merge 8`
   in a commit message are each found as merges.
+- `parentheses_whose_output_is_written_hold_a_commit_message` holds a
+  commit's message where parentheses around it, nested ones among them, are
+  redirected to a file, piped into `tee`, or piped through `tail` into a file,
+  and where a `cat` in them sends the text to standard error and they send
+  that to the file. It keeps as data parentheses whose output is shown or
+  thrown away, and ones written before the commit.
 - Two tests change:
   - `six_text_readers_keep_an_unreadable_heredoc_as_data` replaces its push
     reader, `git push -q origin fix 2>&1 | tail -1`, with
@@ -149,7 +178,8 @@ operator can choose it.
 - Ablations, with the source restored byte-identical after each:
   1. without the file-write condition, the new test fails;
   2. without the hook condition, nine tests fail;
-  3. without `tee` counting as a write, the new test fails.
+  3. without `tee` counting as a write, the new test fails;
+  4. without parentheses' output counting, the parentheses test fails.
 - Every other test of the gate passes.
 
 ## Consequences
@@ -158,5 +188,10 @@ operator can choose it.
   on a line that commits, pushes, checks out or switches, needs the
   operator's grant or a second command. Writing the file and pushing in two
   commands passes, as the later-command gap above says.
+- Parentheses written to a file anywhere after a commit hold its message,
+  even when the commit is not in them, as in
+  `git commit -m "$(cat ...)" && (cd web && ls) > files.txt`. So does a
+  redirection with no command after a commit, `> notes.md`. Both are rare,
+  and both err toward holding.
 - This changes `swarm-terminal-host`, so the worker engine build id moves.
   Workers get the change only after the worker engine update.
