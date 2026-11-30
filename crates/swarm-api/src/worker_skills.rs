@@ -1,10 +1,11 @@
-//! Swarm's own skills, handed to each Claude worker it starts (ADR 0191).
+//! Swarm's own skills, handed to each Claude worker it starts (ADR 0191), and
+//! its standing brief, handed again to a resumed conversation (ADR 0194).
 //!
 //! The text is compiled into the API, so editing a skill ships with the API
 //! alone and never needs a worker engine update. Before each start the API
-//! writes the skills a worker is offered into `<worker>.skills`, beside its MCP
-//! config, as a plugin named `swarm`. The terminal host loads that folder with
-//! `--plugin-dir` once it holds the plugin's manifest.
+//! writes the skills a worker is offered and its brief into `<worker>.skills`,
+//! beside its MCP config, as a plugin named `swarm`. The terminal host loads
+//! that folder with `--plugin-dir` once it holds the plugin's manifest.
 
 use std::{
     collections::BTreeSet,
@@ -121,9 +122,15 @@ pub(crate) fn skills_off_now(off: &BTreeSet<String>) -> SkillsOffNow {
     }
 }
 
-/// Writes the skills one worker is offered as the `swarm` plugin at `folder`,
-/// naming Swarm's tools under `server`. With none offered, the folder is
-/// removed, so a stale one never outlives the choice that made it.
+/// The file in the plugin that a resumed conversation is handed (ADR 0194).
+const RESUME_BRIEF_FILE: &str = "brief.md";
+
+/// Writes the `swarm` plugin at `folder` for one worker's start: the skills it
+/// is offered, naming Swarm's tools under `server`, and `brief`, its role's
+/// standing brief as it stands now, with the hook that hands it to a resumed
+/// conversation (ADR 0194). A skill no longer offered is removed, so it never
+/// outlives the choice that turned it off. The folder is written even when no
+/// skill is offered, because the brief is not a skill the operator turns off.
 ///
 /// Each file is replaced whole, and the manifest is written last, so a
 /// folder seen without one is a first write still under way: the terminal
@@ -136,17 +143,15 @@ pub(crate) fn skills_off_now(off: &BTreeSet<String>) -> SkillsOffNow {
 ///
 /// # Errors
 /// Returns the first file that could not be written or removed.
-pub(crate) fn write_skills_plugin(
+pub(crate) fn write_swarm_plugin(
     folder: &Path,
     skills: &[&WorkerSkill],
     server: &str,
+    brief: &str,
 ) -> std::io::Result<()> {
-    if skills.is_empty() {
-        return remove_folder(folder);
-    }
-    write_offered(folder, skills, server).inspect_err(|_| {
+    write_plugin(folder, skills, server, brief).inspect_err(|_| {
         if let Err(error) = remove_folder(folder) {
-            tracing::warn!(%error, "could not remove a skills folder Swarm failed to rewrite");
+            tracing::warn!(%error, "could not remove a plugin folder Swarm failed to rewrite");
         }
     })
 }
@@ -158,7 +163,12 @@ fn remove_folder(folder: &Path) -> std::io::Result<()> {
     }
 }
 
-fn write_offered(folder: &Path, skills: &[&WorkerSkill], server: &str) -> std::io::Result<()> {
+fn write_plugin(
+    folder: &Path,
+    skills: &[&WorkerSkill],
+    server: &str,
+    brief: &str,
+) -> std::io::Result<()> {
     let skills_root = folder.join("skills");
     private_directory(&skills_root)?;
     // Bounded by the skills Swarm ships: a folder holds no others.
@@ -178,15 +188,57 @@ fn write_offered(folder: &Path, skills: &[&WorkerSkill], server: &str) -> std::i
         let text = skill_text(skill, server);
         crate::agent::write_private_atomic(&directory.join("SKILL.md"), text.as_bytes())?;
     }
+    crate::agent::write_private_atomic(
+        &folder.join(RESUME_BRIEF_FILE),
+        resume_brief(server, brief).as_bytes(),
+    )?;
+    let hooks_directory = folder.join("hooks");
+    private_directory(&hooks_directory)?;
+    crate::agent::write_private_atomic(
+        &hooks_directory.join("hooks.json"),
+        resume_hooks().as_bytes(),
+    )?;
     let manifest = serde_json::json!({
         "name": "swarm",
         "version": env!("CARGO_PKG_VERSION"),
-        "description": "Swarm's own skills for this session.",
+        "description": "Swarm's own skills for this session, and its brief for a resumed conversation.",
     })
     .to_string();
     let manifest_directory = folder.join(".claude-plugin");
     private_directory(&manifest_directory)?;
     crate::agent::write_private_atomic(&manifest_directory.join("plugin.json"), manifest.as_bytes())
+}
+
+/// What a resumed conversation is handed: the brief as it stands now, and
+/// why it is handed again (ADR 0194). Claude Code keeps a server's
+/// instructions per server name, so a conversation resumed after the brief
+/// changed still holds the text it was first given until it is compacted.
+fn resume_brief(server: &str, brief: &str) -> String {
+    format!(
+        "SWARM'S BRIEF AT THIS START. This conversation was resumed, and a resumed \
+         conversation keeps the {server} server instructions it was first given until it \
+         is next compacted. This is that brief as it stands now. Where it differs from \
+         earlier {server} instructions in this conversation, this one holds.\n\n{brief}\n"
+    )
+}
+
+/// The hook that prints [`RESUME_BRIEF_FILE`] when a conversation is resumed.
+/// Claude Code starts `--resume` and `--continue` alike with source `resume`
+/// and gives the model what the hook prints. A new conversation is not
+/// matched: it receives the brief from the server when it connects.
+fn resume_hooks() -> String {
+    serde_json::json!({
+        "hooks": {
+            "SessionStart": [{
+                "matcher": "resume",
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("cat \"${{CLAUDE_PLUGIN_ROOT}}/{RESUME_BRIEF_FILE}\""),
+                }],
+            }],
+        },
+    })
+    .to_string()
 }
 
 /// A skill's text as its worker receives it: tools named under that worker's
@@ -356,10 +408,11 @@ mod tests {
     fn queens_coordinate_skill_holds_every_procedure_her_brief_left_out() {
         let directory = tempfile::tempdir().unwrap();
         let folder = skills_folder(&directory.path().join("queen.json"));
-        write_skills_plugin(
+        write_swarm_plugin(
             &folder,
             &offered(WorkerRole::Queen, &BTreeSet::new()),
             "swarm",
+            "A brief.",
         )
         .unwrap();
 
@@ -407,10 +460,11 @@ mod tests {
         let folder = skills_folder(&directory.path().join("worker.json"));
         assert!(folder.ends_with("worker.skills"));
 
-        write_skills_plugin(
+        write_swarm_plugin(
             &folder,
             &offered(WorkerRole::Worker, &BTreeSet::new()),
             "swarm",
+            "A brief.",
         )
         .unwrap();
 
@@ -428,21 +482,29 @@ mod tests {
         assert!(folder.join("skills/swarm-checkpoint/SKILL.md").is_file());
     }
 
-    /// A skill turned off since the last start leaves the folder, and a
-    /// worker offered none has no folder at all for the host to load.
+    /// A skill turned off since the last start leaves the folder. A worker
+    /// offered none still has the plugin, holding no skill and its brief,
+    /// because the brief is not the operator's to turn off (ADR 0194).
     #[test]
     fn a_rewrite_removes_what_is_no_longer_offered() {
         let directory = tempfile::tempdir().unwrap();
         let folder = skills_folder(&directory.path().join("worker.json"));
-        write_skills_plugin(
+        write_swarm_plugin(
             &folder,
             &offered(WorkerRole::Worker, &BTreeSet::new()),
             "swarm",
+            "A brief.",
         )
         .unwrap();
 
         let off = BTreeSet::from(["swarm-checkpoint".to_owned()]);
-        write_skills_plugin(&folder, &offered(WorkerRole::Worker, &off), "swarm-next").unwrap();
+        write_swarm_plugin(
+            &folder,
+            &offered(WorkerRole::Worker, &off),
+            "swarm-next",
+            "A brief.",
+        )
+        .unwrap();
         assert!(!folder.join("skills/swarm-checkpoint").exists());
         let task = std::fs::read_to_string(folder.join("skills/task/SKILL.md")).unwrap();
         assert!(
@@ -450,10 +512,52 @@ mod tests {
             "{task}"
         );
 
-        write_skills_plugin(&folder, &[], "swarm").unwrap();
-        assert!(!folder.exists());
-        // Removing a folder that is already gone is not a failure.
-        write_skills_plugin(&folder, &[], "swarm").unwrap();
+        write_swarm_plugin(&folder, &[], "swarm", "A brief.").unwrap();
+        assert!(folder.join(".claude-plugin/plugin.json").is_file());
+        assert_eq!(std::fs::read_dir(folder.join("skills")).unwrap().count(), 0);
+        assert!(folder.join(RESUME_BRIEF_FILE).is_file());
+        assert!(folder.join("hooks/hooks.json").is_file());
+    }
+
+    /// ⚠️ ADR 0194. A conversation resumed after a reload keeps the brief it
+    /// was first given until it is compacted, so the plugin's hook prints the
+    /// brief as it stands at this start, and only for a resumed conversation.
+    /// Run as Claude Code runs it: the hook's command, in a shell, with the
+    /// plugin's folder as `CLAUDE_PLUGIN_ROOT`.
+    #[test]
+    fn a_resumed_conversation_is_handed_the_brief_as_it_stands_now() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = skills_folder(&directory.path().join("it's a worker.json"));
+        let offer = offered(WorkerRole::Worker, &BTreeSet::new());
+        write_swarm_plugin(&folder, &offer, "swarm", "The brief before the reload.").unwrap();
+        write_swarm_plugin(&folder, &offer, "swarm-next", "The brief after it.").unwrap();
+
+        let hooks: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(folder.join("hooks/hooks.json")).unwrap(),
+        )
+        .unwrap();
+        let events = hooks["hooks"].as_object().unwrap();
+        assert_eq!(events.keys().collect::<Vec<_>>(), ["SessionStart"]);
+        let start = &hooks["hooks"]["SessionStart"];
+        assert_eq!(start.as_array().unwrap().len(), 1);
+        assert_eq!(start[0]["matcher"], "resume");
+        let command = start[0]["hooks"][0]["command"].as_str().unwrap();
+
+        let printed = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .env("CLAUDE_PLUGIN_ROOT", &folder)
+            .output()
+            .unwrap();
+        assert!(printed.status.success(), "{printed:?}");
+        let printed = String::from_utf8(printed.stdout).unwrap();
+        assert_eq!(printed, resume_brief("swarm-next", "The brief after it."));
+        assert!(printed.ends_with("\n\nThe brief after it.\n"), "{printed}");
+        assert!(!printed.contains("before the reload"), "{printed}");
+        assert!(
+            printed.contains("Where it differs from earlier swarm-next instructions"),
+            "{printed}"
+        );
     }
 
     /// A rewrite that fails part way leaves no folder, so the skill the
@@ -462,10 +566,11 @@ mod tests {
     fn a_rewrite_that_fails_leaves_no_folder_behind() {
         let directory = tempfile::tempdir().unwrap();
         let folder = skills_folder(&directory.path().join("worker.json"));
-        write_skills_plugin(
+        write_swarm_plugin(
             &folder,
             &offered(WorkerRole::Worker, &BTreeSet::new()),
             "swarm",
+            "A brief.",
         )
         .unwrap();
         // The task skill's folder is now a file, so it cannot be rewritten.
@@ -473,7 +578,15 @@ mod tests {
         std::fs::write(folder.join("skills/task"), "").unwrap();
 
         let off = BTreeSet::from(["swarm-checkpoint".to_owned()]);
-        assert!(write_skills_plugin(&folder, &offered(WorkerRole::Worker, &off), "swarm").is_err());
+        assert!(
+            write_swarm_plugin(
+                &folder,
+                &offered(WorkerRole::Worker, &off),
+                "swarm",
+                "A brief."
+            )
+            .is_err()
+        );
         assert!(!folder.exists());
     }
 }

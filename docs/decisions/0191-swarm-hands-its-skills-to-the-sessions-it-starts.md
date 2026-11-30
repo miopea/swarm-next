@@ -10,6 +10,8 @@
 - Amends: ADR 0129, whose grant mod was the only plugin folder a worker
   session loaded. A session now loads two. Builds on ADR 0132: turning a
   skill off is a setting a worker reads only when it starts.
+- Amended by: ADR 0194. The `swarm` plugin also holds the brief, so it is
+  written even when a worker is offered no skills.
 
 ## Context
 

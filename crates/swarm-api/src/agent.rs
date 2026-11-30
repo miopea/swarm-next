@@ -332,9 +332,12 @@ impl AgentBridge {
         self.write_worker_choice(worker_id, swarm_terminal::TASK_READS_SETTING_KEY, enabled)
     }
 
-    /// Writes Swarm's skills for this worker beside its config before it
-    /// starts (ADR 0191), and returns what its launch records of them: the
-    /// skills its role serves that the operator turned off.
+    /// Writes Swarm's plugin for this worker beside its config before it
+    /// starts, and returns what its launch records of its skills: the ones its
+    /// role serves that the operator turned off. The plugin holds the skills
+    /// (ADR 0191) and the standing brief as it stands now, which a resumed
+    /// conversation is handed because it keeps the brief it was first given
+    /// (ADR 0194).
     ///
     /// The skills name Swarm's tools under the server name this worker's config
     /// actually uses. A config written before the rename still says
@@ -348,7 +351,8 @@ impl AgentBridge {
         worker_id: WorkerId,
         role: WorkerRole,
     ) -> Result<String, AgentBridgeError> {
-        let off = self.tasks.store().disabled_worker_skills()?;
+        let store = self.tasks.store();
+        let off = store.disabled_worker_skills()?;
         let config = self.config_root.join(format!("{worker_id}.json"));
         let server = std::fs::read_to_string(&config)
             .ok()
@@ -356,10 +360,11 @@ impl AgentBridge {
             .unwrap_or(CONFIG_SERVER_NAME);
         std::fs::create_dir_all(self.config_root.as_ref())?;
         set_private_directory(self.config_root.as_ref())?;
-        crate::worker_skills::write_skills_plugin(
+        crate::worker_skills::write_swarm_plugin(
             &crate::worker_skills::skills_folder(&config),
             &crate::worker_skills::offered(role, &off),
             server,
+            &standing_brief(role, HiveChoices::read(store)),
         )?;
         Ok(crate::worker_skills::off_for(role, &off))
     }
@@ -1137,6 +1142,18 @@ pub(super) struct HiveChoices {
     pub(super) queen_grants: bool,
 }
 
+impl HiveChoices {
+    /// The choices as the store holds them now. A connecting session and a
+    /// resumed one (ADR 0194) read them here, so their briefs cannot differ.
+    fn read(store: &TaskStore) -> Self {
+        Self {
+            queen_releases: store.queen_releases().unwrap_or(false),
+            task_reads: store.task_reads().unwrap_or(false),
+            queen_grants: store.queen_grants().unwrap_or(false),
+        }
+    }
+}
+
 /// ⚠️ A session keeps only the first `INSTRUCTIONS_KEPT_CHARS` of this, so
 /// every role's brief, with every Hive choice on, stays within
 /// `BRIEF_MAX_CHARS` (ADR 0192). It holds rules that must hold in every
@@ -1222,17 +1239,7 @@ impl ServerHandler for AgentMcp {
         let brief = if self.tasks.files_by_intake(self.principal) {
             intake_brief()
         } else {
-            // Read failing is the setting off: the brief must not grant what
-            // the store could not confirm.
-            let store = self.tasks.store();
-            standing_brief(
-                self.principal.role,
-                HiveChoices {
-                    queen_releases: store.queen_releases().unwrap_or(false),
-                    task_reads: store.task_reads().unwrap_or(false),
-                    queen_grants: store.queen_grants().unwrap_or(false),
-                },
-            )
+            standing_brief(self.principal.role, HiveChoices::read(self.tasks.store()))
         };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(brief)
@@ -15413,6 +15420,41 @@ mod tests {
             worker.contains("Queen is not a peer"),
             "the release paragraph adds to a worker's limits, it does not replace them"
         );
+    }
+
+    /// ⚠️ ADR 0194. A start writes the brief a resumed conversation is handed,
+    /// and it is the one a new conversation connects with at that moment, for
+    /// each role and after an operator choice changes it.
+    #[tokio::test]
+    async fn a_resumed_session_is_handed_the_brief_a_new_one_connects_with() {
+        let (bridge, store, queen_id, worker_id, directory) = setup();
+        let handed = |id: WorkerId, role: WorkerRole| {
+            bridge.apply_worker_skills(id, role).unwrap();
+            std::fs::read_to_string(directory.path().join(format!("{id}.skills/brief.md"))).unwrap()
+        };
+
+        for (id, role) in [
+            (queen_id, WorkerRole::Queen),
+            (worker_id, WorkerRole::Worker),
+        ] {
+            let before = handed(id, role);
+            let connecting = connecting_brief(&bridge, id).await;
+            assert!(before.ends_with(&format!("\n\n{connecting}\n")), "{before}");
+            assert!(!before.contains(QUEEN_RELEASE_BRIEF), "{before}");
+            assert!(!before.contains(WORKER_RELEASE_GUIDANCE), "{before}");
+        }
+
+        store.set_queen_releases(true, 10).unwrap();
+        for (id, role) in [
+            (queen_id, WorkerRole::Queen),
+            (worker_id, WorkerRole::Worker),
+        ] {
+            let after = handed(id, role);
+            let connecting = connecting_brief(&bridge, id).await;
+            assert!(after.ends_with(&format!("\n\n{connecting}\n")), "{after}");
+        }
+        assert!(handed(queen_id, WorkerRole::Queen).contains(QUEEN_RELEASE_BRIEF));
+        assert!(handed(worker_id, WorkerRole::Worker).contains(WORKER_RELEASE_GUIDANCE));
     }
 
     /// ADR 0158 at the brief a session receives on connecting: off, nobody is
