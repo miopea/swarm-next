@@ -3,9 +3,9 @@
 - Status: Accepted. It only adds refusals: nothing the gate refused before it
   passes after it.
 - Date: 2026-11-30
-- Decided by: the operator, on 2026-11-30. They were shown every line it
-  newly holds, the message file among them, and chose "Merge it: block all of
-  these".
+- Decided by: the operator, on 2026-11-30. They were shown the cases it newly
+  holds in summary, the message file among them, and chose "Merge it: block
+  all of these".
 - Amends: ADR 0193, "What this does not cover": the first of its two ways to
   close the gap of a hooks folder that core.hooksPath names. ADR 0188: one
   line its six text readers kept as data is now held (below).
