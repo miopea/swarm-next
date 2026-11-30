@@ -67,6 +67,26 @@ pub(crate) const WORKER_SKILLS: &[WorkerSkill] = &[
         roles: &[WorkerRole::Queen],
         text: include_str!("../skills/coordinate/SKILL.md"),
     },
+    // Queen routes and reviews; checking a task before building it is a
+    // worker's step.
+    WorkerSkill {
+        name: "verify-premise",
+        summary: "Checks a task's claims against live state before building, so work already done or resting on something no longer true is found in minutes.",
+        roles: &[WorkerRole::Worker],
+        text: include_str!("../skills/verify-premise/SKILL.md"),
+    },
+    WorkerSkill {
+        name: "decisions",
+        summary: "Writes decision requests whose every option can be defended, and cites a decision only for what the operator decided.",
+        roles: &[WorkerRole::Queen, WorkerRole::Worker],
+        text: include_str!("../skills/decisions/SKILL.md"),
+    },
+    WorkerSkill {
+        name: "report-a-finding",
+        summary: "Makes a reported finding checkable by its reader, and rules out the ways a session's own view fakes an absence.",
+        roles: &[WorkerRole::Queen, WorkerRole::Worker],
+        text: include_str!("../skills/report-a-finding/SKILL.md"),
+    },
 ];
 
 fn find(name: &str) -> Option<&'static WorkerSkill> {
@@ -176,6 +196,18 @@ fn skill_text(skill: &WorkerSkill, server: &str) -> String {
         QUEEN_PROCEDURES_PLACEHOLDER,
         &crate::agent::QUEEN_PROCEDURES.join("\n\n"),
     )
+}
+
+/// Every Swarm tool a skill's text names, as a session reads it: bare, or
+/// under its server's `mcp__` prefix.
+#[cfg(test)]
+pub(crate) fn tools_named(skill: &WorkerSkill) -> BTreeSet<String> {
+    skill_text(skill, "swarm")
+        .split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+        .filter_map(|word| word.rsplit("__").next())
+        .filter(|word| word.starts_with("swarm_"))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn private_directory(path: &Path) -> std::io::Result<()> {
@@ -304,11 +336,17 @@ mod tests {
         let none = BTreeSet::new();
         assert_eq!(
             names(&offered(WorkerRole::Queen, &none)),
-            ["task", "coordinate"]
+            ["task", "coordinate", "decisions", "report-a-finding"]
         );
         assert_eq!(
             names(&offered(WorkerRole::Worker, &none)),
-            ["task", "swarm-checkpoint"]
+            [
+                "task",
+                "swarm-checkpoint",
+                "verify-premise",
+                "decisions",
+                "report-a-finding"
+            ]
         );
     }
 
@@ -346,7 +384,10 @@ mod tests {
     #[test]
     fn a_skill_turned_off_is_left_out_and_counted_only_where_it_serves() {
         let off = BTreeSet::from(["swarm-checkpoint".to_owned()]);
-        assert_eq!(names(&offered(WorkerRole::Worker, &off)), ["task"]);
+        assert_eq!(
+            names(&offered(WorkerRole::Worker, &off)),
+            ["task", "verify-premise", "decisions", "report-a-finding"]
+        );
         assert_eq!(
             skills_off_now(&off),
             SkillsOffNow {

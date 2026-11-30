@@ -81,7 +81,7 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
   { id: "settings-worker-model", section: "settings-workers", title: "Worker model",
     keywords: ["worker model", "model", "opus", "sonnet", "haiku", "claude", "cost", "cheaper"] },
   { id: "settings-worker-skills", section: "settings-workers", title: "Swarm skills",
-    keywords: ["swarm skills", "skills", "/task", "task", "checkpoint", "swarm-checkpoint", "coordinate", "slash command", "plugin", "turn off"] },
+    keywords: ["swarm skills", "skills", "/task", "task", "checkpoint", "swarm-checkpoint", "coordinate", "verify-premise", "premise", "decisions", "report-a-finding", "finding", "slash command", "plugin", "turn off"] },
   { id: "settings-worker-remote-control", section: "settings-workers", title: "Remote Control",
     keywords: ["remote control", "/rc", "claude app", "claude.ai", "follow", "restart", "update", "new version"] },
   { id: "settings-answers", section: "settings-authority", title: "Terminal answers",

@@ -12737,6 +12737,53 @@ mod tests {
         }
     }
 
+    /// A skill is offered by role (ADR 0191), so every Swarm tool its text
+    /// names must be one that role is served. Otherwise the skill sends a
+    /// session after a tool it cannot call.
+    #[tokio::test]
+    async fn every_skill_names_only_tools_its_roles_are_served() {
+        let (bridge, _store, queen_id, worker_id, _directory) = setup();
+        let mut served = Vec::new();
+        for (role, id) in [
+            (swarm_domain::WorkerRole::Queen, queen_id),
+            (swarm_domain::WorkerRole::Worker, worker_id),
+        ] {
+            let token = bearer_from_path(&bridge.ensure_worker_config(id).unwrap());
+            let listed = response_json(
+                handle(
+                    bridge.clone(),
+                    plain_state(),
+                    mcp_request(Some(&token), "tools/list", &json!({})),
+                )
+                .await,
+            )
+            .await;
+            let names: Vec<String> = listed_tool_names(&listed)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            served.push((role, names));
+        }
+        // The reading finds names at all: an empty one would pass below.
+        let task = &crate::worker_skills::WORKER_SKILLS[0];
+        assert!(crate::worker_skills::tools_named(task).contains("swarm_create_task"));
+        for skill in crate::worker_skills::WORKER_SKILLS {
+            let named = crate::worker_skills::tools_named(skill);
+            for (role, names) in &served {
+                if !skill.roles.contains(role) {
+                    continue;
+                }
+                for tool in &named {
+                    assert!(
+                        names.contains(tool),
+                        "{} names {tool}, which {role:?} is not served",
+                        skill.name
+                    );
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn discovery_is_role_scoped_and_credentials_survive_bridge_recreation() {
         let (bridge, store, queen_id, worker_id, directory) = setup();

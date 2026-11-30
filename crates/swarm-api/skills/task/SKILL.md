@@ -32,7 +32,8 @@ compacted. The board is what holds it.
    `swarm_create_task` call, now, so the board holds it if the turn dies.
 3. **Set `workspace` to the repository the work belongs to**, as an absolute
    path. That is what routing reads, and it is often not the repository you
-   are in. The task lands as an unassigned draft. Queen assigns it, so do not
+   are in: the right one owns the code to change, whichever repository the
+   ask keeps naming. The task lands as an unassigned draft. Queen assigns it, so do not
    report it as assigned.
 4. **Say it in one line, then resume** exactly where you were:
    `Filed <id> (<what it is>). Back to <what you were doing>.` Do not

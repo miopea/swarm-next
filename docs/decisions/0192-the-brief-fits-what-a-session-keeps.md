@@ -75,6 +75,22 @@ procedure says how to do a step. Each one has a place:
 The rules were shortened, not dropped. Each limit a test pinned is still
 pinned, and Queen's short forms have their own test.
 
+**The coordination standard teams kept outside Swarm comes in as skills.**
+Teams kept a longer standard for Swarm work in their own shared
+configuration, loaded into every session, Swarm's or not. The parts that hold
+for any Hive become three skills, each offered where it serves:
+- `verify-premise`, to a worker: check a task's claims against live state
+  before building it.
+- `decisions`, to Queen and a worker: write a decision request whose every
+  option can be defended, and cite a decision only for what the operator
+  decided.
+- `report-a-finding`, to Queen and a worker: make a finding checkable by its
+  reader, and rule out the ways a session's own view fakes an absence.
+
+The standard's rules were already in a brief or a tool's description. Parts
+that described an older Swarm were dropped, and parts that name one
+organisation's systems stay with that organisation.
+
 ## Consequences
 
 - A running session keeps the brief it connected with (ADR 0053), so a worker
@@ -86,5 +102,6 @@ pinned, and Queen's short forms have their own test.
   whole Hive in Settings. Queen then has her procedures only during a review.
 - Codex's limit on server instructions has not been measured. This only
   guarantees what Claude Code keeps.
-- The longer coordination standard that teams keep outside Swarm moves into
-  Swarm's skills separately, under this same rule.
+- Once its Hive runs this release, a team's own copy of that standard can
+  shrink to what is its own. Until then, a session Swarm starts reads both,
+  and where they differ the skill describes the Swarm it is talking to.
