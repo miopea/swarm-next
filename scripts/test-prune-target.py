@@ -10,11 +10,13 @@ import fcntl
 import importlib.util
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 # Loading the script as a module would otherwise leave scripts/__pycache__.
 sys.dont_write_bytecode = True
@@ -350,6 +352,174 @@ class PruneTarget(unittest.TestCase):
 
         self.assertEqual(freed, 0)
         self.assertIn("does not exist", out.getvalue())
+
+
+def git(directory: str, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", directory, *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+class PruneWorktrees(unittest.TestCase):
+    """The other worktrees of a repository made here, with an origin it pushed to."""
+
+    def setUp(self) -> None:
+        # No hook, identity or setting from this machine's git config.
+        environment = mock.patch.dict(
+            os.environ,
+            {
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            },
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        origin = os.path.join(self.scratch.name, "origin.git")
+        self.main = os.path.join(self.scratch.name, "main")
+        git(self.scratch.name, "init", "-q", "--bare", origin)
+        git(self.scratch.name, "init", "-q", "-b", "main", self.main)
+        with open(os.path.join(self.main, ".gitignore"), "w", encoding="utf-8") as handle:
+            handle.write("/target/\n")
+        git(self.main, "add", ".gitignore")
+        git(self.main, "commit", "-q", "-m", "first")
+        git(self.main, "remote", "add", "origin", origin)
+        git(self.main, "push", "-q", "origin", "main")
+        git(self.main, "fetch", "-q", "origin")
+
+    def worktree(self, name: str, used_days_ago: float = 3) -> tuple[str, list[str]]:
+        """A worktree at origin/main whose target/ a build last used that long ago."""
+        path = os.path.join(self.scratch.name, name)
+        git(self.main, "worktree", "add", "-q", "-b", name, path, "origin/main")
+        built = unit(os.path.join(path, "target", "debug"), "a", "000000000000000a", used_days_ago)
+        return path, built
+
+    def prune(self, here: str | None = None, dry_run: bool = False) -> tuple[int, str]:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            freed = prune_target.prune_worktrees(here or self.main, NOW, dry_run)
+        return freed, out.getvalue()
+
+    def test_a_merged_clean_idle_worktree_loses_its_target_and_nothing_else(self) -> None:
+        path, built = self.worktree("done")
+
+        freed, out = self.prune()
+
+        self.assertGreater(freed, 0)
+        self.assertFalse(os.path.lexists(os.path.join(path, "target")))
+        self.assertTrue(os.path.isfile(os.path.join(path, ".gitignore")))
+        self.assertEqual(
+            git(self.main, "rev-parse", "--verify", "-q", "refs/heads/done"),
+            git(self.main, "rev-parse", "origin/main"),
+        )
+        self.assertIn(f"removed {path}/target", out)
+        self.assertEqual(exists(built), [False] * 4)
+
+    def test_a_commit_not_in_origin_main_keeps_the_target(self) -> None:
+        path, built = self.worktree("ahead")
+        with open(os.path.join(path, "new.txt"), "w", encoding="utf-8") as handle:
+            handle.write("work\n")
+        git(path, "add", "new.txt")
+        git(path, "commit", "-q", "-m", "not pushed")
+
+        _, out = self.prune()
+
+        self.assertEqual(exists(built), [True] * 4)
+        self.assertIn(f"kept {path}/target: its commit is not in origin/main", out)
+
+    def test_changes_not_committed_keep_the_target(self) -> None:
+        path, built = self.worktree("editing")
+        with open(os.path.join(path, "draft.txt"), "w", encoding="utf-8") as handle:
+            handle.write("untracked work\n")
+
+        _, out = self.prune()
+
+        self.assertEqual(exists(built), [True] * 4)
+        self.assertIn(f"kept {path}/target: the worktree has changes not committed", out)
+
+    def test_a_build_in_the_last_two_days_keeps_the_target(self) -> None:
+        path, built = self.worktree("recent", used_days_ago=1)
+
+        _, out = self.prune()
+
+        self.assertEqual(exists(built), [True] * 4)
+        self.assertIn(f"kept {path}/target: a build used it", out)
+
+    def test_a_running_build_keeps_the_target(self) -> None:
+        path, built = self.worktree("building")
+        debug = os.path.join(path, "target", "debug")
+        lock = os.open(os.path.join(debug, ".cargo-build-lock"), os.O_RDWR | os.O_CREAT)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            _, out = self.prune()
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            os.close(lock)
+
+        self.assertEqual(exists(built), [True] * 4)
+        self.assertIn(f"kept {path}/target: a build is running in {debug}", out)
+
+    def test_a_locked_worktree_keeps_its_target(self) -> None:
+        path, built = self.worktree("locked")
+        git(self.main, "worktree", "lock", path)
+
+        _, out = self.prune()
+
+        self.assertEqual(exists(built), [True] * 4)
+        self.assertIn(f"kept {path}/target: the worktree is locked", out)
+
+    def test_the_main_worktree_and_the_one_it_runs_in_are_never_touched(self) -> None:
+        main_built = unit(os.path.join(self.main, "target", "debug"), "m", "000000000000000c", 30)
+        here, here_built = self.worktree("here")
+        other, _ = self.worktree("other")
+
+        _, out = self.prune(here=here)
+
+        self.assertEqual(exists(main_built), [True] * 4)
+        self.assertEqual(exists(here_built), [True] * 4)
+        self.assertFalse(os.path.lexists(os.path.join(other, "target")))
+        self.assertNotIn(f"{self.main}/target", out)
+        self.assertNotIn(f"{here}/target", out)
+
+    def test_a_target_reached_through_a_link_is_left_alone(self) -> None:
+        path = os.path.join(self.scratch.name, "linked")
+        git(self.main, "worktree", "add", "-q", "-b", "linked", path, "origin/main")
+        outside = unit(os.path.join(self.scratch.name, "elsewhere", "debug"), "a", "000000000000000a", 30)
+        os.symlink(os.path.join(self.scratch.name, "elsewhere"), os.path.join(path, "target"))
+        # "/target/" matches only a directory, so git would show the link as
+        # untracked and the worktree as unclean. Ignored, only the link decides.
+        with open(os.path.join(self.main, ".git", "info", "exclude"), "a", encoding="utf-8") as handle:
+            handle.write("/target\n")
+        self.assertEqual(git(path, "status", "--porcelain"), "")
+
+        _, out = self.prune()
+
+        self.assertTrue(os.path.islink(os.path.join(path, "target")))
+        self.assertEqual(exists(outside), [True] * 4)
+        self.assertNotIn(f"{path}/target", out)
+
+    def test_a_dry_run_removes_nothing_and_names_what_it_would(self) -> None:
+        path, built = self.worktree("done")
+
+        _, out = self.prune(dry_run=True)
+
+        self.assertEqual(exists(built), [True] * 4)
+        self.assertIn(f"would remove {path}/target", out)
+        self.assertIn("would remove the target/ of 1 of 1 other worktrees", out)
+
+    def test_without_origin_main_nothing_counts_as_merged(self) -> None:
+        path, built = self.worktree("done")
+        git(self.main, "update-ref", "-d", "refs/remotes/origin/main")
+
+        _, out = self.prune()
+
+        self.assertEqual(exists(built), [True] * 4)
+        self.assertIn("no origin/main in this clone", out)
 
 
 if __name__ == "__main__":

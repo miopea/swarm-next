@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keeps cargo's target/ under a size bound by evicting stale build units.
 
-Usage: prune-target.py [--target DIR] [--limit-gib N] [--dry-run]
+Usage: prune-target.py [--target DIR] [--limit-gib N] [--dry-run] [--no-worktrees]
 
 WHY THIS EXISTS. Cargo writes a new hashed artifact whenever a crate's build
 identity changes (a version bump, a dependency update, a different feature
@@ -37,6 +37,15 @@ cargo's locks there, taken without waiting. A profile whose lock is held is
 left alone and reported. Cargo releases its locks once it starts running test
 binaries; what those runs use was read by cargo moments before, so the 48-hour
 window keeps it.
+
+SIDE WORKTREES. Each worktree of this repository builds into its own target/,
+and nothing bounded those: on 2026-11-30 four finished ones held 19.3 GiB. So
+this also removes the whole target/ of every other worktree whose commit is in
+origin/main, with nothing uncommitted, that no build has used for 48 hours,
+judged as units are. It takes cargo's locks there first, as above. A locked
+worktree is left alone, and so are the main worktree and the one this runs in,
+which keep their target/ under the bound instead. Only target/ goes: the
+worktree and its branch stay. --no-worktrees skips this.
 """
 
 from __future__ import annotations
@@ -47,6 +56,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -66,6 +76,9 @@ HASHED_DIRS = (".fingerprint", "deps", "build", "examples")
 # rather than at one moment. Trimmed to the newest LOG_RUNS once it doubles.
 LOG_NAME = "prune-target.log"
 LOG_RUNS = 1000
+# A side worktree's whole target/ goes once its commit is merged, nothing in it
+# is uncommitted, and no build has used it for as long as a unit is protected.
+WORKTREE_IDLE_SECONDS = PROTECT_SECONDS
 
 
 @dataclass
@@ -290,6 +303,123 @@ def prune(target: str, limit: int, now: float, dry_run: bool = False) -> int:
     return freed
 
 
+@dataclass
+class Worktree:
+    path: str
+    head: str = ""
+    locked: bool = False
+
+
+def git(directory: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, check=False)
+
+
+def worktrees(repo: str) -> list[Worktree]:
+    """Every worktree of the repository `repo` is in, the main one first."""
+    listed = git(repo, "worktree", "list", "--porcelain")
+    if listed.returncode != 0:
+        return []
+    found: list[Worktree] = []
+    for line in listed.stdout.splitlines():
+        if line.startswith("worktree "):
+            found.append(Worktree(line.removeprefix("worktree ")))
+        elif found and line.startswith("HEAD "):
+            found[-1].head = line.removeprefix("HEAD ")
+        elif found and (line == "locked" or line.startswith("locked ")):
+            found[-1].locked = True
+    return found
+
+
+def merge_base_ref(repo: str) -> str | None:
+    """The remote default branch work merges into, as this clone last fetched it."""
+    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+        if git(repo, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode == 0:
+            return ref
+    return None
+
+
+def last_build(target: str) -> float:
+    """When a build last used anything in `target`, judged as units are."""
+    newest = 0.0
+    for profile in profiles(target):
+        for unit in profile_units(profile):
+            newest = max(newest, unit.last_used)
+    if newest == 0.0:
+        # No build records at all: only whatever else is in target/ can say.
+        for name in os.listdir(target):
+            try:
+                newest = max(newest, os.lstat(os.path.join(target, name)).st_mtime)
+            except FileNotFoundError:
+                continue
+    return newest
+
+
+def prune_worktrees(repo: str, now: float, dry_run: bool = False) -> int:
+    """Removes the target/ of each other worktree whose work is merged and idle.
+
+    Returns the bytes it freed. The main worktree and the one this runs in are
+    never touched: each keeps its own target/ under the bound instead.
+    """
+    listed = worktrees(repo)
+    if len(listed) < 2:
+        return 0
+    base = merge_base_ref(repo)
+    if base is None:
+        print("prune-target: no origin/main in this clone, so no worktree's work can be seen as merged")
+        return 0
+    branch = base.removeprefix("refs/remotes/")
+    here = os.path.realpath(repo)
+    others = [tree for tree in listed[1:] if os.path.realpath(tree.path) != here]
+    verb = "would remove" if dry_run else "removed"
+    freed = 0
+    removed = 0
+    for tree in others:
+        target = os.path.join(tree.path, "target")
+        # A link could lead out of the worktree, so only what is really there.
+        if os.path.islink(target) or not os.path.isdir(target):
+            continue
+        if tree.locked:
+            print(f"prune-target: kept {target}: the worktree is locked")
+            continue
+        if not tree.head or git(repo, "merge-base", "--is-ancestor", tree.head, base).returncode != 0:
+            print(f"prune-target: kept {target}: its commit is not in {branch}")
+            continue
+        status = git(tree.path, "status", "--porcelain", "--untracked-files=normal")
+        if status.returncode != 0 or status.stdout.strip():
+            print(f"prune-target: kept {target}: the worktree has changes not committed")
+            continue
+        idle = now - last_build(target)
+        if idle < WORKTREE_IDLE_SECONDS:
+            print(f"prune-target: kept {target}: a build used it {idle / 3600:.0f} hours ago")
+            continue
+        locks: list[list[int]] = []
+        try:
+            busy = None
+            for profile in profiles(target):
+                held = lock_profile(profile)
+                if held is None:
+                    busy = profile
+                    break
+                locks.append(held)
+            if busy is not None:
+                print(f"prune-target: kept {target}: a build is running in {busy}")
+                continue
+            size = disk_usage(target)
+            if not dry_run:
+                shutil.rmtree(target, ignore_errors=True)
+        finally:
+            for held in locks:
+                unlock(held)
+        print(
+            f"prune-target: {verb} {target} ({gib(size)}): its commit is in {branch}, nothing is "
+            f"uncommitted, and no build used it for {idle / 86400:.0f} days"
+        )
+        freed += size
+        removed += 1
+    print(f"prune-target: {verb} the target/ of {removed} of {len(others)} other worktrees, {gib(freed)}")
+    return freed
+
+
 def main(argv: list[str]) -> int:
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -305,10 +435,18 @@ def main(argv: list[str]) -> int:
         help=f"size bound in GiB (default: $SWARM_TARGET_LIMIT_GIB, else {DEFAULT_LIMIT_GIB:g})",
     )
     parser.add_argument("--dry-run", action="store_true", help="report what would be evicted")
+    parser.add_argument(
+        "--no-worktrees",
+        action="store_true",
+        help="leave the repository's other worktrees alone",
+    )
     args = parser.parse_args(argv)
     if args.limit_gib <= 0:
         parser.error("--limit-gib must be greater than zero")
-    prune(args.target, int(args.limit_gib * GIB), time.time(), args.dry_run)
+    now = time.time()
+    prune(args.target, int(args.limit_gib * GIB), now, args.dry_run)
+    if not args.no_worktrees:
+        prune_worktrees(repo, now, args.dry_run)
     return 0
 
 

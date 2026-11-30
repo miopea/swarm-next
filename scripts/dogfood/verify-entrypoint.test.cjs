@@ -61,6 +61,7 @@ test('Rust verification pins the toolchain and includes the optimized resize reg
   assert.deepEqual(result.stdout.split('\n').filter(line => line.startsWith('CALL')), [
     'CALL python3 scripts/prune-target.py',
     'CALL python3 scripts/test-prune-target.py',
+    'CALL python3 scripts/test-prune-releases.py',
     'CALL cargo +1.97.1 fmt --all --check',
     'CALL cargo +1.97.1 clippy --workspace --all-targets --all-features -- -D warnings',
     'CALL cargo +1.97.1 test --workspace --all-features',

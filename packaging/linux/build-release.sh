@@ -294,4 +294,12 @@ printf '%s\n' "$worker_engine_build_id" > "$bundle/WORKER_ENGINE_BUILD_ID"
   sha256sum swarm-package >> SHA256SUMS
 )
 tar -C "$output" -czf "$output/swarm-$version-linux-x86_64.tar.gz" "$(basename "$bundle")"
+# Keep dist/ bounded now that this release is in it (docs/developing.md): the
+# newest releases stay, and an older one goes only when its tag can rebuild it.
+# Only the repository's own dist/; an output named on the command line is the
+# caller's. A failed prune warns, and stdout stays the tarball path alone.
+if [ "$output" = "$repo_root/dist" ]; then
+  python3 "$repo_root/scripts/prune-releases.py" --dist "$output" --built "$version" >&2 \
+    || echo "prune-releases: exited $?; dist/ was not pruned" >&2
+fi
 printf '%s\n' "$output/swarm-$version-linux-x86_64.tar.gz"
