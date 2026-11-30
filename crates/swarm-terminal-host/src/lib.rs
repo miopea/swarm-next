@@ -2061,13 +2061,12 @@ fn worker_settings_beside(mcp_config: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-/// `<worker>.json` -> `<worker>.skills`, Swarm's skills for this worker
-/// (ADR 0191), when that folder holds a plugin.
+/// `<worker>.json` -> `<worker>.skills`, Swarm's own plugin for this worker
+/// (ADR 0191), when that folder holds one.
 ///
-/// The API writes it before each start and removes it when the worker is
-/// offered no skill, so a folder without a manifest is one it is still
-/// writing or never finished: the worker starts without skills rather than
-/// with a half-written plugin.
+/// The API writes it before each start, manifest last, so a folder without
+/// a manifest is one it is still writing or never finished: the worker
+/// starts without it rather than with a half-written plugin.
 fn skills_plugin_beside(mcp_config: &Path) -> Option<PathBuf> {
     let candidate = mcp_config.with_extension(swarm_terminal::SKILLS_PLUGIN_EXTENSION);
     candidate

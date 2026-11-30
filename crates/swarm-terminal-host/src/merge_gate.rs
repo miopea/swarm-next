@@ -344,17 +344,23 @@ enum Token {
     Pipe,
     /// Standard input from a file, a here-string or another descriptor.
     Input,
-    /// A redirection writes a file whose path names a git folder
-    /// (`names_a_git_folder`), where git may run it as a hook (ADR 0193).
-    IntoGit,
+    /// A redirection writes a file other than `/dev/null`: `into_git` when
+    /// its path names a git folder (`names_a_git_folder`), where git may
+    /// run it as a hook (ADR 0193).
+    Writes {
+        into_git: bool,
+    },
     /// A heredoc's body: what the command it belongs to reads, on standard
     /// input when it is `standard`, given no descriptor or 0 (ADR 0188). It
     /// `expands` when no part of its delimiter was quoted, so its `$(...)`
-    /// and backquotes run as the shell reads it.
+    /// and backquotes run as the shell reads it. It is a `message` when it
+    /// is all a lone `cat` prints as the value of git commit's message flag,
+    /// as in `git commit -m "$(cat <<'EOF' ...)"` (ADR 0195).
     Stdin {
         body: String,
         expands: bool,
         standard: bool,
+        message: bool,
     },
 }
 
@@ -1355,6 +1361,7 @@ impl Lexer {
             body: String::new(),
             expands: false,
             standard,
+            message: false,
         });
     }
 
@@ -1367,6 +1374,7 @@ impl Lexer {
                 body: heredoc_body(chars, &heredoc, in_substitution)?,
                 expands: !heredoc.quoted,
                 standard: heredoc.standard,
+                message: false,
             };
         }
         Some(())
@@ -1432,15 +1440,19 @@ impl Lexer {
                             body: word,
                             expands: false,
                             standard,
+                            message: false,
                         });
                     }
                     Target::HereString(_) => self.tokens.push(Token::Input),
+                    // `/dev/null` keeps nothing written to it.
+                    Target::Written if printed.is_none() && word == "/dev/null" => {}
                     // A file written into a git folder may be a hook git
-                    // runs (ADR 0193).
-                    Target::Written if names_a_git_folder(&word) => {
-                        self.tokens.push(Token::IntoGit);
-                    }
-                    Target::Written | Target::File | Target::None => {}
+                    // runs (ADR 0193), and any other may be one in a folder
+                    // core.hooksPath names (ADR 0195).
+                    Target::Written => self.tokens.push(Token::Writes {
+                        into_git: names_a_git_folder(&word),
+                    }),
+                    Target::File | Target::None => {}
                 }
             }
             self.started = false;
@@ -1525,6 +1537,9 @@ impl Lexer {
     /// (ADR 0188).
     fn substitution(&mut self, inner: Vec<Token>, quoted: bool) -> Option<()> {
         let text = self.computed(quoted);
+        // A heredoc a lone `cat` prints, as the value of git commit's message
+        // flag, goes only into that message (ADR 0195).
+        let message = text && self.in_commit_message() && prints_only_its_heredoc(&inner);
         // Each of its commands runs in a shell of its own.
         let apart = |found: &mut Vec<Token>, tokens: Vec<Token>| {
             found.push(Token::Apart);
@@ -1545,6 +1560,17 @@ impl Lexer {
                     commands.extend(tokens(&body)?);
                     commands.push(Token::Break);
                 }
+                Token::Stdin {
+                    body,
+                    expands,
+                    standard,
+                    ..
+                } if message => commands.push(Token::Stdin {
+                    body,
+                    expands,
+                    standard,
+                    message: true,
+                }),
                 other => commands.push(other),
             }
         }
@@ -1589,6 +1615,42 @@ impl Lexer {
             .collect();
         holds_text(&command, &self.word)
     }
+
+    /// Whether the command being read, as written so far, is git commit.
+    fn in_commit_message(&self) -> bool {
+        let start = self
+            .tokens
+            .iter()
+            .rposition(|token| matches!(token, Token::Break | Token::Pipe))
+            .map_or(0, |at| at + 1);
+        let command: Vec<(&str, Option<bool>)> = self.tokens[start..]
+            .iter()
+            .filter_map(Token::said)
+            .collect();
+        commits(&command)
+    }
+}
+
+/// Whether a substitution's commands are one `cat`, given nothing but one
+/// heredoc on standard input, so all it prints is that heredoc.
+fn prints_only_its_heredoc(inner: &[Token]) -> bool {
+    let parts: Vec<&Token> = inner
+        .iter()
+        .filter(|token| !matches!(token, Token::Break | Token::Apart))
+        .collect();
+    matches!(
+        parts.as_slice(),
+        [Token::Word(name), Token::Stdin { standard: true, .. }] if system_name(name) == Some("cat")
+    )
+}
+
+/// Whether a command, as its words are said, is git commit.
+fn commits(command: &[(&str, Option<bool>)]) -> bool {
+    let Some((&(first, None), arguments)) = command.split_first() else {
+        return false;
+    };
+    system_name(first) == Some("git")
+        && git_command(arguments).is_some_and(|at| arguments[at] == ("commit", None))
 }
 
 /// The flags of gh and git whose value is a message, title or body.
@@ -2244,10 +2306,15 @@ fn merges_within(text: &str, cwd: Option<&Path>, scope: Scope) -> (Parsed, bool)
 /// what an unquoted one expands still read (ADR 0188). What bash computes
 /// in such a body runs only as it expands. Run in a git folder, where
 /// whatever it writes may be a hook git runs, no body is data (ADR 0193).
+/// Where a command here writes a file and one runs git's hooks, which
+/// core.hooksPath may keep in any folder, only a body that goes into a
+/// commit's message and nowhere else is (ADR 0195).
 fn merges_among(tokens: &[Token], cwd: Option<&Path>, scope: Scope) -> (Parsed, bool) {
     let data = scope.plain
         && !cwd.is_some_and(|cwd| names_a_git_folder(&cwd.to_string_lossy()))
         && runs_nothing_it_is_given(tokens);
+    let hooks = data && writes_a_file(tokens) && runs_a_hook(tokens);
+    let messages_kept = hooks && !a_commit_writes_its_output(tokens);
     let names_hold = scope.names_hold && !redefines_names(tokens);
     let mut doubted = tokens.contains(&Token::Opaque) || defines_a_function_by_name(tokens);
     let mut folder = cwd.map(Path::to_path_buf);
@@ -2317,29 +2384,22 @@ fn merges_among(tokens: &[Token], cwd: Option<&Path>, scope: Scope) -> (Parsed, 
                 folder = None;
             }
             let cdpath = if searched { Cdpath::Set } else { Cdpath::Unset };
-            let inner = scope.inner(data, names_hold, cdpath);
-            for &(body, expands) in &command.heredocs {
-                let expanded = || {
-                    expansions(body).map_or((Parsed::Unclear, false), |run| {
-                        merges_among(&run, here.as_deref(), inner)
-                    })
-                };
-                let (body_merges, body_doubted) = match merges_within(body, here.as_deref(), inner)
-                {
-                    (Parsed::Unclear, _) if data && expands => expanded(),
-                    (Parsed::Unclear, _) if data => (Parsed::Merges(Vec::new()), false),
-                    // A body that is data, with everything it expands,
-                    // runs nothing it is given: what it would doubt as
-                    // commands is only printed.
-                    (body_merges, _) if data => (body_merges, false),
-                    body => body,
-                };
+            for heredoc in &command.heredocs {
+                let GivenHeredoc { body, expands, .. } = *heredoc;
+                let free = data
+                    && (!hooks
+                        || messages_kept
+                            && goes_only_into_a_commit_message(&commands, place, heredoc));
+                let inner = scope.inner(free, names_hold, cdpath);
+                let (body_merges, body_doubted) =
+                    merges_in_heredoc(body, expands, free, here.as_deref(), inner);
                 doubted |= body_doubted;
                 match body_merges {
                     Parsed::Merges(body_merges) => found.extend(body_merges),
                     Parsed::Unclear => return (Parsed::Unclear, doubted),
                 }
             }
+            let inner = scope.inner(data && !hooks, names_hold, cdpath);
             for text in read {
                 let (nested, nested_doubted) = merges_within(&text, here.as_deref(), inner);
                 doubted |= nested_doubted;
@@ -2367,6 +2427,29 @@ fn merges_among(tokens: &[Token], cwd: Option<&Path>, scope: Scope) -> (Parsed, 
         }
     }
     (Parsed::Merges(merges), doubted)
+}
+
+/// The merges a heredoc's body holds, read as commands, and whether it
+/// doubts one. A body that is data (`free`) and cannot be read holds only
+/// the merges what it expands runs.
+fn merges_in_heredoc(
+    body: &str,
+    expands: bool,
+    free: bool,
+    here: Option<&Path>,
+    inner: Scope,
+) -> (Parsed, bool) {
+    match merges_within(body, here, inner) {
+        (Parsed::Unclear, _) if free && expands => expansions(body)
+            .map_or((Parsed::Unclear, false), |run| {
+                merges_among(&run, here, inner)
+            }),
+        (Parsed::Unclear, _) if free => (Parsed::Merges(Vec::new()), false),
+        // A body that is data, with everything it expands, runs nothing it
+        // is given: what it would doubt as commands is only printed.
+        (body_merges, _) if free => (body_merges, false),
+        body => body,
+    }
 }
 
 const SETS_WHAT_GH_READS: &str = "it sets or clears a variable gh reads to choose the repository, the account or the program, so Swarm cannot ask gh what it would merge";
@@ -2588,11 +2671,22 @@ fn configures_curl(text: &str) -> bool {
 struct Simple<'a> {
     words: Vec<String>,
     printed: Vec<Option<Printing>>,
-    heredocs: Vec<(&'a str, bool)>,
+    heredocs: Vec<GivenHeredoc<'a>>,
     input: Vec<&'a str>,
     redirected: bool,
     /// It may not run, or runs in a shell of its own (`Token::Apart`).
     apart: bool,
+    /// A redirection of it writes a file (`Token::Writes`).
+    writes: bool,
+}
+
+/// A heredoc a command is given, as `Token::Stdin` holds it.
+#[derive(Clone, Copy)]
+struct GivenHeredoc<'a> {
+    body: &'a str,
+    expands: bool,
+    standard: bool,
+    message: bool,
 }
 
 impl<'a> From<&'a [Token]> for Simple<'a> {
@@ -2604,6 +2698,7 @@ impl<'a> From<&'a [Token]> for Simple<'a> {
             input: Vec::new(),
             redirected: false,
             apart: false,
+            writes: false,
         };
         for token in tokens {
             match token {
@@ -2628,8 +2723,14 @@ impl<'a> From<&'a [Token]> for Simple<'a> {
                     body,
                     expands,
                     standard,
+                    message,
                 } => {
-                    command.heredocs.push((body, *expands));
+                    command.heredocs.push(GivenHeredoc {
+                        body,
+                        expands: *expands,
+                        standard: *standard,
+                        message: *message,
+                    });
                     // What bash makes of an unquoted body holding `$`, a
                     // backquote or a backslash is not its text (ADR 0190).
                     if *standard && *expands && body.contains(['$', '`', '\\']) {
@@ -2640,10 +2741,35 @@ impl<'a> From<&'a [Token]> for Simple<'a> {
                 }
                 Token::Input => command.redirected = true,
                 Token::Apart => command.apart = true,
-                Token::Opaque | Token::IntoGit | Token::Break | Token::Pipe => {}
+                Token::Writes { .. } => command.writes = true,
+                Token::Opaque | Token::Break | Token::Pipe => {}
             }
         }
         command
+    }
+}
+
+impl Simple<'_> {
+    /// Its words as `Token::said` gives them.
+    fn said(&self) -> Vec<(&str, Option<bool>)> {
+        self.words
+            .iter()
+            .zip(&self.printed)
+            .map(|(word, printed)| {
+                (
+                    word.as_str(),
+                    printed.map(|printing| !printing.splits && printing.as_text),
+                )
+            })
+            .collect()
+    }
+
+    /// Whether it is `cat`, or `cat -`, as written: it prints its standard
+    /// input and nothing else.
+    fn is_a_lone_cat(&self) -> bool {
+        self.printed.iter().all(Option::is_none)
+            && matches!(self.words.as_slice(), [name] | [name, _] if system_name(name) == Some("cat"))
+            && self.words.get(1).is_none_or(|word| word == "-")
     }
 }
 
@@ -2861,7 +2987,7 @@ fn names_a_program(name: &str) -> bool {
 fn runs_nothing_it_is_given(tokens: &[Token]) -> bool {
     let mut piped = false;
     !tokens.contains(&Token::Opaque)
-        && !tokens.contains(&Token::IntoGit)
+        && !tokens.contains(&Token::Writes { into_git: true })
         && tokens
             .split_inclusive(|token| matches!(token, Token::Break | Token::Pipe))
             .all(|command| {
@@ -2880,6 +3006,115 @@ fn runs_nothing_it_is_given(tokens: &[Token]) -> bool {
             } => expansions(body).is_some_and(|run| runs_nothing_it_is_given(&run)),
             _ => true,
         })
+}
+
+/// git's commands that run hooks, among those that run nothing they are
+/// given: the ones the operator named (ADR 0195).
+const GIT_RUNS_HOOKS: &[&str] = &["commit", "push", "checkout", "switch"];
+
+/// Whether a command here runs git's hooks, which core.hooksPath may keep
+/// in any folder: git commit, push, checkout or switch, or gh checking out
+/// with git, as `gh pr checkout` and `gh repo clone` do. That includes the
+/// commands an unquoted heredoc runs as it is read (ADR 0195).
+fn runs_a_hook(tokens: &[Token]) -> bool {
+    tokens
+        .split(|token| matches!(token, Token::Break | Token::Pipe))
+        .any(|command| {
+            let words: Vec<(&str, Option<bool>)> = command.iter().filter_map(Token::said).collect();
+            let Some((&(first, _), arguments)) = words.split_first() else {
+                return false;
+            };
+            match system_name(first) {
+                Some("git") => git_command(arguments)
+                    .is_some_and(|at| GIT_RUNS_HOOKS.contains(&arguments[at].0)),
+                Some("gh") => matches!(
+                    arguments,
+                    [("pr", None), ("checkout", None), ..] | [("repo", None), ("clone", None), ..]
+                ),
+                _ => false,
+            }
+        })
+        || tokens.iter().any(|token| match token {
+            Token::Stdin {
+                body,
+                expands: true,
+                ..
+            } => expansions(body).is_some_and(|run| runs_a_hook(&run)),
+            _ => false,
+        })
+}
+
+/// Whether one command writes a file: by a redirection to one other than
+/// `/dev/null`, or by being tee.
+fn writes(command: &[Token]) -> bool {
+    command
+        .iter()
+        .any(|token| matches!(token, Token::Writes { .. }))
+        || command
+            .iter()
+            .find_map(Token::said)
+            .is_some_and(|(first, _)| system_name(first) == Some("tee"))
+}
+
+/// Whether a command here writes a file, including the commands an
+/// unquoted heredoc runs as it is read. A heredoc's text can reach a hook
+/// only through a file written on the line (ADR 0195).
+fn writes_a_file(tokens: &[Token]) -> bool {
+    tokens
+        .split(|token| matches!(token, Token::Break | Token::Pipe))
+        .any(writes)
+        || tokens.iter().any(|token| match token {
+            Token::Stdin {
+                body,
+                expands: true,
+                ..
+            } => expansions(body).is_some_and(|run| writes_a_file(&run)),
+            _ => false,
+        })
+}
+
+/// Whether what a git commit here prints may be written to a file: by a
+/// redirection of it or of a command after it in its pipe, or by tee
+/// there. It prints its message's first line, so that text would go
+/// somewhere other than the message. Shown, as through `| tail`, it goes
+/// nowhere else (ADR 0195).
+fn a_commit_writes_its_output(tokens: &[Token]) -> bool {
+    tokens
+        .split(|token| *token == Token::Break)
+        .any(|pipeline| {
+            pipeline
+                .split(|token| *token == Token::Pipe)
+                .map(|command| {
+                    let words: Vec<(&str, Option<bool>)> =
+                        command.iter().filter_map(Token::said).collect();
+                    (commits(&words), writes(command))
+                })
+                .skip_while(|&(commits, _)| !commits)
+                .any(|(_, writes)| writes)
+        })
+}
+
+/// Whether all of a heredoc's text goes into a git commit's message and
+/// nowhere else (ADR 0195): it is that message (`Token::Stdin`'s
+/// `message`), or git commit reads it on standard input as all of its
+/// message (`git_reads_all_input`), given to git itself or printed into it
+/// by a lone `cat` that writes no file.
+fn goes_only_into_a_commit_message(
+    commands: &[Simple<'_>],
+    place: usize,
+    heredoc: &GivenHeredoc<'_>,
+) -> bool {
+    let takes_its_message = |command: &Simple<'_>| {
+        let words = command.said();
+        commits(&words) && git_reads_all_input(&words[1..])
+    };
+    let command = &commands[place];
+    heredoc.message
+        || heredoc.standard
+            && (takes_its_message(command)
+                || command.is_a_lone_cat()
+                    && !command.writes
+                    && commands.get(place + 1).is_some_and(takes_its_message))
 }
 
 /// Programs that run nothing they read and no file they are named. None has
@@ -4901,7 +5136,7 @@ mod tests {
             .unwrap()
             .into_iter()
             // Where a command may not run is read by `merges_in`'s tests.
-            .filter(|token| *token != Token::Apart)
+            .filter(|token| *token != Token::Apart && *token != Token::Writes { into_git: false })
             .map(|token| match token {
                 Token::Word(word) => word,
                 Token::Printed {
@@ -4913,12 +5148,14 @@ mod tests {
                     word, splits: true, ..
                 } => format!("<split:{word}>"),
                 Token::Opaque => "<opaque>".to_owned(),
-                Token::IntoGit => "<into-git>".to_owned(),
+                Token::Writes { into_git: true } => "<into-git>".to_owned(),
                 Token::Break => "<break>".to_owned(),
                 Token::Pipe => "<pipe>".to_owned(),
                 Token::Input => "<input>".to_owned(),
                 Token::Stdin { body, .. } => format!("<stdin:{body}>"),
-                Token::Apart => unreachable!("filtered out above"),
+                Token::Apart | Token::Writes { into_git: false } => {
+                    unreachable!("filtered out above")
+                }
             })
             .collect()
     }
@@ -5334,10 +5571,15 @@ mod tests {
     #[test]
     fn six_text_readers_keep_an_unreadable_heredoc_as_data() {
         // The reported shape: a body with an apostrophe, then a command
-        // whose output one of the six trims.
+        // whose output one of the six trims. It was a push, which runs
+        // git's hooks, so that line is now held (ADR 0195); a gh command
+        // stands in for it.
         let body = "cat > body.md <<'EOF'\nIt's red, so no pull request can merge yet.\nEOF\n";
+        assert!(unclear(&format!(
+            "{body}git push -q origin fix 2>&1 | tail -1; gh pr create --body-file body.md"
+        )));
         for reader in [
-            "git push -q origin fix 2>&1 | tail -1",
+            "gh pr checks 3 2>&1 | tail -1",
             "git log --oneline | head -n 3",
             "git diff --stat | wc -l",
             "git rev-parse HEAD | cut -c1-8",
@@ -5383,7 +5625,7 @@ mod tests {
             "./tail -n 1",
             "busybox tail -n 1",
         ] {
-            let command = format!("{body}git push -q origin fix 2>&1 | tail -1; {runner}");
+            let command = format!("{body}gh pr checks 3 2>&1 | tail -1; {runner}");
             assert!(unclear(&command), "{command}");
         }
         assert!(unclear("cat <<'EOF' | head -n 5 | sh\nit's a merge\nEOF"));
@@ -8128,7 +8370,7 @@ mod tests {
         }
         assert_eq!(
             merges_in(
-                &format!("cat > pre-push {body}git push"),
+                &format!("cat > pre-push {body}gh pr view 3"),
                 Some(Path::new("/srv/r/.github")),
                 0
             ),
@@ -8146,6 +8388,120 @@ mod tests {
             .as_deref(),
             Some("9")
         );
+    }
+
+    /// git commit, push, checkout and switch run git's hooks, which
+    /// core.hooksPath may keep in any folder, as husky's is, and gh pr
+    /// checkout and gh repo clone check out with git. A heredoc's text
+    /// reaches such a hook only through a file the line writes. So on a line
+    /// that writes a file, by a redirection or tee, and runs one of them, a
+    /// heredoc the gate cannot read is held, unless all of its text goes into
+    /// a commit's message: git commit reads it as `-F -`, or a lone cat
+    /// prints it into `-F -` or into `-m`'s value. A commit whose printed
+    /// first line may be written to a file passes the text on, so its
+    /// message is held there too (ADR 0195).
+    #[test]
+    fn a_line_that_writes_a_file_and_runs_git_hooks_holds_an_unreadable_heredoc() {
+        let body = "<<'EOF'\nIt's the merge gate.\nEOF\n";
+        let message = format!("\"$(cat {body})\"");
+        for held in [
+            format!("cat > body.md {body}git push && gh pr create --body-file body.md"),
+            format!("cat > body.md {body}git -C /srv/r push"),
+            format!("cat > notes.md {body}git checkout -b x"),
+            format!("cat > notes.md {body}git switch main"),
+            format!("cat > notes.md {body}gh pr checkout 5"),
+            format!("cat > notes.md {body}gh repo clone o/r"),
+            format!("cat > .husky/pre-push {body}git push"),
+            format!("cat > .lintstagedrc {body}git commit -m x"),
+            "cat <<'EOF' | tee body.md\nIt's the merge gate.\nEOF\ngit push".to_owned(),
+            // A message written to a file first is a file like any other.
+            format!("cat > msg.txt {body}git commit -F msg.txt && git push"),
+            // A body that is not a message, on a line that writes a file.
+            format!(
+                "git commit -m {message} && git push && gh pr create --body {message} | tee pr.txt"
+            ),
+            // An unquoted heredoc that runs a push as it is read.
+            "cat > body.md <<EOF\n$(git push)\nIt's the merge gate.\nEOF".to_owned(),
+            // A commit's printed first line written to a file.
+            "git commit -F - <<'EOF' > .husky/pre-push\nIt's the merge gate.\nEOF\ngit push"
+                .to_owned(),
+            "git commit -F - <<'EOF' | tee log.txt\nIt's the merge gate.\nEOF".to_owned(),
+            "git commit -F - <<'EOF' 2>&1 | tail -1 > out.txt\nIt's the merge gate.\nEOF"
+                .to_owned(),
+            "git commit -F - <<'EOF' 2> err.txt\nIt's the merge gate.\nEOF".to_owned(),
+            // A cat that sends it somewhere besides the message.
+            "cat <<'EOF' | tee .husky/pre-push | git commit -F -\nIt's the merge gate.\nEOF"
+                .to_owned(),
+            "cat <<'EOF' > copy.txt | git commit -F -\nIt's the merge gate.\nEOF".to_owned(),
+            "cat -n <<'EOF' | git commit -F - && git push | tee push.log\nIt's the merge gate.\nEOF"
+                .to_owned(),
+            format!("git commit -m \"$(cat {body} | tee .husky/pre-push)\" && git push"),
+        ] {
+            assert!(unclear(&held), "{held}");
+        }
+        assert_eq!(
+            merges_in(
+                &format!("cat > pre-push {body}git push"),
+                Some(Path::new("/srv/r/.github")),
+                0
+            ),
+            Parsed::Unclear,
+            "a hooks folder outside .git"
+        );
+
+        for data in [
+            format!("git commit -m {message} && git push"),
+            format!(
+                "git add a && git commit -m {message} 2>&1 | tail -3 && git push -u origin b 2>&1 | tail -1"
+            ),
+            format!("git commit --message {message} && git push"),
+            format!("git commit -m Title -m {message} && git push -u origin b"),
+            format!("git -C /srv/r commit -m {message}"),
+            format!("git commit -F - {body}git push"),
+            format!("git commit --file=- {body}git push"),
+            format!("git commit -q -F - >/dev/null {body}"),
+            "cat <<'EOF' | git commit -F -\nIt's the merge gate.\nEOF\ngit push".to_owned(),
+            "cat - <<'EOF' | git commit -F -\nIt's the merge gate.\nEOF".to_owned(),
+            "git commit -m \"$(cat <<EOF\nIt's $USER's merge gate.\nEOF\n)\" && git push"
+                .to_owned(),
+            // A line that writes a file keeps a commit's message.
+            format!("git commit -m {message} && git push 2>&1 | tee push.log"),
+            format!("git commit -F - {body}git push > push.log"),
+            // A line that runs a hook and writes no file, as before.
+            format!("git push -u origin b && gh pr create --title t --body {message}"),
+            format!("git checkout -b x && gh pr create --body-file - {body}"),
+            format!("git switch main && gh issue create --title t --body {message}"),
+            format!("gh pr checkout 5 && gh pr comment 5 --body-file - {body}"),
+            format!("gh repo clone o/r && gh issue create --title t --body {message}"),
+            format!("git commit -m {message} && git push && gh pr create --body {message}"),
+            "cat -n <<'EOF' | git commit -F -\nIt's the merge gate.\nEOF".to_owned(),
+            format!("cat > /dev/null {body}git push"),
+            // A line that runs no hook, as before.
+            format!("cat > body.md {body}gh pr create --body-file body.md"),
+            format!("gh pr create --title t --body {message}"),
+            format!("git log -1 | head -1; cat {body}"),
+        ] {
+            assert_eq!(
+                merges_in(&data, Some(Path::new("/srv")), 0),
+                Parsed::Merges(Vec::new()),
+                "{data}"
+            );
+        }
+
+        // A body the gate reads is read as commands, as before.
+        for (command, number) in [
+            (
+                "git push && gh pr create --body-file - <<'EOF'\ngh pr merge 9\nEOF",
+                "9",
+            ),
+            ("git commit -F - <<'EOF'\ngh pr merge 8\nEOF\ngit push", "8"),
+        ] {
+            assert_eq!(
+                only_merge(command, "/srv").pull_request.as_deref(),
+                Some(number),
+                "{command}"
+            );
+        }
     }
 
     fn pull(author: &str, owner: &str, public: bool) -> Facts {
