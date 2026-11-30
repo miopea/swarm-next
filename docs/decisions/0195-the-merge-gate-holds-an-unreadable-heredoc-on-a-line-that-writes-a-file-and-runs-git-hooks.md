@@ -1,9 +1,11 @@
 # 0195 — The merge gate holds an unreadable heredoc on a line that writes a file and runs git's hooks
 
-- Status: Proposed. It changes which commands the operator's merge gate
-  (ADR 0179) refuses, so it takes effect only on the operator's own decision.
-  It only adds refusals: nothing the gate refuses today passes after it.
+- Status: Accepted. It only adds refusals: nothing the gate refused before it
+  passes after it.
 - Date: 2026-11-30
+- Decided by: the operator, on 2026-11-30. They were shown every line it
+  newly holds, the message file among them, and chose "Merge it: block all of
+  these".
 - Amends: ADR 0193, "What this does not cover": the first of its two ways to
   close the gap of a hooks folder that core.hooksPath names. ADR 0188: one
   line its six text readers kept as data is now held (below).
@@ -131,8 +133,8 @@ The other way would keep it as data when the same line's git commit reads
 that file as its message. Its hole: the gate cannot tell a message file from
 a hook or a hook manager's config. `cat > .lintstagedrc ... git commit -F
 .lintstagedrc`, or the same with `.husky/pre-commit`, writes a file a hook
-runs and then runs that hook in the same commit. That way is not built. The
-operator can choose it.
+runs and then runs that hook in the same commit. That way is not built: the
+operator chose to hold the message file too.
 
 ## What this does not cover
 
