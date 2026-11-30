@@ -87,6 +87,51 @@ SWARM_TARGET_LIMIT_GIB=40 sh scripts/verify.sh rust     # another bound
 python3 scripts/test-prune-target.py                    # its tests; CI runs them
 ```
 
+### Finished side worktrees
+
+Each worktree of this repository builds into its own `target/`, and nothing
+bounded those: on 2026-11-30 four worktrees whose branches were already merged
+held 19.3 GiB. So the same run also removes another worktree's whole `target/`
+when all of these hold:
+
+- its commit is in `origin/main`, as this clone last fetched it (nothing is
+  fetched to decide);
+- `git status` there shows nothing uncommitted and nothing untracked;
+- no build has used it for two days, judged as units are above;
+- it can take cargo's locks in each of its profiles without waiting.
+
+A locked worktree (`git worktree lock`) is left alone. The main worktree and the
+one the run is in are never touched by this: each keeps its own `target/` under
+the bound. Only `target/` goes. The worktree, its branch and anything ignored
+in it, such as `web/node_modules`, stay. `--no-worktrees` skips it.
+
+## Keeping dist/ bounded
+
+`packaging/linux/build-release.sh` writes each release to `dist/` as a bundle
+directory and its tarball. Nothing removed them: by 2026-11-30 `dist/` held
+about 110 releases, 8.5 GiB.
+
+After a release is built into `dist/`, `scripts/prune-releases.py` keeps the
+three newest versions and the one just built, and removes each older one whose
+tag `vX.Y.Z` is in this repository. Its tarball is on GitHub, and its tag builds
+it again.
+
+- It touches only `swarm-X.Y.Z-linux-x86_64` and its `.tar.gz`, which is what
+  build-release.sh names a release. Development bundles, proof folders and
+  anything untagged stay.
+- A bundle a running process was started from stays. Swarm runs from its
+  installed releases under `~/.local/lib/swarm/releases`, which this never
+  reads.
+- It follows no link, and leaves a link in `dist/` as it is.
+- An output directory named on build-release.sh's command line is not pruned.
+- A failed prune warns and the build's output is unchanged.
+
+```sh
+python3 scripts/prune-releases.py --dry-run             # what it would remove
+python3 scripts/prune-releases.py --keep 5              # another bound, or SWARM_KEEP_RELEASES
+python3 scripts/test-prune-releases.py                  # its tests; CI runs them
+```
+
 ## Running it from a checkout
 
 The terminal host and the API are separate process owners shipped as one

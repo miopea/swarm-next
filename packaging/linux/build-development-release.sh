@@ -42,7 +42,8 @@ trap finish EXIT
 rm -rf -- "$bundle"
 mkdir -p "$bundle/bin" "$bundle/web" "$bundle/systemd-user"
 
-# Keep target/ under its bound before adding a build to it (docs/developing.md).
+# Keep target/ under its bound before adding a build to it, and remove the
+# target/ of other worktrees whose work is merged (docs/developing.md).
 # A reload must not fail because a cache could not be trimmed, and its output
 # goes to stderr because stdout is the bundle path.
 # It runs where cargo runs, so a relative CARGO_TARGET_DIR names the same place.

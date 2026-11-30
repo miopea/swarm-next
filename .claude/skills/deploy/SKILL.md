@@ -285,6 +285,11 @@ eval "$(op-login)"
 sh packaging/linux/build-release.sh      # prints the tarball path — read it, never guess
 ```
 
+It then keeps `dist/` bounded: the three newest releases and this one stay, and
+an older release goes only when its tag can rebuild it (docs/developing.md). It
+says on stderr what it removed. The tarball this step printed is never one of
+them.
+
 ## 7. Verify the ARTIFACT, not your working tree
 
 The tarball is what a Hive installs. A fix present in your checkout and absent
