@@ -29,6 +29,11 @@ use super::{ApiError, AppState, authorize, task_store, task_store_error, unix_ti
 /// actually has.
 const SERVER_PLACEHOLDER: &str = "{{SWARM_SERVER}}";
 
+/// The placeholder `coordinate` uses for Queen's procedures. They are written
+/// from the same text each review's prompt carries, so the two cannot drift
+/// (ADR 0192).
+const QUEEN_PROCEDURES_PLACEHOLDER: &str = "{{QUEEN_PROCEDURES}}";
+
 /// One of Swarm's skills.
 pub(crate) struct WorkerSkill {
     /// The skill's name, as its `SKILL.md` declares it and `/` invokes it.
@@ -54,6 +59,33 @@ pub(crate) const WORKER_SKILLS: &[WorkerSkill] = &[
         summary: "Runs the project's checks, then commits only what the worker changed, or commits nothing and says what failed.",
         roles: &[WorkerRole::Worker],
         text: include_str!("../skills/swarm-checkpoint/SKILL.md"),
+    },
+    // Queen's procedures outside a review: her brief keeps only her rules.
+    WorkerSkill {
+        name: "coordinate",
+        summary: "Queen's procedures for triaging, routing and recovering work when she is not in a review, the same ones each review's prompt carries.",
+        roles: &[WorkerRole::Queen],
+        text: include_str!("../skills/coordinate/SKILL.md"),
+    },
+    // Queen routes and reviews; checking a task before building it is a
+    // worker's step.
+    WorkerSkill {
+        name: "verify-premise",
+        summary: "Checks a task's claims against live state before building, so work already done or resting on something no longer true is found in minutes.",
+        roles: &[WorkerRole::Worker],
+        text: include_str!("../skills/verify-premise/SKILL.md"),
+    },
+    WorkerSkill {
+        name: "decisions",
+        summary: "Writes decision requests whose every option can be defended, and cites a decision only for what the operator decided.",
+        roles: &[WorkerRole::Queen, WorkerRole::Worker],
+        text: include_str!("../skills/decisions/SKILL.md"),
+    },
+    WorkerSkill {
+        name: "report-a-finding",
+        summary: "Makes a reported finding checkable by its reader, and rules out the ways a session's own view fakes an absence.",
+        roles: &[WorkerRole::Queen, WorkerRole::Worker],
+        text: include_str!("../skills/report-a-finding/SKILL.md"),
     },
 ];
 
@@ -143,7 +175,7 @@ fn write_offered(folder: &Path, skills: &[&WorkerSkill], server: &str) -> std::i
     for skill in skills {
         let directory = skills_root.join(skill.name);
         private_directory(&directory)?;
-        let text = skill.text.replace(SERVER_PLACEHOLDER, server);
+        let text = skill_text(skill, server);
         crate::agent::write_private_atomic(&directory.join("SKILL.md"), text.as_bytes())?;
     }
     let manifest = serde_json::json!({
@@ -155,6 +187,27 @@ fn write_offered(folder: &Path, skills: &[&WorkerSkill], server: &str) -> std::i
     let manifest_directory = folder.join(".claude-plugin");
     private_directory(&manifest_directory)?;
     crate::agent::write_private_atomic(&manifest_directory.join("plugin.json"), manifest.as_bytes())
+}
+
+/// A skill's text as its worker receives it: tools named under that worker's
+/// server, and Queen's procedures written in where `coordinate` asks.
+fn skill_text(skill: &WorkerSkill, server: &str) -> String {
+    skill.text.replace(SERVER_PLACEHOLDER, server).replace(
+        QUEEN_PROCEDURES_PLACEHOLDER,
+        &crate::agent::QUEEN_PROCEDURES.join("\n\n"),
+    )
+}
+
+/// Every Swarm tool a skill's text names, as a session reads it: bare, or
+/// under its server's `mcp__` prefix.
+#[cfg(test)]
+pub(crate) fn tools_named(skill: &WorkerSkill) -> BTreeSet<String> {
+    skill_text(skill, "swarm")
+        .split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+        .filter_map(|word| word.rsplit("__").next())
+        .filter(|word| word.starts_with("swarm_"))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn private_directory(path: &Path) -> std::io::Result<()> {
@@ -281,11 +334,49 @@ mod tests {
     #[test]
     fn queen_is_offered_only_the_skills_that_serve_her() {
         let none = BTreeSet::new();
-        assert_eq!(names(&offered(WorkerRole::Queen, &none)), ["task"]);
+        assert_eq!(
+            names(&offered(WorkerRole::Queen, &none)),
+            ["task", "coordinate", "decisions", "report-a-finding"]
+        );
         assert_eq!(
             names(&offered(WorkerRole::Worker, &none)),
-            ["task", "swarm-checkpoint"]
+            [
+                "task",
+                "swarm-checkpoint",
+                "verify-premise",
+                "decisions",
+                "report-a-finding"
+            ]
         );
+    }
+
+    /// ADR 0192: Queen's procedures left her brief for `coordinate`, which is
+    /// written from the same text each review's prompt carries, whole.
+    #[test]
+    fn queens_coordinate_skill_holds_every_procedure_her_brief_left_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = skills_folder(&directory.path().join("queen.json"));
+        write_skills_plugin(
+            &folder,
+            &offered(WorkerRole::Queen, &BTreeSet::new()),
+            "swarm",
+        )
+        .unwrap();
+
+        let coordinate =
+            std::fs::read_to_string(folder.join("skills/coordinate/SKILL.md")).unwrap();
+        for procedure in crate::agent::QUEEN_PROCEDURES {
+            assert!(coordinate.contains(procedure), "missing: {procedure}");
+        }
+        assert!(
+            !coordinate.contains(QUEEN_PROCEDURES_PLACEHOLDER),
+            "{coordinate}"
+        );
+        assert!(
+            coordinate.contains("nothing below widens what you may do"),
+            "{coordinate}"
+        );
+        assert!(!folder.join("skills/swarm-checkpoint").exists());
     }
 
     /// ADR 0191: a skill the operator turned off is left out, and it is
@@ -293,7 +384,10 @@ mod tests {
     #[test]
     fn a_skill_turned_off_is_left_out_and_counted_only_where_it_serves() {
         let off = BTreeSet::from(["swarm-checkpoint".to_owned()]);
-        assert_eq!(names(&offered(WorkerRole::Worker, &off)), ["task"]);
+        assert_eq!(
+            names(&offered(WorkerRole::Worker, &off)),
+            ["task", "verify-premise", "decisions", "report-a-finding"]
+        );
         assert_eq!(
             skills_off_now(&off),
             SkillsOffNow {

@@ -16457,7 +16457,11 @@ mod tests {
         .await;
         assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
         let read = response_json(authorized_get(app, "/api/v1/runtime/worker-skills").await).await;
-        assert_eq!(read["skills"].as_array().unwrap().len(), 2, "{read}");
+        assert_eq!(
+            read["skills"].as_array().unwrap().len(),
+            crate::worker_skills::WORKER_SKILLS.len(),
+            "{read}"
+        );
     }
 
     /// ⚠️ ADR 0146: a worker reading production for its own task unasked is off
