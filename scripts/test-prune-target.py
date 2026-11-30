@@ -259,6 +259,26 @@ class PruneTarget(unittest.TestCase):
         self.prune(limit=100 * UNIT_BYTES, dry_run=True)
         self.assertFalse(os.path.exists(self.log()), "a dry run recorded a run that changed nothing")
 
+    @unittest.skipIf(os.geteuid() == 0, "root deletes from a read-only directory")
+    def test_a_unit_that_cannot_be_removed_is_named_and_not_counted(self) -> None:
+        stuck = unit(self.debug, "a", "000000000000000a", used_days_ago=10)
+        gone = unit(self.debug, "b", "000000000000000b", used_days_ago=9)
+        both, _ = self.prune(limit=1, dry_run=True)
+        # Nothing can be deleted from a directory that cannot be written.
+        os.chmod(stuck[0], 0o555)
+        try:
+            freed, out = self.prune(limit=1)
+        finally:
+            os.chmod(stuck[0], 0o755)
+
+        self.assertEqual(exists(stuck), [True] * 4)
+        self.assertEqual(exists(gone), [False] * 4)
+        self.assertGreater(freed, 0)
+        self.assertLess(freed, both)
+        self.assertIn(f"could not evict a build unit: [Errno 13] Permission denied: '{stuck[0]}/", out)
+        self.assertIn("evicted 1 unused build units", out)
+        self.assertIn("could not evict 1", out)
+
     def log(self) -> str:
         return os.path.join(self.target, prune_target.LOG_NAME)
 
@@ -511,6 +531,29 @@ class PruneWorktrees(unittest.TestCase):
         self.assertEqual(exists(built), [True] * 4)
         self.assertIn(f"would remove {path}/target", out)
         self.assertIn("would remove the target/ of 1 of 1 other worktrees", out)
+
+    @unittest.skipIf(os.geteuid() == 0, "root deletes from a read-only directory")
+    def test_a_target_not_fully_removed_is_named_and_counts_only_what_went(self) -> None:
+        path, built = self.worktree("stuck")
+        target = os.path.join(path, "target")
+        kept = os.path.join(target, "debug", "kept")
+        write(os.path.join(kept, "file"), 4 * KIB)
+        before = prune_target.disk_usage(target)
+        # Nothing can be deleted from a directory that cannot be written.
+        os.chmod(kept, 0o555)
+        try:
+            freed, out = self.prune()
+            left = prune_target.disk_usage(target)
+        finally:
+            os.chmod(kept, 0o755)
+
+        self.assertEqual(exists(built), [False] * 4)
+        self.assertTrue(os.path.isfile(os.path.join(kept, "file")))
+        self.assertEqual(freed, before - left)
+        self.assertGreater(left, 0)
+        self.assertIn(f"could not remove {target}: [Errno 13] Permission denied: '{kept}/file'", out)
+        self.assertNotIn(f"removed {target}", out)
+        self.assertIn("removed the target/ of 0 of 1 other worktrees", out)
 
     def test_without_origin_main_nothing_counts_as_merged(self) -> None:
         path, built = self.worktree("done")
