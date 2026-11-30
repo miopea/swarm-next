@@ -292,10 +292,11 @@ fn could_not_read(command: &str) -> String {
 /// part it cannot read decides what runs (ADR 0190). The part may be a
 /// merge, so the hold is the same as for text it cannot read, and so is the
 /// answer however often it is sent. Run from a script file, the command
-/// would run unread, as the gate never reads a script's contents.
+/// would run unread, as the gate never reads a script's contents, and so
+/// would a part that merges run apart from what mentions a merge.
 fn cannot_read_a_part(command: &str) -> String {
     format!(
-        "Swarm held this command as a possible merge (ADR 0179). It can read the command as shell, and the command's text mentions a merge ({}), but a part of it that Swarm cannot read decides what runs (ADR 0190). That is a word bash computes, such as an unquoted $VAR or a $(...), where it decides what runs or what gh or curl does; or a program that may run a word or text it is given, such as eval, xargs or a git command Swarm does not know runs nothing, where that word or text spells gh or curl and a merge. Swarm holds it as if it merged a pull request someone else opened. Sending it again gets the same answer. Write a computed word out as plain text, such as the address or the pull request's number, or run the part Swarm cannot read as a command of its own whose text spells no merge. Do not move the command into a script file: Swarm does not read a script's contents, so it would run unread. If it does merge someone else's pull request in the operator's own public repositories, write it out with --match-head-commit and the head's full SHA, and ask the operator for that exact command with swarm_request_decision. Do not merge it any other way.",
+        "Swarm held this command as a possible merge (ADR 0179). It can read the command as shell, and the command's text mentions a merge ({}), but a part of it that Swarm cannot read decides what runs (ADR 0190). That is a word bash computes, such as an unquoted $VAR or a $(...), where it decides what runs or what gh or curl does; or a program that may run a word or text it is given, such as eval, xargs or a git command Swarm does not know runs nothing, where that word or text spells gh or curl and a merge. Swarm holds it as if it merged a pull request someone else opened. Sending it again gets the same answer. Write a computed word out as plain text, such as the address or the pull request's number. Only where that part merges nothing, and the command merely mentions a merge elsewhere, such as in a field name, may it run as a command of its own, apart from that mention. A part that does merge is written out in full where Swarm reads it, never moved or run apart. Do not move the command into a script file: Swarm does not read a script's contents, so it would run unread. If it does merge someone else's pull request in the operator's own public repositories, write it out with --match-head-commit and the head's full SHA, and ask the operator for that exact command with swarm_request_decision. Do not merge it any other way.",
         mention(command)
     )
 }
@@ -9118,6 +9119,9 @@ mod tests {
                 quoted,
                 "Sending it again gets the same answer",
                 "Do not move the command into a script file",
+                "Write a computed word out as plain text",
+                "Only where that part merges nothing",
+                "A part that does merge is written out in full where Swarm reads it, never moved or run apart.",
                 "--match-head-commit",
                 "swarm_request_decision",
                 "Do not merge it any other way.",
@@ -9128,6 +9132,9 @@ mod tests {
                 "could not read the command as shell",
                 "pass the file by name",
                 "though it found no merge in it",
+                // Run apart, a part that merges would run where the gate
+                // reads no mention, which holds nothing.
+                "or run the part Swarm cannot read as a command of its own",
                 "Try again",
             ] {
                 assert!(!why.contains(unsaid), "says {unsaid}: {why}");
