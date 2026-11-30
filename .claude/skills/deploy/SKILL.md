@@ -146,6 +146,51 @@ reload died at the install guard for three hours, and the release was reverted
 rather than migrated — the command existed the whole time and the error did not
 name it.
 
+### And whether the worker engine build moved
+
+The protocol can stay put while the engine still changes. The previous
+release's engine build id is in the manifest you are about to replace, so
+compare it with HEAD's, before step 9 rewrites `releases.json`:
+
+```bash
+WAS=$(python3 -c "import json;print(json.load(open('releases.json'))['payload']['releases'][0]['worker_engine_build_id'])")
+NOW=$(sh packaging/linux/worker-engine-build-id.sh .)
+[ -n "$WAS" ] && [ -n "$NOW" ] || { echo "could not read an engine build id" >&2; exit 1; }
+[ "$WAS" = "$NOW" ] && echo "same worker engine" || echo "NEW worker engine build: $WAS -> $NOW"
+```
+
+If it moved, the notes owe the operator two things:
+
+- The opening paragraph says the release brings a new worker engine build,
+  which applies by itself once every worker is resting, or from Settings with
+  Apply worker engine update.
+- Every change that lives in the engine ends with
+  `(after the worker engine update)`, unless it also takes effect in the app.
+  The engine is `swarm-terminal-host` and the workspace crates it depends on,
+  the same list the script hashes. Each merge into main that changes them, or
+  `Cargo.lock`, is one:
+
+  ```bash
+  ENGINE=$(cargo tree --locked --offline --color never -p swarm-terminal-host --edges normal --prefix none \
+    | sed -n 's#^\(swarm-[a-z0-9-]*\) v.*#crates/\1#p' | sort -u)
+  for merge in $(git rev-list --first-parent --merges --reverse "v<previous>..HEAD"); do
+    git diff --quiet "$merge^1" "$merge" -- $ENGINE Cargo.lock || git log -1 --format='%h %s' "$merge"
+  done
+  ```
+
+  Compare each merge with main before it, as this does. `git log --merges --
+  <paths>` simplifies history and drops merges: it missed two of four when
+  this was written. A `Cargo.lock` change may move a dependency only the app
+  uses, so read each before marking it.
+
+The id also moves with rustc or a dependency, with no change of ours behind
+it. Then the opening paragraph still says so, and there is no bullet to mark.
+
+Nothing else catches this. The manifest carries the id for Hives, so they
+install correctly either way. What goes missing is the line telling a person
+why their workers will restart, and which fixes wait until they do. #182 to #185
+reached main without one, and the reminder lived only in messages.
+
 ## 4. Bump — then READ IT BACK
 
 Edit `version` in the root `Cargo.toml` (eight crates share it), then let cargo

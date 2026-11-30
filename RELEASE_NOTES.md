@@ -12,6 +12,20 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.27.1
+
+No database update. Installing it keeps your workers running: the app restarts and drives the engine you have. It brings a new worker engine build, which applies by itself the next time every worker is resting, or from Settings with Apply worker engine update, which restarts loaded workers. The merge check's changes below reach workers only once that update is applied. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### New features
+- Every session now reads Swarm's whole brief. Claude Code keeps only the first 4,096 characters of a server's instructions, so the brief used to arrive cut off and its last rules never reached anyone. Each brief now fits, and the step-by-step procedures moved into skills Swarm gives its sessions: /coordinate for Queen, /verify-premise for workers, and /decisions and /report-a-finding for both. Settings › Workers › Swarm skills lists them, and turns any of them off.
+- A worker whose conversation Swarm resumes is handed Swarm's brief as it stands at that start. Until now a resumed conversation kept the brief it was first given until it was next compacted, so a change to Swarm's rules could take hours to reach it.
+
+### Fixes
+- Release manifests are checked with ed25519-dalek 3.0. The version before it brought in a curve25519-dalek with the RUSTSEC-2026-0620 security advisory.
+- When the merge check holds a command it could not read, it now says so, and says to write text that mentions a merge to a file, instead of saying it could not tell who opened a pull request and to try again. (after the worker engine update)
+- A pull request body written on a line that also runs head, tail, wc, cut, tr or sleep no longer makes the merge check hold the command. Like cat, these six run nothing they are given. (after the worker engine update)
+- The merge check holds text it cannot read when a command writes it into a git folder, where git may run it as a hook. (after the worker engine update)
+
 ## 1.27.0
 
 One database update (236): one new table and one new column, nothing rewritten. Your Hive backs up its database by itself before applying it. Installing it keeps your workers running: the app restarts and drives the engine you have. It brings a new worker engine build, which applies by itself the next time every worker is resting, or from Settings with Apply worker engine update, which restarts loaded workers. Swarm's skills reach sessions only once that update is applied. Engine protocol 19, unchanged: install with `swarm-package update`.
