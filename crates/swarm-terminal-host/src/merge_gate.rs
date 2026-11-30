@@ -344,6 +344,9 @@ enum Token {
     Pipe,
     /// Standard input from a file, a here-string or another descriptor.
     Input,
+    /// A redirection writes a file whose path names a git folder
+    /// (`names_a_git_folder`), where git may run it as a hook (ADR 0193).
+    IntoGit,
     /// A heredoc's body: what the command it belongs to reads, on standard
     /// input when it is `standard`, given no descriptor or 0 (ADR 0188). It
     /// `expands` when no part of its delimiter was quoted, so its `$(...)`
@@ -623,8 +626,10 @@ enum Target {
     /// The next word is part of the command.
     #[default]
     None,
-    /// A redirection's file.
+    /// A file a redirection only reads.
     File,
+    /// A file a redirection writes, or opens to write: any with a `>`.
+    Written,
     /// A here-string's word, what the command reads, on standard input
     /// when `true`.
     HereString(bool),
@@ -1298,8 +1303,10 @@ impl Lexer {
         if first == '>' {
             chars.next_if_eq(&'|');
         }
-        while matches!(chars.peek(), Some('<' | '>')) {
-            chars.next();
+        // `<>` opens its file to write, as `>` and `>>` do.
+        let mut writes = first == '>';
+        while let Some(next) = chars.next_if(|next| matches!(next, '<' | '>')) {
+            writes |= next == '>';
         }
         if first == '<' || onto_input {
             self.tokens.push(Token::Input);
@@ -1319,7 +1326,11 @@ impl Lexer {
             }
             return Some(());
         }
-        self.target = Target::File;
+        self.target = if writes {
+            Target::Written
+        } else {
+            Target::File
+        };
         Some(())
     }
 
@@ -1424,7 +1435,12 @@ impl Lexer {
                         });
                     }
                     Target::HereString(_) => self.tokens.push(Token::Input),
-                    Target::File | Target::None => {}
+                    // A file written into a git folder may be a hook git
+                    // runs (ADR 0193).
+                    Target::Written if names_a_git_folder(&word) => {
+                        self.tokens.push(Token::IntoGit);
+                    }
+                    Target::Written | Target::File | Target::None => {}
                 }
             }
             self.started = false;
@@ -2226,9 +2242,12 @@ fn merges_within(text: &str, cwd: Option<&Path>, scope: Scope) -> (Parsed, bool)
 /// run later. A body that cannot be read as commands is left as data only
 /// when no command here, nor any around it, can run what it is given, with
 /// what an unquoted one expands still read (ADR 0188). What bash computes
-/// in such a body runs only as it expands.
+/// in such a body runs only as it expands. Run in a git folder, where
+/// whatever it writes may be a hook git runs, no body is data (ADR 0193).
 fn merges_among(tokens: &[Token], cwd: Option<&Path>, scope: Scope) -> (Parsed, bool) {
-    let data = scope.plain && runs_nothing_it_is_given(tokens);
+    let data = scope.plain
+        && !cwd.is_some_and(|cwd| names_a_git_folder(&cwd.to_string_lossy()))
+        && runs_nothing_it_is_given(tokens);
     let names_hold = scope.names_hold && !redefines_names(tokens);
     let mut doubted = tokens.contains(&Token::Opaque) || defines_a_function_by_name(tokens);
     let mut folder = cwd.map(Path::to_path_buf);
@@ -2621,7 +2640,7 @@ impl<'a> From<&'a [Token]> for Simple<'a> {
                 }
                 Token::Input => command.redirected = true,
                 Token::Apart => command.apart = true,
-                Token::Opaque | Token::Break | Token::Pipe => {}
+                Token::Opaque | Token::IntoGit | Token::Break | Token::Pipe => {}
             }
         }
         command
@@ -2837,10 +2856,12 @@ fn names_a_program(name: &str) -> bool {
 /// no value read as a name, and every command one of a few that print,
 /// store or send what they read. That includes the commands a substitution
 /// or a process substitution runs (ADR 0190), and those an unquoted heredoc
-/// runs as it is read (ADR 0188).
+/// runs as it is read (ADR 0188). None writes into a git folder, where git
+/// runs the hooks it finds (ADR 0193).
 fn runs_nothing_it_is_given(tokens: &[Token]) -> bool {
     let mut piped = false;
     !tokens.contains(&Token::Opaque)
+        && !tokens.contains(&Token::IntoGit)
         && tokens
             .split_inclusive(|token| matches!(token, Token::Break | Token::Pipe))
             .all(|command| {
@@ -2907,6 +2928,7 @@ const GIT_INERT: &[&str] = &[
 ///   than as a text flag's value, and not as `gh gist edit`, which opens
 ///   the editor with no flag.
 /// - git counts without a flag that names a program for it to run.
+/// - tee and cd count without a word naming a git folder (ADR 0193).
 fn inert(command: &[Token], fed: bool) -> bool {
     let words: Vec<(&str, Option<bool>)> = command.iter().filter_map(Token::said).collect();
     let Some((&(first, None), arguments)) = words.split_first() else {
@@ -2918,6 +2940,9 @@ fn inert(command: &[Token], fed: bool) -> bool {
             arguments.first(),
             Some(&(word, printed)) if printed.is_some() || word.starts_with("-v")
         ),
+        // A file tee writes, or a folder cd moves to so the next command
+        // writes there, may be in a git folder, where git runs hooks.
+        Some("tee" | "cd") if arguments.iter().any(|&(word, _)| names_a_git_folder(word)) => false,
         Some(name) if INERT.contains(&name) => true,
         Some("gh") => {
             let plain: Vec<String> = arguments.iter().map(|&(word, _)| word.to_owned()).collect();
@@ -2940,6 +2965,16 @@ fn inert(command: &[Token], fed: bool) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a path, as written, names a git folder or something in one: a
+/// part of it that is `.git`, or ends in `.git` as a bare repository's
+/// folder does, in any case, as a file system that ignores case reads it.
+/// git runs a hook it finds there when it commits, pushes or checks out
+/// (ADR 0193).
+fn names_a_git_folder(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.to_ascii_lowercase().ends_with(".git"))
 }
 
 /// gh's one-letter flags that take a value in every gh command that has
@@ -4875,6 +4910,7 @@ mod tests {
                     word, splits: true, ..
                 } => format!("<split:{word}>"),
                 Token::Opaque => "<opaque>".to_owned(),
+                Token::IntoGit => "<into-git>".to_owned(),
                 Token::Break => "<break>".to_owned(),
                 Token::Pipe => "<pipe>".to_owned(),
                 Token::Input => "<input>".to_owned(),
@@ -7922,6 +7958,95 @@ mod tests {
         ] {
             assert!(!refused(&command), "{command}");
         }
+    }
+
+    /// git runs a hook it finds in a git folder when it commits, pushes or
+    /// checks out, so a heredoc the gate cannot read is not data where the
+    /// line writes it into one: through a redirection or tee, after a cd
+    /// there, or run from inside one. Files anywhere else, and reading a
+    /// git folder, are as before (ADR 0193).
+    #[test]
+    fn an_unreadable_heredoc_written_into_a_git_folder_is_held() {
+        let body = "<<'EOF'\nit's gh pr merge 5\nEOF\n";
+        for held in [
+            format!("cat > .git/hooks/pre-push {body}git push"),
+            format!("cat > .git/hooks/pre-commit {body}git commit -m x"),
+            // A config there may name a program git runs, as core.fsmonitor.
+            format!("cat >> .git/config {body}git status"),
+            format!("cat > /srv/r/.git/hooks/pre-push {body}git push"),
+            format!("cat >> .git/hooks/pre-push {body}git push"),
+            format!("cat >| .git/hooks/pre-push {body}git push"),
+            format!("cat &> .git/hooks/pre-push {body}git push"),
+            format!("cat >& .git/hooks/pre-push {body}git push"),
+            format!("cat 1> .git/hooks/pre-push {body}git push"),
+            format!("cat <> .git/hooks/pre-push {body}git push"),
+            format!("cat > .GIT/hooks/pre-push {body}git push"),
+            format!("cat > '.git/hooks/pre-push' {body}git push"),
+            format!("cat > \"$R/.git/hooks/pre-push\" {body}git push"),
+            format!("(cat > .git/hooks/pre-push {body}) && git push"),
+            format!("cat > /srv/x.git/hooks/post-receive {body}git push /srv/x.git"),
+            format!("cat {body}| tee .git/hooks/pre-push; git push"),
+            format!("tee -a .git/hooks/pre-push >/dev/null {body}git push"),
+            format!("/usr/bin/tee .git/hooks/pre-push {body}git push"),
+            format!("cd .git/hooks && cat > pre-push {body}git push"),
+            format!("cd -P .git && cat > hooks/pre-push {body}git push"),
+            // With no git on the line, the hook runs at the next push.
+            format!("cat > .git/hooks/pre-push {body}"),
+        ] {
+            assert!(unclear(&held), "{held}");
+        }
+        for cwd in ["/srv/r/.git/hooks", "/srv/x.git", "/srv/r/.GIT"] {
+            assert_eq!(
+                merges_in(
+                    &format!("cat > pre-push {body}git push"),
+                    Some(Path::new(cwd)),
+                    0
+                ),
+                Parsed::Unclear,
+                "run in {cwd}"
+            );
+        }
+
+        for data in [
+            format!("cat > body.md {body}gh pr view 3"),
+            format!("cat > \"$D/body.md\" {body}gh pr view 3"),
+            format!("cat > ~/body.md {body}gh pr view 3"),
+            format!("cat > /dev/null {body}gh pr view 3"),
+            format!("cat > .gitignore {body}gh pr view 3"),
+            format!("cat > .gitattributes {body}gh pr view 3"),
+            format!("cat > .github/workflows/x.yml {body}gh pr view 3"),
+            format!("cat > x.git.log {body}gh pr view 3"),
+            format!("cat < .git/HEAD; ls .git/hooks; cat > body.md {body}gh pr view 3"),
+            format!("grep -r x .git > out.txt; cat > body.md {body}gh pr view 3"),
+            format!("cd /srv/r && cat > body.md {body}gh pr view 3"),
+            format!("git commit -F - {body}"),
+        ] {
+            assert_eq!(
+                merges_in(&data, Some(Path::new("/srv")), 0),
+                Parsed::Merges(Vec::new()),
+                "{data}"
+            );
+        }
+        assert_eq!(
+            merges_in(
+                &format!("cat > pre-push {body}git push"),
+                Some(Path::new("/srv/r/.github")),
+                0
+            ),
+            Parsed::Merges(Vec::new()),
+            "a folder whose name only starts with .git"
+        );
+
+        // A body the gate reads is read as commands, as before.
+        assert_eq!(
+            only_merge(
+                "cat > .git/hooks/pre-push <<'EOF'\ngh pr merge 9\nEOF\ngit push",
+                "/srv"
+            )
+            .pull_request
+            .as_deref(),
+            Some("9")
+        );
     }
 
     fn pull(author: &str, owner: &str, public: bool) -> Facts {
