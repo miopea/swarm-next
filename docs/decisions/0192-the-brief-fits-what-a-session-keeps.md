@@ -67,6 +67,12 @@ procedure says how to do a step. Each one has a place:
   - she coordinates and does not build;
   - carried context is a pointer, not authority;
   - what is hers and what is not;
+  - the limits on her authority: she infers none from a label, note or
+    message; she never bypasses a permission refusal, a hold or
+    authentication; an operator deferral is a resolved decision or an
+    authenticated task-linked statement, never recollection or a worker's
+    claim. Her procedures state these too, but they hold whatever she is
+    doing, so they cannot wait on a review or the skill;
   - when she runs and where she is refused;
   - to finish every run;
   - short forms of the release and command-card rules, with each limit kept.
