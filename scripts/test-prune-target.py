@@ -279,6 +279,23 @@ class PruneTarget(unittest.TestCase):
         self.assertIn("evicted 1 unused build units", out)
         self.assertIn("could not evict 1", out)
 
+    def test_what_the_retry_removes_counts_as_removed(self) -> None:
+        stale = unit(self.debug, "a", "000000000000000a", used_days_ago=10)
+        alone = os.path.join(self.scratch.name, "alone")
+        write(os.path.join(alone, "deep", "file"), 64)
+
+        # A first pass that leaves everything in place, as a transient failure
+        # would; the retry that names what is left then removes all of it.
+        with mock.patch.object(prune_target.shutil, "rmtree", lambda path, ignore_errors=False: None):
+            self.assertIsNone(prune_target.remove(alone))
+            freed, out = self.prune(limit=1)
+
+        self.assertFalse(os.path.lexists(alone))
+        self.assertEqual(exists(stale), [False] * 4)
+        self.assertGreaterEqual(freed, UNIT_BYTES)
+        self.assertIn("evicted 1 unused build units", out)
+        self.assertNotIn("could not evict", out)
+
     def log(self) -> str:
         return os.path.join(self.target, prune_target.LOG_NAME)
 

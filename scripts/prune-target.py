@@ -200,11 +200,12 @@ def unlock(held: list[int]) -> None:
         os.close(fd)
 
 
-def reason_left(path: str) -> str:
+def reason_left(path: str) -> str | None:
     """Why `path` is still there: what is left under it, tried again deepest first.
 
     rmtree reports an entry by its name alone, relative to a directory it has
     open, so each one is retried here by its full path to name it properly.
+    Returns None when the retry removes all of it after all.
     """
     for root, dirs, files in os.walk(path, topdown=False):
         for name in files + dirs:
@@ -220,9 +221,11 @@ def reason_left(path: str) -> str:
                 return str(error)
     try:
         os.rmdir(path)
+    except FileNotFoundError:
+        pass
     except OSError as error:
         return str(error)
-    return f"{path} is still there"
+    return None
 
 
 def remove(path: str) -> str | None:
