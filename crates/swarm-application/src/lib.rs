@@ -761,6 +761,11 @@ impl ApiaryService {
             let found = swarm_domain::hive_conditions(
                 &swarm_domain::HiveHealthEvidence {
                     last_contact_at: member.last_contact_at,
+                    in_touch_since: swarm_domain::in_touch_since(
+                        &self.store.member_contact_history(member.hive_id, now)?,
+                        member.last_contact_at,
+                        now,
+                    ),
                     version,
                     health,
                 },

@@ -288,6 +288,9 @@ impl HiveCondition {
 pub struct HiveHealthEvidence<'a> {
     /// When the Hive last reached the Keeper, if ever.
     pub last_contact_at: Option<i64>,
+    /// When its current spell in touch with the Keeper began, from its contact
+    /// history ([`crate::in_touch_since`]). `None` when the Keeper cannot say.
+    pub in_touch_since: Option<i64>,
     /// How its reported release stands against the Apiary's.
     pub version: Option<(VersionStanding, &'a str)>,
     /// What the Hive last said about itself. Absent from a release before
@@ -321,8 +324,7 @@ pub fn hive_conditions(evidence: &HiveHealthEvidence<'_>, now: i64) -> Vec<HiveC
         found.push(HiveCondition::FailingSync {
             step: sync.failed_step.clone(),
             last_success_at: sync.last_success_at,
-            sustained: sync
-                .last_success_at
+            sustained: failing_seen_since(sync.last_success_at, evidence.in_touch_since)
                 .is_none_or(|at| now.saturating_sub(at) >= SUSTAINED_FAILURE_SECONDS),
         });
     }
@@ -393,6 +395,23 @@ pub fn hive_conditions(evidence: &HiveHealthEvidence<'_>, now: i64) -> Vec<HiveC
     found
 }
 
+/// Since when a Hive's sync has been failing where the Keeper could hear it:
+/// its last success, or its return into touch if that is later.
+///
+/// ⚠️ TIME AWAY IS NOT TIME FAILING. A Hive that is switched off, asleep or
+/// offline cannot sync, and cannot say so, and its first pass back often fails
+/// before its network is up. Counted from its last success, every return from a
+/// break longer than ten minutes was pushed at once: 49 of the 54 sync raises
+/// from 2026-10-13 to 2026-12-01 were withdrawn as cleared by themselves, most
+/// within half a minute.
+///
+/// A spell is known only to its five-minute slot, so the Hive is taken to have
+/// come back at the END of that slot, the latest it can have. Its failure then
+/// has ten minutes in touch to clear before it is pushed, never fewer.
+fn failing_seen_since(last_success_at: Option<i64>, in_touch_since: Option<i64>) -> Option<i64> {
+    last_success_at.max(in_touch_since.map(|since| since.saturating_add(CONTACT_SLOT_SECONDS)))
+}
+
 /// The start of the contact-history slot `at` falls in.
 #[must_use]
 pub const fn contact_slot(at: i64) -> i64 {
@@ -435,8 +454,17 @@ mod tests {
     fn evidence(health: &HiveHealthReport) -> HiveHealthEvidence<'_> {
         HiveHealthEvidence {
             last_contact_at: Some(NOW - 20),
+            in_touch_since: Some(NOW - CONTACT_HISTORY_SECONDS),
             version: Some((VersionStanding::Current, "1.16.10")),
             health: Some(health),
+        }
+    }
+
+    /// Whether the failing sync `found` starts with is pushed.
+    fn failing_sync_pushed(found: &[HiveCondition]) -> bool {
+        match found {
+            [condition @ HiveCondition::FailingSync { .. }, ..] => condition.pushes(),
+            other => panic!("expected a failing sync first, found {other:?}"),
         }
     }
 
@@ -529,6 +557,82 @@ mod tests {
             ]
         );
         assert!(found.iter().all(|condition| !condition.pushes()));
+    }
+
+    /// ⚠️ TIME AWAY IS NOT TIME FAILING. A Hive off for forty minutes came back
+    /// with no network yet, failed its first passes, and was pushed at once as
+    /// not having synced in 43 minutes; it synced two minutes later. Its
+    /// failure is now timed from its return, which is known to the slot.
+    #[test]
+    fn a_hive_back_from_a_break_has_ten_minutes_in_touch_before_its_failure_is_pushed() {
+        let mut health = healthy();
+        health.sync = ReportedSync {
+            condition: FederationSyncCondition::Offline,
+            failed_step: Some("project catalog".to_owned()),
+            last_success_at: Some(NOW - 2_580),
+            consecutive_failures: 6,
+        };
+        // In touch until forty minutes ago, then back two minutes ago.
+        let back = NOW - 120;
+        let since = crate::in_touch_since(
+            &[NOW - 2_700, NOW - 2_400, contact_slot(back)],
+            Some(back),
+            NOW,
+        );
+        assert_eq!(since, Some(contact_slot(back)), "a new spell, to the slot");
+        let pushed = |now: i64| {
+            failing_sync_pushed(&hive_conditions(
+                &HiveHealthEvidence {
+                    last_contact_at: Some(now - 10),
+                    in_touch_since: since,
+                    ..evidence(&health)
+                },
+                now,
+            ))
+        };
+        assert!(!pushed(NOW), "shown as retrying, not pushed");
+        let pushed_from = contact_slot(back) + CONTACT_SLOT_SECONDS + SUSTAINED_FAILURE_SECONDS;
+        assert!(!pushed(pushed_from - 1));
+        assert!(pushed(pushed_from), "still failing ten minutes in touch");
+        assert!(
+            pushed_from - back >= SUSTAINED_FAILURE_SECONDS,
+            "never fewer than ten minutes after it came back"
+        );
+    }
+
+    /// The other half: a failure that lasts ten minutes while the Hive is in
+    /// touch is pushed as it always was.
+    #[test]
+    fn a_failure_ten_minutes_long_in_touch_is_still_pushed() {
+        let mut health = healthy();
+        health.sync.condition = FederationSyncCondition::Incompatible;
+        health.sync.failed_step = Some("project catalog".to_owned());
+        let pushed = |health: &HiveHealthReport, in_touch_since: Option<i64>| {
+            failing_sync_pushed(&hive_conditions(
+                &HiveHealthEvidence {
+                    in_touch_since,
+                    ..evidence(health)
+                },
+                NOW,
+            ))
+        };
+        let all_day = Some(NOW - CONTACT_HISTORY_SECONDS);
+        health.sync.last_success_at = Some(NOW - SUSTAINED_FAILURE_SECONDS);
+        assert!(pushed(&health, all_day));
+        health.sync.last_success_at = Some(NOW - SUSTAINED_FAILURE_SECONDS + 1);
+        assert!(!pushed(&health, all_day));
+        // A Hive that has never synced is timed from its spell in touch.
+        health.sync.last_success_at = None;
+        assert!(pushed(&health, all_day));
+        let back = |seconds_ago: i64| Some(NOW - CONTACT_SLOT_SECONDS - seconds_ago);
+        assert!(!pushed(&health, back(SUSTAINED_FAILURE_SECONDS - 1)));
+        assert!(pushed(&health, back(SUSTAINED_FAILURE_SECONDS)));
+        // A Keeper that cannot say when the spell began times it from the last
+        // success, as before.
+        health.sync.last_success_at = Some(NOW - SUSTAINED_FAILURE_SECONDS);
+        assert!(pushed(&health, None));
+        health.sync.last_success_at = None;
+        assert!(pushed(&health, None));
     }
 
     #[test]
@@ -671,6 +775,7 @@ mod tests {
         health.disk.pressure = ResourcePressure::Critical;
         let quiet = HiveHealthEvidence {
             last_contact_at: Some(NOW - MEMBER_QUIET_SECONDS),
+            in_touch_since: None,
             version: Some((VersionStanding::Behind, "1.15.0")),
             health: Some(&health),
         };
@@ -687,6 +792,7 @@ mod tests {
         );
         let never = HiveHealthEvidence {
             last_contact_at: None,
+            in_touch_since: None,
             version: None,
             health: None,
         };
