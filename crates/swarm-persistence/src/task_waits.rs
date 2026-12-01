@@ -613,6 +613,14 @@ impl TaskStore {
     /// Nor is a block entered from Draft: a draft was never made ready to start,
     /// so when its wait clears it is Queen's to move (ADR 0152).
     ///
+    /// ⚠️ WORK THE OPERATOR'S ANSWER PARKED OUT OF AWAITING RELEASE GOES BACK
+    /// THERE, not to Ready (ADR 0106, addendum of 2026-12-01). It was finished
+    /// and accepted; Ready handed it to its worker as new work and took it out of
+    /// the release queue, where the tag sweep could no longer close it. The park
+    /// left Awaiting Release by a direct write outside the move table, so the
+    /// return is that write's exact inverse rather than a new move anyone can
+    /// make: `return_parked_release`.
+    ///
     /// Runs in the coordination pass: every 30 seconds, and straight after a
     /// decision is answered or Done is pressed. A wait on Queen that she has
     /// answered comes back on the next pass (ADR 0166).
@@ -621,10 +629,17 @@ impl TaskStore {
     /// Returns database failures. A task that cannot move is reported in
     /// `held` and stays for the next pass rather than failing the rest.
     pub fn resume_cleared_waits(&self, now: i64) -> Result<ResumedWaits, TaskStoreError> {
-        let due: Vec<(String, String, String, Option<String>)> = {
+        // Task id, wait kind, needs, party, and whether Done is clearing a park
+        // taken from Awaiting Release.
+        type Due = (String, String, String, Option<String>, bool);
+        let due: Vec<Due> = {
             let connection = self.connection()?;
             let mut statement = connection.prepare(&format!(
-                "SELECT t.id, w.kind, w.needs, w.party
+                "SELECT t.id, w.kind, w.needs, w.party,
+                        w.kind = 'operator_action' AND EXISTS(
+                            SELECT 1 FROM task_activity entered
+                            WHERE entered.sequence = {BLOCK_ENTRY}
+                              AND entered.from_state = 'awaiting_release')
                  FROM tasks t
                  JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
                  WHERE t.state = 'blocked' AND t.removed_at IS NULL
@@ -639,14 +654,31 @@ impl TaskStore {
             ))?;
             statement
                 .query_map(params![now, MAX_RESUMED_PER_PASS], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
                 })?
                 .collect::<Result<_, _>>()?
         };
         let mut outcome = ResumedWaits::default();
-        for (task_id, kind, needs, party) in due {
+        for (task_id, kind, needs, party, parked_from_release) in due {
             let id = TaskId::from_str(&task_id)
                 .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?;
+            if parked_from_release {
+                let note = format!(
+                    "Came back by itself: the operator pressed Done on \"{needs}\". Back in \
+                     Awaiting Release, where their answer found it: the work was finished and \
+                     waits only to ship."
+                );
+                if self.return_parked_release(id, &note)? {
+                    outcome.resumed.push(id);
+                }
+                continue;
+            }
             let note = match kind.as_str() {
                 "task" => "Came back by itself: every task it was waiting on is complete.".to_owned(),
                 "decision" => "Came back by itself: the operator answered the decision it was waiting on. Read the answer before going on.".to_owned(),
@@ -671,6 +703,38 @@ impl TaskStore {
             }
         }
         Ok(outcome)
+    }
+
+    /// Puts work parked out of Awaiting Release back there. The exact inverse of
+    /// the park's own write in `park_when_operator_owes_the_action`, and as
+    /// narrow: only a task still Blocked is moved, so one somebody moved in the
+    /// meantime is left where they put it, and `false` says so.
+    ///
+    /// Nothing else is re-armed, because nothing else was taken away. The park
+    /// queued no briefing, wrote no lifecycle intent and kept the task's named
+    /// releaser, so its return owes the worker no briefing (the work is not
+    /// theirs to do) and the release resumes the stay it was interrupted in.
+    fn return_parked_release(&self, id: TaskId, note: &str) -> Result<bool, TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let moved = transaction.execute(
+            "UPDATE tasks SET state = 'awaiting_release', blocked_until = NULL,
+                 updated_at = unixepoch()
+             WHERE id = ?1 AND state = 'blocked' AND removed_at IS NULL",
+            [id.to_string()],
+        )?;
+        if moved == 0 {
+            return Ok(false);
+        }
+        let system = TaskActivityActor::system();
+        transaction.execute(
+            "INSERT INTO task_activity (task_id, kind, from_state, to_state, note, actor_kind, actor_id)
+             VALUES (?1, 'state_changed', 'blocked', 'awaiting_release', ?2, ?3, NULL)",
+            params![id.to_string(), note, system.kind.to_string()],
+        )?;
+        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        transaction.commit()?;
+        Ok(true)
     }
 }
 

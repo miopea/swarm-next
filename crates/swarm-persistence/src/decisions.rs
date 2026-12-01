@@ -2052,6 +2052,12 @@ pub fn hides_command_text(character: char) -> bool {
 ///
 /// The assignment is KEPT. The task is resting, not reassigned, and returns to
 /// the same worker when the operator lifts it.
+///
+/// ⚠️ THE ROW THAT PARKS IT NAMES THE STATE IT WAS PARKED FROM, because Done
+/// reads it back. Work parked out of Awaiting Release goes back there, not to
+/// Ready (ADR 0106, addendum of 2026-12-01). Before that, 10 of the 50 parks on
+/// the Keeper took finished work out of the release queue and handed it to its
+/// worker as if it were new, where the tag sweep could no longer close it.
 fn park_when_operator_owes_the_action(
     transaction: &rusqlite::Transaction<'_>,
     id: DecisionRequestId,
@@ -2091,10 +2097,11 @@ fn park_when_operator_owes_the_action(
         [&task_id],
     )?;
     transaction.execute(
-        "INSERT INTO task_activity (task_id, kind, to_state, note, actor_kind, actor_id)
-         VALUES (?1, 'state_changed', 'blocked', ?2, 'operator', NULL)",
+        "INSERT INTO task_activity (task_id, kind, from_state, to_state, note, actor_kind, actor_id)
+         VALUES (?1, 'state_changed', ?2, 'blocked', ?3, 'operator', NULL)",
         params![
             &task_id,
+            &state,
             format!(
                 "Parked by the operator's own answer \"{action}\" on decision {id}, which is an \
                  action they carry out themselves. Held here, still assigned, until they clear it \
@@ -4660,6 +4667,170 @@ mod tests {
         assert!(
             store.complete_operator_wait(task_id, i64::MAX / 2).is_err(),
             "Done on work that owes the operator nothing must refuse"
+        );
+    }
+
+    /// A worker's task moved to `parked_from`, then parked by the operator's
+    /// answer that they will act themselves.
+    fn parked_from_state(parked_from: swarm_domain::TaskState) -> (TaskStore, WorkerId, TaskId) {
+        use swarm_domain::TaskState::{Active, AwaitingRelease, Review};
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        let (worker, task_id) = parked_fixture(&store);
+        if parked_from != Active {
+            store.transition_task(task_id, Review).unwrap();
+        }
+        if parked_from == AwaitingRelease {
+            store.transition_task(task_id, AwaitingRelease).unwrap();
+        }
+        let actions = vec!["I will reload it myself".to_owned(), "You do it".to_owned()];
+        let mine = vec!["I will reload it myself".to_owned()];
+        let created = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(task_id),
+                operator_actions: &mine,
+                ..request(queen.id, &actions)
+            })
+            .unwrap();
+        store
+            .resolve_decision_request(created.id, "I will reload it myself", "", "control_room")
+            .unwrap();
+        (store, worker, task_id)
+    }
+
+    /// The task's newest state change: from, to, and who made it.
+    fn last_state_change(store: &TaskStore, task_id: TaskId) -> (String, String, String) {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT from_state, to_state, actor_kind FROM task_activity
+                 WHERE task_id = ?1 AND kind = 'state_changed'
+                 ORDER BY sequence DESC LIMIT 1",
+                [task_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    /// ⚠️ DONE PUT FINISHED WORK BACK IN ITS WORKER'S QUEUE. On the Keeper,
+    /// 2026-12-01: an answer the operator owed parked a task out of Awaiting
+    /// Release, and Done brought it back as Ready, so it read as new work and had
+    /// left the release queue the tag sweep closes. 10 of the 50 parks recorded
+    /// there had been taken from Awaiting Release. Done now returns released work
+    /// to Awaiting Release; Review and Active work still comes back to its worker
+    /// as Ready (ADR 0154: Review is not a place to wait).
+    #[test]
+    fn pressing_done_returns_released_work_to_awaiting_release() {
+        use swarm_domain::TaskState::{Active, AwaitingRelease, Blocked, Ready, Review};
+        for (parked_from, after_done) in [
+            (AwaitingRelease, AwaitingRelease),
+            (Review, Ready),
+            (Active, Ready),
+        ] {
+            let (store, worker, task_id) = parked_from_state(parked_from);
+            let parked = store.get_task(task_id).unwrap();
+            assert_eq!(parked.state, Blocked, "{parked_from}: the answer parks it");
+            assert_eq!(
+                store.operator_waits().unwrap().len(),
+                1,
+                "{parked_from}: the operator still gets their Done"
+            );
+            assert_eq!(
+                last_state_change(&store, task_id),
+                (
+                    parked_from.to_string(),
+                    "blocked".to_owned(),
+                    "operator".to_owned()
+                ),
+                "the park names the state it took the task from"
+            );
+            let rows = |table: &str| -> i64 {
+                store
+                    .connection()
+                    .unwrap()
+                    .query_row(
+                        &format!("SELECT count(*) FROM {table} WHERE task_id = ?1"),
+                        [task_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .unwrap()
+            };
+            let briefed_before = rows("task_dispatches");
+
+            store.complete_operator_wait(task_id, i64::MAX / 2).unwrap();
+
+            let task = store.get_task(task_id).unwrap();
+            assert_eq!(
+                task.state, after_done,
+                "{parked_from}: where Done returns it"
+            );
+            assert_eq!(task.park, None);
+            assert_eq!(task.assigned_worker_id, Some(worker));
+            assert_eq!(
+                last_state_change(&store, task_id),
+                (
+                    "blocked".to_owned(),
+                    after_done.to_string(),
+                    "system".to_owned()
+                ),
+                "{parked_from}: the history records the return"
+            );
+            if after_done == AwaitingRelease {
+                assert_eq!(
+                    rows("task_dispatches"),
+                    briefed_before,
+                    "released work owes its worker no new briefing"
+                );
+            }
+            assert_eq!(
+                rows("queen_task_review_receipts"),
+                0,
+                "{parked_from}: the park leaves no receipt"
+            );
+            assert!(
+                store.complete_operator_wait(task_id, i64::MAX / 2).is_err(),
+                "{parked_from}: Done a second time owes nothing"
+            );
+        }
+    }
+
+    /// A draft parked by an answer now names Draft as where it was parked from,
+    /// so when Done clears it, it is Queen's to route like any draft whose wait
+    /// cleared (ADR 0152), rather than turning Ready with nobody having routed it.
+    #[test]
+    fn a_draft_parked_by_an_answer_is_queens_to_route_after_done() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        let draft = store
+            .create_task("Operator-only console step", "/workspace/park")
+            .unwrap();
+        let actions = vec!["I will do it".to_owned(), "You do it".to_owned()];
+        let mine = vec!["I will do it".to_owned()];
+        let created = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(draft.id),
+                operator_actions: &mine,
+                ..request(queen.id, &actions)
+            })
+            .unwrap();
+        store
+            .resolve_decision_request(created.id, "I will do it", "", "control_room")
+            .unwrap();
+        assert_eq!(
+            store.get_task(draft.id).unwrap().state,
+            swarm_domain::TaskState::Blocked
+        );
+
+        store
+            .complete_operator_wait(draft.id, i64::MAX / 2)
+            .unwrap();
+
+        let task = store.get_task(draft.id).unwrap();
+        assert_eq!(task.state, swarm_domain::TaskState::Blocked);
+        assert!(
+            task.wait.is_some_and(|wait| wait.entered_from_draft),
+            "the cleared wait reads as a draft's, Queen's to route"
         );
     }
 

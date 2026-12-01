@@ -74,7 +74,9 @@ Leaving `blocked` already hides the park by derivation — but the row would
 survive, and the next unrelated block on that task would read as an operator
 park and stay covered in review. A stale deferral quietly covering a real
 blocker is worse than the stall this removes, so discharging deletes the
-evidence. The task returns to `ready` with its worker.
+evidence. The task returns to `ready` with its worker, unless it was parked out
+of Awaiting Release: that work goes back to Awaiting Release (see the addendum
+of 2026-12-01).
 
 Rejected: auto-lifting on `DecisionDischarge::Discharged`, because discharge
 reads `Unknown` without a text-naming link and would silently never lift in the
@@ -101,3 +103,55 @@ per-request rather than automatic.
 Work that is operator-gated with NO decision ever filed stays invisible. That is
 the older and larger problem ADR 0104's comment names, and nothing here touches
 it: this only parks work the operator explicitly took on.
+
+## Addendum 2026-12-01: Done returns released work to Awaiting Release
+
+**What went wrong.** The park takes any open, unblocked task, including one in
+Awaiting Release: finished, accepted work that waits only to ship. Done always
+returned a park to Ready. Released work therefore came back as new work for its
+worker, and it had left the release queue, so the tag sweep could no longer
+close it.
+
+On the Keeper, 10 of the 50 parks recorded by 2026-12-01 had been taken from
+Awaiting Release. None of them went back there: 9 came back Ready and 1 went
+Active.
+
+**The rule.**
+- The row that parks a task now records the state it was parked from, in
+  `from_state`.
+- When Done clears a park taken from Awaiting Release, the task goes back to
+  Awaiting Release.
+- Every other park returns to Ready, as before.
+
+**Why the return is not a move in the table.** The park leaves Awaiting Release
+by a direct write. Awaiting Release → Blocked is not a move the table allows,
+and Blocked → Awaiting Release is not one either. Adding it to the table would
+let Queen send blocked work to Awaiting Release without accepting it in review.
+So the return is the park's exact inverse instead:
+- it moves only a task still Blocked;
+- it queues no briefing, because the work is not the worker's to do;
+- it keeps the named releaser the park left in place.
+
+**Review stays as it was.** A park taken from Review returns to Ready with its
+worker. ADR 0154 says Review is not a place to wait, and work the operator
+deferred goes back to its worker to block on a named wait.
+
+**Drafts follow ADR 0152.** A park taken from Draft now records Draft as its
+origin. Done therefore leaves it Blocked for Queen to route, like any draft
+whose wait cleared, instead of turning it Ready when nobody has routed it.
+
+**Not changed.** Parks recorded before this carry no `from_state`, and Done
+returns them to Ready as before. None were open on the Keeper from Awaiting
+Release when this was written, so none needed repair.
+
+**Validation.**
+- `pressing_done_returns_released_work_to_awaiting_release`. For each of
+  Awaiting Release, Review and Active, the test checks that:
+  - the answer parks the task, and the operator gets their Done item;
+  - the park records the state it was taken from;
+  - Done returns the task to Awaiting Release or Ready, and the history says so;
+  - released work queues no new briefing;
+  - no receipt is left behind.
+- `a_draft_parked_by_an_answer_is_queens_to_route_after_done`.
+- Ablations: without the return, the Awaiting Release case comes back Ready.
+  Without `from_state`, both tests fail.
