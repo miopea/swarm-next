@@ -17312,6 +17312,89 @@ mod tests {
         assert!(pending().is_empty(), "the answer still holds");
     }
 
+    /// ⚠️ ADR 0114, ADDENDUM 2026-12-01: TIME AWAY IS NOT TIME FAILING. A
+    /// member that keeps failing for ten minutes in touch is raised; one back
+    /// from a break whose first passes fail before its network is up is not,
+    /// judged from the contact this Keeper recorded for it.
+    #[test]
+    fn a_member_back_from_a_break_is_not_raised_for_its_first_failed_passes() {
+        use swarm_domain::DecisionRequestState::{self, Pending, Withdrawn};
+        const NONE: [DecisionRequestState; 0] = [];
+        let start = swarm_domain::contact_slot(unix_timestamp());
+        let (keeper, member, card) = keeper_and_candidate(start);
+        let credential = complete_join(&keeper, &member, &card, "https://keeper.invalid", start);
+        keeper.ensure_queen("/tmp/keeper").unwrap();
+        let service = swarm_application::ApiaryService::new(keeper.clone());
+        let send = |at: i64, failing: bool, last_success_at: i64| {
+            let report = swarm_domain::HiveHealthReport {
+                schema_version: swarm_domain::HIVE_HEALTH_SCHEMA_VERSION,
+                observed_at: at,
+                sync: swarm_domain::ReportedSync {
+                    condition: if failing {
+                        swarm_domain::FederationSyncCondition::Offline
+                    } else {
+                        swarm_domain::FederationSyncCondition::Current
+                    },
+                    failed_step: failing.then(|| "project catalog".to_owned()),
+                    last_success_at: Some(last_success_at),
+                    consecutive_failures: u32::from(failing),
+                },
+                engine: swarm_domain::ReportedEngine {
+                    update_pending: false,
+                    last_attempt: None,
+                    applies_itself: None,
+                },
+                disk: swarm_domain::ReportedDisk {
+                    pressure: swarm_domain::ResourcePressure::Normal,
+                    lowest_available_bytes: Some(40 << 30),
+                },
+                memory: swarm_domain::ResourcePressure::Normal,
+                stuck_workers: 0,
+                ci_unreadable: None,
+                workers_off_model: None,
+                release_hold: None,
+            };
+            keeper.accept_hive_health(&credential, &report, at).unwrap();
+            service.raise_hive_faults(at, "1.27.1").unwrap();
+            keeper
+                .list_decision_requests()
+                .unwrap()
+                .into_iter()
+                .filter(|request| {
+                    request
+                        .title
+                        .ends_with(": Apiary sync failing at project catalog")
+                })
+                .map(|request| request.state)
+                .collect::<Vec<_>>()
+        };
+
+        // In touch for half an hour, syncing, then failing for ten minutes.
+        let mut at = start;
+        while at < start + 1_800 {
+            assert_eq!(send(at, false, at), NONE);
+            at += 60;
+        }
+        let last_success = at - 60;
+        while at < last_success + 600 {
+            assert_eq!(send(at, true, last_success), NONE, "retrying by itself");
+            at += 60;
+        }
+        assert_eq!(
+            send(at, true, last_success),
+            [Pending],
+            "ten minutes in touch"
+        );
+        assert_eq!(send(at + 60, false, at + 60), [Withdrawn], "it cleared");
+
+        // Away forty minutes, then back with no network yet for two passes,
+        // then syncing: not a fault.
+        let back = at + 60 + 2_400;
+        assert_eq!(send(back, true, at + 60), [Withdrawn]);
+        assert_eq!(send(back + 60, true, at + 60), [Withdrawn]);
+        assert_eq!(send(back + 120, false, back + 120), [Withdrawn]);
+    }
+
     /// ⚠️ ADR 0114: a member's health reaches its Keeper only on its own
     /// credential, and the Keeper shows what is wrong with it — and nothing at
     /// all for a Hive with nothing wrong.

@@ -75,7 +75,8 @@ Thresholds reuse what exists:
 - **Quiet:** ten minutes without contact (the 2026-09-30 ruling).
 - **Low disk:** under 2 GiB is shown, under 512 MiB is pushed (ADR 0083).
 - **Short of memory:** memory pressure critical, 95% used.
-- **Failing sync is "sustained":** ten minutes without a success.
+- **Failing sync is "sustained":** ten minutes without a success while the Hive
+  is in touch (see the addendum of 2026-12-01).
 
 The roster shows each faulted Hive's worst condition with its next step, and
 names the rest. The existing version and contact line goes on saying quiet and
@@ -182,3 +183,30 @@ Keeper's page, never on a timer of its own.
 
 Schema 199 adds `worker_active_daily` on every Hive and `apiary_hive_usage` on a
 Keeper. The two-Hive run checks that a member's usage reaches its Keeper.
+
+## Addendum 2026-12-01: a failure is timed from the Hive's return
+
+"Ten minutes without a success" counted time the Hive was away. A Hive that was
+switched off, asleep or offline could not sync and could not say so. Its first
+pass back often fails before its network is up. So every return from a break
+longer than ten minutes was pushed at once, and cleared a minute or two later:
+
+- 49 of the 54 sync raises from 2026-10-13 to 2026-12-01 were withdrawn as
+  cleared by themselves, most within half a minute.
+- The operator answered the other 5 before they cleared. Two of those became a
+  worker task to read logs that showed a Hive with no network for five minutes.
+
+**A failure is now timed from the later of the Hive's last success and its
+return into touch.**
+- Its return is the start of its current spell in touch, from its contact
+  history. This is the same spell that times a release's grace for a returning
+  Hive (ADR 0110 §5).
+- A spell is known only to its five-minute slot. So the Hive is taken to have
+  come back at the end of that slot, the latest it can have. A failure after a
+  return gets at least ten minutes in touch before it is pushed, and at most
+  fifteen.
+- A Hive in touch all along is timed from its last success, as before.
+
+The Keeper makes this judgement from what it already records. Nothing changes on
+the wire, so it covers every member, whatever its release, once the Keeper runs
+it.
