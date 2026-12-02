@@ -122,6 +122,22 @@ test("a worker with shells running says how many", () => {
   expect(workerAttention({ ...idle, background_shells: 1 }).label).toBe("Resting");
 });
 
+test("a worker the operator holds still says what it left running", () => {
+  // The operator, 2026-12-01: their row read WITH YOU beside a terminal
+  // showing a CI monitor and an agent running, and nothing said so.
+  const held = { ...worker, running: true, attention_state: "with_operator" as const, engagement_expires_at: 2_000_000_000 };
+  const now = 1_800_000_000_000;
+
+  expect(workerAttention({ ...held, background_work: true, background_monitors: 1 }, now)).toMatchObject({
+    state: "with_operator", label: "With you", presence: "engaged", backgroundWork: "1 monitor running",
+  });
+  expect(workerAttention({ ...held, background_work: true }, now).backgroundWork).toBe("task running");
+  expect(workerAttention(held, now).backgroundWork).toBeUndefined();
+  // Its lease ended, it is a resting worker with something running again.
+  expect(workerAttention({ ...held, background_work: true, background_monitors: 1, engagement_expires_at: 100 }, now).label)
+    .toBe("Buzzing · 1 monitor");
+});
+
 /**
  * A worker inside an active turn should not read like one with nothing to do.
  *

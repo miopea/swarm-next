@@ -124,6 +124,14 @@ function workerStatePresentation(worker: Worker, now: number): WorkerAttentionPr
       backgroundWork: counted ? `${counted} running` : running,
     };
   }
+  // With you keeps its pill: the operator holds this worker, and that is what
+  // the pill is for. What it left running still gets its line, which With you
+  // used to drop (operator, 2026-12-01: a CI monitor and an agent running
+  // beside a row that said only WITH YOU).
+  if (state === "with_operator" && worker.background_work) {
+    const counted = backgroundWorkCount(worker);
+    return { state, ...shown, backgroundWork: counted ? `${counted} running` : "task running" };
+  }
   return { state, ...shown };
 }
 

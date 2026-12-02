@@ -1216,6 +1216,8 @@ export const SURFACES: Surface[] = [
         {[
           ...demoWorkers,
           { ...demoWorkers[2], id: "orchard-docs", name: "Orchard Docs", background_work: true, background_shells: 2 },
+          // Held by the operator, with a CI watch it left running.
+          { ...demoWorkers[2], id: "orchard-ci", name: "Orchard CI", running: true, attention_state: "with_operator" as const, engagement_expires_at: 4_000_000_000, background_work: true, background_monitors: 1 },
           // ADR 0123: what Claude reports about its own turn.
           { ...demoWorkers[2], id: "orchard-api", name: "Orchard API", running: true, turn_failure: "rate_limit" as const },
           { ...demoWorkers[2], id: "orchard-web", name: "Orchard Web", running: true, attention_state: "buzzing" as const, auto_mode_denial: { tool: "Bash", reason: "[Irreversible Local Destruction]" } },
