@@ -427,6 +427,15 @@ mod tests {
                 Some(0),
                 Err(MaintenanceRefusal::BackgroundWork),
             ),
+            // A Monitor watch on CI: the swap would kill it, as it would a shell.
+            (
+                Some(ProviderTurnBackground {
+                    watches: 1,
+                    ..ProviderTurnBackground::default()
+                }),
+                Some(0),
+                Err(MaintenanceRefusal::BackgroundWork),
+            ),
             // Claude could not list its tasks: unknown, not none.
             (None, Some(0), Err(MaintenanceRefusal::BackgroundWork)),
             (

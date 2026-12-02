@@ -124,6 +124,31 @@ held resting workers at "Buzzing · 3 monitors". A Monitor watch now reads as a
 shell once its turn ends. The engine installed before the amendment still
 sends a monitor count; the API ignores it, so the fix ships with a reload.
 
+**Amended 2026-12-01: a Monitor watch is a `monitor` again, and counts.**
+Measured on 2.1.334, with a Monitor watch, a background agent and a background
+shell running: the watch is listed as `{"type": "monitor", "command": …}`, with
+no `server`. Skipping every `monitor` left a worker watching its CI reading
+Resting. The two kinds are now told apart by what they carry:
+- A `monitor` that names a `server` is an MCP server's, and is still not
+  counted.
+- One that carries a `command` is a Monitor watch. The host reports it as
+  `watches`, a name the pre-amendment engine never sent, so its polluted
+  `monitors` count stays ignored. The roster shows it as "Buzzing · 1 monitor",
+  which is what Claude's own banner says.
+- Like a shell, a watch also holds a waiting engine update, and the `/restart`
+  a provider update types, because either would kill it.
+
+This is the engine's reading, so it takes effect with the next worker engine
+update.
+
+The screen has changed too. Running more than one kind, Claude's footer gives
+a total, "2 background tasks · ← 1 agent", instead of naming each kind. That
+total now counts, as `others` beyond the shells and monitors the screen names.
+This half runs in the API and takes effect with a reload.
+
+Finally, **With you** no longer hides background work. The pill stays With
+you, and the line under it says "1 monitor running", as it would at rest.
+
 A `StopFailure` is reported with its cause: rate limit, API overloaded, login
 refused, account or billing, API error. Routing still reads the turn as over.
 The roster shows the worker as **Blocked** with "Turn stopped: rate limit" on

@@ -60,15 +60,24 @@ pub enum ProviderTurnWait {
 
 /// What a finished turn left running, by the kind Claude names.
 ///
-/// Claude's `monitor` entries are not counted. Measured on 2.1.310 on
-/// 2026-10-24: a Monitor tool watch is listed as a `shell`, and the `monitor`
-/// entries belong to an MCP server. Live workers carried one to three of them
-/// for minutes with no process behind them and nothing on Claude's own
-/// footer, so counting them kept resting workers Buzzing. An engine from
-/// before this sends a `monitors` count, which is ignored.
+/// ⚠️ TWO DIFFERENT THINGS ARE BOTH CALLED `monitor`, and only one is work.
+/// - An MCP server's monitor names its `server` and `tool`. Measured on 2.1.310
+///   on 2026-10-24: live workers carried one to three of them for minutes, with
+///   no process behind them and nothing on Claude's own footer. Counting them
+///   kept resting workers Buzzing, so they are not counted.
+/// - A Monitor tool watch carries the `command` it runs. On 2.1.310 Claude
+///   listed it as a `shell`. Measured on 2.1.334 on 2026-12-01, it is listed as
+///   a `monitor`, and skipping every `monitor` showed a worker watching its CI
+///   as Resting. It is counted in `watches`.
+///
+/// An engine from before 2026-10-24 sends a `monitors` count that includes the
+/// MCP kind, so that name is still ignored, and `watches` is absent from it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProviderTurnBackground {
     pub shells: u16,
+    /// Monitor tool watches.
+    #[serde(default)]
+    pub watches: u16,
     pub workflows: u16,
     /// Subagents, teammates, cloud sessions, MCP tasks and kinds this build
     /// does not know by name.
@@ -78,7 +87,7 @@ pub struct ProviderTurnBackground {
 impl ProviderTurnBackground {
     #[must_use]
     pub const fn is_running(self) -> bool {
-        self.shells > 0 || self.workflows > 0 || self.others > 0
+        self.shells > 0 || self.watches > 0 || self.workflows > 0 || self.others > 0
     }
 }
 
@@ -256,6 +265,13 @@ struct ClaudeHook<'a> {
 struct ClaudeBackgroundTask<'a> {
     #[serde(borrow, rename = "type")]
     kind: Cow<'a, str>,
+    /// Present on a shell and on a Monitor tool watch. Only its presence is
+    /// read; the command itself is skipped.
+    #[serde(default)]
+    command: Option<serde::de::IgnoredAny>,
+    /// Present on an MCP server's monitor or task.
+    #[serde(default)]
+    server: Option<serde::de::IgnoredAny>,
 }
 
 /// One call in a `PostToolBatch`. Its input and response are skipped unread.
@@ -364,15 +380,22 @@ pub fn compact_turn_payload(observation: &ProviderTurnObservation) -> Option<Str
             let mut payload =
                 serde_json::json!({"hook_event_name": "Stop", "session_id": session_id});
             if let Some(background) = background {
+                // A watch is written with an empty command, which is what makes
+                // it read back as a watch rather than an MCP monitor.
                 let tasks = [
-                    ("shell", background.shells),
-                    ("workflow", background.workflows),
-                    ("other", background.others),
+                    (serde_json::json!({"type": "shell"}), background.shells),
+                    (
+                        serde_json::json!({"type": "monitor", "command": ""}),
+                        background.watches,
+                    ),
+                    (
+                        serde_json::json!({"type": "workflow"}),
+                        background.workflows,
+                    ),
+                    (serde_json::json!({"type": "other"}), background.others),
                 ]
                 .into_iter()
-                .flat_map(|(kind, count)| {
-                    std::iter::repeat_n(serde_json::json!({"type": kind}), usize::from(count))
-                })
+                .flat_map(|(task, count)| std::iter::repeat_n(task, usize::from(count)))
                 .collect::<Vec<_>>();
                 payload["background_tasks"] = tasks.into();
             }
@@ -421,7 +444,10 @@ fn background(tasks: &[ClaudeBackgroundTask<'_>]) -> ProviderTurnBackground {
     for task in tasks {
         let slot = match task.kind.as_ref() {
             "shell" => &mut counted.shells,
-            // Not work the operator can see; see `ProviderTurnBackground`.
+            // A Monitor tool watch runs its command. An MCP server's monitor
+            // names its server and has nothing running behind it; see
+            // `ProviderTurnBackground`.
+            "monitor" if task.command.is_some() && task.server.is_none() => &mut counted.watches,
             "monitor" => continue,
             "workflow" => &mut counted.workflows,
             _ => &mut counted.others,
@@ -522,6 +548,7 @@ mod tests {
             Some(ProviderTurnEvent::Ended {
                 background: Some(ProviderTurnBackground {
                     shells: 2,
+                    watches: 0,
                     workflows: 1,
                     others: 2,
                 }),
@@ -759,7 +786,8 @@ mod tests {
 
     /// Measured on live workers on 2026-10-24: Swarm Next listed one MCP
     /// `monitor` and Platform three, with neither a process nor a footer
-    /// count behind them. A Monitor tool watch is listed as a shell.
+    /// count behind them. On that Claude (2.1.310) a Monitor tool watch was
+    /// listed as a shell.
     #[test]
     fn an_mcp_monitor_is_not_work_and_an_older_engine_s_count_is_ignored() {
         let mut stop = hook("Stop");
@@ -797,6 +825,77 @@ mod tests {
         }))
         .unwrap();
         assert!(!older.background.unwrap().is_running());
+    }
+
+    /// Operator, 2026-12-01: a worker watching its CI read Resting beside
+    /// "1 monitor still running". Measured on Claude Code 2.1.334 the same day,
+    /// with a Monitor watch, a background agent and a background shell
+    /// running: the watch is listed as a `monitor` carrying its `command`, and
+    /// no `server`. These are the entries of that first `Stop`, ids and all.
+    #[test]
+    fn a_monitor_tool_watch_is_work_and_survives_the_compact_form() {
+        let mut stop = hook("Stop");
+        stop["background_tasks"] = serde_json::json!([
+            {"id": "bumjoupfd", "type": "monitor", "status": "running",
+             "description": "sleep 45 then tick", "command": "sleep 45; echo tick"},
+            {"id": "a3cde9c9b65eaa04b", "type": "subagent", "status": "running",
+             "description": "Background sleep agent", "agent_type": "general-purpose"},
+            {"id": "b1fdbdita", "type": "shell", "status": "running",
+             "description": "Sleep 40 seconds in background", "command": "sleep 40"},
+        ]);
+        let observation = read(&stop).unwrap();
+        assert_eq!(
+            observation.event,
+            ProviderTurnEvent::Ended {
+                background: Some(ProviderTurnBackground {
+                    shells: 1,
+                    watches: 1,
+                    workflows: 0,
+                    others: 1,
+                }),
+            }
+        );
+        let compact = compact_turn_payload(&observation).unwrap();
+        assert!(!compact.contains("sleep"), "{compact}");
+        assert_eq!(
+            read_claude_turn_event(compact.as_bytes()),
+            Some(observation)
+        );
+
+        // The last task left, as that session's fourth Stop listed it.
+        stop["background_tasks"] = serde_json::json!([
+            {"id": "bumjoupfd", "type": "monitor", "status": "running",
+             "description": "sleep 45 then tick", "command": "sleep 45; echo tick"},
+        ]);
+        let Some(ProviderTurnEvent::Ended {
+            background: Some(left),
+        }) = event(&stop)
+        else {
+            panic!("a Stop with a task list ends the turn with that list");
+        };
+        assert!(left.is_running(), "the watch alone is still running");
+
+        // A monitor naming an MCP server is still not work, even with a command.
+        stop["background_tasks"] = serde_json::json!([
+            {"id": "m1", "type": "monitor", "status": "running",
+             "server": "s", "tool": "t", "command": "x"},
+        ]);
+        let Some(ProviderTurnEvent::Ended {
+            background: Some(left),
+        }) = event(&stop)
+        else {
+            panic!("a Stop with a task list ends the turn with that list");
+        };
+        assert!(!left.is_running());
+
+        // A host from before this reports no watches at all.
+        let older: ProviderTurn = serde_json::from_value(serde_json::json!({
+            "sequence": 7,
+            "phase": "ended",
+            "background": {"shells": 1, "workflows": 0, "others": 0},
+        }))
+        .unwrap();
+        assert_eq!(older.background.unwrap().watches, 0);
     }
 
     #[test]

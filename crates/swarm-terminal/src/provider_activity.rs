@@ -188,7 +188,8 @@ pub struct BackgroundWork {
     /// A dynamic workflow, which the provider names without a count.
     pub workflow: bool,
     /// Subagents, teammates and other kinds Claude lists in its own turn
-    /// report (ADR 0123). The screen never counts these.
+    /// report (ADR 0123). The screen counts these only from a footer that
+    /// totals its tasks, "2 background tasks", as what that total leaves over.
     pub others: u16,
 }
 
@@ -203,8 +204,8 @@ impl From<crate::ProviderTurnBackground> for BackgroundWork {
     fn from(reported: crate::ProviderTurnBackground) -> Self {
         Self {
             shells: reported.shells,
-            // Claude lists a Monitor tool watch as a shell.
-            monitors: 0,
+            // Monitor tool watches: the "1 monitor still running" Claude shows.
+            monitors: reported.watches,
             workflow: reported.workflows > 0,
             others: reported.others,
         }
@@ -425,13 +426,22 @@ fn background_work_on_screen(provider: ProviderKind, visible: &str) -> Backgroun
                     .max();
                 banner.max(in_footer).unwrap_or(0)
             };
+            let shells = counted("shell");
+            let monitors = counted("monitor");
+            // Running more than one kind, the footer gives a total instead:
+            // "2 background tasks · ← 1 agent". The agent is one of the two.
+            let total = footer
+                .iter()
+                .filter_map(|line| footer_total(line))
+                .max()
+                .unwrap_or(0);
             BackgroundWork {
-                shells: counted("shell"),
-                monitors: counted("monitor"),
+                shells,
+                monitors,
                 workflow: normalized.contains("running dynamic workflow")
                     || normalized.contains(" background dynamic workflow")
                     || normalized.contains(" remote dynamic workflow"),
-                others: 0,
+                others: total.saturating_sub(shells.saturating_add(monitors)),
             }
         }
         // Codex prints no background-work banner, and an unrecognised provider
@@ -490,6 +500,19 @@ fn footer_count(line: &str, noun: &str) -> Option<u16> {
             return None;
         };
         (named.strip_suffix('s').unwrap_or(named) == noun)
+            .then(|| count.parse().ok())
+            .flatten()
+    })
+}
+
+/// "· 2 background tasks ·", the footer's total of every kind running.
+fn footer_total(line: &str) -> Option<u16> {
+    line.split('·').find_map(|segment| {
+        let words = segment.split_whitespace().collect::<Vec<_>>();
+        let [count, kind, named] = words.as_slice() else {
+            return None;
+        };
+        (*kind == "background" && named.strip_suffix('s').unwrap_or(named) == "task")
             .then(|| count.parse().ok())
             .flatten()
     })
@@ -1374,6 +1397,56 @@ mod tests {
         assert_eq!(
             background_work_on_screen(ProviderKind::ClaudeCode, &screen),
             BackgroundWork::default()
+        );
+    }
+
+    /// Operator, 2026-12-01: "Are we not checking to show that background
+    /// tasks are buzzing?" Their worker's screen, line for line except the pull
+    /// request number: a CI monitor and a background agent running, and a
+    /// footer that no longer names a kind but totals them.
+    #[test]
+    fn a_footer_that_totals_its_tasks_still_counts_them_once() {
+        let screen = |banner: &str| {
+            [
+                banner,
+                "────────────────",
+                "❯ ",
+                "────────────────",
+                "  ⏵⏵ auto mode on · PR #12 · 2 background tasks · ← 1 agent · ↓ to manage",
+            ]
+            .join("\n")
+        };
+        let with_banner = screen("✻ Sautéed for 9s · done 9:41 PM · 1 monitor still running");
+        assert_eq!(
+            classify_visible_text(ProviderKind::ClaudeCode, &with_banner),
+            ProviderActivity::Resting,
+            "the turn has ended, so routing still sees a resting prompt"
+        );
+        assert_eq!(
+            background_work_on_screen(ProviderKind::ClaudeCode, &with_banner),
+            BackgroundWork {
+                shells: 0,
+                monitors: 1,
+                workflow: false,
+                others: 1,
+            },
+            "the banner names the monitor, and the agent is the rest of the two"
+        );
+        assert_eq!(
+            background_work_on_screen(ProviderKind::ClaudeCode, &screen("● Watching CI.")),
+            BackgroundWork {
+                others: 2,
+                ..BackgroundWork::default()
+            },
+            "without the banner the total alone still says two are running"
+        );
+        assert_eq!(
+            background_work_on_screen(
+                ProviderKind::ClaudeCode,
+                &screen("● Watching CI.").replace("2 background tasks · ", "")
+            ),
+            BackgroundWork::default(),
+            "\"← 1 agent\" is the agents panel's pointer; the agent is counted in the total"
         );
     }
 }
