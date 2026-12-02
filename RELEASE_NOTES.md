@@ -12,6 +12,17 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.27.2
+
+**No database update, and your workers keep running:** the app restarts and drives the engine you already have. Install with `swarm-package update`; the engine protocol is still 19. This release also brings a new worker engine build. It applies by itself the next time every worker is resting, or from Settings with Apply worker engine update, which restarts loaded workers. Only the first fix below waits for it.
+
+### Fixes
+- A worker whose turn has ended while its Monitor watch still runs, such as a watch on its CI, shows Buzzing · 1 monitor again, not Resting. Claude Code now lists these watches under a different name, and Swarm had stopped counting them. Because the watch counts again, it also holds a waiting worker engine update or a Claude Code update's restart, either of which would end it. (after the worker engine update)
+- Swarm now reads Claude's footer when it totals what is running, as in "2 background tasks", so a worker running more than one kind of task still shows as Buzzing.
+- A worker you are using still says what it left running: under the With you pill, the same "1 monitor running" line a resting worker shows.
+- A task waiting to ship that was parked for something you had to do goes back to Awaiting Release when you press Done. It used to come back as Ready, in its worker's queue as if it were new work, and the release could no longer close it.
+- A Keeper no longer raises "Apiary sync failing" for a member that has just come back from being switched off, asleep or offline. A failure is now timed from the member's return, so the member gets ten to fifteen minutes back in touch before it is raised. On one Keeper, 49 of 54 such alerts had cleared themselves within minutes.
+
 ## 1.27.1
 
 No database update. Installing it keeps your workers running: the app restarts and drives the engine you have. It brings a new worker engine build, which applies by itself the next time every worker is resting, or from Settings with Apply worker engine update, which restarts loaded workers. The merge check's changes below reach workers only once that update is applied. Engine protocol 19, unchanged: install with `swarm-package update`.
