@@ -11,7 +11,7 @@ at.
 ## The screens
 
 The rail on the left is the whole product. It holds four screens: Needs you,
-Tasks, Workers and Settings. Two more, Queues and Apiary, open from the top of
+Workers, Tasks and Settings. Two more, Queues and Apiary, open from the top of
 Settings, so the rail leaves the room to the worker list.
 
 **Needs you** — the one queue. Everything waiting on your judgment: a worker's

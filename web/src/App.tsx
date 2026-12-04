@@ -532,7 +532,8 @@ export function App() {
   // 2026-12-03: "move the Queues and Apiary details to the settings page. It
   // will give more worker space." Every row of the navigation sits above the
   // worker list, and on a phone those two made it wrap to a second row. They
-  // are still screens of their own; only where they are opened from moved.
+  // are still screens of their own; only where they are opened from moved, and
+  // Queues keeps its pop-out beside its entry there.
   // Nothing that needs the operator is lost with the rows: a pending Apiary
   // help offer is counted in Needs you and has its own card there.
   // A window detached to show one of them keeps showing just that.
@@ -2296,21 +2297,31 @@ export function App() {
                   ) : null}
                 </div>
                 <nav className="rail-settings-sections" aria-label="Settings sections">
-                  <button
-                    type="button"
-                    className={surface === "queues" ? "selected" : ""}
-                    aria-current={surface === "queues" ? "page" : undefined}
-                    onClick={() => { setSettingsQuery(""); showSurface("queues"); }}
-                  ><span>Queues</span><small title="Waiting tasks; active work is excluded">{queuedTaskCount}</small></button>
-                  {federated ? (
-                    <button
-                      type="button"
-                      className={surface === "apiary" ? "selected" : ""}
-                      aria-current={surface === "apiary" ? "page" : undefined}
-                      onClick={() => { setSettingsQuery(""); showSurface("apiary"); }}
-                    ><span>Apiary</span>{pendingAssistCount ? <small aria-label={`${pendingAssistCount} pending help offer${pendingAssistCount === 1 ? "" : "s"}`}>{pendingAssistCount}</small> : null}</button>
-                  ) : null}
-                  <span className="rail-settings-divider" aria-hidden="true" />
+                  {/* Not in a detached window: it shows one surface, and a
+                      Settings window that opened Queues would have no way back. */}
+                  {detached ? null : <>
+                    <span className="rail-settings-item">
+                      <button
+                        type="button"
+                        className={surface === "queues" ? "selected" : ""}
+                        aria-current={surface === "queues" ? "page" : undefined}
+                        data-detached={surfaceIsDetached("queues") || undefined}
+                        onClick={() => { setSettingsQuery(""); showSurface("queues"); }}
+                      ><span>Queues</span><small title="Waiting tasks; active work is excluded">{queuedTaskCount}</small></button>
+                      {/* Queues kept its own window when it left the navigation. */}
+                      <button type="button" className="rail-settings-popout" aria-label={`Open ${surfaceLabel("queues")} in a new window`} title={`Open ${surfaceLabel("queues")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("queues", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button>
+                    </span>
+                    {federated ? (
+                      <button
+                        type="button"
+                        className={surface === "apiary" ? "selected" : ""}
+                        aria-current={surface === "apiary" ? "page" : undefined}
+                        data-detached={surfaceIsDetached("apiary") || undefined}
+                        onClick={() => { setSettingsQuery(""); showSurface("apiary"); }}
+                      ><span>Apiary</span>{pendingAssistCount ? <small aria-label={`${pendingAssistCount} pending help offer${pendingAssistCount === 1 ? "" : "s"}`}>{pendingAssistCount}</small> : null}</button>
+                    ) : null}
+                    <span className="rail-settings-divider" aria-hidden="true" />
+                  </>}
                   {visibleSettingsSections(developmentMode).map(([id, label]) => (
                     <button
                       key={id}

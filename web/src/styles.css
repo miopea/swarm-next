@@ -380,6 +380,15 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .rail-settings-divider { display: block; height: 1px; margin: 4px 10px; background: var(--line); }
 .rail-settings-sections button:hover { color: var(--text); background: var(--panel-soft); }
 .rail-settings-sections button.selected { color: var(--text); border-color: var(--line); background: var(--panel-raised); font-weight: 600; }
+/* Queues and the control that opens it in its own window, as the navigation had. */
+.rail-settings-item { display: flex; min-width: 0; flex: 0 0 auto; align-items: center; gap: 4px; }
+.rail-settings-item > button:first-child { min-width: 0; flex: 1 1 auto; }
+.rail-settings-sections .rail-settings-popout { display: grid; width: 30px; min-height: 30px; height: 30px; flex: 0 0 auto; place-items: center; padding: 0; opacity: 0; transition: opacity 120ms ease; }
+.rail-settings-item:hover .rail-settings-popout,
+.rail-settings-item:focus-within .rail-settings-popout,
+.rail-settings-item:has(> button.selected) .rail-settings-popout,
+.rail-settings-popout:focus-visible { opacity: 1; }
+.rail-settings-sections button[data-detached] > span::after { content: " ↗"; }
 .rail-controls { flex: 0 0 auto; }
 .control-rail.surface-tasks .rail-controls { min-height: 0; flex: 1; overflow-y: auto; }
 .rail-context .worker-list, .rail-context .empty-rail { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -2576,6 +2585,7 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .rail-settings-sections { display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
   .rail-settings-sections button { min-height: var(--pill-touch-height); flex: 0 0 auto; border-color: var(--line); border-radius: 999px; }
   .rail-settings-divider { flex: 0 0 1px; height: auto; margin: 8px 2px; }
+  .rail-settings-sections .rail-settings-popout { display: none; }
   .start-worker { margin-top: 12px; padding-top: 12px; }
   .start-worker-disclosure { display: none; }
   .start-worker-disclosure .start-worker { display: none; margin-top: 9px; padding: 10px 0 2px; }

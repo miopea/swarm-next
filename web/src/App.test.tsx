@@ -1296,6 +1296,27 @@ test("Queues opens from Settings, not the navigation, so the worker list keeps t
   fireEvent.change(screen.getByRole("searchbox", { name: "Find a setting" }), { target: { value: "backup" } });
   expect(await screen.findByRole("heading", { name: "Settings", level: 2 })).toBeVisible();
   expect(queues).not.toHaveAttribute("aria-current");
+
+  // Queues still opens in a window of its own, from beside its entry.
+  const popup = { closed: false, focus: vi.fn() };
+  const open = vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+  fireEvent.click(within(list).getByRole("button", { name: "Open Queues in a new window" }));
+  expect(open).toHaveBeenCalledWith(expect.stringContaining("?surface=queues&detached=1"), "swarm-next-queues", expect.any(String));
+  expect(popup.focus).toHaveBeenCalled();
+  // Closed, so no later test finds Queues already open elsewhere.
+  popup.closed = true;
+  open.mockRestore();
+});
+
+test("a detached Settings window lists no Queues, so it cannot leave Settings for it", async () => {
+  // A detached window shows one surface and has no navigation. Queues opened
+  // from its list would leave that window with no way back to Settings.
+  window.history.replaceState({}, "", "/?surface=settings&detached=1");
+  vi.stubGlobal("fetch", bootFetch());
+  render(<App />);
+  const list = await screen.findByRole("navigation", { name: "Settings sections" });
+  expect(within(list).getByRole("button", { name: "Your Hive" })).toBeInTheDocument();
+  expect(within(list).queryByRole("button", { name: /Queues|Apiary/ })).not.toBeInTheDocument();
 });
 
 function hiveIdentity() {
@@ -1858,7 +1879,9 @@ test("diagnostics is a single labeled control in the runtime area", async () => 
   expect(screen.getByRole("searchbox", { name: "Find a setting" })).toHaveValue("");
   await screen.findByRole("heading", { name: "Know which layer needs attention" });
   fireEvent.click(system);
-  await openFromSettings("Queues");
+  // The Queues entry itself, from the Settings list already on screen: going
+  // through the Settings button would close the panel before Queues was asked.
+  fireEvent.click(queuesEntry());
   expect(system).toHaveAttribute("aria-expanded", "false");
   expect(await screen.findByRole("heading", { name: "Queues", level: 2 })).toBeInTheDocument();
 });
