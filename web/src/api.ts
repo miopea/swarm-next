@@ -61,6 +61,7 @@ export {
   removeTask,
   restoreTask,
   completeTaskWait,
+  answerTaskWait,
   transitionTask,
   updateTask,
 } from "./api/tasks";

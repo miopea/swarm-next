@@ -298,6 +298,19 @@ export async function completeTaskWait(operatorToken: string, taskId: string): P
   return response.json() as Promise<Task>;
 }
 
+/**
+ * The operator's answer in their own words to what a task waits on them for,
+ * instead of Done (ADR 0196). The task comes back to its worker with it.
+ */
+export async function answerTaskWait(operatorToken: string, taskId: string, answer: string): Promise<Task> {
+  const response = await authenticatedFetch(operatorToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/wait-answer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ answer }),
+  });
+  return response.json() as Promise<Task>;
+}
+
 export async function transitionTask(operatorToken: string, taskId: string, state: TaskState, note = ""): Promise<Task> {
   const response = await authenticatedFetch(operatorToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/state`, {
     method: "PATCH",

@@ -1,6 +1,6 @@
 use std::{collections::HashSet, str::FromStr};
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use swarm_domain::{TaskDispatchState, TaskId, TaskPriority, WorkerId, WorkerSessionId};
 
 use super::{TaskStore, TaskStoreError, insert_control_room_event};
@@ -147,6 +147,10 @@ pub struct TaskDispatch {
     /// is waiting on the ticket, so the worker is told how its answer reaches
     /// them: drafted for the operator to post, not asked about and relayed.
     pub jira_issue_key: Option<String>,
+    /// The operator's answer in their own words to the last thing this task
+    /// waited on them for, when they answered it that way rather than with
+    /// Done (ADR 0196). It is how the work goes on, so it travels with it.
+    pub operator_wait_answer: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -665,6 +669,25 @@ fn resolved_rulings(
     Ok(rulings)
 }
 
+/// The operator's answer in their own words to the last thing the task
+/// waited on them for (ADR 0196). Only the last: a later wait they answered
+/// with Done has moved the work on, and the history keeps every answer.
+fn operator_wait_answer(
+    transaction: &rusqlite::Transaction<'_>,
+    task_id: &str,
+) -> Result<Option<String>, TaskStoreError> {
+    let answer = transaction
+        .query_row(
+            "SELECT answer FROM task_waits
+             WHERE task_id = ?1 AND kind = 'operator_action' AND done_at IS NOT NULL
+             ORDER BY block_sequence DESC LIMIT 1",
+            [task_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?;
+    Ok(answer.flatten())
+}
+
 /// The briefings that may be delivered right now, in queue order.
 ///
 /// Split out of `claim_task_dispatches` only because the conditions and the
@@ -762,6 +785,8 @@ fn deliverable_briefings(
     drop(statement);
     for briefing in &mut briefings {
         briefing.operator_rulings = resolved_rulings(transaction, &briefing.task_id.to_string())?;
+        briefing.operator_wait_answer =
+            operator_wait_answer(transaction, &briefing.task_id.to_string())?;
     }
     Ok(briefings)
 }
@@ -799,6 +824,8 @@ fn task_dispatch_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskDispa
         operator_rulings: Vec::new(),
         email_requester: row.get(9)?,
         jira_issue_key: row.get(11)?,
+        // Loaded separately, with the rulings.
+        operator_wait_answer: None,
     })
 }
 

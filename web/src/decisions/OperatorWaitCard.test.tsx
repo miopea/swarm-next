@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import OperatorWaitCard from "./OperatorWaitCard";
 
@@ -32,4 +32,61 @@ test("renders nothing when nothing is owed, and Done waits while busy", () => {
   expect(container).toBeEmptyDOMElement();
   rerender(<OperatorWaitCard waits={[wait]} busy onDone={vi.fn()} />);
   expect(screen.getByRole("button", { name: "Done" })).toBeDisabled();
+});
+
+test("answers in the operator's own words instead of Done, and the box closes once it is sent", async () => {
+  const onDone = vi.fn();
+  const onAnswer = vi.fn().mockResolvedValue(undefined);
+  render(<OperatorWaitCard waits={[wait]} onDone={onDone} onAnswer={onAnswer} />);
+  expect(screen.getByText(/answer in your own words/)).toBeInTheDocument();
+  const answerInstead = screen.getByRole("button", { name: "Answer instead" });
+  expect(answerInstead).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(answerInstead);
+  expect(answerInstead).toHaveAttribute("aria-expanded", "true");
+  const box = screen.getByRole("group", { name: "Answer in your own words" });
+  expect(answerInstead).toHaveAttribute("aria-controls", box.id);
+  const field = screen.getByRole("textbox", { name: "Tell the worker what to do instead" });
+  expect(field).toHaveFocus();
+  expect(field).toHaveAttribute("maxLength", "4000");
+  const send = screen.getByRole("button", { name: "Send this instead" });
+  expect(send).toBeDisabled();
+  fireEvent.change(field, { target: { value: "   " } });
+  expect(send).toBeDisabled();
+  fireEvent.change(field, { target: { value: "  Drive a browser yourself and tell me what you find  " } });
+  fireEvent.click(send);
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Answer in your own words" })).not.toBeInTheDocument());
+  expect(onAnswer).toHaveBeenCalledWith("task-phase-e", "Drive a browser yourself and tell me what you find");
+  expect(onDone).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Answer instead" })).toHaveAttribute("aria-expanded", "false");
+});
+
+test("a failed send keeps the operator's words and says why, and Cancel closes the box", async () => {
+  let reject: (error: Error) => void = () => undefined;
+  const onAnswer = vi.fn(() => new Promise<void>((_resolve, rejectSend) => { reject = rejectSend; }));
+  render(<OperatorWaitCard waits={[wait]} onDone={vi.fn()} onAnswer={onAnswer} />);
+  fireEvent.click(screen.getByRole("button", { name: "Answer instead" }));
+  const field = screen.getByRole("textbox", { name: "Tell the worker what to do instead" });
+  fireEvent.change(field, { target: { value: "Ask Queen instead" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send this instead" }));
+  // While it is on its way nothing else may answer the same wait.
+  expect(screen.getByRole("button", { name: "Sending…" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Done" })).toBeDisabled();
+  expect(field).toBeDisabled();
+  reject(new Error("Runtime request returned 503"));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Not sent, and your words are still here. Runtime request returned 503");
+  expect(screen.getByRole("textbox", { name: "Tell the worker what to do instead" })).toHaveValue("Ask Queen instead");
+  expect(screen.getByRole("button", { name: "Send this instead" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Done" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("group", { name: "Answer in your own words" })).not.toBeInTheDocument();
+  // The draft outlives Cancel, so reopening does not lose what was typed.
+  fireEvent.click(screen.getByRole("button", { name: "Answer instead" }));
+  expect(screen.getByRole("textbox", { name: "Tell the worker what to do instead" })).toHaveValue("Ask Queen instead");
+});
+
+test("offers only Done where nothing takes an answer", () => {
+  render(<OperatorWaitCard waits={[wait]} onDone={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Answer instead" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/answer in your own words/)).not.toBeInTheDocument();
 });

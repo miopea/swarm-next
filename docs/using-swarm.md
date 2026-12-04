@@ -107,6 +107,13 @@ same thing.
 Your answer is delivered back to the worker that asked, and it carries on
 without needing to be woken.
 
+Some work waits on you to do something only you can, such as signing in
+somewhere. It shows under **Waiting on you**: press **Done** once you have done
+it. If you would rather not, or want to tell the worker something else, press
+**Answer instead** and say it in your own words. The task goes back to its
+worker with your answer, and its history records that you answered rather than
+did it.
+
 ## Presence
 
 Swarm tracks whether you are **at the Hive**, **away**, or on **night watch**,

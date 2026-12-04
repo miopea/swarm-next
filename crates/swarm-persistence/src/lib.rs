@@ -280,6 +280,15 @@ pub const MAX_TASK_ACTIVITY_NOTE_BYTES: usize = 4_000;
 /// One line of operator direction. Long enough for "interview me before acting"
 /// and short enough that it cannot quietly become a second description.
 pub const MAX_OPERATOR_INSTRUCTION_BYTES: usize = 280;
+/// The longest answer the operator may give, in characters, to what a task
+/// waits on them for (ADR 0196). The same bound as an answer to a decision in
+/// their own words.
+pub const MAX_OPERATOR_WAIT_ANSWER_CHARS: usize = 4_000;
+/// The longest answer to a wait that a task's return note and its worker's
+/// brief quote in full (ADR 0196). Most are a line, such as "drive the browser
+/// yourself". A longer one is pointed to, because a return note is bounded at
+/// `MAX_TASK_ACTIVITY_NOTE_BYTES` and a brief is typed into a terminal.
+pub const MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS: usize = 600;
 const MAX_WORKSPACE_BYTES: usize = 4096;
 const TERMINAL_GEOMETRY_SCHEMA_VERSION: i64 = 66;
 const LEGACY_MIGRATION_SCHEMA_VERSION: i64 = 67;
@@ -533,7 +542,10 @@ const COMMIT_DEFAULT_BRANCH_SCHEMA_MARKER: i64 = 235;
 /// Which of Swarm's skills the operator turned off, and what each launch
 /// carried of that (ADR 0191).
 const WORKER_SKILLS_SCHEMA_MARKER: i64 = 236;
-const CURRENT_SCHEMA_VERSION: i64 = WORKER_SKILLS_SCHEMA_MARKER;
+/// The operator may answer what a task waits on them for in their own words,
+/// not only press Done (ADR 0196).
+const OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER: i64 = 237;
+const CURRENT_SCHEMA_VERSION: i64 = OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER;
 
 /// How long a terminal is left alone after coordination has written to it.
 ///
@@ -809,6 +821,9 @@ pub enum TaskStoreError {
     InvalidOperatorInstruction,
     #[error("task handoff note must not exceed {MAX_TASK_ACTIVITY_NOTE_BYTES} bytes")]
     InvalidTaskActivityNote,
+    /// An answer to a wait on the operator that is empty or too long (ADR 0196).
+    #[error("an answer must be between 1 and {MAX_OPERATOR_WAIT_ANSWER_CHARS} characters")]
+    InvalidOperatorWaitAnswer,
     /// A Blocked note that starts to name a wait and gets it wrong (ADR 0119).
     #[error("{0}")]
     InvalidTaskWait(String),
@@ -5295,7 +5310,26 @@ fn migrate_worker_skill_schema_steps(
     if schema_version < WORKER_SKILLS_SCHEMA_MARKER {
         crate::worker_skills::migrate_worker_skills(transaction, WORKER_SKILLS_SCHEMA_MARKER)?;
     }
+    if schema_version < OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER {
+        migrate_operator_wait_answers(transaction)?;
+    }
     Ok(())
+}
+
+/// The operator's answer in words on a wait (ADR 0196). NULL on every wait
+/// already there: each was cleared by Done, or is still owed, and none was
+/// answered in words. Only a cleared operator action can carry one.
+fn migrate_operator_wait_answers(transaction: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    add_column_once(
+        transaction,
+        "task_waits",
+        "answer",
+        &format!(
+            "TEXT CHECK (answer IS NULL OR (kind = 'operator_action' AND done_at IS NOT NULL
+                 AND length(answer) BETWEEN 1 AND {MAX_OPERATOR_WAIT_ANSWER_CHARS}))"
+        ),
+        OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER,
+    )
 }
 
 /// Adds one nullable column if it is not there yet, then records the version.
@@ -11845,6 +11879,14 @@ mod tests {
                     AND name = 'worker_skill_settings')
                 AND (SELECT COUNT(*) = 1 FROM pragma_table_info('worker_launch_choices')
                     WHERE name = 'swarm_skills_off')",
+        },
+        // The operator's answer in their own words instead of Done (ADR 0196):
+        // one column.
+        SchemaStep {
+            table: "task_waits",
+            artifact: "answer",
+            undo_sql: "",
+            probe_sql: "",
         },
     ];
 

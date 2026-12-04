@@ -5433,6 +5433,10 @@ fn api_router(state: AppState) -> Router {
             post(tasks::complete_task_wait),
         )
         .route(
+            "/api/v1/tasks/{task_id}/wait-answer",
+            post(tasks::answer_task_wait),
+        )
+        .route(
             "/api/v1/tasks/{task_id}/prerequisites",
             post(tasks::change_prerequisite),
         )
@@ -11993,6 +11997,11 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "invalid_operator_instruction",
             error.to_string(),
         ),
+        TaskStoreError::InvalidOperatorWaitAnswer => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_operator_wait_answer",
+            error.to_string(),
+        ),
         TaskStoreError::JiraProjectBindingNotFound => ApiError::new(
             StatusCode::NOT_FOUND,
             "jira_project_binding_not_found",
@@ -12672,6 +12681,7 @@ mod tests {
             }],
             email_requester: None,
             jira_issue_key: None,
+            operator_wait_answer: None,
         };
 
         let rendered =
@@ -12742,6 +12752,7 @@ mod tests {
             ],
             email_requester: None,
             jira_issue_key: None,
+            operator_wait_answer: None,
         };
 
         let rendered =
@@ -12792,6 +12803,7 @@ mod tests {
             }],
             email_requester: None,
             jira_issue_key: None,
+            operator_wait_answer: None,
         };
 
         let rendered =
@@ -12828,6 +12840,7 @@ mod tests {
             operator_rulings: Vec::new(),
             email_requester: None,
             jira_issue_key: None,
+            operator_wait_answer: None,
         };
 
         let rendered =
@@ -12841,6 +12854,61 @@ mod tests {
         assert!(
             rendered.contains("on none of the listing's pages, stop"),
             "{rendered}"
+        );
+    }
+
+    /// The operator answered what a task waited on in their own words, so the
+    /// brief its worker is handed says what they said (ADR 0196): in full and
+    /// on one terminal-safe line when short, pointed to when long.
+    #[test]
+    fn a_brief_quotes_the_operators_answer_to_what_it_waited_on() {
+        let dispatch = |answer: &str| TaskDispatch {
+            generation: 1,
+            assignment_id: "assignment-answer".into(),
+            task_id: TaskId::new(),
+            worker_id: WorkerId::new(),
+            session_id: WorkerSessionId::new(),
+            title: "Payment currencies".into(),
+            description: String::new(),
+            priority: swarm_domain::TaskPriority::Normal,
+            workspace: "/workspace".into(),
+            operator_instruction: String::new(),
+            operator_rulings: Vec::new(),
+            email_requester: None,
+            jira_issue_key: None,
+            operator_wait_answer: Some(answer.into()),
+        };
+        let render = |dispatch: &TaskDispatch| {
+            String::from_utf8_lossy(&task_dispatch_message(dispatch).bytes).into_owned()
+        };
+
+        let short = render(&dispatch(
+            "Drive a browser\u{1b}[31m yourself.\nThen read the three values.",
+        ));
+        assert!(
+            short.contains(
+                "in their own words, instead of doing it: \"Drive a browser [31m yourself. Then \
+                 read the three values.\""
+            ),
+            "{short}"
+        );
+        assert!(
+            !short.contains('\u{1b}') && !short.contains('\n'),
+            "{short}"
+        );
+        assert!(short.ends_with('\r'), "one line, sent with one Enter");
+
+        let longest = "y".repeat(swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS);
+        assert!(render(&dispatch(&longest)).contains(&longest));
+        let too_long = format!("{longest}y");
+        let pointed = render(&dispatch(&too_long));
+        assert!(
+            !pointed.contains(&too_long),
+            "a long answer is not typed in"
+        );
+        assert!(
+            pointed.contains("read it in swarm_read_task_history before going on"),
+            "{pointed}"
         );
     }
 
@@ -12864,6 +12932,7 @@ mod tests {
             operator_rulings: Vec::new(),
             email_requester: Some("Lynn\u{1b}[31m Kuczyra".into()),
             jira_issue_key: None,
+            operator_wait_answer: None,
         };
 
         let message = task_dispatch_message(&dispatch).bytes;
@@ -12899,6 +12968,7 @@ mod tests {
             operator_rulings: Vec::new(),
             email_requester: None,
             jira_issue_key: Some("IS-1\u{1b}[31m0".into()),
+            operator_wait_answer: None,
         };
 
         let message = task_dispatch_message(&dispatch).bytes;
@@ -12929,6 +12999,7 @@ mod tests {
             operator_rulings: Vec::new(),
             email_requester: None,
             jira_issue_key: None,
+            operator_wait_answer: None,
         };
 
         let rendered =
@@ -12957,6 +13028,7 @@ mod tests {
             operator_rulings: Vec::new(),
             email_requester: None,
             jira_issue_key: None,
+            operator_wait_answer: None,
         };
         let message = task_dispatch_message(&dispatch).bytes;
         // The operator's instruction governs how the work is approached, so a
@@ -22692,6 +22764,93 @@ mod tests {
         assert_eq!(links[0]["jira_status_name"], "To Do");
         assert_eq!(links[0]["outbound_state"], "queued");
     }
+    /// The operator answers a Waiting-on-you item in their own words over
+    /// the API (ADR 0196). An empty answer is refused and leaves it owed; an
+    /// answer brings it back; once answered, nothing is owed.
+    #[tokio::test]
+    async fn the_operator_answers_a_wait_in_their_own_words() {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker(
+                "Platform",
+                swarm_domain::ProviderKind::ClaudeCode,
+                "/workspace",
+                false,
+                1,
+            )
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Payment currencies", "/workspace")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(
+                task.id,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: Connect the browser extension and sign in to the payments dashboard",
+            )
+            .unwrap();
+        let app = router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(store.clone()),
+        );
+        let answer = |body: &'static str, token: Option<&str>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/tasks/{}/wait-answer", task.id))
+                .header("content-type", "application/json");
+            if let Some(token) = token {
+                request = request.header("authorization", format!("Bearer {token}"));
+            }
+            request.body(Body::from(body)).unwrap()
+        };
+
+        let anonymous = app
+            .clone()
+            .oneshot(answer(r#"{"answer":"Drive a browser yourself."}"#, None))
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let empty = app
+            .clone()
+            .oneshot(answer(r#"{"answer":"   "}"#, Some("secret")))
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response_json(empty).await["code"],
+            "invalid_operator_wait_answer"
+        );
+        assert_eq!(store.operator_waits().unwrap().len(), 1, "still owed");
+
+        let answered = app
+            .clone()
+            .oneshot(answer(
+                r#"{"answer":"Drive a browser yourself."}"#,
+                Some("secret"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answered.status(), StatusCode::OK);
+        assert_eq!(response_json(answered).await["state"], "ready");
+        assert!(store.operator_waits().unwrap().is_empty());
+
+        let again = app
+            .oneshot(answer(
+                r#"{"answer":"Drive a browser yourself."}"#,
+                Some("secret"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::NOT_FOUND, "nothing is owed now");
+    }
+
     #[tokio::test]
     async fn jira_answering_an_unknown_route_is_a_conflict_not_a_retry() {
         let unavailable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
