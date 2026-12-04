@@ -26,6 +26,13 @@ const requestedSurfaceNames = new Set((process.env.SWARM_BROWSER_SURFACES || "de
 const surfaces = configuredSurfaces.filter((surface) => requestedSurfaceNames.has(surface.name));
 if (!surfaces.length) throw new Error("SWARM_BROWSER_SURFACES must include desktop or mobile");
 
+// Queues and Apiary open from the top of the Settings list, not the primary
+// navigation (since 2026-12-03), so reaching either is Settings, then its entry.
+async function openFromSettings(page, entry) {
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: entry }).click();
+}
+
 async function main() {
   await fs.mkdir(outputRoot, { recursive: true });
   const browser = await chromium.launch({
@@ -99,7 +106,7 @@ async function checkKeeperRoutingSurface(browser, surface) {
     }
     await page.getByRole("button", { name: /Workers/ }).waitFor();
     errors.length = 0;
-    await page.getByRole("button", { name: "Apiary", exact: true }).click();
+    await openFromSettings(page, /^Apiary/);
     await page.getByRole("heading", { name: "Grand Garden" }).waitFor();
     await page.getByRole("button", { name: "Create shared task" }).click();
     const form = page.getByRole("form", { name: "Create shared Apiary task" });
@@ -169,7 +176,8 @@ async function checkPersonalHiveSurface(browser, surface) {
     await page.getByRole("button", { name: /Settings/ }).click();
     await page.getByRole("heading", { name: "Settings" }).waitFor();
     errors.length = 0;
-    await page.getByRole("button", { name: "Apiary", exact: true }).click();
+    // A Hive in no Apiary joins one from Your Hive; there is no Apiary screen yet.
+    await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Your Hive", exact: true }).click();
     const joinGuide = page.getByRole("list", { name: "How this Hive joins an Apiary" });
     await joinGuide.waitFor();
     for (const step of ["Hand the link to this Hive", "Wait for her approval", "Review and join"]) {
@@ -286,7 +294,7 @@ async function checkMemberSurface(browser, surface) {
     // A fresh browser context probes the cookie session before the explicit
     // unlock. Its expected 401 is not an authenticated Member-surface error.
     errors.length = 0;
-    await page.getByRole("button", { name: "Apiary", exact: true }).click();
+    await openFromSettings(page, /^Apiary/);
     const memberControl = page.locator(".member-control-room");
     await memberControl.waitFor();
     await page.getByRole("heading", { name: "Grand Garden" }).waitFor();
@@ -447,11 +455,17 @@ async function checkSurface(browser, surface) {
       { name: "workers", nav: /Workers/, ready: () => page.locator(".terminal-panel") },
       { name: "settings", nav: /Settings/, ready: () => page.getByRole("heading", { name: "Settings" }) },
     ];
-    if (await page.getByRole("button", { name: "Apiary", exact: true }).count()) {
-      navigationTargets.splice(3, 0, { name: "apiary", nav: /^Apiary$/, ready: () => page.locator(".keeper-control-room") });
+    // Queues, and Apiary once this Hive is in one, open from the Settings list.
+    // They go before Settings, which must stay last: the checks after this
+    // loop start on the Settings page.
+    navigationTargets.splice(3, 0, { name: "queues", entry: /^Queues/, ready: () => page.getByRole("heading", { name: "Queues", level: 2 }) });
+    await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Settings", exact: true }).click();
+    if (await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: /^Apiary/ }).count()) {
+      navigationTargets.splice(4, 0, { name: "apiary", entry: /^Apiary/, ready: () => page.locator(".keeper-control-room") });
     }
     for (const target of navigationTargets) {
-      await page.getByRole("button", { name: target.nav }).click();
+      if (target.entry) await openFromSettings(page, target.entry);
+      else await page.getByRole("button", { name: target.nav }).click();
       await target.ready().first().waitFor();
       if (target.name === "needs-you") {
         await page.getByRole("tab", { name: "Activity", exact: true }).click();
@@ -807,7 +821,8 @@ async function checkSurface(browser, surface) {
     if (settingsNavigationSize.clientHeight < 40) {
       throw new Error(`${surface.name}: Settings section navigation collapsed: ${JSON.stringify(settingsNavigationSize)}`);
     }
-    const queenJump = settingsNavigation.getByRole("button", { name: "Queen", exact: true });
+    // Queen's coordinator status is a card in the Authority section.
+    const queenJump = settingsNavigation.getByRole("button", { name: "Authority", exact: true });
     await queenJump.click();
     const coordinatorStatus = page.getByLabel("Deterministic coordinator status");
     await coordinatorStatus.waitFor();
@@ -825,7 +840,10 @@ async function checkSurface(browser, surface) {
     }
     await coordinatorStatus.scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(outputRoot, `${surface.name}-settings-queen-coordinator.png`), fullPage: true });
-    const apiaryJump = settingsNavigation.getByRole("button", { name: "Apiary", exact: true });
+    // A Hive in an Apiary edits its names on the Apiary screen, opened from the
+    // top of this list; a Hive in none does it under Your Hive.
+    const apiaryEntry = settingsNavigation.getByRole("button", { name: /^Apiary/ });
+    const apiaryJump = await apiaryEntry.count() ? apiaryEntry : settingsNavigation.getByRole("button", { name: "Your Hive", exact: true });
     await apiaryJump.click();
     await page.getByRole("button", { name: "Edit names" }).click();
     const identityEditor = page.getByRole("group", { name: "Hive and Apiary names" });
@@ -895,7 +913,8 @@ async function checkSurface(browser, surface) {
       path: path.join(outputRoot, `${surface.name}-settings-apiary.png`),
       fullPage: true,
     });
-    const diagnosticsJump = settingsNavigation.getByRole("button", { name: "Diagnostics", exact: true });
+    // Diagnostics is the first card in the Maintenance section.
+    const diagnosticsJump = settingsNavigation.getByRole("button", { name: "Maintenance", exact: true });
     await diagnosticsJump.click();
     if (await diagnosticsJump.getAttribute("aria-current") !== "location") {
       throw new Error(`${surface.name}: Settings section selection is not exposed`);
