@@ -373,9 +373,22 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .rail-context { display: flex; min-height: 0; flex: 1; flex-direction: column; padding-top: 17px; overflow: hidden; }
 /* Settings sections, in the rail with every other surface's navigation. */
 .rail-settings-sections { display: grid; min-height: 0; gap: 2px; overflow-y: auto; }
-.rail-settings-sections button { min-height: 36px; padding: 0 10px; border: 1px solid transparent; border-radius: 9px; color: var(--muted); background: transparent; font-size: .78rem; text-align: left; }
+.rail-settings-sections button { display: flex; min-height: 36px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border: 1px solid transparent; border-radius: 9px; color: var(--muted); background: transparent; font-size: .78rem; text-align: left; }
+/* Queues' waiting count and Apiary's help offers, as the navigation showed them. */
+.rail-settings-sections button small { display: grid; min-width: 21px; height: 19px; place-items: center; padding: 0 5px; border-radius: 6px; color: var(--muted); background: color-mix(in srgb, var(--text) 5%, transparent); font-size: .68rem; font-variant-numeric: tabular-nums; }
+/* Between the two screens Settings opens and the settings themselves. */
+.rail-settings-divider { display: block; height: 1px; margin: 4px 10px; background: var(--line); }
 .rail-settings-sections button:hover { color: var(--text); background: var(--panel-soft); }
 .rail-settings-sections button.selected { color: var(--text); border-color: var(--line); background: var(--panel-raised); font-weight: 600; }
+/* Queues and the control that opens it in its own window, as the navigation had. */
+.rail-settings-item { display: flex; min-width: 0; flex: 0 0 auto; align-items: center; gap: 4px; }
+.rail-settings-item > button:first-child { min-width: 0; flex: 1 1 auto; }
+.rail-settings-sections .rail-settings-popout { display: grid; width: 30px; min-height: 30px; height: 30px; flex: 0 0 auto; place-items: center; padding: 0; opacity: 0; transition: opacity 120ms ease; }
+.rail-settings-item:hover .rail-settings-popout,
+.rail-settings-item:focus-within .rail-settings-popout,
+.rail-settings-item:has(> button.selected) .rail-settings-popout,
+.rail-settings-popout:focus-visible { opacity: 1; }
+.rail-settings-sections button[data-detached] > span::after { content: " ↗"; }
 .rail-controls { flex: 0 0 auto; }
 .control-rail.surface-tasks .rail-controls { min-height: 0; flex: 1; overflow-y: auto; }
 .rail-context .worker-list, .rail-context .empty-rail { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -2549,24 +2562,30 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .brand-mark .bee-mascot { width: 30px; height: 30px; }
   .brand-lockup .eyebrow { margin-bottom: 1px; font-size: .59rem; }
   .brand-lockup h1 { font-size: .9rem; }
-  .surface-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .surface-nav.with-apiary { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-  .surface-nav.with-apiary button { position: relative; justify-content: center; font-size: .68rem; }
-  .surface-nav.with-apiary button > span { gap: 2px; }
-  .surface-nav.with-apiary button small { position: absolute; top: 0; right: 0; transform: scale(.82); }
-  .surface-nav { gap: 3px; padding-bottom: 7px; }
-  .surface-nav button { min-width: 0; min-height: 44px; padding-inline: 5px; font-size: .74rem; }
-  .surface-nav button > span { min-width: 0; gap: 4px; white-space: nowrap; }
-  .surface-nav button svg { width: 15px; height: 15px; }
-  .surface-nav button small { min-width: 19px; height: 19px; font-size: .63rem; }
+  /* ONE ROW OF FIVE: Needs you, Workers, Tasks, Settings and System. Queues
+     and Apiary moved into Settings (2026-12-03) so the navigation stops
+     wrapping to a second row above the worker. Five across a phone leaves no
+     room for a badge beside its label, so the count sits on the corner, and
+     none for an icon beside it either: side by side, "Needs you" squeezed its
+     bell to a dot. The icon sits above its label instead, inside the same 44px. */
+  .surface-nav { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; padding-bottom: 7px; }
+  .surface-nav button { min-width: 0; min-height: 44px; position: relative; justify-content: center; padding-inline: 5px; font-size: .68rem; }
+  .surface-nav button > span { min-width: 0; flex-direction: column; gap: 1px; line-height: 1.1; white-space: nowrap; }
+  .surface-nav button svg { width: 15px; height: 15px; flex: 0 0 auto; }
+  .surface-nav button small { position: absolute; top: 0; right: 0; min-width: 19px; height: 19px; font-size: .63rem; transform: scale(.82); }
   .rail-context { display: none; }
   /* Except settings, which has nowhere else to navigate from now that its own
-     bar is gone. A scroller here is the same affordance that bar had. */
-  .control-rail.surface-settings .rail-context { display: flex; padding-top: 8px; }
+     bar is gone. A scroller here is the same affordance that bar had. Queues
+     and Apiary open from it, so they keep it too. */
+  .control-rail.surface-settings .rail-context,
+  .control-rail.surface-queues .rail-context,
+  .control-rail.surface-apiary .rail-context { display: flex; padding-top: 8px; }
   .rail-settings-search input { min-height: 44px; padding-right: 48px; }
   .rail-settings-search .worker-search-clear { width: 44px; height: 44px; right: 0; }
   .rail-settings-sections { display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
   .rail-settings-sections button { min-height: var(--pill-touch-height); flex: 0 0 auto; border-color: var(--line); border-radius: 999px; }
+  .rail-settings-divider { flex: 0 0 1px; height: auto; margin: 8px 2px; }
+  .rail-settings-sections .rail-settings-popout { display: none; }
   .start-worker { margin-top: 12px; padding-top: 12px; }
   .start-worker-disclosure { display: none; }
   .start-worker-disclosure .start-worker { display: none; margin-top: 9px; padding: 10px 0 2px; }

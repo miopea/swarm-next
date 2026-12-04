@@ -218,6 +218,13 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
     case "/api/v1/auth/session":
       return { authenticated: true };
     case "/api/v1/hive":
+      // ?apiary=keeper: this Hive keeps an invented Apiary, which is what puts
+      // Apiary among the screens Settings opens.
+      if (new URLSearchParams(window.location.search).get("apiary") === "keeper") return {
+        operator: { id: "demo-operator", display_name: "You" },
+        hive: { id: "demo-hive", name: "Orchard", operator_id: "demo-operator", apiary_id: "demo-apiary" },
+        apiary_context: { mode: "federated", local_role: "keeper", apiary: { id: "demo-apiary", name: "Fictional Orchard Apiary", keeper_operator_id: "demo-operator", shared_work_backend: "native" } },
+      };
       return {
         operator: { id: "demo-operator", display_name: "You" },
         hive: { id: "demo-hive", name: "Orchard", operator_id: "demo-operator", apiary_id: null },

@@ -9,7 +9,7 @@ It installs under your home directory, runs as you, and listens only on
 localhost. There is no server to administer, no container to orchestrate, and no
 account to sign in to.
 
-![The Swarm control room: the rail on the left with Needs you, Workers, Queues, Tasks and Settings, and Needs you open, showing a worker asking the operator whether a slow export should fail or write a partial file, with the answer it recommends marked.](docs/images/needs-you.png)
+![The Swarm control room: the rail on the left with Needs you, Workers, Tasks and Settings, and Needs you open, showing a worker asking the operator whether a slow export should fail or write a partial file, with the answer it recommends marked.](docs/images/needs-you.png)
 
 Every worker keeps a terminal that survives browser reloads and application
 updates, so you can read what one is doing and take the keyboard at any point.

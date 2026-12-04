@@ -154,6 +154,11 @@ on Queen"*, which is Queen's backlog rendered in the operator's area.
 **Decision: a new top-level tab, alongside apiary, workers, tasks and settings,
 grouped by who owes the next move.**
 
+*Changed 2026-12-03:* Queues and Apiary now open from the top of Settings
+rather than the navigation, at the operator's request: "move the Queues and
+Apiary details to the settings page. It will give more worker space." The
+grouping by who owes the next move is unchanged.
+
 Read against today's board it would say: 15 on Queen, 16 on workers, 7 awaiting
 release, 12 blocked and unowned.
 

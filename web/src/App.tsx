@@ -528,6 +528,16 @@ export function App() {
     setShowMobileRuntime(false);
     setSurfaceState(next);
   }, []);
+  // QUEUES AND APIARY OPEN FROM SETTINGS, NOT THE NAVIGATION. The operator,
+  // 2026-12-03: "move the Queues and Apiary details to the settings page. It
+  // will give more worker space." Every row of the navigation sits above the
+  // worker list, and on a phone those two made it wrap to a second row. They
+  // are still screens of their own; only where they are opened from moved, and
+  // Queues keeps its pop-out beside its entry there.
+  // Nothing that needs the operator is lost with the rows: a pending Apiary
+  // help offer is counted in Needs you and has its own card there.
+  // A window detached to show one of them keeps showing just that.
+  const inSettings = surface === "settings" || (!detached && (surface === "queues" || surface === "apiary"));
   const [taskFocus, setTaskFocus] = useState<{ id: string; request: number }>();
   useSettingsDeepLinks(useCallback((section: SettingsSection) => {
     setSettingsQuery("");
@@ -2195,7 +2205,7 @@ export function App() {
 
         {operatorToken ? (
           <>
-            {detached ? null : <nav id="surface-navigation" className={`surface-nav${federated ? " with-apiary" : ""}`} aria-label="Primary">
+            {detached ? null : <nav id="surface-navigation" className="surface-nav" aria-label="Primary">
               <span className="surface-nav-item"><button className={surface === "decisions" ? "selected" : ""} aria-current={surface === "decisions" ? "page" : undefined} data-detached={surfaceIsDetached("decisions") || undefined} onClick={() => showSurface("decisions")}>
                 {/* data-waiting is what makes a queue holding work look
                     different from an empty one. The operator: "I sometimes
@@ -2213,17 +2223,13 @@ export function App() {
                   {attentionCount > 0 ? <span className="visually-hidden"> waiting for you</span> : null}
                 </small>
               </button>{operatorToken && !detached ? <button type="button" className="surface-nav-popout" aria-label={`Open ${surfaceLabel("decisions")} in a new window`} title={`Open ${surfaceLabel("decisions")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("decisions", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button> : null}</span>
-              {federated ? <button className={`apiary-nav-button${surface === "apiary" ? " selected" : ""}`} aria-current={surface === "apiary" ? "page" : undefined} data-detached={surfaceIsDetached("apiary") || undefined} onClick={() => showSurface("apiary")}><span><ApiaryIcon /> Apiary</span>{pendingAssistCount ? <small aria-label={`${pendingAssistCount} pending help offer${pendingAssistCount === 1 ? "" : "s"}`}>{pendingAssistCount}</small> : null}</button> : null}
               <span className="surface-nav-item"><button className={surface === "workers" ? "selected" : ""} aria-current={surface === "workers" ? "page" : undefined} data-detached={surfaceIsDetached("workers") || undefined} aria-label={`Workers, ${liveWorkerCount} active of ${rosterWorkerCount}`} onClick={() => showSurface("workers")}>
                 <span><TerminalIcon /> Workers</span><small>{liveWorkerCount}/{rosterWorkerCount}</small>
               </button>{operatorToken && !detached ? <button type="button" className="surface-nav-popout" aria-label={`Open ${surfaceLabel("workers")} in a new window`} title={`Open ${surfaceLabel("workers")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("workers", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button> : null}</span>
-              <span className="surface-nav-item"><button className={surface === "queues" ? "selected" : ""} aria-current={surface === "queues" ? "page" : undefined} data-detached={surfaceIsDetached("queues") || undefined} onClick={() => showSurface("queues")}>
-                <span><QueuesIcon /> Queues</span><small title="Waiting tasks; active work is excluded">{queuedTaskCount}</small>
-              </button>{operatorToken && !detached ? <button type="button" className="surface-nav-popout" aria-label={`Open ${surfaceLabel("queues")} in a new window`} title={`Open ${surfaceLabel("queues")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("queues", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button> : null}</span>
               <span className="surface-nav-item"><button className={surface === "tasks" ? "selected" : ""} aria-current={surface === "tasks" ? "page" : undefined} data-detached={surfaceIsDetached("tasks") || undefined} onClick={() => showSurface("tasks")}>
                 <span><TaskIcon /> Tasks</span><small>{openTaskCount}</small>
               </button>{operatorToken && !detached ? <button type="button" className="surface-nav-popout" aria-label={`Open ${surfaceLabel("tasks")} in a new window`} title={`Open ${surfaceLabel("tasks")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("tasks", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button> : null}</span>
-              <button className={surface === "settings" ? "selected" : ""} aria-current={surface === "settings" ? "page" : undefined} onClick={() => openSettings()}>
+              <button className={inSettings ? "selected" : ""} aria-current={inSettings ? "page" : undefined} onClick={() => openSettings()}>
                 <span><SettingsIcon /> Settings</span>
               </button>
               <button type="button" className="mobile-runtime-toggle" aria-expanded={showMobileRuntime} aria-controls="runtime-system-status" onClick={() => setShowMobileRuntime((open) => !open)}>
@@ -2265,8 +2271,10 @@ export function App() {
 
             {/* Settings navigates from the rail like every other surface. It
                 was the only one carrying its own bar of sections above the
-                content, so it read as a different kind of screen. */}
-            {surface === "settings" && (
+                content, so it read as a different kind of screen. Queues and
+                Apiary head the list: they are screens, not preferences, and
+                the line under them keeps the two apart. */}
+            {inSettings && (
               <div className="rail-context">
                 <div className="rail-settings-search">
                   <label className="sr-only" htmlFor="settings-search">Find a setting</label>
@@ -2276,7 +2284,12 @@ export function App() {
                     placeholder="Find a setting…"
                     autoComplete="off"
                     value={settingsQuery}
-                    onChange={(event) => setSettingsQuery(event.target.value)}
+                    onChange={(event) => {
+                      setSettingsQuery(event.target.value);
+                      // The matches are drawn by the Settings page, so typing
+                      // here from Queues or Apiary goes there to show them.
+                      if (surface !== "settings") setSurface("settings");
+                    }}
                     onKeyDown={(event) => { if (event.key === "Escape" && settingsQuery) { event.stopPropagation(); setSettingsQuery(""); } }}
                   />
                   {settingsQuery ? (
@@ -2284,12 +2297,37 @@ export function App() {
                   ) : null}
                 </div>
                 <nav className="rail-settings-sections" aria-label="Settings sections">
+                  {/* Not in a detached window: it shows one surface, and a
+                      Settings window that opened Queues would have no way back. */}
+                  {detached ? null : <>
+                    <span className="rail-settings-item">
+                      <button
+                        type="button"
+                        className={surface === "queues" ? "selected" : ""}
+                        aria-current={surface === "queues" ? "page" : undefined}
+                        data-detached={surfaceIsDetached("queues") || undefined}
+                        onClick={() => { setSettingsQuery(""); showSurface("queues"); }}
+                      ><span>Queues</span><small title="Waiting tasks; active work is excluded">{queuedTaskCount}</small></button>
+                      {/* Queues kept its own window when it left the navigation. */}
+                      <button type="button" className="rail-settings-popout" aria-label={`Open ${surfaceLabel("queues")} in a new window`} title={`Open ${surfaceLabel("queues")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("queues", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button>
+                    </span>
+                    {federated ? (
+                      <button
+                        type="button"
+                        className={surface === "apiary" ? "selected" : ""}
+                        aria-current={surface === "apiary" ? "page" : undefined}
+                        data-detached={surfaceIsDetached("apiary") || undefined}
+                        onClick={() => { setSettingsQuery(""); showSurface("apiary"); }}
+                      ><span>Apiary</span>{pendingAssistCount ? <small aria-label={`${pendingAssistCount} pending help offer${pendingAssistCount === 1 ? "" : "s"}`}>{pendingAssistCount}</small> : null}</button>
+                    ) : null}
+                    <span className="rail-settings-divider" aria-hidden="true" />
+                  </>}
                   {visibleSettingsSections(developmentMode).map(([id, label]) => (
                     <button
                       key={id}
                       type="button"
-                      className={settingsSection === id ? "selected" : ""}
-                      aria-current={settingsSection === id ? "location" : undefined}
+                      className={surface === "settings" && settingsSection === id ? "selected" : ""}
+                      aria-current={surface === "settings" && settingsSection === id ? "location" : undefined}
                       onClick={() => { setSettingsQuery(""); openSettings(id); }}
                     >{label}</button>
                   ))}
@@ -3090,12 +3128,10 @@ function surfaceLabel(surface: Surface): string {
     : surface === "apiary" ? "Apiary"
     : "Settings";
 }
-function QueuesIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h6"/></svg>; }
 function PopoutIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>; }
 function DiagnosticsIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg>; }
 function RefreshIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M6.1 9a7 7 0 0 1 11.4-2.4L20 9M4 15l2.5 2.4A7 7 0 0 0 17.9 15" /></svg>; }
 function SettingsIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>; }
-function ApiaryIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 4 2.3v4.6L12 12.2 8 9.9V5.3L12 3Zm-4 6.9-4 2.3v4.6L8 19l4-2.2v-4.6L8 9.9Zm8 0-4 2.3v4.6l4 2.2 4-2.2v-4.6l-4-2.3Z"/></svg>; }
 function ThemeIcon({ theme }: { theme: ColorTheme }) { return theme === "light" ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/><circle cx="12" cy="12" r="4"/></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A8 8 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z"/></svg>; }
 
 function isTypingTarget(target: EventTarget | null): boolean {

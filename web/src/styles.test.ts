@@ -578,7 +578,9 @@ test("keeps settings navigable on a phone once its own bar is gone", () => {
   // Settings sections moved into the rail to match every other surface. The
   // rail context is hidden at phone width, so without this the only way to
   // reach a settings section on a phone would have disappeared with the bar.
-  expect(stylesheet).toContain(".control-rail.surface-settings .rail-context { display: flex;");
+  // Queues and Apiary open from that list since 2026-12-03, so their screens
+  // keep it too, or a phone could reach them and never leave them for Settings.
+  expect(stylesheet).toMatch(/\.control-rail\.surface-settings \.rail-context,\s*\.control-rail\.surface-queues \.rail-context,\s*\.control-rail\.surface-apiary \.rail-context \{ display: flex;/);
   expect(stylesheet).toMatch(/\.rail-settings-sections \{[^}]*overflow-x:\s*auto/);
 });
 
