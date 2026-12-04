@@ -12,6 +12,16 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.28.0
+
+One database update (237): one new column, nothing rewritten. Your Hive backs up its database by itself before applying it. Installing it keeps your workers running: the app restarts and drives the engine you already have, and there is no new worker engine. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### New features
+- A task waiting on you in Needs you can now be answered in your own words, not only with Done. Press Answer instead, say what the worker should do (for example, "drive a browser yourself"), and press Send this instead. The task goes back to its worker the same way Done sends it back.
+- The worker is told what you said, both when the task comes back and in the brief it is handed. A long answer is pointed to in the task's history instead of being typed into its terminal.
+- The task's history records that you answered rather than did it, with your words, so it never reads as Done.
+- If an answer cannot be sent, your words stay in the box with the reason, and Cancel keeps them too.
+
 ## 1.27.3
 
 No database update, and your workers keep running: the app restarts and drives the engine you already have, and there is no new worker engine. Engine protocol 19, unchanged: install with `swarm-package update`.
