@@ -12,6 +12,19 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.27.3
+
+No database update, and your workers keep running: the app restarts and drives the engine you already have, and there is no new worker engine. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### New features
+- Queues and Apiary now open from the top of Settings rather than the navigation, so the navigation leaves more room for the worker list. They are still screens of their own, and each entry keeps its count: the tasks waiting, and the help offers from other Hives. Apiary is listed only once this Hive is in an Apiary, and a help offer is still counted in Needs you.
+- Queues still opens in a window of its own, from the button beside its entry in Settings.
+- On a phone the navigation is now one row of five, each icon above its label.
+
+### Fixes
+- A Settings window opened on its own lists only the settings. Choosing Queues there used to leave that window with no navigation and no way back.
+- With Queues or Apiary open, a screen reader announces one current page, that screen, instead of two.
+
 ## 1.27.2
 
 **No database update, and your workers keep running:** the app restarts and drives the engine you already have. Install with `swarm-package update`; the engine protocol is still 19. This release also brings a new worker engine build. It applies by itself the next time every worker is resting, or from Settings with Apply worker engine update, which restarts loaded workers. Only the first fix below waits for it.
