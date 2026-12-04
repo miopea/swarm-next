@@ -1483,6 +1483,13 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .operator-wait-list li:first-child { padding-top: 0; border-top: 0; }
 .queen-attention-card .operator-wait-list p:not(.muted) { color: var(--ink); font-size: .86rem; }
 .operator-wait-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+/* Answering in their own words instead of pressing Done (ADR 0196). */
+.operator-wait-answer { display: grid; gap: 7px; margin-top: 6px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel-soft); }
+.operator-wait-answer label { display: grid; gap: 4px; font-size: .82rem; }
+/* Ink, not the quiet grey every `label span` gets: it is the box's only heading. */
+.operator-wait-answer label span { color: var(--ink); font-weight: 600; }
+.operator-wait-answer textarea { min-height: 74px; font-weight: 400; }
+.queen-attention-card .operator-wait-answer p.field-error { color: var(--bad-strong); font-weight: 700; }
 .attention-tabs { display: flex; max-width: 1180px; margin: 0 auto 22px; gap: 5px; padding: 5px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-soft); }
 .attention-tabs button { min-height: 36px; padding: 6px 14px; border: 0; border-radius: 999px; color: var(--muted); background: transparent; }
 .attention-tabs button[aria-selected="true"] { color: var(--text); background: var(--panel); box-shadow: 0 2px 8px color-mix(in srgb, var(--text) 8%, transparent); }

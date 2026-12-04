@@ -1885,6 +1885,27 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
     } else {
         format!(" Operator instruction for this task: {instruction}.")
     };
+    // The operator answered what this task last waited on them for in their
+    // own words, instead of doing it (ADR 0196). Their answer is how the work
+    // goes on, so it is stated with the work, as the instruction is. A long
+    // one is pointed to rather than shown: a brief is typed into a terminal.
+    let answer = delivery
+        .operator_wait_answer
+        .as_deref()
+        .map_or_else(String::new, |answer| {
+            if answer.chars().count() <= swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
+                format!(
+                    " The operator answered what this task last waited on them for in their own \
+                     words, instead of doing it: \"{}\".",
+                    terminal_safe_text(answer)
+                )
+            } else {
+                " The operator answered what this task last waited on them for in their own \
+                 words, instead of doing it, at more length than a brief carries: read it in \
+                 swarm_read_task_history before going on."
+                    .to_owned()
+            }
+        });
     // A person wrote in and is waiting on that thread. Finishing the work tells
     // them nothing, so answering them is part of the work rather than a chore
     // left for the operator afterwards.
@@ -1977,8 +1998,8 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
         cadence: if delivery.generation == 0 { Cadence::Immediate } else { Cadence::Cooled },
         busy: BusyPolicy::Wait,
         bytes: format!(
-            "[Swarm task {} assigned] {}.{}{}{}{} Call swarm_list_tasks now and work from its authoritative task details and linked evidence. If this task is on none of the listing's pages, stop; its assignment changed.\r",
-            delivery.task_id, title, instruction, ruling, requester, jira,
+            "[Swarm task {} assigned] {}.{}{}{}{}{} Call swarm_list_tasks now and work from its authoritative task details and linked evidence. If this task is on none of the listing's pages, stop; its assignment changed.\r",
+            delivery.task_id, title, instruction, answer, ruling, requester, jira,
         )
         .into_bytes(),
         marker: delivery_marker(delivery.task_id),
@@ -4700,6 +4721,7 @@ mod tests {
                     operator_rulings: Vec::new(),
                     email_requester: None,
                     jira_issue_key: None,
+                    operator_wait_answer: None,
                 };
                 let initial_cadence = task_dispatch_message(&dispatch).cadence;
                 for generation in [1, 2, i64::MAX] {
@@ -4831,6 +4853,7 @@ mod tests {
                     operator_rulings: Vec::new(),
                     email_requester: None,
                     jira_issue_key: None,
+                    operator_wait_answer: None,
                 }),
             ),
             (

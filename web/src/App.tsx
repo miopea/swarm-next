@@ -83,6 +83,7 @@ import {
   removeTask,
   restoreTask,
   completeTaskWait,
+  answerTaskWait,
   reorderTasks,
   reorderWorkers,
   reconcileJira,
@@ -1267,6 +1268,22 @@ export function App() {
       setHeldDeliveryRefresh((count) => count + 1);
     } catch (error) {
       setOperationError(error instanceof Error ? error.message : "Done could not be recorded");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // An answer in the operator's own words instead of Done (ADR 0196). A
+  // failure is thrown back to the card, which keeps the words and says why.
+  async function answerOperatorWait(taskId: string, answer: string) {
+    // Returning quietly here would close the box as though it had been sent.
+    if (!operatorToken) throw new Error("This page is not signed in to the Hive.");
+    setBusy(true);
+    try {
+      const returned = await answerTaskWait(operatorToken, taskId, answer);
+      setTasks((current) => current.map((candidate) => (candidate.id === returned.id ? returned : candidate)));
+      setOperatorWaits((current) => current.filter((wait) => wait.task_id !== taskId));
+      setHeldDeliveryRefresh((count) => count + 1);
     } finally {
       setBusy(false);
     }
@@ -2865,7 +2882,7 @@ export function App() {
                 <WorkerCannotRunCard workers={workers} onOpen={openWorker} />
                 <WorkerReturnAttentionCard workers={workers} onReview={() => { setSettingsQuery(""); openSettings("settings-maintenance"); }} />
                 <WorkerEngineAttentionCard attention={engineAttention} onReview={() => { setSettingsQuery(""); openSettings("settings-updates"); }} />
-                <OperatorWaitCard waits={operatorWaits} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
+                <OperatorWaitCard waits={operatorWaits} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onAnswer={answerOperatorWait} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <UnansweredEmailAttentionCard awaiting={awaitingReply} busy={busy} onSendReply={sendAwaitingReply} onSaveReply={saveAwaitingReply} onReviseReply={reviseAwaitingReply} onRetryReply={(replyId) => void retryAwaitingReply(replyId)} onDontSend={(taskId) => void dontSendAwaitingReply(taskId)} onSaveAsDraft={saveAwaitingReplyAsDraft} onReconnectForDrafts={() => void reconnectMailboxForDrafts()} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <JiraReplyAttentionCard replies={jiraReplies} results={jiraReplyResults} busy={busy} onPost={(item, body, resolve) => void postDraftedJiraReply(item, body, resolve)} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <JiraResolutionAttentionCard held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />

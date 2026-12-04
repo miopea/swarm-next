@@ -297,6 +297,34 @@ pub(super) async fn complete_task_wait(
     Ok(Json(task).into_response())
 }
 
+/// What the operator said instead of pressing Done (ADR 0196).
+#[derive(Debug, Deserialize)]
+pub(super) struct AnswerTaskWaitRequest {
+    answer: String,
+}
+
+/// The operator answering what a blocked task was waiting on them for in
+/// their own words, instead of doing it (ADR 0196). It comes back to its
+/// worker with their answer, as Done brings it back.
+pub(super) async fn answer_task_wait(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(request): Json<AnswerTaskWaitRequest>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let task = task_service(&state)?
+        .answer_operator_wait(
+            parse_task_id(&task_id)?,
+            &request.answer,
+            crate::unix_timestamp(),
+        )
+        .map_err(application_error)?;
+    state.control_room_notify.notify_waiters();
+    state.deliver_coordination().await;
+    Ok(Json(task).into_response())
+}
+
 /// The operator agreeing that a task had nothing to deploy.
 ///
 /// Queen approves these ordinarily. This exists so a Queen who is wedged, or

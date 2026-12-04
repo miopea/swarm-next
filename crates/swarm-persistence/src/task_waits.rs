@@ -560,27 +560,66 @@ impl TaskStore {
     /// # Errors
     /// Refuses a task that owes the operator nothing, and returns database failures.
     pub fn complete_operator_wait(&self, task_id: TaskId, now: i64) -> Result<(), TaskStoreError> {
+        self.clear_operator_wait(task_id, None, now)
+    }
+
+    /// The operator answered what a task was waiting on them for in their own
+    /// words, instead of doing it (ADR 0196).
+    ///
+    /// Clears the wait as Done does, and keeps the answer on it. The history
+    /// says the operator answered rather than did it, and the task comes back
+    /// to its worker with the answer in its note and in the brief it is handed.
+    ///
+    /// # Errors
+    /// Refuses an empty or over-long answer and a task that owes the operator
+    /// nothing, and returns database failures.
+    pub fn answer_operator_wait(
+        &self,
+        task_id: TaskId,
+        answer: &str,
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
+        let answer = answer.trim();
+        if answer.is_empty() || answer.chars().count() > crate::MAX_OPERATOR_WAIT_ANSWER_CHARS {
+            return Err(TaskStoreError::InvalidOperatorWaitAnswer);
+        }
+        self.clear_operator_wait(task_id, Some(answer), now)
+    }
+
+    /// Done and an answer in words clear a wait the same way. Only what the
+    /// history says, and the answer kept on the wait, differ.
+    fn clear_operator_wait(
+        &self,
+        task_id: TaskId,
+        answer: Option<&str>,
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
         {
             let mut connection = self.connection()?;
             let transaction = connection.transaction()?;
             let changed = transaction.execute(
                 &format!(
-                    "UPDATE task_waits SET done_at = ?2
+                    "UPDATE task_waits SET done_at = ?2, answer = ?3
                      WHERE task_id = ?1 AND kind = 'operator_action' AND done_at IS NULL
                        AND block_sequence = (SELECT {BLOCK_ENTRY} FROM tasks t
                            WHERE t.id = ?1 AND t.state = 'blocked' AND t.removed_at IS NULL)"
                 ),
-                params![task_id.to_string(), now],
+                params![task_id.to_string(), now, answer],
             )?;
             if changed == 0 {
                 return Err(TaskStoreError::NotFound);
             }
             // The operator is who acted, so the history says so in its own
             // line, not only in the system's note when the task comes back.
+            // An answer is not Done: they did not say they did it.
             transaction.execute(
                 &format!(
                     "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
-                     SELECT ?1, 'noted', 'Done: ' || w.needs, 'operator', NULL
+                     SELECT ?1, 'noted',
+                            CASE WHEN w.answer IS NULL THEN 'Done: ' || w.needs
+                                 ELSE 'Answered in their own words instead of doing it: '
+                                      || w.needs || char(10) || 'Their answer: ' || w.answer END,
+                            'operator', NULL
                      FROM task_waits w JOIN tasks t ON t.id = w.task_id
                      WHERE w.task_id = ?1 AND w.block_sequence = {BLOCK_ENTRY}"
                 ),
@@ -629,9 +668,9 @@ impl TaskStore {
     /// Returns database failures. A task that cannot move is reported in
     /// `held` and stays for the next pass rather than failing the rest.
     pub fn resume_cleared_waits(&self, now: i64) -> Result<ResumedWaits, TaskStoreError> {
-        // Task id, wait kind, needs, party, and whether Done is clearing a park
-        // taken from Awaiting Release.
-        type Due = (String, String, String, Option<String>, bool);
+        // Task id, wait kind, needs, party, whether Done is clearing a park
+        // taken from Awaiting Release, and the operator's answer in words.
+        type Due = (String, String, String, Option<String>, bool, Option<String>);
         let due: Vec<Due> = {
             let connection = self.connection()?;
             let mut statement = connection.prepare(&format!(
@@ -639,7 +678,8 @@ impl TaskStore {
                         w.kind = 'operator_action' AND EXISTS(
                             SELECT 1 FROM task_activity entered
                             WHERE entered.sequence = {BLOCK_ENTRY}
-                              AND entered.from_state = 'awaiting_release')
+                              AND entered.from_state = 'awaiting_release'),
+                        w.answer
                  FROM tasks t
                  JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
                  WHERE t.state = 'blocked' AND t.removed_at IS NULL
@@ -660,19 +700,40 @@ impl TaskStore {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 })?
                 .collect::<Result<_, _>>()?
         };
         let mut outcome = ResumedWaits::default();
-        for (task_id, kind, needs, party, parked_from_release) in due {
+        for (task_id, kind, needs, party, parked_from_release, answer) in due {
             let id = TaskId::from_str(&task_id)
                 .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?;
+            // Done says the operator did it; an answer says what they said
+            // instead, and the worker goes on from that (ADR 0196).
+            // A long answer is pointed to: the note is bounded, and the history
+            // line the operator's answer wrote keeps it whole.
+            let operator_move = answer.as_deref().map_or_else(
+                || format!("the operator pressed Done on \"{needs}\""),
+                |answer| {
+                    if answer.chars().count() <= crate::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
+                        format!(
+                            "instead of pressing Done on \"{needs}\", the operator answered in \
+                             their own words: \"{answer}\""
+                        )
+                    } else {
+                        format!(
+                            "instead of pressing Done on \"{needs}\", the operator answered in \
+                             their own words, at length: their answer is the history line just \
+                             before this one"
+                        )
+                    }
+                },
+            );
             if parked_from_release {
                 let note = format!(
-                    "Came back by itself: the operator pressed Done on \"{needs}\". Back in \
-                     Awaiting Release, where their answer found it: the work was finished and \
-                     waits only to ship."
+                    "Came back by itself: {operator_move}. Back in Awaiting Release, where their \
+                     answer found it: the work was finished and waits only to ship."
                 );
                 if self.return_parked_release(id, &note)? {
                     outcome.resumed.push(id);
@@ -682,7 +743,10 @@ impl TaskStore {
             let note = match kind.as_str() {
                 "task" => "Came back by itself: every task it was waiting on is complete.".to_owned(),
                 "decision" => "Came back by itself: the operator answered the decision it was waiting on. Read the answer before going on.".to_owned(),
-                "operator_action" => format!("Came back by itself: the operator pressed Done on \"{needs}\"."),
+                "operator_action" if answer.is_some() => {
+                    format!("Came back by itself: {operator_move}. Go on from their answer.")
+                }
+                "operator_action" => format!("Came back by itself: {operator_move}."),
                 "queen" => format!("Came back by itself: Queen answered on this task about \"{needs}\". Read her message before going on."),
                 "outside" => format!(
                     "Came back by itself to be rechecked: is \"{needs}\" done yet? It was waiting on {}. \
@@ -1034,6 +1098,207 @@ mod tests {
         ));
     }
 
+    /// The operator was asked to sign in to the payments dashboard and wanted
+    /// to say "drive a browser yourself" instead (ADR 0196). Done could not
+    /// carry that.
+    #[test]
+    fn an_operator_action_answered_in_words_comes_back_with_the_answer() {
+        let (store, task) = active_task("Payment currencies");
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: Connect the browser extension and sign in to the payments dashboard",
+            )
+            .unwrap();
+
+        store
+            .answer_operator_wait(task, "  Drive a browser yourself.\n", now(&store))
+            .unwrap();
+
+        let connection = store.connection().unwrap();
+        let (actor, said): (String, String) = connection
+            .query_row(
+                "SELECT actor_kind, note FROM task_activity
+                 WHERE task_id = ?1 AND kind = 'noted' ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            actor, "operator",
+            "the history names the operator as who answered"
+        );
+        assert_eq!(
+            said,
+            "Answered in their own words instead of doing it: Connect the browser extension and \
+             sign in to the payments dashboard\nTheir answer: Drive a browser yourself.",
+            "an answer is recorded as an answer, never as Done"
+        );
+        let back: String = connection
+            .query_row(
+                "SELECT note FROM task_activity
+                 WHERE task_id = ?1 AND kind = 'state_changed' ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            back,
+            "Came back by itself: instead of pressing Done on \"Connect the browser extension and \
+             sign in to the payments dashboard\", the operator answered in their own words: \
+             \"Drive a browser yourself.\". Go on from their answer."
+        );
+        drop(connection);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        assert_eq!(
+            queued_briefings(&store, task),
+            1,
+            "its worker is briefed again"
+        );
+        assert!(store.operator_waits().unwrap().is_empty());
+        assert!(matches!(
+            store.answer_operator_wait(task, "Again", now(&store)),
+            Err(TaskStoreError::NotFound)
+        ));
+        assert!(matches!(
+            store.complete_operator_wait(task, now(&store)),
+            Err(TaskStoreError::NotFound)
+        ));
+    }
+
+    /// An empty answer is not an answer, and one longer than a decision takes
+    /// is refused rather than cut. Either way the wait is still owed.
+    #[test]
+    fn an_empty_or_over_long_answer_is_refused_and_the_wait_stays_owed() {
+        let (store, task) = active_task("Sync configuration");
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: Sign in to the identity portal and approve the second step",
+            )
+            .unwrap();
+        let too_long = "é".repeat(crate::MAX_OPERATOR_WAIT_ANSWER_CHARS + 1);
+        let longest = "é".repeat(crate::MAX_OPERATOR_WAIT_ANSWER_CHARS);
+        for refused in [" \n\t ", too_long.as_str()] {
+            assert!(matches!(
+                store.answer_operator_wait(task, refused, now(&store)),
+                Err(TaskStoreError::InvalidOperatorWaitAnswer)
+            ));
+            assert_eq!(store.operator_waits().unwrap().len(), 1, "still owed");
+            assert_eq!(store.get_task(task).unwrap().state, TaskState::Blocked);
+        }
+        store
+            .answer_operator_wait(task, &longest, now(&store))
+            .unwrap();
+        assert_eq!(
+            store.get_task(task).unwrap().state,
+            TaskState::Ready,
+            "the longest answer still brings it back: the note points to it"
+        );
+        let back: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity
+                 WHERE task_id = ?1 AND kind = 'state_changed' ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(back.contains("at length"), "{back}");
+        assert!(!back.contains(&longest));
+    }
+
+    /// The column only holds the answer to a cleared operator action, so
+    /// nothing can put words on a wait the operator did not answer.
+    #[test]
+    fn only_a_cleared_operator_action_can_hold_an_answer() {
+        let (store, task) = active_task("Spectrum outage");
+        let recheck = now(&store) + 2 * 86_400;
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on: Spectrum\nNeeds: X4 back to Available\nRecheck: {}",
+                    swarm_domain::format_rfc3339_seconds(recheck)
+                ),
+            )
+            .unwrap();
+        let refused = store.connection().unwrap().execute(
+            "UPDATE task_waits SET answer = 'Done it' WHERE task_id = ?1",
+            [task.to_string()],
+        );
+        assert!(refused.is_err(), "an outside wait cannot hold an answer");
+
+        let (store, task) = active_task("Sync configuration");
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: Sign in to the identity portal and approve the second step",
+            )
+            .unwrap();
+        let refused = store.connection().unwrap().execute(
+            "UPDATE task_waits SET answer = 'Done it' WHERE task_id = ?1",
+            [task.to_string()],
+        );
+        assert!(
+            refused.is_err(),
+            "an operator action still owed cannot hold an answer"
+        );
+    }
+
+    /// The answer travels in the brief its worker is handed, and stops once a
+    /// later wait was answered with Done: the work has moved on (ADR 0196).
+    #[test]
+    fn the_brief_carries_the_last_answer_until_a_later_wait_is_done() {
+        let (store, task) = active_task("Payment currencies");
+        let block = |needs: &str| {
+            store
+                .transition_task_with_note(
+                    task,
+                    TaskState::Blocked,
+                    &format!("Waiting on: operator\nNeeds: {needs}"),
+                )
+                .unwrap();
+        };
+        let brief = |at: i64| {
+            let claims = store
+                .claim_task_dispatches(at, &std::collections::HashSet::new())
+                .unwrap();
+            assert_eq!(claims.len(), 1, "one brief for the task");
+            let answer = claims[0].operator_wait_answer.clone();
+            assert!(
+                store
+                    .complete_task_dispatch(&claims[0].assignment_id, claims[0].generation, at)
+                    .unwrap()
+            );
+            store.transition_task(task, TaskState::Active).unwrap();
+            answer
+        };
+        let start = now(&store);
+
+        block("Sign in to the payments dashboard");
+        store
+            .answer_operator_wait(task, "Drive a browser yourself.", start)
+            .unwrap();
+        assert_eq!(
+            brief(start + 1).as_deref(),
+            Some("Drive a browser yourself.")
+        );
+
+        block("Approve the payments webhook");
+        store.complete_operator_wait(task, start + 2).unwrap();
+        assert_eq!(
+            brief(start + 3),
+            None,
+            "Done on a later wait leaves nothing to quote"
+        );
+    }
+
     /// A wait on Queen is hers whatever else holds the task, as its next move
     /// says, so an unfinished prerequisite does not stop it waking her
     /// (ADR 0166).
@@ -1307,6 +1572,9 @@ mod tests {
         let mut connection = store.connection().unwrap();
         let transaction = connection.transaction().unwrap();
         migrate_queen_waits(&transaction, crate::QUEEN_WAITS_SCHEMA_MARKER).unwrap();
+        // An upgrade from before 224 adds the answer column after the rebuild
+        // (ADR 0196), so this one does too.
+        crate::migrate_operator_wait_answers(&transaction).unwrap();
         transaction.commit().unwrap();
         drop(connection);
 

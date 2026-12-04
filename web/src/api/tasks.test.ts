@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { changeTaskPrerequisite } from "./tasks";
 
 import {
+  answerTaskWait,
   assignTask,
   createTask,
   fetchRecentTaskActivity,
@@ -120,6 +121,19 @@ test("owns core task reads, activity, ordering, editing, transitions, and assign
     method: "PUT",
     body: JSON.stringify({ worker_id: null }),
   }));
+});
+
+test("an answer to a wait goes to its own route as JSON, and a refusal carries the API's reason", async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(task)))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ code: "invalid_operator_wait_answer", message: "an answer must be between 1 and 4000 characters" }), { status: 422 }));
+  vi.stubGlobal("fetch", fetch);
+
+  await expect(answerTaskWait("operator", "task/one", "Drive a browser yourself")).resolves.toEqual(task);
+  expect(fetch).toHaveBeenCalledWith("/api/v1/tasks/task%2Fone/wait-answer", expect.objectContaining({ method: "POST", body: JSON.stringify({ answer: "Drive a browser yourself" }) }));
+  const headers = new Headers((fetch.mock.calls[0]?.[1] as RequestInit).headers);
+  expect(headers.get("Content-Type")).toBe("application/json");
+  await expect(answerTaskWait("operator", "task/one", " ")).rejects.toThrow("an answer must be between 1 and 4000 characters");
 });
 
 test("removes a task from the Hive without a request body", async () => {

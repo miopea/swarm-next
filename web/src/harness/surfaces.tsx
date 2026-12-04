@@ -765,6 +765,10 @@ export const SURFACES: Surface[] = [
               { task_id: "typed-wait-2", task_title: "Publish the privacy policy", worker_name: "Watch faces", needs: "Test the build on a second person's watch and say whether it binds", waiting_since: 1 },
             ]}
             onDone={() => undefined}
+            // The second wait's answer fails, so a failed send can be seen too.
+            onAnswer={async (taskId) => {
+              if (taskId === "typed-wait-2") throw new Error("Runtime request returned 503");
+            }}
             onOpenTask={() => undefined}
           />}
           onResolve={async () => undefined}

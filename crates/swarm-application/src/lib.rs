@@ -3698,6 +3698,23 @@ impl TaskService {
         self.store.get_task(task_id).map_err(Into::into)
     }
 
+    /// The operator answered what a blocked task was waiting on them for in
+    /// their own words, instead of doing it (ADR 0196). The task comes back to
+    /// its worker with their answer, if nothing else holds it.
+    ///
+    /// # Errors
+    /// Refuses an empty or over-long answer and a task that owes the operator
+    /// nothing, and propagates persistence failures.
+    pub fn answer_operator_wait(
+        &self,
+        task_id: TaskId,
+        answer: &str,
+        now: i64,
+    ) -> Result<Task, ApplicationError> {
+        self.store.answer_operator_wait(task_id, answer, now)?;
+        self.store.get_task(task_id).map_err(Into::into)
+    }
+
     /// Assigns a local task to a stable worker profile.
     ///
     /// # Errors

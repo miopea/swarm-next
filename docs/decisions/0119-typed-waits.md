@@ -2,7 +2,8 @@
 
 - Status: Accepted; amended by ADR 0166 (a wait on Queen is hers, and a wait
   naming another board worker, or the operator's move under an outside
-  party, is refused)
+  party, is refused) and ADR 0196 (a wait on the operator can be answered in
+  their own words as well as with Done)
 - Date: 2026-10-18
 - Decided by: the operator, on 2026-10-18. Asked "Accept ADR 0119 (typed waits)
   with those three behaviours?", they chose "Accept as drafted". The three
