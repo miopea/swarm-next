@@ -70,7 +70,7 @@ export function workerExecutionWait(task: Task, worker: Worker | undefined): str
   return undefined;
 }
 
-/** One task-count definition for the navigation and rendered queue rows. */
+/** One task-count definition for the waiting count (on the Queues entry in Settings and in quick navigation) and the rendered queue rows. */
 export function projectTaskQueues(tasks: Task[], held: HeldBriefing[], blocked: BlockedEscalation[], workers: Worker[] = [], recovery: RecoveryQueueItem[] = []) {
   const known = new Map(tasks.map((task) => [task.id, task]));
   const workerById = new Map(workers.map(worker => [worker.id, worker]));

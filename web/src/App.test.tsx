@@ -1283,9 +1283,11 @@ test("Queues opens from Settings, not the navigation, so the worker list keeps t
   const queues = await openFromSettings("Queues");
   expect(await screen.findByRole("heading", { name: "Queues", level: 2 })).toBeVisible();
   // Settings stays lit while one of its screens is open, and only that screen
-  // is current in its list.
-  expect(within(primary).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  // is current in its list. Queues is the one current page; Settings is marked
+  // current as its group, so a screen reader does not hear two pages.
+  expect(within(primary).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "true");
   expect(queues).toHaveAttribute("aria-current", "page");
+  expect(document.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   const list = screen.getByRole("navigation", { name: "Settings sections" });
   expect(within(list).getAllByRole("button")[0]).toBe(queues);
   expect(within(list).getByRole("button", { name: "Your Hive" })).not.toHaveAttribute("aria-current");

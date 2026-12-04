@@ -2229,7 +2229,10 @@ export function App() {
               <span className="surface-nav-item"><button className={surface === "tasks" ? "selected" : ""} aria-current={surface === "tasks" ? "page" : undefined} data-detached={surfaceIsDetached("tasks") || undefined} onClick={() => showSurface("tasks")}>
                 <span><TaskIcon /> Tasks</span><small>{openTaskCount}</small>
               </button>{operatorToken && !detached ? <button type="button" className="surface-nav-popout" aria-label={`Open ${surfaceLabel("tasks")} in a new window`} title={`Open ${surfaceLabel("tasks")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("tasks", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button> : null}</span>
-              <button className={inSettings ? "selected" : ""} aria-current={inSettings ? "page" : undefined} onClick={() => openSettings()}>
+              {/* On Queues or Apiary, that screen's entry in the Settings list is
+                  the current page; Settings is only the group it sits in, so a
+                  screen reader hears one current page, not two. */}
+              <button className={inSettings ? "selected" : ""} aria-current={surface === "settings" ? "page" : inSettings ? "true" : undefined} onClick={() => openSettings()}>
                 <span><SettingsIcon /> Settings</span>
               </button>
               <button type="button" className="mobile-runtime-toggle" aria-expanded={showMobileRuntime} aria-controls="runtime-system-status" onClick={() => setShowMobileRuntime((open) => !open)}>
