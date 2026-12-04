@@ -10,8 +10,9 @@ at.
 
 ## The screens
 
-The rail on the left is the whole product. You will see five of these; the
-sixth appears only once you federate.
+The rail on the left is the whole product. It holds four screens: Needs you,
+Tasks, Workers and Settings. Two more, Queues and Apiary, open from the top of
+Settings, so the rail leaves the room to the worker list.
 
 **Needs you** — the one queue. Everything waiting on your judgment: a worker's
 question, an email nobody has answered, a Queen review that stopped. Routine
@@ -29,6 +30,7 @@ from an imported email, or from a worker that found follow-up work.
 **Queues** — the same work, grouped by who has the next move: you, Queen or a
 worker, then what is blocked on something else, waiting to ship, or parked on
 purpose. The board says what work exists; Queues says where it is waiting.
+Open it from the top of Settings, where it shows how many tasks are waiting.
 
 **Workers** — the roster and the terminals. Every worker is a real provider
 process in a real repository. Selecting one shows its live terminal; you can
@@ -41,11 +43,13 @@ rather than a running Hive, and the transcript is invented, deliberately: a
 terminal is an xterm canvas, so unlike the rest of a screenshot its contents
 cannot be redacted; see [docs/38](38-looking-at-the-interface.md).
 
-**Apiary** — other Hives. It is not in the rail at all until this Hive
-federates, so on one machine there is nothing here to ignore.
+**Apiary** — other Hives. It opens from the top of Settings, and only once this
+Hive federates, so on one machine there is nothing here to ignore. A help offer
+from another Hive does not wait for you to look: it is counted in Needs you.
 
-**Settings** — Your Hive, Workers, Access, Integrations, Updates,
-Maintenance.
+**Settings** — Queues and Apiary at the top, then the settings themselves:
+Your Hive, You, Workers, Authority, Access, Integrations, Updates & restarts,
+and Maintenance.
 
 ## Workers
 

@@ -298,8 +298,10 @@ test("gives a Keeper a first-class Apiary control-room surface", async () => {
   vi.stubGlobal("fetch", fetch);
   render(<App />);
 
-  const apiary = await screen.findByRole("button", { name: /^Apiary/ });
-  fireEvent.click(apiary);
+  const apiary = await openFromSettings("Apiary");
+  // In an Apiary too, the navigation holds neither; Settings opens both. Read
+  // after Apiary is listed, so the Hive is known to be in one.
+  expect(within(screen.getByRole("navigation", { name: "Primary" })).queryByRole("button", { name: /Apiary|Queues/ })).not.toBeInTheDocument();
 
   expect(await screen.findByRole("heading", { name: "Grand Garden" })).toBeInTheDocument();
   expect(apiary).toHaveAttribute("aria-current", "page");
@@ -324,7 +326,7 @@ test("gives a Keeper a first-class Apiary control-room surface", async () => {
   cleanup();
   window.sessionStorage.clear();
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Apiary" }));
+  await openFromSettings("Apiary");
   expect(await screen.findByRole("heading", { name: "Grand Garden" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Manage Apiary" })).toBeInTheDocument();
 });
@@ -392,15 +394,17 @@ test("gives a Member Hive a first-class Apiary membership surface", async () => 
   // reported, because push is deliberately suppressed while they are AT the
   // Hive — and being at the Hive is exactly when they missed it.
   await waitFor(() => expect(document.title).toBe("(1) Swarm"));
-  expect(screen.getByLabelText("1 pending help offer")).toBeInTheDocument();
   fireEvent.click(needsYou);
   expect(await screen.findByRole("heading", { name: "A trusted Steward offered help" })).toBeInTheDocument();
   expect(screen.getByText(/Nothing was sent to a worker or terminal/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Review in Apiary" }));
   expect(await screen.findByRole("heading", { name: "Member Hive" })).toBeInTheDocument();
+  // Apiary opens from Settings, and its entry there still counts the offer.
+  const apiaryEntry = within(screen.getByRole("navigation", { name: "Settings sections" })).getByRole("button", { name: /^Apiary/ });
+  expect(apiaryEntry).toHaveAttribute("aria-current", "page");
+  expect(within(apiaryEntry).getByLabelText("1 pending help offer")).toBeInTheDocument();
 
-  const apiary = await screen.findByRole("button", { name: /^Apiary/ });
-  fireEvent.click(apiary);
+  await openFromSettings("Apiary");
   expect(await screen.findByRole("heading", { name: "Grand Garden" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Member Hive" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Manage membership" })).toBeInTheDocument();
@@ -1253,17 +1257,45 @@ test("waking a task worker assigns the stable worker rather than its new session
   ));
 });
 
-test("quick navigation opens Queues by keyboard with the sidebar waiting count", async () => {
+test("quick navigation opens Queues by keyboard with the waiting count Settings shows", async () => {
   vi.stubGlobal("fetch", bootFetch());
   render(<App />);
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Primary" })).getByRole("button", { name: "Settings" }));
+  const count = queuesEntry().textContent?.match(/\d+/)?.[0];
   fireEvent.click(await screen.findByRole("button", { name: "Open quick navigation" }));
-  const count = screen.getByRole("button", { name: /^Queues/ }).textContent?.match(/\d+/)?.[0];
   const search = screen.getByRole("combobox", { name: "Find work, decisions, or workers" });
   fireEvent.change(search, { target: { value: "Queues" } });
   expect(screen.getByRole("option", { name: `Go to Queues ${count} waiting · who has the next move` })).toBeVisible();
   fireEvent.keyDown(search, { key: "Enter" });
   expect(await screen.findByRole("heading", { name: "Queues", level: 2 })).toBeVisible();
   expect(screen.queryByRole("dialog", { name: "Where would you like to go?" })).not.toBeInTheDocument();
+});
+
+test("Queues opens from Settings, not the navigation, so the worker list keeps the room", async () => {
+  // The operator, 2026-12-03: "move the Queues and Apiary details to the
+  // settings page. It will give more worker space."
+  vi.stubGlobal("fetch", bootFetch());
+  render(<App />);
+  const primary = await screen.findByRole("navigation", { name: "Primary" });
+  expect(within(primary).queryByRole("button", { name: /Queues/ })).not.toBeInTheDocument();
+  expect(within(primary).queryByRole("button", { name: /Apiary/ })).not.toBeInTheDocument();
+
+  const queues = await openFromSettings("Queues");
+  expect(await screen.findByRole("heading", { name: "Queues", level: 2 })).toBeVisible();
+  // Settings stays lit while one of its screens is open, and only that screen
+  // is current in its list.
+  expect(within(primary).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  expect(queues).toHaveAttribute("aria-current", "page");
+  const list = screen.getByRole("navigation", { name: "Settings sections" });
+  expect(within(list).getAllByRole("button")[0]).toBe(queues);
+  expect(within(list).getByRole("button", { name: "Your Hive" })).not.toHaveAttribute("aria-current");
+  // A Hive in no Apiary has no Apiary screen to open.
+  expect(within(list).queryByRole("button", { name: /^Apiary/ })).not.toBeInTheDocument();
+
+  // The Settings page draws the matches, so a search typed on Queues goes there.
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find a setting" }), { target: { value: "backup" } });
+  expect(await screen.findByRole("heading", { name: "Settings", level: 2 })).toBeVisible();
+  expect(queues).not.toHaveAttribute("aria-current");
 });
 
 function hiveIdentity() {
@@ -1280,6 +1312,25 @@ function unauthorized() {
 
 function badGateway() {
   return { ok: false, status: 502, json: async () => ({}) };
+}
+
+/**
+ * Opens one of the screens Settings lists above its sections. Queues and
+ * Apiary moved there from the navigation on 2026-12-03, so the way to them is
+ * the Settings button and then the screen's own entry.
+ */
+async function openFromSettings(name: "Queues" | "Apiary") {
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Primary" })).getByRole("button", { name: "Settings" }));
+  // Found, not got: Apiary is listed once the Hive's identity says it is in
+  // one, and that read can land after Settings opens.
+  const entry = await within(await screen.findByRole("navigation", { name: "Settings sections" })).findByRole("button", { name: new RegExp(`^${name}`) });
+  fireEvent.click(entry);
+  return entry;
+}
+
+/** The Queues entry Settings lists, which carries the waiting count. */
+function queuesEntry() {
+  return within(screen.getByRole("navigation", { name: "Settings sections" })).getByRole("button", { name: /^Queues/ });
 }
 
 /**
@@ -1404,7 +1455,7 @@ test.each(["pending", "resolved", "withdrawn", "other-task", "worker-owned"])("q
   });
   vi.stubGlobal("fetch", fetch);
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Queues/ }));
+  await openFromSettings("Queues");
   fireEvent.click(await screen.findByRole("button", { name: /^Queue navigation fixture/ }));
   if (scenario === "pending") {
     expect(await screen.findByRole("heading", { name: "Needs you" })).toBeInTheDocument();
@@ -1807,7 +1858,7 @@ test("diagnostics is a single labeled control in the runtime area", async () => 
   expect(screen.getByRole("searchbox", { name: "Find a setting" })).toHaveValue("");
   await screen.findByRole("heading", { name: "Know which layer needs attention" });
   fireEvent.click(system);
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: /^Queues/ }));
+  await openFromSettings("Queues");
   expect(system).toHaveAttribute("aria-expanded", "false");
   expect(await screen.findByRole("heading", { name: "Queues", level: 2 })).toBeInTheDocument();
 });
@@ -1876,7 +1927,7 @@ test("stops showing held work once the coordinator is holding none", async () =>
 
   await screen.findByRole("heading", { name: "Nothing needs your attention" });
   expect(screen.queryByText(/Queen cannot review/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /^Queues/ }));
+  await openFromSettings("Queues");
   expect(await screen.findByText("Last observed hold: unsent text")).toBeInTheDocument();
 
   // Queen's prompt is cleared and the delivery lands; the coordinator holds
@@ -1934,7 +1985,7 @@ test.each(["delivery_held_open_prompt", "wake_not_admitted"])("%s remains visibl
     expect(screen.queryByLabelText("Work held by system safeguards")).not.toBeInTheDocument();
     return;
   }
-  fireEvent.click(screen.getByRole("button", { name: /^Queues/ }));
+  await openFromSettings("Queues");
   expect(await screen.findByText("Last observed hold: prompt not ready")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Claude Shared Config" })).toBeInTheDocument();
 });
@@ -1981,7 +2032,7 @@ test("a blocked task's age stays in Queues without operator attention", async ()
   await screen.findByRole("button", { name: /^Needs you/ });
   expect(screen.queryByText(/A task nobody has come back to/)).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Needs you/ })).toHaveTextContent("0");
-  fireEvent.click(screen.getByRole("button", { name: /^Queues/ }));
+  await openFromSettings("Queues");
   expect(await screen.findByText("A task nobody has come back to")).toBeInTheDocument();
   expect(screen.getByText(/Age alone does not require your approval/)).toBeInTheDocument();
 });
@@ -2029,7 +2080,7 @@ test("a late opening-screen preference cannot undo explicit Queue navigation", a
   render(<App />);
   await screen.findByRole("button", { name: /^Needs you/ });
   await waitFor(() => expect(finishPreference).toBeDefined());
-  fireEvent.click(screen.getByRole("button", { name: /^Queues/ }));
+  await openFromSettings("Queues");
   expect(await screen.findByRole("heading", { name: "Queues", level: 2 })).toBeVisible();
   await act(async () => { finishPreference!(ok({ start_surface: "decisions" })); });
   expect(screen.getByRole("heading", { name: "Queues", level: 2 })).toBeVisible();
@@ -2088,17 +2139,17 @@ test("a queued briefing is shown but does not inflate the Needs you count", asyn
   // STILL DISCOVERABLE, on the surface whose docstring says it exists to hold
   // exactly this. Deleting it would trade one defect for a blind spot: nothing
   // else under web/src reads held briefings.
-  // The nav button, not its pop-out sibling, which shares the word.
+  // Queues opens from Settings now; the entry there carries the count.
   // ⚠️ AWAITED, NOT READ AT ONCE. The poll starts when the session token
   // arrives, and the Needs you button does not wait for it, so on a slow
   // runner the button can be there before the request is. Read at once, this
   // failed CI on 2026-10-19 (run 39308736690) and 4 of 12 runs on one core.
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url) === "/api/v1/orchestration/coordinator?include_review=false")).toBe(true));
-  fireEvent.click(screen.getAllByRole("button", { name: /Queues/ })[0]);
+  await openFromSettings("Queues");
   expect(await screen.findByText("One briefing is queued")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Queues", level: 2 })).toBeVisible();
   expect(screen.getByText("Who has the next move")).toBeVisible();
-  expect(screen.getByRole("button", { name: /^Queues/ })).toHaveTextContent("1");
+  expect(queuesEntry()).toHaveTextContent("1");
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url) === "/api/v1/orchestration/coordinator")).toBe(true));
 
   const refresh = async () => {
@@ -2119,7 +2170,11 @@ test("a queued briefing is shown but does not inflate the Needs you count", asyn
   expect(screen.getByRole("button", { name: /^Needs you/ })).toHaveTextContent("0");
 
   coordinatorState = "empty";
-  fireEvent.click(screen.getAllByRole("button", { name: /Queues/ })[0]);
+  // SYNCHRONOUSLY, both clicks. Opening Queues starts its own read of the
+  // coordinator, and any await here lets that read land and clear the failure
+  // before Retry is looked for; awaiting openFromSettings did exactly that.
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("button", { name: "Settings" }));
+  fireEvent.click(queuesEntry());
   const requestsBeforeRetry = fetch.mock.calls.length;
   fireEvent.click(await screen.findByRole("button", { name: "Retry queue details" }));
   expect(await screen.findByText("Nothing is waiting on anyone.")).toBeInTheDocument();
@@ -2136,10 +2191,10 @@ test("a queued briefing is shown but does not inflate the Needs you count", asyn
   fireEvent.click(screen.getByRole("button", { name: /^Needs you/ }));
   expect(await screen.findByText("Nothing needs your attention")).toBeInTheDocument();
   expect(screen.queryByText(/Coordination status could not refresh/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getAllByRole("button", { name: /Queues/ })[0]);
+  await openFromSettings("Queues");
   expect(await screen.findByText("Nothing is waiting on anyone.")).toBeInTheDocument();
   expect(screen.queryByText("One briefing is queued")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /^Queues/ })).toHaveTextContent("0");
+  expect(queuesEntry()).toHaveTextContent("0");
 });
 
 /**
