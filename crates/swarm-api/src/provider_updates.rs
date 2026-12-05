@@ -143,23 +143,35 @@ impl ProviderUpdates {
     /// Whether Swarm moves this worker onto `release` by itself, in place or by
     /// stopping and starting it when it rests (ADR 0122, 0197): a Claude worker
     /// whose running executable shows it is behind, and that has not already
-    /// been stopped once for this release. The Updates view asks this, so it
-    /// asks the operator only about the workers Swarm leaves to them.
+    /// been stopped once for this release. Queen is never stopped, so she is
+    /// Swarm's only where `/restart` reaches her in place. The Updates view
+    /// asks this, so it asks the operator only about the workers Swarm leaves
+    /// to them.
     pub(super) fn moves_itself(
         &self,
-        provider: ProviderKind,
+        session: &ActiveWorkerSession,
         release: Option<&ProviderRelease>,
         running: Option<&str>,
-        worker: WorkerId,
+        restart: Option<bool>,
+        queen: Option<WorkerId>,
     ) -> bool {
-        provider == ProviderKind::ClaudeCode
+        if queen == Some(session.worker_id) {
+            return self.restarts_in_place(
+                session.provider,
+                release,
+                restart,
+                session.session_id,
+                running,
+            );
+        }
+        session.provider == ProviderKind::ClaudeCode
             && release.is_some_and(|release| {
                 running
                     .and_then(|running| swarm_terminal::running_release_current(release, running))
                     == Some(false)
                     && self
                         .stopped()
-                        .get(&worker)
+                        .get(&session.worker_id)
                         .is_none_or(|stopped| stopped.target != release.resolved_path)
             })
     }
@@ -519,6 +531,11 @@ pub(super) async fn advance(
     let Ok(sessions) = store.active_worker_sessions() else {
         return 0;
     };
+    // Queen is asked in place like any session, but never stopped (ADR 0197).
+    // Unread, nobody is: a pass that cannot tell her apart stops nothing.
+    let Ok(queen) = store.queen_worker_id() else {
+        return 0;
+    };
     let claude = sessions
         .into_iter()
         .filter(|session| session.provider == ProviderKind::ClaudeCode)
@@ -533,7 +550,15 @@ pub(super) async fn advance(
         .stopped()
         .retain(|_, stopped| stopped.target == release.resolved_path);
     learn_answers(state, &release, &executables, observed).await;
-    let steps = plan(state, &release, in_place, &claude, &executables, observed);
+    let steps = plan(
+        state,
+        &release,
+        in_place,
+        &claude,
+        &executables,
+        observed,
+        queen,
+    );
     let mut moved = 0;
     let mut to_stop = Vec::new();
     for (session, step, request) in steps {
@@ -563,6 +588,7 @@ fn plan(
     claude: &[ActiveWorkerSession],
     executables: &HashMap<WorkerSessionId, Option<String>>,
     observed: &HashMap<WorkerSessionId, ProviderSignals>,
+    queen: Option<WorkerId>,
 ) -> Vec<(ActiveWorkerSession, UpdateStep, Option<UpdateRequest>)> {
     let mut requests = state.provider_updates.requests();
     let stopped = state.provider_updates.stopped();
@@ -584,6 +610,9 @@ fn plan(
             stopped.get(&session.worker_id),
         ) {
             UpdateStep::Wait => {}
+            // Queen stays on the operator's Restart where she has no
+            // `/restart`, as before ADR 0197.
+            UpdateStep::StopAndStart if queen == Some(session.worker_id) => {}
             UpdateStep::Forget => {
                 requests.remove(&session.session_id);
             }
@@ -1934,8 +1963,21 @@ mod tests {
         let updates = ProviderUpdates::default();
         let worker = WorkerId::new();
         let release = release();
+        let queen = Some(WorkerId::new());
+        let session = |provider| ActiveWorkerSession {
+            worker_id: worker,
+            session_id: WorkerSessionId::new(),
+            provider,
+            started_at: 0,
+        };
         let moves = |updates: &ProviderUpdates, provider, running| {
-            updates.moves_itself(provider, Some(&release), running, worker)
+            updates.moves_itself(
+                &session(provider),
+                Some(&release),
+                running,
+                Some(false),
+                queen,
+            )
         };
 
         assert!(moves(&updates, ProviderKind::ClaudeCode, Some(OLDER)));
@@ -1951,6 +1993,47 @@ mod tests {
             .stopped()
             .insert(worker, stopped_for(INSTALLED, false));
         assert!(!moves(&updates, ProviderKind::ClaudeCode, Some(OLDER)));
+    }
+
+    /// Queen is never stopped (ADR 0197). She is Swarm's to move only where
+    /// `/restart` reaches her in place; otherwise the Updates view asks the
+    /// operator about her, as before.
+    #[test]
+    fn swarm_moves_queen_itself_only_in_place() {
+        let updates = ProviderUpdates::default();
+        let release = release();
+        let queen = ActiveWorkerSession {
+            worker_id: WorkerId::new(),
+            session_id: WorkerSessionId::new(),
+            provider: ProviderKind::ClaudeCode,
+            started_at: 0,
+        };
+        let moves = |updates: &ProviderUpdates, restart| {
+            updates.moves_itself(
+                &queen,
+                Some(&release),
+                Some(OLDER),
+                restart,
+                Some(queen.worker_id),
+            )
+        };
+
+        assert!(moves(&updates, Some(true)), "/restart reaches her in place");
+        assert!(
+            !moves(&updates, Some(false)),
+            "never stopped, so the operator's"
+        );
+        updates.requests().insert(
+            queen.session_id,
+            UpdateRequest {
+                answered_unknown: true,
+                ..asked(INSTALLED, false)
+            },
+        );
+        assert!(
+            !moves(&updates, Some(true)),
+            "she answered she has no /restart, so the operator's"
+        );
     }
 
     #[test]
@@ -2119,6 +2202,34 @@ mod tests {
 
         assert_eq!(advance(&state, &observed).await, 0);
         assert_eq!(engine.lock().unwrap().asked("ping"), 0);
+    }
+
+    /// Queen is never stopped by this pass, whatever her flag says and however
+    /// she rests. She stays on the operator's Restart, as before ADR 0197.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn queen_behind_the_release_is_never_stopped() {
+        let session = WorkerSessionId::new();
+        let (_directory, client, submitted, engine) =
+            fake_engine(session, Reply::Unknown, Some(false), WIDE);
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        store.bind_worker_session(queen.id, session).unwrap();
+        let mut state = AppState::default()
+            .with_terminal_host(client, "fixture-only")
+            .with_task_store(store);
+        state.test_start_admission = Some(crate::runtime::CoordinatorStartAdmission::Allowed);
+        let observed = HashMap::from([(session, signals(ProviderActivity::Resting, 0))]);
+
+        assert_eq!(advance(&state, &observed).await, 0);
+        assert_eq!(advance(&state, &observed).await, 0);
+        let engine = engine.lock().unwrap();
+        assert_eq!(
+            (engine.asked("stop_retained"), engine.asked("stop")),
+            (0, 0)
+        );
+        assert!(submitted.lock().unwrap().is_empty(), "nothing typed either");
+        assert!(state.provider_updates.stopped().is_empty());
     }
 
     /// A worker is stopped only when it can be started again now.

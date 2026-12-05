@@ -65,8 +65,9 @@ fn superseded_providers(
     executables: &HashMap<WorkerSessionId, Option<String>>,
 ) -> Result<Vec<SupersededProviderView>, ApiError> {
     let store = crate::task_store(state)?;
-    let sessions = store
+    let (sessions, queen) = store
         .active_worker_sessions()
+        .and_then(|sessions| Ok((sessions, store.queen_worker_id()?)))
         .map_err(|error| crate::task_store_error(&error))?;
     let running = |session: &swarm_persistence::ActiveWorkerSession| {
         executables
@@ -98,10 +99,11 @@ fn superseded_providers(
             .iter()
             .filter(|session| {
                 state.provider_updates.moves_itself(
-                    session.provider,
+                    session,
                     release,
                     running(session),
-                    session.worker_id,
+                    claude_restart,
+                    queen,
                 )
             })
             .collect::<Vec<_>>();

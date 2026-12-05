@@ -45,7 +45,11 @@ Claude's cached flag, and what each session answers.
 1. Where `/restart` is off for the installed release, the provider update pass
    stops each Claude worker behind it and starts it again, instead of leaving
    it to Restart. "Off" means the flag reads `false`, or the release carries
-   ADR 0125's backstop mark.
+   ADR 0125's backstop mark. Queen is never stopped this way. Where she has
+   no `/restart`, she stays on the operator's Restart, as before, and the
+   Updates view keeps asking the operator about her. Where Claude has
+   `/restart`, it still reaches her in place (ADR 0122). If Swarm cannot read
+   which profile is Queen, the pass stops nobody.
 2. It waits for the same moment `/restart` waits for: at rest by Swarm's
    reading, with nothing running in the background. On top of that come the
    stop rules of the worker engine update (ADR 0156, 0163):
