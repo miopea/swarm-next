@@ -93,6 +93,19 @@ it cannot confirm the message landed it says so on the worker rather than
 sending it twice — **a briefing delivered twice is worse than one you were told
 about**.
 
+### Two workers on one repository
+
+When two or more workers work in the same git repository (a checkout and its
+worktrees, or a second model in the same folder), they share its untouched
+work. A task routed there shows **Shared** on its card: no worker holds it yet,
+and Swarm hands it to the first of them to rest with no work of its own. Work a
+worker has started stays with that worker.
+
+To give a task to one of them only, choose that worker in the assign menu
+rather than **Shared**. The card then says it is pinned and why. Swarm never
+wakes a worker for shared work: if none of them is running, Queen decides who
+to wake.
+
 ## When a worker needs you
 
 A worker that needs a decision files it and stops. It appears in **Needs you**

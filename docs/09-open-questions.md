@@ -1,18 +1,5 @@
 # Open product questions
 
-## Work already routed when a repository's workers start sharing — December 4, 2026
-
-ADR 0198 makes a task routed to a repository with two or more workers Shared
-until Swarm hands it to one that is resting with nothing of its own. Work
-already started stays with its worker.
-
-Open: when this ships, should the Ready and Blocked tasks those workers
-already hold, which their history shows were never Active, become Shared too?
-Sharing them is the operator's own default applied to work nobody has taken
-over yet, and it moves today's untouched backlog to whichever worker is free.
-Leaving them changes nothing Queen has routed, and only new work is shared.
-Not chosen silently, because it moves work Queen has already routed.
-
 ## The grant mod sends only commands that spell a merge — November 25, 2026
 
 ADR 0190 has the grant mod look for "merge" as bash may spell it, with

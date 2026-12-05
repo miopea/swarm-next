@@ -23,6 +23,25 @@ const outcomeDeliveryLabels = {
   uncertain: "Handoff delivery unconfirmed — the task record remains authoritative",
 } as const;
 
+/** The assign menu's value for routing a task to a shared repository. */
+export const SHARED_CHOICE_PREFIX = "shared:";
+
+/**
+ * The repositories two or more of these workers share, each once, in the
+ * order the workers are listed (ADR 0198).
+ */
+function sharedRepositories(workers: Worker[]): { repository: string; label: string; names: string[] }[] {
+  const shared = new Map<string, { repository: string; label: string; names: string[] }>();
+  for (const worker of workers) {
+    if (!worker.shared_repository) continue;
+    const entry = shared.get(worker.shared_repository.repository)
+      ?? { ...worker.shared_repository, names: [] };
+    entry.names.push(worker.name);
+    shared.set(entry.repository, entry);
+  }
+  return [...shared.values()];
+}
+
 export default function TaskAssignment({ task, heldBriefing, workers, busy, onAssign, onOpenWorker, onTransition, onStartWorker }: {
   task: Task;
   heldBriefing?: HeldBriefing;
@@ -40,25 +59,44 @@ export default function TaskAssignment({ task, heldBriefing, workers, busy, onAs
   // session made every task assigned before a restart offer to wake a worker
   // that was already running.
   const workerRunning = Boolean(targetWorker?.running && targetWorker.active_session_id);
+  const repositories = sharedRepositories(assignableWorkers);
+  const selected = task.shared
+    ? `${SHARED_CHOICE_PREFIX}${task.shared.repository}`
+    : targetWorker?.id ?? "";
 
   return (
     <div className="task-assignment-cell">
       <div className="task-current-worker">
         <span className="task-meta-label">Swarm worker</span>
-        {targetWorker?.active_session_id ? (
+        {task.shared ? (
+          <strong className="task-owner">Shared · {task.shared.label}</strong>
+        ) : targetWorker?.active_session_id ? (
           <button type="button" className="task-owner task-owner-link" onClick={() => onOpenWorker(targetWorker.active_session_id!)}>{targetWorker.name}</button>
         ) : <strong className="task-owner">{targetWorker?.name ?? "Unassigned"}</strong>}
       </div>
+      {task.shared && (
+        <p className="task-dispatch" role="status">
+          No worker holds this yet. Swarm hands it to the first of {task.shared.workers.map((worker) => worker.name).join(", ")} to rest with no work of its own.
+        </p>
+      )}
+      {task.pin && task.pin.worker_id === targetWorker?.id && (
+        <p className="task-dispatch">Pinned to {targetWorker.name}: {task.pin.reason}</p>
+      )}
       <div className="assignment-row">
         <label className="visually-hidden" htmlFor={`assignment-${task.id}`}>Assign Swarm worker</label>
         <select
           aria-label={`Assign Swarm worker for ${task.title}`}
           id={`assignment-${task.id}`}
-          value={targetWorker?.id ?? ""}
+          value={selected}
           onChange={(event) => void onAssign(task, event.target.value)}
           disabled={busy || assignableWorkers.length === 0}
         >
           <option value="">Unassigned</option>
+          {repositories.map((repository) => (
+            <option key={repository.repository} value={`${SHARED_CHOICE_PREFIX}${repository.repository}`}>
+              Shared · {repository.label} · {repository.names.length} workers
+            </option>
+          ))}
           {assignableWorkers.map((worker) => (
             <option key={worker.id} value={worker.id}>{worker.name} · {workerAttention(worker).compactLabel}</option>
           ))}

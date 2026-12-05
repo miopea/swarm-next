@@ -1008,7 +1008,13 @@ const ACTIONABLE_TASKS: &str = concat!("task.removed_at IS NULL
                      SELECT 1 FROM task_prerequisites p LEFT JOIN tasks upstream ON upstream.id = p.prerequisite_id
                      WHERE p.task_id = task.id AND (upstream.id IS NULL OR upstream.removed_at IS NOT NULL OR upstream.state != 'completed')
                  ))
-                 OR (task.state = 'ready' AND task.assigned_worker_id IS NULL)
+                 OR (task.state = 'ready' AND task.assigned_worker_id IS NULL
+                     AND task.shared_repository IS NULL)
+                 -- Shared work is Swarm's to hand over while one of its
+                 -- repository's workers is live, and Queen's when none is: she
+                 -- decides who wakes (ADR 0198).
+                 OR (task.state = 'ready' AND task.shared_repository IS NOT NULL
+                     AND NOT ", crate::shared_tasks::live_sharer_exists!("task.shared_repository"), ")
                  -- A command card that is Queen's to grant waits on nobody else
                  -- (ADR 0158), whatever state its task is in.
                  OR EXISTS (

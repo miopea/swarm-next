@@ -929,7 +929,7 @@ struct AgentMcp {
 /// what one of them accepts. So the pin would not have fired, and this bump is
 /// by judgement rather than by the test catching it. Worth knowing before
 /// trusting the pin as complete.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 48;
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 49;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -939,7 +939,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 48;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 48. Update this and the revision together.
+/// The served surface as of revision 49. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -948,7 +948,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 48;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "8ea311d6fc724b9cd458c5fa65c8aa94fb82ad2ec4bc2a1636895db502e8ab16";
+    "ed56a47ed0c4c6c3838a48257807aca951d0deb6dc3c9798d3845a580882486e";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1781,7 +1781,15 @@ impl AgentMcp {
                     .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
                 let worker_id = WorkerId::from_str(&input.worker_id)
                     .map_err(|_| ApplicationError::MalformedIdentifier("worker id"))?;
-                let task = self.tasks.assign_task(self.principal, task_id, worker_id)?;
+                let (task, routing) = self.tasks.route_task(
+                    self.principal,
+                    task_id,
+                    worker_id,
+                    input.pin_reason.as_deref(),
+                )?;
+                if let swarm_persistence::TaskRouting::Shared(mark) = &routing {
+                    return structured(self.shared_assignment_answer(&task, mark)?);
+                }
                 // SAYS SO AT THE MOMENT OF THE CALL. Assigning to a worker with
                 // no session succeeds and reaches nobody: there is no session to
                 // put a briefing in, so nothing is queued and no wake fires.
@@ -1791,6 +1799,17 @@ impl AgentMcp {
                 // help; the fix is to start the worker.
                 let reached_nobody = task.assigned_session_id.is_none();
                 let mut value = json!(task);
+                if let Some(object) = value.as_object_mut() {
+                    match routing {
+                        swarm_persistence::TaskRouting::Pinned { reason } => {
+                            object.insert("routing".into(), json!("pinned"));
+                            object.insert("pin_reason".into(), json!(reason));
+                        }
+                        _ => {
+                            object.insert("routing".into(), json!("assigned"));
+                        }
+                    }
+                }
                 if reached_nobody
                     && let Some(object) = value.as_object_mut()
                 {
@@ -4034,6 +4053,7 @@ impl AgentMcp {
             })
             .collect();
         let values = self.with_intake(tasks, values)?;
+        let values = self.with_routes(tasks, values)?;
         self.with_jira_descriptions(tasks, values)
     }
 
@@ -4052,6 +4072,72 @@ impl AgentMcp {
             }
         }
         Ok(values)
+    }
+
+    /// Marks each Shared task with its repository and workers, and each
+    /// pinned task with its reason (ADR 0198), in one read for the listing.
+    fn with_routes(
+        &self,
+        tasks: &[swarm_domain::Task],
+        mut values: Vec<Value>,
+    ) -> Result<Vec<Value>, ApplicationError> {
+        let mut marks = self.tasks.store().task_route_marks()?;
+        for (task, value) in tasks.iter().zip(&mut values) {
+            let Some(object) = value.as_object_mut() else {
+                continue;
+            };
+            if let Some(mark) = marks.shared.remove(&task.id) {
+                object.insert("shared".into(), json!(mark));
+                object.insert("shared_note".into(), json!(SHARED_TASK_NOTE));
+            }
+            if let Some(pin) = marks.pins.remove(&task.id) {
+                object.insert("pin".into(), json!(pin));
+            }
+        }
+        Ok(values)
+    }
+
+    /// What Queen is told when assigning shared a task (ADR 0198): who it is
+    /// shared with, and whether any of them can take it without her.
+    fn shared_assignment_answer(
+        &self,
+        task: &swarm_domain::Task,
+        mark: &swarm_persistence::SharedTaskMark,
+    ) -> Result<Value, ApplicationError> {
+        let live = self
+            .tasks
+            .store()
+            .active_worker_sessions()?
+            .into_iter()
+            .map(|session| session.worker_id)
+            .collect::<std::collections::HashSet<_>>();
+        let names = mark
+            .workers
+            .iter()
+            .map(|worker| worker.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let what_happens = if mark.workers.iter().any(|worker| live.contains(&worker.id)) {
+            format!(
+                "Shared in {} with {names}. No worker holds it: Swarm hands it to the first of \
+                 them to rest with no work of its own. To give it to one of them now, assign \
+                 again with pin_reason.",
+                mark.label
+            )
+        } else {
+            format!(
+                "Shared in {} with {names}, and none of them is live. Swarm wakes nobody for \
+                 Shared work, so it waits in your queue until you wake one of them.",
+                mark.label
+            )
+        };
+        let mut value = json!(task);
+        if let Some(object) = value.as_object_mut() {
+            object.insert("routing".into(), json!("shared"));
+            object.insert("shared".into(), json!(mark));
+            object.insert("what_happens".into(), json!(what_happens));
+        }
+        Ok(value)
     }
 
     /// Adds Jira's current text to each linked task that kept its own
@@ -4361,6 +4447,9 @@ swarm_read_task_history before acting on it."
         // Kept in brief: Queen routes a filed draft from what the tool that
         // filed it said (ADR 0126), and it is a few fields.
         let mut intake = self.tasks.store().intake_for_tasks(&others)?;
+        // Kept in brief too: who a Shared task waits for and why a pinned one
+        // is held are how its repository's workers and Queen read it (ADR 0198).
+        let mut routes = self.tasks.store().task_route_marks()?;
         Ok(open
             .iter()
             .map(|task| {
@@ -4374,6 +4463,15 @@ swarm_read_task_history before acting on it."
                 );
                 if let Some(facts) = intake.remove(&task.id) {
                     add_intake(&mut entry, task, &facts);
+                }
+                if let Some(object) = entry.as_object_mut() {
+                    if let Some(mark) = routes.shared.remove(&task.id) {
+                        object.insert("shared".into(), json!(mark));
+                        object.insert("shared_note".into(), json!(SHARED_TASK_NOTE));
+                    }
+                    if let Some(pin) = routes.pins.remove(&task.id) {
+                        object.insert("pin".into(), json!(pin));
+                    }
                 }
                 // Review is where Queen judges the work, so that is where the
                 // check is put in front of her (ADR 0171).
@@ -5284,6 +5382,8 @@ struct TransitionApiaryTaskInput {
 struct AssignTaskInput {
     task_id: String,
     worker_id: String,
+    #[serde(default)]
+    pin_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -6234,6 +6334,11 @@ fn intake_brief() -> String {
         .to_owned()
 }
 
+/// What a `shared` mark on a listed task means (ADR 0198).
+const SHARED_TASK_NOTE: &str = "Shared by the workers of its repository: no worker holds it. Swarm \
+     hands it to the first of `shared.workers` to rest with no Active or Ready task of its own, \
+     and a worker cannot take it itself. Started work is never shared.";
+
 /// Puts the intake facts on one task's payload, with what they mean for
 /// whoever reads it: usually Queen, deciding where the work goes.
 fn add_intake(value: &mut Value, task: &swarm_domain::Task, intake: &swarm_domain::TaskIntake) {
@@ -6312,12 +6417,20 @@ fn record_queen_recovery_tool() -> Tool {
 fn assign_task_tool() -> Tool {
     tool(
         "swarm_assign_task",
-        "Queen only: assign durable work to the stable worker whose workspace owns the task's repository. Sleeping workers are valid: assignment queues a guarded wake, and Queen must observe the live session before moving work to Active.",
+        "Queen only: assign durable work to the stable worker whose workspace owns the task's repository. Sleeping workers are valid: assignment queues a guarded wake, and Queen must observe the live session before moving work to Active. \
+         SHARED REPOSITORIES (ADR 0198): where two or more workers work in the named worker's repository, assigning untouched work (Draft, Ready or Blocked, never started) WITHOUT pin_reason SHARES it with all of them. No worker holds it; Swarm hands it to the first of them to rest with no work of its own, and the answer says routing=shared and names the repository and its workers. Swarm wakes nobody for Shared work: while none of them is live it stays in your queue until you wake one. \
+         Pass pin_reason to give the task to the named worker alone, for example work that needs a browser or a tool only that worker has; the answer says routing=pinned. Swarm does not know which worker has which tools, so routing such work without a pin is a mistake only you can prevent. Started work goes to the named worker as before (routing=assigned), and so does all work in a repository with one worker.",
         &json!({
             "type": "object",
             "properties": {
                 "task_id": { "type": "string", "format": "uuid" },
-                "worker_id": { "type": "string", "format": "uuid" }
+                "worker_id": { "type": "string", "format": "uuid" },
+                "pin_reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": swarm_persistence::MAX_PIN_REASON_CHARS,
+                    "description": "Why this task must go to the named worker alone. Recorded in its history and shown on its card."
+                }
             },
             "required": ["task_id", "worker_id"],
             "additionalProperties": false
@@ -12653,6 +12766,112 @@ mod tests {
                 .contains("swarm_start_worker"),
             "and must name the remedy, because assigning again is not one: {assigned}"
         );
+    }
+
+    /// Queen is told what assigning did where a repository has two workers
+    /// (ADR 0198): untouched work is Shared with both and names them, a pin
+    /// gives it to one with its reason, and her listing shows the same.
+    #[tokio::test]
+    async fn assigning_in_a_shared_repository_says_whether_it_was_shared_or_pinned() {
+        let (bridge, store, queen_id, _worker_id, _) = setup();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let workers = [
+            ("Fern", "/workspace/fern", 2),
+            ("Fern 2", "/workspace/fern-2", 3),
+        ]
+        .map(|(name, workspace, position)| {
+            let worker = store
+                .create_worker(
+                    name,
+                    swarm_domain::ProviderKind::ClaudeCode,
+                    workspace,
+                    false,
+                    position,
+                )
+                .unwrap();
+            store
+                .set_worker_repository(worker.id, Some("/workspace/fern/.git"))
+                .unwrap();
+            worker
+        });
+        let tasks = ["Untouched", "Needs a browser"].map(|title| {
+            let task = store.create_task(title, "/workspace/fern").unwrap();
+            store
+                .transition_task(task.id, swarm_domain::TaskState::Ready)
+                .unwrap();
+            task
+        });
+        let assign = |arguments: Value| {
+            let bridge = bridge.clone();
+            let token = queen_token.clone();
+            async move {
+                response_json(
+                    handle(
+                        bridge,
+                        plain_state(),
+                        mcp_request(
+                            Some(&token),
+                            "tools/call",
+                            &json!({ "name": "swarm_assign_task", "arguments": arguments }),
+                        ),
+                    )
+                    .await,
+                )
+                .await["result"]["structuredContent"]
+                    .clone()
+            }
+        };
+
+        let shared = assign(json!({
+            "task_id": tasks[0].id.to_string(),
+            "worker_id": workers[0].id.to_string(),
+        }))
+        .await;
+        let pinned = assign(json!({
+            "task_id": tasks[1].id.to_string(),
+            "worker_id": workers[1].id.to_string(),
+            "pin_reason": "needs Claude in Chrome",
+        }))
+        .await;
+
+        assert_eq!(shared["routing"], json!("shared"), "{shared}");
+        assert_eq!(shared["assigned_worker_id"], Value::Null);
+        assert_eq!(shared["shared"]["label"], json!("fern"));
+        assert_eq!(
+            shared["shared"]["workers"][1]["name"],
+            json!("Fern 2"),
+            "the answer names who it is shared with: {shared}"
+        );
+        assert!(
+            shared["what_happens"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("none of them is live"),
+            "and that nobody can take it until she wakes one: {shared}"
+        );
+        assert_eq!(pinned["routing"], json!("pinned"), "{pinned}");
+        assert_eq!(pinned["pin_reason"], json!("needs Claude in Chrome"));
+        assert_eq!(
+            pinned["assigned_worker_id"],
+            json!(workers[1].id.to_string())
+        );
+
+        let listed = response_json(
+            handle(
+                bridge.clone(),
+                plain_state(),
+                mcp_request(
+                    Some(&queen_token),
+                    "tools/call",
+                    &json!({ "name": "swarm_list_tasks", "arguments": {} }),
+                ),
+            )
+            .await,
+        )
+        .await;
+        let listing = listed["result"]["structuredContent"].to_string();
+        assert!(listing.contains("\"shared_note\""), "{listed}");
+        assert!(listing.contains("needs Claude in Chrome"), "{listed}");
     }
 
     /// A session that appeared with no explanation is the same failure a silent

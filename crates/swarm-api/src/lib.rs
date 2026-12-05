@@ -445,6 +445,10 @@ pub struct AppState {
     /// engine, and which internal path happened to notice it is not something
     /// the journal should have to explain.
     engine_drift_reported: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether this API has read every worker's repository since it started
+    /// (ADR 0198). Read once, on the supervisor's first pass; no timer reads
+    /// it again.
+    worker_repositories_read: Arc<std::sync::atomic::AtomicBool>,
     /// The latest reason a waiting engine update did not apply itself, and
     /// when it last asked (ADR 0156).
     idle_engine_update: Arc<idle_engine_update::IdleEngineUpdate>,
@@ -664,6 +668,7 @@ impl AppState {
             agent_tool_surfaces: Arc::new(RwLock::new(HashMap::new())),
             worker_recovery_attempts: Arc::new(RwLock::new(HashMap::new())),
             engine_drift_reported: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            worker_repositories_read: Arc::default(),
             idle_engine_update: Arc::default(),
             provider_activity: Arc::new(RwLock::new(HashMap::new())),
             agent_tool_costs: Arc::default(),
@@ -1887,6 +1892,13 @@ impl AppState {
             tracing::warn!("worker supervisor could not load the durable roster");
             return;
         };
+        if !self
+            .worker_repositories_read
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+            && let Ok(store) = task_store(self)
+        {
+            workers::record_worker_repositories(store, &profiles).await;
+        }
         let live_ids = live
             .keys()
             .copied()
@@ -3267,7 +3279,34 @@ impl AppState {
             .collect()
     }
 
+    /// The sessions whose provider reads Resting, the only ones Swarm hands
+    /// shared work to (ADR 0198). Unknown is not resting for this: a worker
+    /// whose screen Swarm cannot read may be mid-turn.
+    async fn resting_sessions(&self) -> std::collections::HashSet<swarm_domain::WorkerSessionId> {
+        self.provider_activity
+            .read()
+            .await
+            .iter()
+            .filter(|(_, signals)| signals.activity == ProviderActivity::Resting)
+            .map(|(session_id, _)| *session_id)
+            .collect()
+    }
+
     async fn deliver_task_briefs(&self, store: &TaskStore, client: &HostClient) {
+        // Shared work is handed over first, so this pass's claim briefs it like
+        // any assigned task (ADR 0198).
+        match store.settle_shared_work(unix_timestamp(), &self.resting_sessions().await) {
+            Ok(pass) if !pass.handed_over.is_empty() || !pass.returned.is_empty() => {
+                tracing::info!(
+                    handed_over = pass.handed_over.len(),
+                    returned = pass.returned.len(),
+                    "shared work settled"
+                );
+                self.control_room_notify.notify_waiters();
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(message = %error, "shared work could not be settled"),
+        }
         let deliveries =
             match store.claim_task_dispatches(unix_timestamp(), &self.mid_turn_sessions().await) {
                 Ok(deliveries) => deliveries,
@@ -4017,6 +4056,10 @@ struct WorkerView {
     rest_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     system_role: Option<&'static str>,
+    /// The repository this worker shares with at least one other, where
+    /// untouched work routed to it is Shared (ADR 0198).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_repository: Option<swarm_persistence::SharedRepository>,
     /// Wall-clock second this worker's terminal last produced output, so the
     /// roster can show how long it has been silent without opening it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4400,6 +4443,7 @@ fn worker_view(profile: WorkerProfile, facts: WorkerViewFacts) -> WorkerView {
         return_attention: None,
         rest_reason,
         system_role,
+        shared_repository: None,
         last_output_at,
         held_for_answer_since: held_for_answer.map(|held| held.since),
         answer_overdue: held_for_answer.is_some_and(|held| held.overdue),
@@ -11891,6 +11935,7 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         | TaskStoreError::InvalidWorkspace
         | TaskStoreError::EmptyTaskDetailsUpdate
         | TaskStoreError::InvalidTaskActivityNote
+        | TaskStoreError::InvalidPinReason
         | TaskStoreError::CompletionEvidenceRequired => {
             ApiError::new(StatusCode::BAD_REQUEST, "invalid_task", error.to_string())
         }
@@ -11946,6 +11991,7 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             error.to_string(),
         ),
         TaskStoreError::InvalidTransition { .. }
+        | TaskStoreError::SharedTaskHasNoHolder { .. }
         | TaskStoreError::CompletedTask
         | TaskStoreError::ActiveTaskCannotBeRemoved
         | TaskStoreError::WorkerAlreadyHasActiveTask { .. }
@@ -21004,6 +21050,67 @@ mod tests {
         assert_eq!(
             attention[0].kind,
             "assigned_ready_work_not_started_attention"
+        );
+    }
+
+    /// Shared work goes only to a worker whose screen reads Resting (ADR
+    /// 0198). Unknown is not resting for this: a screen Swarm cannot read may
+    /// be mid-turn, and a briefing typed into it would interrupt.
+    #[tokio::test]
+    async fn shared_work_is_handed_only_to_a_worker_whose_screen_reads_resting() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/hive").unwrap();
+        let [unreadable, resting] = [
+            ("Petal", "/workspace/petal", 1),
+            ("Petal 2", "/workspace/petal-2", 2),
+        ]
+        .map(|(name, workspace, position)| {
+            let worker = store
+                .create_worker(name, ProviderKind::ClaudeCode, workspace, false, position)
+                .unwrap();
+            store
+                .set_worker_repository(worker.id, Some("/workspace/petal/.git"))
+                .unwrap();
+            let session = WorkerSessionId::new();
+            store.bind_worker_session(worker.id, session).unwrap();
+            (worker, session)
+        });
+        let task = store
+            .create_task("Shared work", "/workspace/petal")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store
+            .route_task_as(
+                task.id,
+                unreadable.0.id,
+                None,
+                &swarm_domain::TaskActivityActor::worker(queen.id),
+            )
+            .unwrap();
+        let state = AppState::default().with_task_store(store.clone());
+        for (session, activity) in [
+            (unreadable.1, ProviderActivity::Unknown),
+            (resting.1, ProviderActivity::Resting),
+        ] {
+            state.provider_activity.write().await.insert(
+                session,
+                provider_activity::ProviderSignals {
+                    activity,
+                    background_work: swarm_terminal::BackgroundWork::default(),
+                    turn_failure: None,
+                    denial: None,
+                },
+            );
+        }
+
+        let pass = store
+            .settle_shared_work(unix_timestamp(), &state.resting_sessions().await)
+            .unwrap();
+
+        assert_eq!(
+            pass.handed_over,
+            vec![(task.id, resting.0.id)],
+            "the earlier profile's screen is unreadable, so the later one takes it"
         );
     }
 

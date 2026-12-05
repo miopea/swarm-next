@@ -1,0 +1,1350 @@
+//! Workers in one repository share its untouched work (ADR 0198).
+//!
+//! A repository is shared while two or more counting workers work in it. Queen
+//! routing a task to one of them makes it Shared: it has no holder and names
+//! the repository instead. Each delivery pass hands Shared Ready work to the
+//! first of that repository's workers to rest with no work of its own, in one
+//! transaction per hand-over, so no task is ever taken twice.
+//!
+//! The history lines are the existing `assigned` and `unassigned` kinds with a
+//! sentence on each, so the domain, and with it the worker engine build, is
+//! unchanged. What a line means for routing is kept beside it in
+//! `task_routes`: a pin, which never returns, or a hand-over, which returns
+//! to Shared when its worker stops before starting it.
+
+use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
+
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use swarm_domain::{
+    ControlRoomEventKind, ProviderKind, Task, TaskActivityActor, TaskId, TaskState, WorkerId,
+    WorkerSessionId,
+};
+
+use crate::{TaskStore, TaskStoreError, assign_task_within, insert_control_room_event};
+
+/// The longest reason a pin may carry, in characters.
+pub const MAX_PIN_REASON_CHARS: usize = 500;
+
+/// Hand-overs one pass may make. A pass makes at most one per worker, and each
+/// worker it gives a task to holds Ready work afterwards, so the loop ends by
+/// itself; this bounds it anyway.
+const MAX_HAND_OVERS_PER_PASS: usize = 64;
+
+/// A profile that counts towards its repository's workers: a live worker
+/// profile that is neither ephemeral, a system role, nor a connection's.
+/// Queen and Scout never count.
+macro_rules! sharer {
+    ($profile:literal) => {
+        concat!(
+            $profile,
+            ".role = 'worker' AND ",
+            $profile,
+            ".archived_at IS NULL AND ",
+            $profile,
+            ".system_role IS NULL AND ",
+            $profile,
+            ".ephemeral = 0 AND ",
+            $profile,
+            ".connection_client_id IS NULL AND ",
+            $profile,
+            ".repository IS NOT NULL"
+        )
+    };
+}
+pub(crate) use sharer;
+
+/// Whether a repository has a worker with a live session, for the rule that
+/// Shared work nobody live can take is Queen's (ADR 0198, Decision 15).
+macro_rules! live_sharer_exists {
+    ($repository:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM worker_profiles sharer
+               JOIN worker_sessions live ON live.worker_id = sharer.id AND live.ended_at IS NULL
+               WHERE sharer.repository = ",
+            $repository,
+            " AND ",
+            $crate::shared_tasks::sharer!("sharer"),
+            ")"
+        )
+    };
+}
+pub(crate) use live_sharer_exists;
+
+const SCHEMA: &str = "
+    CREATE INDEX IF NOT EXISTS tasks_shared_by_repository
+        ON tasks(shared_repository, state) WHERE shared_repository IS NOT NULL;
+    -- What a routing line in task_activity meant. Only the two that change
+    -- what happens later are kept: a pin never returns to Shared, and a
+    -- hand-over returns when its worker stops before starting it.
+    CREATE TABLE IF NOT EXISTS task_routes (
+        activity_sequence INTEGER PRIMARY KEY REFERENCES task_activity(sequence) ON DELETE CASCADE,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        route TEXT NOT NULL CHECK (route IN ('pinned', 'handed_over')),
+        worker_id TEXT NOT NULL,
+        repository TEXT CHECK ((route = 'handed_over') = (repository IS NOT NULL)),
+        reason TEXT CHECK ((route = 'pinned') = (reason IS NOT NULL)
+                           AND (reason IS NULL OR length(reason) BETWEEN 1 AND 500))
+    );
+    CREATE INDEX IF NOT EXISTS task_routes_by_task ON task_routes(task_id, activity_sequence);
+    -- A Shared task has no holder and is Draft, Ready or Blocked. Any path
+    -- that gives it a holder, or moves it anywhere else, takes it out of its
+    -- repository's shared work, so no path has to remember to.
+    CREATE TRIGGER IF NOT EXISTS shared_task_leaves_with_a_holder
+        AFTER UPDATE OF assigned_worker_id ON tasks
+        WHEN NEW.assigned_worker_id IS NOT NULL AND NEW.shared_repository IS NOT NULL
+        BEGIN UPDATE tasks SET shared_repository = NULL WHERE id = NEW.id; END;
+    CREATE TRIGGER IF NOT EXISTS shared_task_leaves_on_moving_on
+        AFTER UPDATE OF state ON tasks
+        WHEN NEW.shared_repository IS NOT NULL AND NEW.state NOT IN ('draft', 'ready', 'blocked')
+        BEGIN UPDATE tasks SET shared_repository = NULL WHERE id = NEW.id; END;
+    CREATE TRIGGER IF NOT EXISTS shared_task_has_no_holder
+        BEFORE UPDATE OF shared_repository ON tasks
+        WHEN NEW.shared_repository IS NOT NULL
+         AND (NEW.assigned_worker_id IS NOT NULL OR NEW.state NOT IN ('draft', 'ready', 'blocked'))
+        BEGIN SELECT RAISE(ABORT, 'a shared task has no holder and is Draft, Ready or Blocked'); END;
+";
+
+/// Adds the repository a worker works in, the repository a Shared task waits
+/// in, and the rules that keep a Shared task holderless.
+pub(crate) fn migrate_shared_tasks(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    crate::add_column_once(
+        transaction,
+        "worker_profiles",
+        "repository",
+        "TEXT CHECK (repository IS NULL OR length(repository) BETWEEN 1 AND 4096)",
+        version,
+    )?;
+    crate::add_column_once(transaction, "tasks", "shared_repository", "TEXT", version)?;
+    transaction.execute_batch(SCHEMA)
+}
+
+/// One of the workers a Shared task is shared with.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SharedTaskWorker {
+    pub id: WorkerId,
+    pub name: String,
+}
+
+/// Where a Shared task waits, and for whom.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SharedTaskMark {
+    /// The repository's git common directory, as git printed it.
+    pub repository: String,
+    /// The repository's folder name, for people.
+    pub label: String,
+    /// Its counting workers, in the order Swarm offers them work.
+    pub workers: Vec<SharedTaskWorker>,
+}
+
+/// A repository two or more workers share, as a worker's roster entry names it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SharedRepository {
+    /// The repository's git common directory, as git printed it.
+    pub repository: String,
+    /// The repository's folder name, for people.
+    pub label: String,
+}
+
+/// A pin, while its task is still with the worker it was pinned to.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct TaskPin {
+    pub worker_id: WorkerId,
+    pub reason: String,
+}
+
+/// What assigning a task did (ADR 0198, Decision 6).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TaskRouting {
+    /// The named worker's repository is shared, so the task is too.
+    Shared(SharedTaskMark),
+    /// The task went to the named worker alone, for the reason given.
+    Pinned { reason: String },
+    /// The task went to the named worker, as every assignment did before.
+    Assigned,
+}
+
+/// The routing marks a board or task list shows beside each task.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TaskRouteMarks {
+    pub shared: HashMap<TaskId, SharedTaskMark>,
+    pub pins: HashMap<TaskId, TaskPin>,
+}
+
+/// What one delivery pass did with shared work.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SharedWorkPass {
+    pub handed_over: Vec<(TaskId, WorkerId)>,
+    pub returned: Vec<TaskId>,
+}
+
+impl TaskStore {
+    /// Records the repository a worker's workspace belongs to, or that git
+    /// could read none. Returns whether it changed.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown worker or unavailable storage.
+    pub fn set_worker_repository(
+        &self,
+        worker_id: WorkerId,
+        repository: Option<&str>,
+    ) -> Result<bool, TaskStoreError> {
+        let repository = repository.filter(|path| (1..=4096).contains(&path.len()));
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let current: Option<Option<String>> = transaction
+            .query_row(
+                "SELECT repository FROM worker_profiles WHERE id = ?1",
+                [worker_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current = current.ok_or(TaskStoreError::WorkerNotFound)?;
+        if current.as_deref() == repository {
+            return Ok(false);
+        }
+        transaction.execute(
+            "UPDATE worker_profiles SET repository = ?2 WHERE id = ?1",
+            params![worker_id.to_string(), repository],
+        )?;
+        insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// Routes a task as Queen or the operator named it (ADR 0198, Decision 6).
+    ///
+    /// With a pin reason the task goes to the named worker alone. Otherwise,
+    /// where that worker's repository is shared and the task is untouched, it
+    /// becomes Shared. Anything else is assigned as before.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid pin reason, and every error assigning
+    /// returns.
+    pub fn route_task_as(
+        &self,
+        id: TaskId,
+        worker_id: WorkerId,
+        pin_reason: Option<&str>,
+        actor: &TaskActivityActor,
+    ) -> Result<(Task, TaskRouting), TaskStoreError> {
+        let pin_reason = pin_reason.map(valid_pin_reason).transpose()?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let shared = shared_repository_mark(&transaction, worker_id)?;
+        let routing = if let (Some(reason), Some(_)) = (pin_reason, &shared) {
+            let worker = worker_name(&transaction, worker_id)?;
+            let sequence = assign_task_within(
+                &transaction,
+                id,
+                worker_id,
+                actor,
+                &format!("Pinned to {worker}: {reason}"),
+            )?;
+            transaction.execute(
+                "INSERT INTO task_routes (activity_sequence, task_id, route, worker_id, reason)
+                 VALUES (?1, ?2, 'pinned', ?3, ?4)",
+                params![sequence, id.to_string(), worker_id.to_string(), reason],
+            )?;
+            TaskRouting::Pinned {
+                reason: reason.to_owned(),
+            }
+        } else if let Some(mark) = shared.filter(|_| pin_reason.is_none())
+            && untouched(&transaction, id)?
+        {
+            share_within(&transaction, id, worker_id, &mark, actor)?;
+            TaskRouting::Shared(mark)
+        } else {
+            assign_task_within(&transaction, id, worker_id, actor, "")?;
+            TaskRouting::Assigned
+        };
+        transaction.commit()?;
+        drop(connection);
+        Ok((self.get_task(id)?, routing))
+    }
+
+    /// Settles shared work for one delivery pass (ADR 0198, Decisions 9 to 14).
+    ///
+    /// First a handed-over task whose worker stopped before starting it
+    /// returns to Shared. Then each Shared Ready task, in board order, goes to
+    /// the first of its repository's workers that is live, in `resting`,
+    /// unengaged, admitted by presence, and holds no Active or Ready task.
+    /// Each hand-over is its own transaction, and it takes the task only where
+    /// the task is still Shared, so two passes cannot both take one task.
+    ///
+    /// # Errors
+    /// Returns an error when storage is unavailable. Hand-overs already
+    /// committed stay committed.
+    pub fn settle_shared_work(
+        &self,
+        now: i64,
+        resting: &HashSet<WorkerSessionId>,
+    ) -> Result<SharedWorkPass, TaskStoreError> {
+        let mut pass = SharedWorkPass {
+            returned: self.return_untouched_work_of_stopped_workers()?,
+            ..SharedWorkPass::default()
+        };
+        for _ in 0..MAX_HAND_OVERS_PER_PASS {
+            let mut connection = self.connection()?;
+            let transaction = connection.transaction()?;
+            let Some(hand_over) = next_hand_over(&transaction, now, resting)? else {
+                break;
+            };
+            if !hand_over_within(&transaction, &hand_over)? {
+                break;
+            }
+            transaction.commit()?;
+            pass.handed_over
+                .push((hand_over.task_id, hand_over.worker_id));
+        }
+        Ok(pass)
+    }
+
+    /// The Shared mark and pin of every open task that has one.
+    ///
+    /// # Errors
+    /// Returns an error when storage is unavailable.
+    pub fn task_route_marks(&self) -> Result<TaskRouteMarks, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut marks = TaskRouteMarks::default();
+        let shared = {
+            let mut statement = connection.prepare(
+                "SELECT id, shared_repository FROM tasks
+                 WHERE shared_repository IS NOT NULL AND removed_at IS NULL",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut repositories: HashMap<String, SharedTaskMark> = HashMap::new();
+        for (task_id, repository) in shared {
+            if !repositories.contains_key(&repository) {
+                let mark = repository_mark(&connection, &repository)?;
+                repositories.insert(repository.clone(), mark);
+            }
+            if let Some(mark) = repositories.get(&repository) {
+                marks.shared.insert(parse_task_id(&task_id)?, mark.clone());
+            }
+        }
+        let mut statement = connection.prepare(
+            "SELECT t.id, route.worker_id, route.reason
+             FROM tasks t
+             JOIN task_routes route ON route.task_id = t.id AND route.route = 'pinned'
+               AND route.worker_id = t.assigned_worker_id
+               AND route.activity_sequence = (SELECT max(entry.sequence) FROM task_activity entry
+                   WHERE entry.task_id = t.id AND entry.kind IN ('assigned', 'unassigned'))
+             WHERE t.removed_at IS NULL AND t.state NOT IN ('completed', 'abandoned')",
+        )?;
+        let pins = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (task_id, worker_id, reason) in pins {
+            marks.pins.insert(
+                parse_task_id(&task_id)?,
+                TaskPin {
+                    worker_id: parse_worker_id(&worker_id)?,
+                    reason,
+                },
+            );
+        }
+        Ok(marks)
+    }
+
+    /// The shared repository of each worker in one: a counting worker whose
+    /// repository has two or more counting workers (ADR 0198, Decision 3).
+    ///
+    /// # Errors
+    /// Returns an error when storage is unavailable.
+    pub fn shared_repositories(
+        &self,
+    ) -> Result<HashMap<WorkerId, SharedRepository>, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(concat!(
+            "SELECT profile.id, profile.repository FROM worker_profiles profile
+             WHERE ",
+            sharer!("profile"),
+            " AND (SELECT count(*) FROM worker_profiles other
+                   WHERE other.repository = profile.repository AND ",
+            sharer!("other"),
+            ") >= 2"
+        ))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(worker_id, repository)| {
+                Ok((
+                    parse_worker_id(&worker_id)?,
+                    SharedRepository {
+                        label: repository_label(&repository),
+                        repository,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Point 14: a task Swarm handed to a worker that has not started it, and
+    /// whose worker has no live session, returns to its repository's shared
+    /// work. Pinned work never does: its last routing line is the pin.
+    fn return_untouched_work_of_stopped_workers(&self) -> Result<Vec<TaskId>, TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let candidates = {
+            let mut statement = transaction.prepare(concat!(
+                "SELECT t.id, route.repository, coalesce(profile.name, t.assigned_worker_id)
+                 FROM tasks t
+                 JOIN task_routes route ON route.task_id = t.id AND route.route = 'handed_over'
+                   AND route.worker_id = t.assigned_worker_id
+                   AND route.activity_sequence = (SELECT max(entry.sequence) FROM task_activity entry
+                       WHERE entry.task_id = t.id AND entry.kind IN ('assigned', 'unassigned'))
+                 LEFT JOIN worker_profiles profile ON profile.id = t.assigned_worker_id
+                 WHERE t.state = 'ready' AND t.removed_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM task_activity started
+                       WHERE started.task_id = t.id AND started.kind = 'state_changed'
+                         AND started.to_state IN ('active', 'review', 'awaiting_release'))
+                   AND NOT EXISTS (SELECT 1 FROM worker_sessions live
+                       WHERE live.worker_id = t.assigned_worker_id AND live.ended_at IS NULL)
+                   AND (SELECT count(*) FROM worker_profiles other
+                        WHERE other.repository = route.repository AND ",
+                sharer!("other"),
+                ") >= 2
+                 ORDER BY t.position, t.id"
+            ))?;
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut returned = Vec::with_capacity(candidates.len());
+        for (task_id, repository, worker) in candidates {
+            let id = parse_task_id(&task_id)?;
+            release_holder(&transaction, id)?;
+            transaction.execute(
+                "UPDATE tasks SET assigned_worker_id = NULL, shared_repository = ?2,
+                     updated_at = unixepoch()
+                 WHERE id = ?1",
+                params![task_id, repository],
+            )?;
+            transaction.execute(
+                "INSERT INTO task_activity (task_id, kind, actor_kind, note)
+                 VALUES (?1, 'unassigned', 'system', ?2)",
+                params![
+                    task_id,
+                    format!(
+                        "Returned to the shared work of {}: {worker} stopped before starting it.",
+                        repository_label(&repository)
+                    )
+                ],
+            )?;
+            returned.push(id);
+        }
+        if !returned.is_empty() {
+            insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        }
+        transaction.commit()?;
+        Ok(returned)
+    }
+}
+
+/// Refuses a move that needs a holder on a Shared task (ADR 0198, Decision 5).
+pub(crate) fn ensure_holder_for(
+    transaction: &rusqlite::Transaction<'_>,
+    id: TaskId,
+    target: TaskState,
+) -> Result<(), TaskStoreError> {
+    if !matches!(
+        target,
+        TaskState::Active | TaskState::Review | TaskState::AwaitingRelease
+    ) {
+        return Ok(());
+    }
+    let shared: Option<bool> = transaction
+        .query_row(
+            "SELECT shared_repository IS NOT NULL FROM tasks WHERE id = ?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if shared == Some(true) {
+        return Err(TaskStoreError::SharedTaskHasNoHolder { to: target });
+    }
+    Ok(())
+}
+
+/// A repository's folder name: the git common directory without its `.git`.
+#[must_use]
+pub fn repository_label(repository: &str) -> String {
+    let path = std::path::Path::new(repository);
+    let folder = if path.file_name().is_some_and(|name| name == ".git") {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    folder.file_name().map_or_else(
+        || repository.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn valid_pin_reason(reason: &str) -> Result<&str, TaskStoreError> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.chars().count() > MAX_PIN_REASON_CHARS {
+        return Err(TaskStoreError::InvalidPinReason);
+    }
+    Ok(reason)
+}
+
+fn worker_name(
+    transaction: &rusqlite::Transaction<'_>,
+    worker_id: WorkerId,
+) -> Result<String, TaskStoreError> {
+    transaction
+        .query_row(
+            "SELECT name FROM worker_profiles WHERE id = ?1",
+            [worker_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(TaskStoreError::WorkerNotFound)
+}
+
+/// The repository's workers, in the order Swarm offers them work.
+fn repository_mark(
+    connection: &rusqlite::Connection,
+    repository: &str,
+) -> Result<SharedTaskMark, TaskStoreError> {
+    let mut statement = connection.prepare(concat!(
+        "SELECT profile.id, profile.name FROM worker_profiles profile
+         WHERE profile.repository = ?1 AND ",
+        sharer!("profile"),
+        " ORDER BY profile.created_at, profile.id"
+    ))?;
+    let workers = statement
+        .query_map([repository], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|(id, name)| {
+            Ok(SharedTaskWorker {
+                id: parse_worker_id(&id)?,
+                name,
+            })
+        })
+        .collect::<Result<Vec<_>, TaskStoreError>>()?;
+    Ok(SharedTaskMark {
+        repository: repository.to_owned(),
+        label: repository_label(repository),
+        workers,
+    })
+}
+
+/// The mark of the worker's repository while it is shared: two or more
+/// counting workers work in it. `None` means work routed to this worker is
+/// assigned as before, and a pin is not needed (Decisions 3 and 6).
+fn shared_repository_mark(
+    transaction: &rusqlite::Transaction<'_>,
+    worker_id: WorkerId,
+) -> Result<Option<SharedTaskMark>, TaskStoreError> {
+    let repository: Option<String> = transaction
+        .query_row(
+            concat!(
+                "SELECT profile.repository FROM worker_profiles profile WHERE profile.id = ?1 AND ",
+                sharer!("profile")
+            ),
+            [worker_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(repository) = repository else {
+        return Ok(None);
+    };
+    let mark = repository_mark(transaction, &repository)?;
+    Ok((mark.workers.len() >= 2).then_some(mark))
+}
+
+/// Whether nobody has started the task: it is Draft, Ready or Blocked and has
+/// never been Active (Decision 6). Started work stays with whoever takes it.
+fn untouched(transaction: &rusqlite::Transaction<'_>, id: TaskId) -> Result<bool, TaskStoreError> {
+    Ok(transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks t
+                 WHERE t.id = ?1 AND t.removed_at IS NULL
+                   AND t.state IN ('draft', 'ready', 'blocked')
+                   AND NOT EXISTS (SELECT 1 FROM task_activity started
+                       WHERE started.task_id = t.id AND started.kind = 'state_changed'
+                         AND started.to_state IN ('active', 'review', 'awaiting_release')))",
+        [id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+/// Releases whatever binds a task to a worker today: its queued briefing and
+/// outcome, its assignment, and a review question waiting on its worker.
+fn release_holder(
+    transaction: &rusqlite::Transaction<'_>,
+    id: TaskId,
+) -> Result<(), TaskStoreError> {
+    transaction.execute(
+        "DELETE FROM task_outcome_deliveries WHERE task_id = ?1 AND state = 'queued'",
+        [id.to_string()],
+    )?;
+    transaction.execute(
+        "DELETE FROM task_dispatches WHERE assignment_id IN (
+             SELECT id FROM task_assignments WHERE task_id = ?1 AND released_at IS NULL
+         ) AND state = 'queued'",
+        [id.to_string()],
+    )?;
+    transaction.execute(
+        "UPDATE task_assignments SET released_at = unixepoch()
+         WHERE task_id = ?1 AND released_at IS NULL",
+        [id.to_string()],
+    )?;
+    crate::review_answers::invalidate_pending_request(transaction, id, None)?;
+    Ok(())
+}
+
+fn share_within(
+    transaction: &rusqlite::Transaction<'_>,
+    id: TaskId,
+    worker_id: WorkerId,
+    mark: &SharedTaskMark,
+    actor: &TaskActivityActor,
+) -> Result<(), TaskStoreError> {
+    release_holder(transaction, id)?;
+    transaction.execute(
+        "UPDATE tasks
+         SET assigned_worker_id = NULL, shared_repository = ?2,
+             workspace = (SELECT workspace FROM worker_profiles WHERE id = ?3),
+             updated_at = unixepoch()
+         WHERE id = ?1",
+        params![id.to_string(), mark.repository, worker_id.to_string()],
+    )?;
+    let names = mark
+        .workers
+        .iter()
+        .map(|worker| worker.name.as_str())
+        .collect::<Vec<_>>();
+    let note = format!(
+        "Shared with the workers of {}: {}. Swarm hands it to the first of them to rest with no work of its own.",
+        mark.label,
+        names.join(", ")
+    );
+    transaction.execute(
+        "INSERT INTO task_activity (task_id, kind, actor_kind, actor_id, note)
+         VALUES (?1, 'assigned', ?2, ?3, ?4)",
+        params![
+            id.to_string(),
+            actor.kind.to_string(),
+            actor.id.as_deref(),
+            note
+        ],
+    )?;
+    insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
+    Ok(())
+}
+
+struct HandOver {
+    task_id: TaskId,
+    repository: String,
+    worker_id: WorkerId,
+    worker_name: String,
+}
+
+/// The next Shared Ready task in board order that a resting worker of its
+/// repository can take, with the first such worker in profile order.
+fn next_hand_over(
+    transaction: &rusqlite::Transaction<'_>,
+    now: i64,
+    resting: &HashSet<WorkerSessionId>,
+) -> Result<Option<HandOver>, TaskStoreError> {
+    let night_watch = crate::presence::operator_presence_from_connection(transaction, now)?.mode
+        == swarm_domain::PresenceMode::NightWatch;
+    let approved = ProviderKind::NIGHT_WATCH_APPROVED.map(|provider| provider.to_string());
+    let mut workers: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    {
+        let mut statement = transaction.prepare(concat!(
+            "SELECT profile.repository, profile.id, profile.name, live.session_id
+             FROM worker_profiles profile
+             JOIN worker_sessions live ON live.worker_id = profile.id AND live.ended_at IS NULL
+             WHERE ",
+            sharer!("profile"),
+            " AND (NOT ?2 OR profile.provider IN (?3, ?4))
+               AND NOT EXISTS (SELECT 1 FROM worker_engagements engagement
+                   WHERE engagement.worker_id = profile.id AND engagement.expires_at > ?1)
+               AND NOT EXISTS (SELECT 1 FROM tasks own
+                   WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
+                     AND own.state IN ('active', 'ready'))
+             ORDER BY profile.created_at, profile.id"
+        ))?;
+        let rows = statement
+            .query_map(params![now, night_watch, approved[0], approved[1]], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (repository, worker_id, name, session_id) in rows {
+            let resting_now = WorkerSessionId::from_str(&session_id)
+                .is_ok_and(|session_id| resting.contains(&session_id));
+            if resting_now {
+                workers
+                    .entry(repository)
+                    .or_default()
+                    .push((worker_id, name));
+            }
+        }
+    }
+    if workers.is_empty() {
+        return Ok(None);
+    }
+    let mut statement = transaction.prepare(
+        "SELECT t.id, t.shared_repository FROM tasks t
+         WHERE t.shared_repository IS NOT NULL AND t.assigned_worker_id IS NULL
+           AND t.state = 'ready' AND t.removed_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM task_decision_membership membership
+               JOIN decision_requests decision ON decision.id = membership.decision_id
+               WHERE membership.task_id = t.id AND decision.state = 'pending')
+           AND NOT EXISTS (SELECT 1 FROM task_prerequisites p
+               LEFT JOIN tasks upstream ON upstream.id = p.prerequisite_id
+               WHERE p.task_id = t.id AND (upstream.id IS NULL
+                 OR upstream.removed_at IS NOT NULL OR upstream.state != 'completed'))
+         ORDER BY t.position, t.id",
+    )?;
+    let tasks = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (task_id, repository) in tasks {
+        if let Some((worker_id, worker_name)) =
+            workers.get(&repository).and_then(|workers| workers.first())
+        {
+            return Ok(Some(HandOver {
+                task_id: parse_task_id(&task_id)?,
+                worker_id: parse_worker_id(worker_id)?,
+                worker_name: worker_name.clone(),
+                repository,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Takes the task out of its repository's shared work only where it is still
+/// Shared, unassigned, Ready and not removed, then assigns it with its history
+/// line. Returns whether it was still there to take.
+fn hand_over_within(
+    transaction: &rusqlite::Transaction<'_>,
+    hand_over: &HandOver,
+) -> Result<bool, TaskStoreError> {
+    let taken = transaction.execute(
+        "UPDATE tasks SET shared_repository = NULL
+         WHERE id = ?1 AND shared_repository = ?2 AND assigned_worker_id IS NULL
+           AND state = 'ready' AND removed_at IS NULL",
+        params![hand_over.task_id.to_string(), hand_over.repository],
+    )?;
+    if taken != 1 {
+        return Ok(false);
+    }
+    let sequence = assign_task_within(
+        transaction,
+        hand_over.task_id,
+        hand_over.worker_id,
+        &TaskActivityActor::system(),
+        &format!(
+            "Swarm handed this shared task to {}, which was resting with no work of its own.",
+            hand_over.worker_name
+        ),
+    )?;
+    transaction.execute(
+        "INSERT INTO task_routes (activity_sequence, task_id, route, worker_id, repository)
+         VALUES (?1, ?2, 'handed_over', ?3, ?4)",
+        params![
+            sequence,
+            hand_over.task_id.to_string(),
+            hand_over.worker_id.to_string(),
+            hand_over.repository
+        ],
+    )?;
+    Ok(true)
+}
+
+fn parse_task_id(value: &str) -> Result<TaskId, TaskStoreError> {
+    TaskId::from_str(value)
+        .map_err(|_| TaskStoreError::IntegrityFailure("a stored task id is invalid".into()))
+}
+
+fn parse_worker_id(value: &str) -> Result<WorkerId, TaskStoreError> {
+    WorkerId::from_str(value)
+        .map_err(|_| TaskStoreError::IntegrityFailure("a stored worker id is invalid".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Barrier};
+
+    use swarm_domain::{ProviderKind, TaskActivityActor, TaskState, WorkerSessionId};
+
+    use super::TaskRouting;
+    use crate::{TaskStore, TaskStoreError};
+
+    const REPOSITORY: &str = "/projects/petal/.git";
+
+    struct Family {
+        queen: TaskActivityActor,
+        first: swarm_domain::WorkerProfile,
+        second: swarm_domain::WorkerProfile,
+    }
+
+    fn family(store: &TaskStore) -> Family {
+        let queen = store.ensure_queen("/projects/hive").unwrap();
+        let first = store
+            .create_worker(
+                "Petal",
+                ProviderKind::ClaudeCode,
+                "/projects/petal",
+                false,
+                1,
+            )
+            .unwrap();
+        let second = store
+            .create_worker(
+                "Petal 2",
+                ProviderKind::ClaudeCode,
+                "/projects/petal-2",
+                false,
+                2,
+            )
+            .unwrap();
+        for worker in [&first, &second] {
+            store
+                .set_worker_repository(worker.id, Some(REPOSITORY))
+                .unwrap();
+        }
+        Family {
+            queen: TaskActivityActor::worker(queen.id),
+            first,
+            second,
+        }
+    }
+
+    fn live(store: &TaskStore, worker: &swarm_domain::WorkerProfile) -> WorkerSessionId {
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        session
+    }
+
+    fn ready_task(store: &TaskStore, title: &str) -> swarm_domain::Task {
+        let task = store.create_task(title, "/projects/petal").unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap()
+    }
+
+    fn shared_repository(store: &TaskStore, task: swarm_domain::TaskId) -> Option<String> {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT shared_repository FROM tasks WHERE id = ?1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn last_note(store: &TaskStore, task: swarm_domain::TaskId) -> String {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1 ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn queued_briefings(store: &TaskStore, task: swarm_domain::TaskId) -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM task_dispatches WHERE task_id = ?1 AND state = 'queued'",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn assigning_into_a_shared_repository_shares_the_task() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        live(&store, &family.first);
+        let task = ready_task(&store, "Untouched work");
+
+        let roster = store.shared_repositories().unwrap();
+        assert_eq!(roster.len(), 2, "both workers, and not Queen");
+        assert_eq!(roster[&family.second.id].label, "petal");
+        let (routed, routing) = store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+
+        let TaskRouting::Shared(mark) = routing else {
+            panic!("a repository with two workers shares its work: {routing:?}");
+        };
+        assert_eq!(mark.label, "petal");
+        assert_eq!(
+            mark.workers
+                .iter()
+                .map(|worker| worker.id)
+                .collect::<Vec<_>>(),
+            vec![family.first.id, family.second.id]
+        );
+        assert_eq!(routed.assigned_worker_id, None);
+        assert_eq!(routed.state, TaskState::Ready);
+        assert_eq!(
+            shared_repository(&store, task.id).as_deref(),
+            Some(REPOSITORY)
+        );
+        assert_eq!(
+            queued_briefings(&store, task.id),
+            0,
+            "nobody is briefed yet"
+        );
+        assert!(
+            last_note(&store, task.id)
+                .starts_with("Shared with the workers of petal: Petal, Petal 2.")
+        );
+        assert_eq!(
+            routed.next_move_owner,
+            swarm_domain::NextMoveOwner::Worker,
+            "a Shared task's next move is its repository's"
+        );
+        let marks = store.task_route_marks().unwrap();
+        assert_eq!(marks.shared.get(&task.id), Some(&mark));
+    }
+
+    #[test]
+    fn a_repository_with_one_worker_assigns_as_today() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        store.set_worker_repository(family.second.id, None).unwrap();
+        let task = ready_task(&store, "Only one worker here");
+
+        let (routed, routing) = store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+
+        assert_eq!(routing, TaskRouting::Assigned);
+        assert_eq!(routed.assigned_worker_id, Some(family.first.id));
+        assert_eq!(shared_repository(&store, task.id), None);
+        let (_, pinned) = store
+            .route_task_as(task.id, family.first.id, Some("its browser"), &family.queen)
+            .unwrap();
+        assert_eq!(pinned, TaskRouting::Assigned, "nobody to pin it away from");
+        assert!(store.task_route_marks().unwrap().pins.is_empty());
+    }
+
+    #[test]
+    fn a_pin_goes_to_the_named_worker_alone_with_its_reason() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let task = ready_task(&store, "Needs a browser");
+
+        let (routed, routing) = store
+            .route_task_as(
+                task.id,
+                family.second.id,
+                Some("  needs Claude in Chrome  "),
+                &family.queen,
+            )
+            .unwrap();
+
+        assert_eq!(
+            routing,
+            TaskRouting::Pinned {
+                reason: "needs Claude in Chrome".into()
+            }
+        );
+        assert_eq!(routed.assigned_worker_id, Some(family.second.id));
+        assert_eq!(shared_repository(&store, task.id), None);
+        assert_eq!(
+            last_note(&store, task.id),
+            "Pinned to Petal 2: needs Claude in Chrome"
+        );
+        let pin = store
+            .task_route_marks()
+            .unwrap()
+            .pins
+            .remove(&task.id)
+            .unwrap();
+        assert_eq!(pin.worker_id, family.second.id);
+        assert_eq!(pin.reason, "needs Claude in Chrome");
+        assert!(matches!(
+            store.route_task_as(task.id, family.second.id, Some("   "), &family.queen),
+            Err(TaskStoreError::InvalidPinReason)
+        ));
+    }
+
+    #[test]
+    fn started_work_is_assigned_as_today() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let task = ready_task(&store, "Already begun");
+        store
+            .assign_task_to_worker(task.id, family.first.id)
+            .unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store.transition_task(task.id, TaskState::Blocked).unwrap();
+
+        let (routed, routing) = store
+            .route_task_as(task.id, family.second.id, None, &family.queen)
+            .unwrap();
+
+        assert_eq!(
+            routing,
+            TaskRouting::Assigned,
+            "started work is not untouched"
+        );
+        assert_eq!(routed.assigned_worker_id, Some(family.second.id));
+    }
+
+    #[test]
+    fn a_shared_task_cannot_start_review_or_release_without_a_holder() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let task = ready_task(&store, "Nobody holds this");
+        store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+
+        assert!(matches!(
+            store.transition_task(task.id, TaskState::Active),
+            Err(TaskStoreError::SharedTaskHasNoHolder {
+                to: TaskState::Active
+            })
+        ));
+        // Blocked and back stays Shared; abandoning takes it out.
+        store.transition_task(task.id, TaskState::Blocked).unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        assert_eq!(
+            shared_repository(&store, task.id).as_deref(),
+            Some(REPOSITORY)
+        );
+        store
+            .transition_task(task.id, TaskState::Abandoned)
+            .unwrap();
+        assert_eq!(shared_repository(&store, task.id), None);
+    }
+
+    #[test]
+    fn any_path_that_gives_a_shared_task_a_holder_takes_it_out_of_shared_work() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let task = ready_task(&store, "Assigned the old way");
+        store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+
+        store
+            .assign_task_to_worker(task.id, family.second.id)
+            .unwrap();
+
+        assert_eq!(shared_repository(&store, task.id), None);
+        let refused = store.connection().unwrap().execute(
+            "UPDATE tasks SET shared_repository = ?2 WHERE id = ?1",
+            rusqlite::params![task.id.to_string(), REPOSITORY],
+        );
+        assert!(refused.is_err(), "a task with a holder cannot be Shared");
+    }
+
+    #[test]
+    fn swarm_hands_shared_ready_work_to_resting_workers_one_each_in_board_order() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let second = live(&store, &family.second);
+        let tasks = ["One", "Two", "Three"].map(|title| {
+            let task = ready_task(&store, title);
+            store
+                .route_task_as(task.id, family.first.id, None, &family.queen)
+                .unwrap();
+            task
+        });
+
+        let nobody_resting = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert_eq!(
+            nobody_resting.handed_over,
+            Vec::new(),
+            "only a resting worker is handed work"
+        );
+
+        let pass = store
+            .settle_shared_work(1, &HashSet::from([first, second]))
+            .unwrap();
+
+        assert_eq!(
+            pass.handed_over,
+            vec![
+                (tasks[0].id, family.first.id),
+                (tasks[1].id, family.second.id)
+            ],
+            "board order, profile order, one task per worker"
+        );
+        assert_eq!(
+            store.get_task(tasks[0].id).unwrap().assigned_worker_id,
+            Some(family.first.id)
+        );
+        assert_eq!(
+            queued_briefings(&store, tasks[0].id),
+            1,
+            "the hand-over queues its briefing"
+        );
+        assert_eq!(
+            last_note(&store, tasks[1].id),
+            "Swarm handed this shared task to Petal 2, which was resting with no work of its own."
+        );
+        assert_eq!(
+            shared_repository(&store, tasks[2].id).as_deref(),
+            Some(REPOSITORY)
+        );
+
+        let again = store
+            .settle_shared_work(1, &HashSet::from([first, second]))
+            .unwrap();
+        assert_eq!(
+            again.handed_over,
+            Vec::new(),
+            "a worker holding Ready work takes no more"
+        );
+    }
+
+    #[test]
+    fn an_engaged_or_active_worker_is_not_handed_shared_work() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let second = live(&store, &family.second);
+        let own = ready_task(&store, "Pinned and started");
+        store
+            .route_task_as(own.id, family.first.id, Some("its own work"), &family.queen)
+            .unwrap();
+        store.transition_task(own.id, TaskState::Active).unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO worker_engagements
+                     (worker_id, session_id, engaged_at, renewed_at, expires_at)
+                 VALUES (?1, ?2, 0, 0, 100)",
+                rusqlite::params![family.second.id.to_string(), second.to_string()],
+            )
+            .unwrap();
+        let task = ready_task(&store, "Waiting");
+        store
+            .route_task_as(task.id, family.second.id, None, &family.queen)
+            .unwrap();
+
+        let held = store
+            .settle_shared_work(50, &HashSet::from([first, second]))
+            .unwrap();
+        assert_eq!(held.handed_over, Vec::new());
+
+        let after_engagement = store
+            .settle_shared_work(101, &HashSet::from([first, second]))
+            .unwrap();
+        assert_eq!(
+            after_engagement.handed_over,
+            vec![(task.id, family.second.id)]
+        );
+    }
+
+    #[test]
+    fn two_hive_processes_cannot_hand_one_task_to_two_workers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hive.db");
+        let store = TaskStore::open(&path).unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let second = live(&store, &family.second);
+        let rival = Arc::new(TaskStore::open(&path).unwrap());
+        let store = Arc::new(store);
+
+        for round in 0..24 {
+            let task = ready_task(&store, &format!("Contested {round}"));
+            store
+                .route_task_as(task.id, family.first.id, None, &family.queen)
+                .unwrap();
+            // Each process sees a different worker resting, so each would
+            // hand the task to its own if the other did not take it first.
+            let barrier = Arc::new(Barrier::new(2));
+            let passes = [(Arc::clone(&store), first), (Arc::clone(&rival), second)].map(
+                |(store, session)| {
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        store
+                            .settle_shared_work(1, &HashSet::from([session]))
+                            .unwrap()
+                    })
+                },
+            );
+            let handed: Vec<_> = passes
+                .into_iter()
+                .flat_map(|pass| pass.join().unwrap().handed_over)
+                .collect();
+
+            assert_eq!(
+                handed.len(),
+                1,
+                "round {round}: exactly one process takes the task"
+            );
+            let holder = store.get_task(task.id).unwrap().assigned_worker_id;
+            assert_eq!(holder, Some(handed[0].1));
+            assert_eq!(
+                queued_briefings(&store, task.id),
+                1,
+                "round {round}: one briefing"
+            );
+            assert_eq!(shared_repository(&store, task.id), None);
+            // Free the worker for the next round.
+            store
+                .transition_task(task.id, TaskState::Abandoned)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_task_returns_to_shared_when_its_worker_stopped_before_starting_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let task = ready_task(&store, "Handed over, never begun");
+        store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+        store
+            .settle_shared_work(1, &HashSet::from([first]))
+            .unwrap();
+        assert_eq!(
+            store.get_task(task.id).unwrap().assigned_worker_id,
+            Some(family.first.id)
+        );
+
+        store.release_worker_session(first).unwrap();
+        let second = live(&store, &family.second);
+        let pass = store
+            .settle_shared_work(1, &HashSet::from([second]))
+            .unwrap();
+
+        assert_eq!(pass.returned, vec![task.id]);
+        assert_eq!(
+            pass.handed_over,
+            vec![(task.id, family.second.id)],
+            "the returned task goes to the worker that is resting"
+        );
+        let history = store.list_task_activity(task.id, 20).unwrap().events;
+        assert!(history.iter().any(|entry| entry.note
+            == "Returned to the shared work of petal: Petal stopped before starting it."));
+    }
+
+    #[test]
+    fn started_or_pinned_work_never_returns_to_shared() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let started = ready_task(&store, "Handed over and begun");
+        store
+            .route_task_as(started.id, family.first.id, None, &family.queen)
+            .unwrap();
+        store
+            .settle_shared_work(1, &HashSet::from([first]))
+            .unwrap();
+        store
+            .transition_task(started.id, TaskState::Active)
+            .unwrap();
+        store
+            .transition_task(started.id, TaskState::Blocked)
+            .unwrap();
+        store.transition_task(started.id, TaskState::Ready).unwrap();
+        let pinned = ready_task(&store, "Pinned");
+        store
+            .route_task_as(
+                pinned.id,
+                family.first.id,
+                Some("needs its browser"),
+                &family.queen,
+            )
+            .unwrap();
+
+        store.release_worker_session(first).unwrap();
+        live(&store, &family.second);
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+
+        assert_eq!(pass.returned, Vec::new());
+        for task in [started.id, pinned.id] {
+            assert_eq!(
+                store.get_task(task).unwrap().assigned_worker_id,
+                Some(family.first.id)
+            );
+            assert_eq!(shared_repository(&store, task), None);
+        }
+    }
+
+    #[test]
+    fn shared_work_nobody_live_can_take_is_queens() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let task = ready_task(&store, "Waiting for a worker");
+        store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+        let actionable = |store: &TaskStore| {
+            crate::queen_conductor::actionable_count(&store.connection().unwrap(), 1).unwrap()
+        };
+        let asleep = actionable(&store);
+        let first = live(&store, &family.first);
+        let awake = actionable(&store);
+        assert_eq!(
+            asleep,
+            awake + 1,
+            "only while no worker of its repository is live"
+        );
+        let live_sharer: bool = store
+            .connection()
+            .unwrap()
+            .query_row(
+                concat!("SELECT ", live_sharer_exists!("?1")),
+                [REPOSITORY],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(live_sharer);
+        store.release_worker_session(first).unwrap();
+        assert_eq!(actionable(&store), asleep);
+    }
+}

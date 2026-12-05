@@ -183,6 +183,7 @@ import { isSurface, readSavedSurface, saveSurface, surfaceWasRequested, type Sur
 import { PresenceController, deviceClass, presenceDeviceId, type LockDetectionState } from "./presence/PresenceController";
 import { NotificationController, type NotificationCapabilityState } from "./notifications/NotificationController";
 import TaskBoardControls, { type TaskBoardFilter, type TaskBoardSort, type TaskBoardSource } from "./tasks/TaskBoardControls";
+import { SHARED_CHOICE_PREFIX } from "./tasks/TaskAssignment";
 import TerminalLoadBoundary from "./terminal/TerminalLoadBoundary";
 import { initialMobileKeysVisibility, rememberMobileKeysVisibility } from "./terminal/MobileTerminalComposer";
 import { terminalWorkspace } from "./terminal/TerminalWorkspace";
@@ -1294,6 +1295,15 @@ export function App() {
     await perform(async () => {
       if (!workerId) {
         replaceTask(await assignTask(operatorToken, task.id, null));
+        return;
+      }
+      // "Shared · <repository>" routes to any worker of that repository with
+      // shared set; Swarm hands it to the first to rest (ADR 0198).
+      if (workerId.startsWith(SHARED_CHOICE_PREFIX)) {
+        const repository = workerId.slice(SHARED_CHOICE_PREFIX.length);
+        const sharer = workers.find((candidate) => candidate.shared_repository?.repository === repository && candidate.role !== "queen");
+        if (!sharer) throw new Error("That repository is no longer shared by two workers.");
+        replaceTask(await assignTask(operatorToken, task.id, sharer.id, true));
         return;
       }
       const worker = workers.find((candidate) => candidate.id === workerId && candidate.role !== "queen");

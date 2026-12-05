@@ -347,6 +347,7 @@ pub(super) async fn start_worker_process_unlocked(
         let _ = request_host(state, HostRequest::Stop { session_id }).await;
         return Err(task_store_error(&error));
     }
+    crate::workers::record_worker_repository(task_store(state)?, &profile).await;
     if let Some(launched_with) = launched_with
         && let Err(error) = task_store(state)?.record_worker_launch_model(
             worker_id,

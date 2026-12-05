@@ -219,7 +219,8 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                AND session.worker_id = action.worker_id
                AND (
                    (action.kind = 'worker_filed_draft_attention'
-                       AND task.state = 'draft' AND task.assigned_worker_id IS NULL)
+                       AND task.state = 'draft' AND task.assigned_worker_id IS NULL
+                       AND task.shared_repository IS NULL)
                    -- The decision this was raised for is named in the
                    -- idempotency key rather than in a column, so the joins
                    -- above are untouched: the row still hangs off the worker

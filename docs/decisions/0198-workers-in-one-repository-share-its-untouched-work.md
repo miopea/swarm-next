@@ -1,8 +1,8 @@
 # 0198 — Workers in one repository share its untouched work
 
-- Status: Proposed. It changes how Queen routes work to any repository with
-  more than one worker, and how Swarm hands that work out. Nothing is built
-  until this is accepted.
+- Status: Accepted on 2026-12-04, with the backlog question answered below.
+  It changes how Queen routes work to any repository with more than one
+  worker, and how Swarm hands that work out.
 - Date: 2026-12-04
 - Asked for by: the operator, on 2026-12-04, in chat. Two workers share one
   repository. One had caught up on its work and the other had a backlog, and
@@ -59,8 +59,9 @@ The operator's answers in the interview:
    not ephemeral, has no system role, and is not a connection's profile.
    Queen and Scout never count.
 2. Swarm reads the repository when a profile is created, when its workspace
-   changes, when the API starts, and when a session starts. It stores the path
-   on the profile. No timer re-reads it. A workspace git cannot read has no
+   changes, once when the API starts (on the supervisor's first pass), and
+   when a session starts. It stores the path on the profile. No timer
+   re-reads it. A workspace git cannot read has no
    repository, and that worker works exactly as today.
 3. A repository is shared only while it has two or more counting workers. A
    repository with one worker looks and behaves exactly as it does today. This
@@ -71,11 +72,14 @@ The operator's answers in the interview:
 4. A Shared task has no assigned worker. It names its repository instead. The
    board labels it "Shared" and lists the repository's workers. It counts
    against no worker: it is in no worker's queue and makes no Active claim.
-5. A Shared task is only ever Ready or Blocked. The store enforces that with a
-   check on the row. From Blocked it returns to Ready still Shared. Queen may
-   abandon it, which clears its repository. A move to Active, Review or
-   Awaiting release needs a holder, so
-   on a Shared task it is refused, and the refusal names the hand-over and
+5. A Shared task is only ever Draft, Ready or Blocked: Queen routes drafts,
+   then moves them to Ready. The store enforces that with triggers, because
+   several paths assign or close tasks. Any path that gives a Shared task a
+   holder, or moves it anywhere else, takes it out of its repository's shared
+   work, and a task with a holder cannot be made Shared. From Blocked it
+   returns to Ready still Shared. Queen may abandon it, which clears its
+   repository. A move to Active, Review or Awaiting release needs a holder,
+   so on a Shared task it is refused, and the refusal names the hand-over and
    the pin.
 
 ### Routing
@@ -90,15 +94,21 @@ The operator's answers in the interview:
      Awaiting release now, goes to the named worker as today. It is not
      untouched, and re-assigning stays Queen's repair lever for stranded work.
 
+   In a repository with one worker, nothing is shared and a pin is not
+   needed: the task is assigned as before, whatever `pin_reason` says.
+
    The tool's answer says which of the three happened and names the workers a
    Shared task is shared with. Its description says the same, so Queen routes
    by repository and pins by exception.
 7. The operator's board follows the same rule. For a shared repository its
-   assign menu offers "Shared" first. Choosing a named worker pins the task
-   with the reason "chosen by the operator". Unassigning returns a task to
+   assign menu offers "Shared" first. Choosing a named worker in a shared
+   repository pins the task with the reason "chosen by the operator". Unassigning returns a task to
    Queen's unrouted queue, as now. Drafts stay Queen's.
 8. Swarm does not guess what a worker can do. Work that needs one worker's
-   tools, such as a browser, is pinned by whoever routes it.
+   tools, such as a browser, is pinned by whoever routes it. On this Hive the
+   Codex worker has no Claude in Chrome and no Swarm skills. Routing work that
+   needs either to its repository without a pin is Queen's mistake to avoid.
+   Swarm does not detect it.
 
 ### Hand-over
 
@@ -111,8 +121,9 @@ The operator's answers in the interview:
    - presence admits its provider, as briefing already requires.
 
    A task can be handed over when it is Shared, Ready and not removed, its
-   prerequisites are all complete, no pending decision holds it, and no
-   typed wait holds it. Those are the tests that already hold a briefing back.
+   prerequisites are all complete, and no pending decision holds it. Those
+   are the tests that already hold a briefing back. A typed wait belongs to
+   Blocked work, so a Ready task has none.
 10. Tasks go in board order, by position and then id, the order briefings
     already use. Workers go in profile order, by creation time and then id,
     so the result does not depend on who asked first. A worker gets at most
@@ -159,13 +170,19 @@ The operator's answers in the interview:
     its own repository's Shared tasks, Ready and Blocked, as `shared` and
     names the repository. A worker cannot take one itself: Swarm hands it
     over, as the operator asked.
-17. Schema:
+17. Schema 238:
     - `worker_profiles.repository` (nullable text).
-    - `tasks.shared_repository` (nullable text), with a check that a row
-      naming one has no assigned worker and is Ready or Blocked, and an index
-      on it with state.
-    - History kinds for shared, pinned (with its reason), handed over, and
-      returned to Shared.
+    - `tasks.shared_repository` (nullable text), kept holderless and Draft,
+      Ready or Blocked by the triggers in Decision 5, and an index on it with
+      state.
+    - History lines on the existing `assigned` and `unassigned` kinds, each
+      with its sentence: shared (naming the workers), pinned (with its
+      reason), handed over, and returned to Shared. New kinds would change the
+      domain, and with it the worker engine build.
+    - `task_routes`, beside the history: which routing line was a pin and
+      which a hand-over, the two that change what happens later. A task
+      returns to Shared only while its latest routing line is a hand-over, so
+      a pin, or any later assignment, ends that.
 
 ## Consequences
 
@@ -174,10 +191,10 @@ The operator's answers in the interview:
   is never moved: it stays with the worker that started it.
 - No worker's queue grows past one Swarm-handed task, and no task is ever
   briefed to two workers.
-- A worker without a browser, such as the Codex worker, can be handed work
-  that needs one, unless the work is pinned. Swarm reads no tool lists, so a
-  wrong pin, or a missing one, is a routing mistake Queen corrects by
-  pinning.
+- A worker without a browser or Swarm's skills, such as the Codex worker,
+  can be handed work that needs them, unless the work is pinned. Swarm reads
+  no tool lists, so a wrong pin, or a missing one, is a routing mistake Queen
+  corrects by pinning.
 - Shared work waits while no worker in its repository is live. That is the
   operator's rule: Queen decides who wakes.
 - The repository read is one git call per profile at the moments above. A
@@ -186,23 +203,16 @@ The operator's answers in the interview:
 - The pass needs each session's Resting reading, which only the API holds, so
   the hand-over runs in the API's delivery pass and stays deterministic: no
   model call, no timer beyond the pass that already delivers briefings.
-- The task model gains a field. If the field is added to the domain `Task`, it
-  changes the worker engine build, and the release says so.
+- The domain `Task` is unchanged. The API adds `shared` and `pin` beside each
+  task in the board and in task lists, so the worker engine build does not
+  change.
 
-## Open for review
+## Work already routed when this ships
 
-What happens to the backlog already routed to a shared repository's workers?
-Two answers can each be defended:
+Queen settled this on 2026-12-04: leave it. Only work routed after this change
+is Shared. Nothing Queen routed before moves without her.
 
-- **Share it.** When this ships, every Ready or Blocked task held by a worker
-  in a shared repository, that its history shows was never Active, becomes
-  Shared, each with a history line saying so. That turns today's 27 untouched
-  tasks into work either Claude worker can take. A task whose history cannot
-  show it was never Active is treated as started. Recommended, because it is
-  the operator's own default ("shared … until someone takes it over") applied
-  to tasks nobody has taken over yet.
-- **Leave it.** Only work routed after the change is Shared. Nothing Queen
-  routed moves without her doing it, and the backlog drains as it does today.
-
-This is listed in `docs/09-open-questions.md`, and is not chosen silently,
-because it moves work Queen has already routed.
+Why: the untouched backlog includes a sequenced chain of tasks whose order and
+context sit with one worker. Sharing it at ship time would hand those tasks to
+whoever is free. After this ships, Queen re-shares the ones she chooses by
+assigning them again without a pin, so the drain is under her hand.
