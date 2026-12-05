@@ -12,6 +12,13 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.29.1
+
+One fix. No database update and no new worker engine, so installing it keeps your workers running. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### Fixes
+- Queen's review no longer counts a waiting task as unreviewed each time Swarm retries delivering a message on it. A message that waits for its worker to finish something else was retried many times, and each retry made Queen's recorded review stop counting. After installing, Queen's recent reviews count as unreviewed once more, until her next pass.
+
 ## 1.29.0
 
 One database update (238): two new columns and one new table, nothing rewritten. Your Hive backs up its database by itself before applying it. Installing it keeps your workers running: the app restarts and drives the engine you already have, and there is no new worker engine. Engine protocol 19, unchanged: install with `swarm-package update`.
