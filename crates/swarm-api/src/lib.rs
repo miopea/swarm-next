@@ -1871,6 +1871,19 @@ impl AppState {
         self
     }
 
+    /// Reads each worker's repository on the supervisor's first pass only, so
+    /// workers created before this build join their repository's shared work
+    /// (ADR 0198, Decision 2). No timer reads it again.
+    async fn record_worker_repositories_once(&self, profiles: &[WorkerProfile]) {
+        if !self
+            .worker_repositories_read
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+            && let Ok(store) = task_store(self)
+        {
+            workers::record_worker_repositories(store, profiles).await;
+        }
+    }
+
     /// Reconciles durable worker identities with the terminal host and starts autostart workers.
     pub async fn supervise_workers(&self) {
         // FIRST, because it is the only thing here that reports on the engine
@@ -1893,13 +1906,7 @@ impl AppState {
             tracing::warn!("worker supervisor could not load the durable roster");
             return;
         };
-        if !self
-            .worker_repositories_read
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-            && let Ok(store) = task_store(self)
-        {
-            workers::record_worker_repositories(store, &profiles).await;
-        }
+        self.record_worker_repositories_once(&profiles).await;
         let live_ids = live
             .keys()
             .copied()
