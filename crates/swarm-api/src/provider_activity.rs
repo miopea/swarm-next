@@ -44,8 +44,10 @@ pub(super) struct SupersededProviderView {
     /// The roster name of each of those workers, by id, so that the notice can
     /// say which workers it means and not only how many.
     worker_names: BTreeMap<String, String>,
-    /// Of those, the workers Swarm moves onto the release itself with
-    /// `/restart` (ADR 0122). The rest need stopping and starting.
+    /// Of those, the workers Swarm moves onto the release itself: with
+    /// `/restart` (ADR 0122), or by stopping and starting each when it rests
+    /// where Claude has no `/restart` (ADR 0197). The rest need the operator's
+    /// Restart. The name is older than the second way.
     in_place_worker_ids: Vec<String>,
     /// Of those, the ones already asked and still on the older release.
     asked_worker_ids: Vec<String>,
@@ -63,8 +65,9 @@ fn superseded_providers(
     executables: &HashMap<WorkerSessionId, Option<String>>,
 ) -> Result<Vec<SupersededProviderView>, ApiError> {
     let store = crate::task_store(state)?;
-    let sessions = store
+    let (sessions, queen) = store
         .active_worker_sessions()
+        .and_then(|sessions| Ok((sessions, store.queen_worker_id()?)))
         .map_err(|error| crate::task_store_error(&error))?;
     let running = |session: &swarm_persistence::ActiveWorkerSession| {
         executables
@@ -92,18 +95,26 @@ fn superseded_providers(
                     )
             })
             .collect::<Vec<_>>();
-        let in_place = behind
+        let moves_itself = behind
             .iter()
             .filter(|session| {
-                state.provider_updates.restarts_in_place(
-                    session.provider,
+                state.provider_updates.moves_itself(
+                    session,
                     release,
-                    claude_restart,
                     running(session),
+                    claude_restart,
+                    queen,
                 )
             })
             .collect::<Vec<_>>();
+        // Asked in place, still behind, and not known to lack `/restart`: the
+        // workers Claude refused, which only the operator's Restart asks again.
         let asked = release
+            .filter(|release| {
+                state
+                    .provider_updates
+                    .moves_in_place(release, claude_restart)
+            })
             .map(|release| state.provider_updates.asked_onto(release))
             .unwrap_or_default();
         (!behind.is_empty()).then(|| SupersededProviderView {
@@ -115,11 +126,11 @@ fn superseded_providers(
                 .map(|session| session.worker_id.to_string())
                 .collect(),
             worker_names: BTreeMap::new(),
-            in_place_worker_ids: in_place
+            in_place_worker_ids: moves_itself
                 .iter()
                 .map(|session| session.worker_id.to_string())
                 .collect(),
-            asked_worker_ids: in_place
+            asked_worker_ids: moves_itself
                 .iter()
                 .filter(|session| asked.contains(&session.session_id))
                 .map(|session| session.worker_id.to_string())
@@ -824,12 +835,13 @@ mod tests {
         state.snapshot()
     }
 
-    /// ADR 0125: while Claude's `/restart` is off, a Claude worker behind the
-    /// release counts with the ones that need stopping. That is what brings the
-    /// Restart button and its warning back, and the button reads the same
-    /// answer, so it stops the worker rather than asking it again.
+    /// ADR 0197, amending ADR 0125: while Claude's `/restart` is off, Swarm
+    /// stops and starts a Claude worker behind the release itself when it
+    /// rests, so the worker counts with the ones Swarm moves, and the notice
+    /// asks the operator for nothing. A Codex worker still needs the Restart
+    /// button either way.
     #[test]
-    fn a_claude_worker_needs_stopping_while_its_restart_is_off() {
+    fn a_claude_worker_is_moved_by_swarm_while_its_restart_is_off() {
         let store = swarm_persistence::TaskStore::in_memory().unwrap();
         let worker = store
             .create_worker(
@@ -862,7 +874,8 @@ mod tests {
 
         let off = view(Some(false));
         assert_eq!(off[0].worker_ids, vec![worker.id.to_string()]);
-        assert!(off[0].in_place_worker_ids.is_empty());
+        assert_eq!(off[0].in_place_worker_ids, off[0].worker_ids);
+        assert!(off[0].asked_worker_ids.is_empty());
     }
 
     /// The notice said "1 worker still runs the older release" and the
