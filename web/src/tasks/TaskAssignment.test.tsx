@@ -46,3 +46,31 @@ test("still offers to wake a worker that is genuinely asleep", () => {
 
   expect(screen.getByRole("button", { name: "Wake Sculpt Studio" })).toBeInTheDocument();
 });
+
+test("a Shared task names its repository and whoever it waits for, and offers no wake", () => {
+  // Two workers in one repository share its untouched work (ADR 0198). The
+  // task has no holder, so there is nobody to wake or start it for.
+  const shared = { repository: "/workspace/sculpt/.git", label: "sculpt" };
+  const workers = [
+    worker({ shared_repository: shared }),
+    worker({ id: "worker-2", name: "Sculpt Studio 2", workspace: "/workspace/sculpt-2", shared_repository: shared }),
+  ];
+  render_(task({
+    assigned_worker_id: null,
+    assigned_session_id: null,
+    shared: { ...shared, workers: [{ id: "worker-1", name: "Sculpt Studio" }, { id: "worker-2", name: "Sculpt Studio 2" }] },
+  }), workers);
+
+  expect(screen.getByText("Shared · sculpt")).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("first of Sculpt Studio, Sculpt Studio 2 to rest");
+  expect(screen.queryByRole("button", { name: /^Wake|Start work|Choose worker/ })).not.toBeInTheDocument();
+  const options = screen.getAllByRole("option").map((option) => option.textContent);
+  expect(options[1]).toBe("Shared · sculpt · 2 workers");
+  expect(screen.getByRole("combobox")).toHaveValue("shared:/workspace/sculpt/.git");
+});
+
+test("a pinned task says why it is held by its worker alone", () => {
+  render_(task({ pin: { worker_id: "worker-1", reason: "chosen by the operator" } }), [worker()]);
+
+  expect(screen.getByText("Pinned to Sculpt Studio: chosen by the operator")).toBeInTheDocument();
+});

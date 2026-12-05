@@ -130,6 +130,9 @@ pub(super) async fn list_workers(
     let waking = task_store(&state)?
         .workers_being_woken()
         .map_err(|error| task_store_error(&error))?;
+    let mut shared = task_store(&state)?
+        .shared_repositories()
+        .map_err(|error| task_store_error(&error))?;
     let workers = profiles
         .into_iter()
         .map(|profile| {
@@ -195,6 +198,7 @@ pub(super) async fn list_workers(
                 },
             );
             view.return_attention = return_status;
+            view.shared_repository = shared.remove(&profile_id);
             view
         })
         .collect::<Vec<_>>();
@@ -1168,6 +1172,7 @@ pub(super) async fn create_worker(
             position,
         )
         .map_err(|error| task_store_error(&error))?;
+    record_worker_repository(task_store(&state)?, &profile).await;
     state.control_room_notify.notify_waiters();
     Ok((
         StatusCode::CREATED,
@@ -1455,6 +1460,9 @@ pub(super) async fn update_worker(
             .write()
             .await
             .remove(&worker_id);
+    }
+    if workspace.is_some() {
+        record_worker_repository(task_store(&state)?, &profile).await;
     }
     let running = profile.active_session_id.is_some();
     let is_scout = task_store(&state)?
@@ -2366,6 +2374,50 @@ async fn verify_one(workspace: &str, sha: &str) -> TaskCommit {
         changed_paths,
         found_in: None,
         on_default_branch: None,
+    }
+}
+
+/// The repository a workspace belongs to: git's common directory, which is the
+/// same for a checkout and every worktree of it (ADR 0198). `None` where git
+/// cannot read one, and that worker shares nothing.
+async fn git_repository(workspace: &str) -> Option<String> {
+    let path = git(
+        workspace,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    tokio::fs::canonicalize(path)
+        .await
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Reads and records one profile's repository (ADR 0198). A failure is
+/// logged: the worker then works exactly as it did before sharing existed.
+pub(super) async fn record_worker_repository(
+    store: &swarm_persistence::TaskStore,
+    profile: &WorkerProfile,
+) {
+    let repository = git_repository(&profile.workspace).await;
+    if let Err(error) = store.set_worker_repository(profile.id, repository.as_deref()) {
+        tracing::warn!(worker_id = %profile.id, message = %error, "worker repository could not be recorded");
+    }
+}
+
+/// Reads every live worker profile's repository, once when the API starts.
+pub(super) async fn record_worker_repositories(
+    store: &swarm_persistence::TaskStore,
+    profiles: &[WorkerProfile],
+) {
+    for profile in profiles
+        .iter()
+        .filter(|profile| profile.role == swarm_domain::WorkerRole::Worker)
+    {
+        record_worker_repository(store, profile).await;
     }
 }
 

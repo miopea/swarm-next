@@ -1135,6 +1135,35 @@ export const SURFACES: Surface[] = [
     },
   },
   {
+    id: "tasks-shared-repository",
+    title: "Work shared by two workers in one repository",
+    why: "fictional workers sharing one repository: a Shared task nobody holds yet, and one pinned to a worker with its reason (ADR 0198)",
+    render: () => {
+      const repository = { repository: "/workspace/orchard/.git", label: "orchard" };
+      const sharers = demoWorkers.filter((worker) => worker.role !== "queen").slice(0, 2).map((worker) => worker.id);
+      const workers = demoWorkers.map((worker) => sharers.includes(worker.id) ? { ...worker, shared_repository: repository } : worker);
+      const [first, second] = workers.filter((worker) => worker.shared_repository);
+      const tasks: Task[] = [
+        { ...demoTasks[3], id: "shared-task", title: "Add paging to the export view", state: "ready", next_move_owner: "worker", dispatch_state: null,
+          assigned_worker_id: null, assigned_session_id: null, blocked_note: null, blocked_until: null, prerequisites: [],
+          shared: { ...repository, workers: [first, second].map((worker) => ({ id: worker.id, name: worker.name })) } },
+        { ...demoTasks[3], id: "pinned-task", title: "Check the export view in a browser", state: "ready", next_move_owner: "worker", dispatch_state: "queued",
+          assigned_worker_id: second.id, blocked_note: null, blocked_until: null, prerequisites: [],
+          pin: { worker_id: second.id, reason: "needs a browser only this worker has" } },
+      ];
+      return <TaskBoard tasks={tasks} jiraTaskLinks={[]} operatorToken="harness" sessions={[]} workers={workers} busy={false}
+        onCreate={asyncNoop} onUpdate={asyncNoop} onRemove={asyncNoop} onRestore={asyncNoop} onTransition={asyncNoop} onAssign={asyncNoop}
+        onStartWorker={asyncNoop} onOpenWorker={noop} onFetchActivity={async () => ({ events: [], truncated: false })}
+        onFetchJiraComments={async () => []} onAddJiraComment={async () => ({ state: "queued" })} onRetryJira={asyncNoop} onJiraImported={asyncNoop} onReorder={asyncNoop} />;
+    },
+  },
+  {
+    id: "tasks-shared-repository-phone",
+    title: "Phone shared repository work",
+    why: "the Shared and pinned cards in a real 390px frame, not native mobile acceptance",
+    render: () => <iframe title="Phone shared repository preview" src="/harness.html?surface=tasks-shared-repository" style={{ display: "block", width: 390, height: 844, border: 0 }} />,
+  },
+  {
     id: "tasks-routed-drafts-phone",
     title: "Phone routed drafts",
     why: "the routed-draft status in a real 390px frame, not native mobile acceptance",

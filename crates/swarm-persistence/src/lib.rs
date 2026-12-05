@@ -91,6 +91,7 @@ mod worker_engine_updates;
 mod worker_recovery;
 pub use worker_engine_returns::WorkerEngineReturnSession;
 mod command_scripts;
+mod shared_tasks;
 mod task_block;
 mod task_decision_links;
 mod task_prerequisites;
@@ -104,6 +105,10 @@ pub use coordinator::{
     StaleOwnedWorkCandidate, UnreachableAssignment, WorkerCannotStartCandidate,
 };
 pub use passkeys::RegisteredPasskey;
+pub use shared_tasks::{
+    MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker, SharedWorkPass,
+    TaskPin, TaskRouteMarks, TaskRouting, repository_label,
+};
 pub use task_dispatches::{DispatchHold, HeldTaskDispatch};
 pub use task_outcomes::{
     CompletionEvidence, CompletionExemptionRecord, ReviewedSettlementPage, TaskEvidenceRecord,
@@ -545,7 +550,9 @@ const WORKER_SKILLS_SCHEMA_MARKER: i64 = 236;
 /// The operator may answer what a task waits on them for in their own words,
 /// not only press Done (ADR 0196).
 const OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER: i64 = 237;
-const CURRENT_SCHEMA_VERSION: i64 = OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER;
+/// Workers in one repository share its untouched work (ADR 0198).
+const SHARED_TASKS_SCHEMA_MARKER: i64 = 238;
+const CURRENT_SCHEMA_VERSION: i64 = SHARED_TASKS_SCHEMA_MARKER;
 
 /// How long a terminal is left alone after coordination has written to it.
 ///
@@ -1020,6 +1027,14 @@ pub enum TaskStoreError {
     InvalidWorkspace,
     #[error("task cannot move from {from} to {to}")]
     InvalidTransition { from: TaskState, to: TaskState },
+    /// A Shared task has no holder, and only a holder can start, review or
+    /// release work (ADR 0198).
+    #[error(
+        "this task is shared by its repository's workers and has no holder, so it cannot move to {to}. Swarm hands it to the first of them that rests with no work of its own; to give it to one worker now, assign it with a pin_reason"
+    )]
+    SharedTaskHasNoHolder { to: TaskState },
+    #[error("a pin reason must contain 1 to {MAX_PIN_REASON_CHARS} characters")]
+    InvalidPinReason,
     /// A completed task asked to complete again, with the reason it is already
     /// closed rather than the rule that forbids saying so twice.
     ///
@@ -1993,6 +2008,7 @@ impl TaskStore {
                    AND t.removed_at IS NULL
                    AND t.state = 'draft'
                    AND t.assigned_worker_id IS NULL
+                   AND t.shared_repository IS NULL
                    AND a.actor_kind = 'worker'
                    AND a.actor_id = ?2)",
             params![task_id.to_string(), worker_id.to_string()],
@@ -2472,7 +2488,10 @@ impl TaskStore {
         )?;
         review_answers::invalidate_pending_request(&transaction, id, None)?;
         transaction.execute(
-            "UPDATE tasks SET assigned_worker_id = NULL, updated_at = unixepoch() WHERE id = ?1",
+            // Unassigning a Shared task returns it to Queen's unrouted work
+            // too (ADR 0198).
+            "UPDATE tasks SET assigned_worker_id = NULL, shared_repository = NULL,
+                 updated_at = unixepoch() WHERE id = ?1",
             [id.to_string()],
         )?;
         transaction.execute(
@@ -2570,7 +2589,10 @@ impl TaskStore {
                       AND r.kind IN ('operator_deferral','external_condition')),
                    -- What a blocked task waits for and who must act (ADR 0119).
                    -- Index 30, appended last for the same reason as the park.
-                   ", crate::task_waits::current_wait_json!(), "
+                   ", crate::task_waits::current_wait_json!(), ",
+                   -- The repository a Shared task waits in (ADR 0198). Index
+                   -- 31, appended last for the same reason.
+                   t.shared_repository
             FROM tasks t
             LEFT JOIN task_assignments a
               ON a.task_id = t.id AND a.released_at IS NULL
@@ -3531,6 +3553,7 @@ impl TaskStore {
         if current == TaskState::Draft {
             task_prerequisites::ensure_draft_move_matches_its_wait(&transaction, id, target)?;
         }
+        shared_tasks::ensure_holder_for(&transaction, id, target)?;
         if target == TaskState::Active {
             ensure_worker_has_no_other_active_task(&transaction, id)?;
         }
@@ -3714,10 +3737,6 @@ impl TaskStore {
     ///
     /// # Errors
     /// Returns an error for unknown workers, completed work, queue capacity, or persistence.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "Release, the one-Active guard, rebinding and briefing share one transaction"
-    )]
     pub fn assign_task_to_worker_as(
         &self,
         id: TaskId,
@@ -3726,124 +3745,7 @@ impl TaskStore {
     ) -> Result<Task, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let state: Option<String> = transaction
-            .query_row(
-                "SELECT state FROM tasks WHERE id = ?1 AND removed_at IS NULL",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let state = state.ok_or(TaskStoreError::NotFound)?;
-        if state == TaskState::Completed.to_string() {
-            return Err(TaskStoreError::CompletedTask);
-        }
-        let worker: Option<Option<String>> = transaction
-            .query_row(
-                "SELECT session.session_id
-                 FROM worker_profiles profile
-                 LEFT JOIN worker_sessions session
-                   ON session.worker_id = profile.id AND session.ended_at IS NULL
-                 WHERE profile.id = ?1 AND profile.role != 'queen'",
-                [worker_id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let session_id = worker.ok_or(TaskStoreError::WorkerNotFound)?;
-        // ⚠️ ASSIGNING ACTIVE WORK MADE TWO. Starting a task checked the
-        // one-Active rule and assigning one did not, so moving an Active task
-        // to a worker already Active on another gave that worker two, and
-        // everything that keys on "the" Active task picked one of them.
-        if state == TaskState::Active.to_string() {
-            ensure_worker_holds_no_other_active_task(&transaction, &worker_id.to_string(), id)?;
-        }
-        let worker_is_sleeping = session_id.is_none();
-        transaction.execute(
-            "DELETE FROM task_outcome_deliveries WHERE task_id = ?1 AND state = 'queued'",
-            [id.to_string()],
-        )?;
-        transaction.execute(
-            "DELETE FROM task_dispatches WHERE assignment_id IN (
-                 SELECT id FROM task_assignments WHERE task_id = ?1 AND released_at IS NULL
-             ) AND state = 'queued'",
-            [id.to_string()],
-        )?;
-        transaction.execute(
-            "UPDATE task_assignments SET released_at = unixepoch()
-             WHERE task_id = ?1 AND released_at IS NULL",
-            [id.to_string()],
-        )?;
-        review_answers::invalidate_pending_request(&transaction, id, Some(worker_id))?;
-        transaction.execute(
-            "UPDATE tasks
-             SET assigned_worker_id = ?2,
-                 workspace = (SELECT workspace FROM worker_profiles WHERE id = ?2),
-                 updated_at = unixepoch()
-             WHERE id = ?1",
-            params![id.to_string(), worker_id.to_string()],
-        )?;
-        if let Some(session_id) = session_id {
-            let assignment_id = Uuid::now_v7().to_string();
-            transaction.execute(
-                "INSERT INTO task_assignments (id, task_id, worker_session_id)
-                 VALUES (?1, ?2, ?3)",
-                params![assignment_id, id.to_string(), session_id],
-            )?;
-            // Active work is briefed on re-assignment too, and that is the
-            // repair rather than a side effect.
-            //
-            // Re-assigning is Queen's documented lever for stranded work, and
-            // for a task already Active it did nothing: it bound a session and
-            // created no briefing, so the worker woke into silence. The only
-            // route that actually redelivered was walking the task
-            // active -> blocked -> ready, which lies on the board while it
-            // happens, because there is no active -> ready edge. Measured
-            // 2026-08-19: a high-priority brief undelivered for 27 hours, and
-            // it landed one second after finally being queued.
-            //
-            // Safe because delivery already covers work that has started —
-            // claim_task_dispatches takes 'ready' and 'active' — and because a
-            // worker genuinely holding the work is not re-assigned by accident:
-            // this runs only when somebody asked for it.
-            if state == TaskState::Ready.to_string() || state == TaskState::Active.to_string() {
-                let queued: i64 = transaction.query_row(
-                    "SELECT COUNT(*) FROM task_dispatches WHERE state IN ('queued','dispatching')",
-                    [],
-                    |row| row.get(0),
-                )?;
-                if queued >= 256 {
-                    return Err(TaskStoreError::TaskDispatchQueueFull);
-                }
-                transaction.execute(
-                    "INSERT INTO task_dispatches (assignment_id, task_id, worker_id, state)
-                     VALUES (?1, ?2, ?3, 'queued')",
-                    params![assignment_id, id.to_string(), worker_id.to_string()],
-                )?;
-            }
-        }
-        transaction.execute(
-            "DELETE FROM task_dispatches WHERE assignment_id IN (
-                 SELECT assignment_id FROM task_dispatches
-                 WHERE state IN ('delivered','uncertain')
-                 ORDER BY updated_at DESC, assignment_id DESC LIMIT -1 OFFSET 1024
-             )",
-            [],
-        )?;
-        transaction.execute(
-            "INSERT INTO task_activity (task_id, kind, actor_kind, actor_id)
-             VALUES (?1, 'assigned', ?2, ?3)",
-            params![id.to_string(), actor.kind.to_string(), actor.id.as_deref()],
-        )?;
-        let assignment_sequence = transaction.last_insert_rowid();
-        coordinator::enqueue_queen_worker_wake(
-            &transaction,
-            id,
-            worker_id,
-            actor.id.as_deref(),
-            assignment_sequence,
-            &state,
-            worker_is_sleeping,
-        )?;
-        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        assign_task_within(&transaction, id, worker_id, actor, "")?;
         transaction.commit()?;
         drop(connection);
         self.get_task(id)
@@ -5313,6 +5215,9 @@ fn migrate_worker_skill_schema_steps(
     if schema_version < OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER {
         migrate_operator_wait_answers(transaction)?;
     }
+    if schema_version < SHARED_TASKS_SCHEMA_MARKER {
+        crate::shared_tasks::migrate_shared_tasks(transaction, SHARED_TASKS_SCHEMA_MARKER)?;
+    }
     Ok(())
 }
 
@@ -5333,7 +5238,7 @@ fn migrate_operator_wait_answers(transaction: &rusqlite::Transaction<'_>) -> rus
 }
 
 /// Adds one nullable column if it is not there yet, then records the version.
-fn add_column_once(
+pub(crate) fn add_column_once(
     transaction: &rusqlite::Transaction<'_>,
     table: &str,
     column: &str,
@@ -7621,7 +7526,10 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let state: String = row.get(6)?;
     let assigned_worker_id: Option<String> = row.get(7)?;
     let assigned_session_id: Option<String> = row.get(8)?;
-    let has_assignee = assigned_worker_id.is_some();
+    // A Shared task has no holder yet, and its next move is still a worker's:
+    // Swarm hands it to the first of its repository's workers to rest
+    // (ADR 0198). Queen is asked only when none of them is live.
+    let has_assignee = assigned_worker_id.is_some() || row.get::<_, Option<String>>(31)?.is_some();
     let dispatch_state: Option<String> = row.get(9)?;
     let outcome_delivery_state: Option<String> = row.get(10)?;
     Ok(Task {
@@ -7745,6 +7653,149 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
     })
+}
+
+/// Assigns a task inside a caller's transaction, and returns the sequence of
+/// the history line it wrote.
+///
+/// The body of [`TaskStore::assign_task_to_worker_as`], taken out so a pin and
+/// a hand-over (ADR 0198) assign in the same transaction that records why.
+/// `note` goes on the history line, empty for an ordinary assignment.
+#[allow(
+    clippy::too_many_lines,
+    reason = "Release, the one-Active guard, rebinding and briefing share one transaction"
+)]
+pub(crate) fn assign_task_within(
+    transaction: &rusqlite::Transaction<'_>,
+    id: TaskId,
+    worker_id: WorkerId,
+    actor: &TaskActivityActor,
+    note: &str,
+) -> Result<i64, TaskStoreError> {
+    let state: Option<String> = transaction
+        .query_row(
+            "SELECT state FROM tasks WHERE id = ?1 AND removed_at IS NULL",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let state = state.ok_or(TaskStoreError::NotFound)?;
+    if state == TaskState::Completed.to_string() {
+        return Err(TaskStoreError::CompletedTask);
+    }
+    let worker: Option<Option<String>> = transaction
+        .query_row(
+            "SELECT session.session_id
+             FROM worker_profiles profile
+             LEFT JOIN worker_sessions session
+               ON session.worker_id = profile.id AND session.ended_at IS NULL
+             WHERE profile.id = ?1 AND profile.role != 'queen'",
+            [worker_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let session_id = worker.ok_or(TaskStoreError::WorkerNotFound)?;
+    // ⚠️ ASSIGNING ACTIVE WORK MADE TWO. Starting a task checked the
+    // one-Active rule and assigning one did not, so moving an Active task
+    // to a worker already Active on another gave that worker two, and
+    // everything that keys on "the" Active task picked one of them.
+    if state == TaskState::Active.to_string() {
+        ensure_worker_holds_no_other_active_task(transaction, &worker_id.to_string(), id)?;
+    }
+    let worker_is_sleeping = session_id.is_none();
+    transaction.execute(
+        "DELETE FROM task_outcome_deliveries WHERE task_id = ?1 AND state = 'queued'",
+        [id.to_string()],
+    )?;
+    transaction.execute(
+        "DELETE FROM task_dispatches WHERE assignment_id IN (
+             SELECT id FROM task_assignments WHERE task_id = ?1 AND released_at IS NULL
+         ) AND state = 'queued'",
+        [id.to_string()],
+    )?;
+    transaction.execute(
+        "UPDATE task_assignments SET released_at = unixepoch()
+         WHERE task_id = ?1 AND released_at IS NULL",
+        [id.to_string()],
+    )?;
+    review_answers::invalidate_pending_request(transaction, id, Some(worker_id))?;
+    transaction.execute(
+        "UPDATE tasks
+         SET assigned_worker_id = ?2,
+             workspace = (SELECT workspace FROM worker_profiles WHERE id = ?2),
+             updated_at = unixepoch()
+         WHERE id = ?1",
+        params![id.to_string(), worker_id.to_string()],
+    )?;
+    if let Some(session_id) = session_id {
+        let assignment_id = Uuid::now_v7().to_string();
+        transaction.execute(
+            "INSERT INTO task_assignments (id, task_id, worker_session_id)
+             VALUES (?1, ?2, ?3)",
+            params![assignment_id, id.to_string(), session_id],
+        )?;
+        // Active work is briefed on re-assignment too, and that is the
+        // repair rather than a side effect.
+        //
+        // Re-assigning is Queen's documented lever for stranded work, and
+        // for a task already Active it did nothing: it bound a session and
+        // created no briefing, so the worker woke into silence. The only
+        // route that actually redelivered was walking the task
+        // active -> blocked -> ready, which lies on the board while it
+        // happens, because there is no active -> ready edge. Measured
+        // 2026-08-19: a high-priority brief undelivered for 27 hours, and
+        // it landed one second after finally being queued.
+        //
+        // Safe because delivery already covers work that has started —
+        // claim_task_dispatches takes 'ready' and 'active' — and because a
+        // worker genuinely holding the work is not re-assigned by accident:
+        // this runs only when somebody asked for it.
+        if state == TaskState::Ready.to_string() || state == TaskState::Active.to_string() {
+            let queued: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM task_dispatches WHERE state IN ('queued','dispatching')",
+                [],
+                |row| row.get(0),
+            )?;
+            if queued >= 256 {
+                return Err(TaskStoreError::TaskDispatchQueueFull);
+            }
+            transaction.execute(
+                "INSERT INTO task_dispatches (assignment_id, task_id, worker_id, state)
+                 VALUES (?1, ?2, ?3, 'queued')",
+                params![assignment_id, id.to_string(), worker_id.to_string()],
+            )?;
+        }
+    }
+    transaction.execute(
+        "DELETE FROM task_dispatches WHERE assignment_id IN (
+             SELECT assignment_id FROM task_dispatches
+             WHERE state IN ('delivered','uncertain')
+             ORDER BY updated_at DESC, assignment_id DESC LIMIT -1 OFFSET 1024
+         )",
+        [],
+    )?;
+    transaction.execute(
+        "INSERT INTO task_activity (task_id, kind, actor_kind, actor_id, note)
+         VALUES (?1, 'assigned', ?2, ?3, ?4)",
+        params![
+            id.to_string(),
+            actor.kind.to_string(),
+            actor.id.as_deref(),
+            note
+        ],
+    )?;
+    let assignment_sequence = transaction.last_insert_rowid();
+    coordinator::enqueue_queen_worker_wake(
+        transaction,
+        id,
+        worker_id,
+        actor.id.as_deref(),
+        assignment_sequence,
+        &state,
+        worker_is_sleeping,
+    )?;
+    insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
+    Ok(assignment_sequence)
 }
 
 fn task_activity_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskActivity> {
@@ -11887,6 +11938,22 @@ mod tests {
             artifact: "answer",
             undo_sql: "",
             probe_sql: "",
+        },
+        // Workers in one repository share its untouched work (ADR 0198). Two
+        // columns, a table, two indexes and three triggers, undone together so
+        // the migration has all of it to add again.
+        SchemaStep {
+            table: "tasks",
+            artifact: "shared_repository",
+            undo_sql: "DROP TRIGGER IF EXISTS shared_task_has_no_holder;
+                 DROP TRIGGER IF EXISTS shared_task_leaves_on_moving_on;
+                 DROP TRIGGER IF EXISTS shared_task_leaves_with_a_holder;
+                 DROP INDEX IF EXISTS tasks_shared_by_repository;
+                 DROP TABLE IF EXISTS task_routes;
+                 ALTER TABLE tasks DROP COLUMN shared_repository;
+                 ALTER TABLE worker_profiles DROP COLUMN repository",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'trigger' AND name = 'shared_task_has_no_holder')",
         },
     ];
 

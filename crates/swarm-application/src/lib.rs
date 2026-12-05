@@ -5,6 +5,9 @@
 /// offered in two places and executed in none.
 const PARKED_WORK_QUESTION_TITLE: &str = "Work left parked by an answer";
 const RELEASE_PARKED_WORK_ACTION: &str = "Release them to the queue";
+/// The reason recorded when the operator assigns a task to one named worker
+/// in a shared repository (ADR 0198, Decision 7).
+const OPERATOR_PIN_REASON: &str = "chosen by the operator";
 
 /// Why a command card that says nothing of the operator's reasons is refused
 /// while Queen grants command cards (ADR 0159), and how to ask instead.
@@ -3723,9 +3726,19 @@ impl TaskService {
         &self,
         task_id: TaskId,
         worker_id: WorkerId,
+        shared: bool,
     ) -> Result<Task, ApplicationError> {
+        // The board's "Shared" choice routes to the worker's repository; a
+        // named worker is pinned, where its repository is shared (ADR 0198).
+        let pin_reason = (!shared).then_some(OPERATOR_PIN_REASON);
         self.store
-            .assign_task_to_worker_as(task_id, worker_id, &TaskActivityActor::operator())
+            .route_task_as(
+                task_id,
+                worker_id,
+                pin_reason,
+                &TaskActivityActor::operator(),
+            )
+            .map(|(task, _)| task)
             .map_err(Into::into)
     }
 
@@ -4320,12 +4333,32 @@ impl TaskService {
         task_id: TaskId,
         worker_id: WorkerId,
     ) -> Result<Task, ApplicationError> {
+        self.route_task(principal, task_id, worker_id, None)
+            .map(|(task, _)| task)
+    }
+
+    /// Routes a task as Queen named it, and says what that did (ADR 0198).
+    ///
+    /// Where the named worker's repository is shared, untouched work becomes
+    /// Shared unless `pin_reason` pins it to that worker alone.
+    ///
+    /// # Errors
+    /// Rejects non-Queen principals, unknown workers and invalid pin reasons,
+    /// and propagates assignment failures.
+    pub fn route_task(
+        &self,
+        principal: AgentPrincipal,
+        task_id: TaskId,
+        worker_id: WorkerId,
+        pin_reason: Option<&str>,
+    ) -> Result<(Task, swarm_persistence::TaskRouting), ApplicationError> {
         require_queen(principal)?;
         self.store.get_worker_profile(worker_id)?;
         self.store
-            .assign_task_to_worker_as(
+            .route_task_as(
                 task_id,
                 worker_id,
+                pin_reason,
                 &TaskActivityActor::worker(principal.worker_id),
             )
             .map_err(Into::into)

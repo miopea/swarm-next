@@ -602,6 +602,7 @@ impl TaskStore {
                     GROUP BY task_id) ready ON ready.task_id = t.id
              WHERE t.state = 'ready'
                AND t.assigned_worker_id IS NULL
+               AND t.shared_repository IS NULL
                AND t.removed_at IS NULL
                AND t.hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
                AND ready.at + ?2 <= ?1

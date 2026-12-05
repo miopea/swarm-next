@@ -37,6 +37,10 @@ pub(super) struct TransitionTaskRequest {
 #[derive(Debug, Deserialize)]
 pub(super) struct AssignTaskRequest {
     worker_id: Option<WorkerId>,
+    /// The board's "Shared" choice: route to the worker's repository rather
+    /// than pin the task to that worker (ADR 0198).
+    #[serde(default)]
+    shared: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +128,36 @@ pub(super) async fn list_tasks(
     let tasks = task_service(&state)?
         .list_board_tasks()
         .map_err(application_error)?;
+    let tasks = with_route_marks(&state, tasks)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(tasks)).into_response())
+}
+
+/// Each board task, with its Shared mark or its pin where it has one
+/// (ADR 0198): who a Shared task waits for, and why a pinned one is held.
+fn with_route_marks(
+    state: &AppState,
+    tasks: Vec<swarm_domain::Task>,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    let mut marks = task_store(state)?
+        .task_route_marks()
+        .map_err(|error| task_store_error(&error))?;
+    Ok(tasks
+        .into_iter()
+        .map(|task| {
+            let shared = marks.shared.remove(&task.id);
+            let pin = marks.pins.remove(&task.id);
+            let mut value = serde_json::json!(task);
+            if let Some(object) = value.as_object_mut() {
+                if let Some(shared) = shared {
+                    object.insert("shared".into(), serde_json::json!(shared));
+                }
+                if let Some(pin) = pin {
+                    object.insert("pin".into(), serde_json::json!(pin));
+                }
+            }
+            value
+        })
+        .collect())
 }
 
 /// Settled work, served separately from the board's polled list.
@@ -388,7 +421,9 @@ pub(super) async fn assign_task(
     authorize(&state, &headers)?;
     let task_id = parse_task_id(&task_id)?;
     let task = match request.worker_id {
-        Some(worker_id) => task_service(&state)?.assign_operator_task(task_id, worker_id),
+        Some(worker_id) => {
+            task_service(&state)?.assign_operator_task(task_id, worker_id, request.shared)
+        }
         None => task_service(&state)?.unassign_operator_task(task_id),
     }
     .map_err(application_error)?;

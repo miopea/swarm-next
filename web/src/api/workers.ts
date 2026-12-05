@@ -1,4 +1,5 @@
 import { authenticatedFetch } from "./request";
+import type { SharedRepository } from "./tasks";
 
 export type ReleaseNote = {
   summary: string;
@@ -54,6 +55,8 @@ export type Worker = {
   system_role?: string;
   provider: ProviderKind;
   workspace: string;
+  /** The repository this worker shares with another, where untouched work routed to it is Shared (ADR 0198). */
+  shared_repository?: SharedRepository;
   autostart: boolean;
   board_read: boolean;
   /** How far into the machine this worker may reach without being asked. */

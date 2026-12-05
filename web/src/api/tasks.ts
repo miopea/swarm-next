@@ -96,6 +96,18 @@ export type TaskWait = {
   cleared: boolean;
 };
 
+/** A repository two or more workers share, by git's common directory. */
+export type SharedRepository = {
+  repository: string;
+  /** The repository's folder name. */
+  label: string;
+};
+
+export type SharedTaskMark = SharedRepository & {
+  /** Its workers, in the order Swarm offers them work. */
+  workers: { id: string; name: string }[];
+};
+
 export type Task = {
   id: string;
   hive_id: string;
@@ -149,6 +161,14 @@ export type Task = {
   prerequisites?: TaskPrerequisite[];
   assigned_worker_id: string | null;
   assigned_session_id: string | null;
+  /**
+   * Shared by the workers of one repository (ADR 0198): no worker holds it,
+   * and Swarm hands it to the first of `workers` to rest with no work of its
+   * own. Present on the board's list only.
+   */
+  shared?: SharedTaskMark;
+  /** Why this task was given to its worker alone, in a shared repository. */
+  pin?: { worker_id: string; reason: string };
   dispatch_state?: "queued" | "dispatching" | "delivered" | "uncertain" | null;
   outcome_delivery_state?: "queued" | "dispatching" | "delivered" | "uncertain" | null;
   position: number;
@@ -320,11 +340,16 @@ export async function transitionTask(operatorToken: string, taskId: string, stat
   return response.json() as Promise<Task>;
 }
 
-export async function assignTask(operatorToken: string, taskId: string, workerId: string | null): Promise<Task> {
+/**
+ * Assigns a task to a worker. `shared` routes it to that worker's repository
+ * instead, where two or more workers share it; without it, a worker in a
+ * shared repository is pinned the task "chosen by the operator" (ADR 0198).
+ */
+export async function assignTask(operatorToken: string, taskId: string, workerId: string | null, shared = false): Promise<Task> {
   const response = await authenticatedFetch(operatorToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/assignment`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ worker_id: workerId }),
+    body: JSON.stringify(shared ? { worker_id: workerId, shared } : { worker_id: workerId }),
   });
   return response.json() as Promise<Task>;
 }
