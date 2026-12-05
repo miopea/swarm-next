@@ -985,9 +985,13 @@ pub(super) fn task_review_evidence(
         task_id,
         &mut digest,
     )?;
+    // Where each message stands, not how often it was tried. A retry rewrites
+    // claim_id, session_id, updated_at and attempts and leaves the message
+    // queued; hashing those uncovered a wait Queen had just recorded every
+    // time a held message was retried, one of them 181 times.
     hash_rows(
         connection,
-        "SELECT delivery.* FROM task_message_deliveries delivery JOIN task_messages message ON message.id = delivery.message_id WHERE message.task_id = ?1 ORDER BY delivery.message_id LIMIT 257",
+        "SELECT delivery.message_id, delivery.state, delivery.resolution_reason, delivery.superseded FROM task_message_deliveries delivery JOIN task_messages message ON message.id = delivery.message_id WHERE message.task_id = ?1 ORDER BY delivery.message_id LIMIT 257",
         task_id,
         &mut digest,
     )?;
@@ -3017,6 +3021,110 @@ mod tests {
         store.connection().unwrap().execute("UPDATE task_message_deliveries SET state = 'uncertain' WHERE message_id = 'fixture-message'", []).unwrap();
         assert_ne!(before, store.queen_task_review_evidence(task.id).unwrap());
         assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Draft);
+    }
+
+    /// ⚠️ A DELIVERY RETRY IS NOT NEW EVIDENCE. Queen's message on a blocked
+    /// task waited behind its worker's other task, and every retry rewrote the
+    /// delivery row's claim, session, time and attempt count: one message
+    /// reached 181 attempts. The revision hashed every column, so the external
+    /// wait Queen had just recorded read uncovered when her run finished, run
+    /// after run, until the unchanged-pass bound covered it. A retry that leaves
+    /// the message queued changes nothing she could act on.
+    #[test]
+    fn a_delivery_retry_that_changes_nothing_keeps_the_wait_covered() {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker(
+                "Petal",
+                swarm_domain::ProviderKind::ClaudeCode,
+                "/workspace/demo",
+                false,
+                1,
+            )
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("External fixture gate", "/workspace/demo")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(
+                task.id,
+                TaskState::Blocked,
+                "Waiting on: Queen\nNeeds: a start for the fixture check",
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_task(task.id).unwrap().next_move_owner,
+            NextMoveOwner::Queen
+        );
+        let message = store
+            .send_task_message(
+                task.id,
+                crate::MessageEnd::queen(),
+                crate::MessageEnd::worker(worker.id),
+                "Fictional note held behind the worker's other task",
+                90,
+            )
+            .unwrap()
+            .id;
+        let run_id = start_review(&store, 100);
+        let recorded = store
+            .record_queen_review_disposition(
+                &QueenReviewDispositionInput {
+                    task_id: task.id,
+                    run_id: run_id.clone(),
+                    expected_revision: store
+                        .queen_task_review_evidence(task.id)
+                        .unwrap()
+                        .evidence_revision,
+                    kind: QueenReviewDispositionKind::ExternalCondition,
+                    condition: "External fixture endpoint reports maintenance".into(),
+                    evidence: "Read the fictional maintenance response".into(),
+                    source: "Fictional endpoint status response".into(),
+                    operator_activity_sequence: None,
+                    operator_decision_id: None,
+                },
+                &TaskActivityActor::operator(),
+                101,
+            )
+            .unwrap();
+        assert!(recorded.covers_wait);
+        assert!(matches!(
+            store.queen_run_review_coverage(&run_id).unwrap(),
+            QueenReviewCoverage::Covered { .. }
+        ));
+
+        let claim = store
+            .claim_task_messages(110)
+            .unwrap()
+            .into_iter()
+            .find(|claim| claim.message.message_id == message)
+            .expect("the queued message is claimed for a retry");
+        assert!(
+            store
+                .finish_task_message(&claim, crate::TaskMessageResult::Deferred, 111)
+                .unwrap()
+        );
+        let (state, attempts): (String, i64) = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state, attempts FROM task_message_deliveries WHERE message_id = ?1",
+                [&message],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((state.as_str(), attempts), ("queued", 1), "the retry ran");
+
+        assert!(matches!(
+            store.queen_run_review_coverage(&run_id).unwrap(),
+            QueenReviewCoverage::Covered { .. }
+        ));
     }
 
     #[test]
