@@ -12,6 +12,22 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.29.0
+
+One database update (238): two new columns and one new table, nothing rewritten. Your Hive backs up its database by itself before applying it. Installing it keeps your workers running: the app restarts and drives the engine you already have, and there is no new worker engine. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### New features
+- Workers in one git repository now share its untouched work. That includes a checkout and its worktrees, or a second model working in the same folder. When Queen assigns a never-started task to one of them, it shows as "Shared" on the board. No worker holds it until Swarm hands it to the first of them that is resting with no work of its own.
+- Queen can still give a task to one worker alone by giving a reason, for example "needs the browser". The board shows that task as pinned, with the reason.
+- If Swarm handed a task to a worker that stopped before starting it, the task goes back to the shared work. Started and pinned work stays with its worker.
+- Swarm never wakes a stopped worker for shared work. If none of a repository's workers is running, Queen sees the shared work in her queue and decides who to wake.
+- The board's assign menu now offers "Shared" for a repository with two or more workers. Choosing a named worker there gives the task to that worker alone.
+- Work assigned before this release stays where it is.
+- If your Claude account has no /restart command, Swarm now stops and starts a resting Claude worker to move it onto a newly installed Claude release, instead of leaving it for you to restart. It moves each worker once per release, only when nobody is at the terminal and nothing is running. The worker comes back with its conversation and its tasks. Once it is back, it is told one time that its scheduled jobs are gone. Queen is never stopped this way.
+
+### Fixes
+- A session that rejects /restart even though Claude says it has one is no longer asked again every time you press Restart. Swarm stops and starts it once instead.
+
 ## 1.28.0
 
 One database update (237): one new column, nothing rewritten. Your Hive backs up its database by itself before applying it. Installing it keeps your workers running: the app restarts and drives the engine you already have, and there is no new worker engine. Engine protocol 19, unchanged: install with `swarm-package update`.
