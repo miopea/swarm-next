@@ -171,6 +171,16 @@ on the App and API card afterwards — which release it moved between, when, and
 that nobody asked for it. You can also take the moment yourself from the worker
 engine card rather than waiting for it to choose one.
 
+Claude updates itself as well. Swarm moves a Claude worker behind a newly
+installed Claude onto it as soon as the worker rests with nothing running. Where
+your account has Claude's `/restart`, the process and its conversation carry on.
+Where it does not, Swarm stops the worker and starts it again on its saved
+conversation, one worker at a time, and never while someone is at its terminal
+or has typed into its prompt. A worker moved that way is told afterwards that
+any scheduled jobs it had set (CronCreate, `/loop`) are gone. Only workers Swarm
+cannot move like this, such as Codex workers, wait for the provider restart
+button.
+
 `docs/install.md` covers all of it, including installing a release by hand.
 
 Every update you START asks first, and the warning is proportional: an App and

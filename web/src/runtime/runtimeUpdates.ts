@@ -105,9 +105,10 @@ function workerEngineUpdate(
 
 /**
  * How the workers behind an installed provider release split (ADR 0122), by name: the Claude
- * workers Swarm moves onto it with /restart by itself (`inPlace`), the ones of those Claude
- * already refused (`refused`) and the ones it has not (`moving`), and the rest, which only
- * stopping and starting can move. A worker behind on two providers is one worker.
+ * workers Swarm moves onto it by itself (`inPlace`), with /restart or, where Claude has none, by
+ * stopping and starting each as it rests (ADR 0197); the ones of those Claude already refused
+ * (`refused`) and the ones it has not (`moving`); and the rest, which only the operator's restart
+ * can move. A worker behind on two providers is one worker.
  *
  * Names, not counts: "1 worker still runs the older release" left the operator unable to
  * tell which one.

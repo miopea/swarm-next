@@ -132,8 +132,10 @@ pub(super) async fn prepare_worker_engine_return(
 /// A CLAUDE WORKER IS NOT STOPPED when its host can say which release it runs
 /// (ADR 0122). It is asked again to `/restart` in place, which happens as soon
 /// as it is at rest with nothing running in the background, and its
-/// conversation carries on. Not while Claude's `/restart` is switched off:
-/// asking again cannot work then, so it is stopped and started (ADR 0125).
+/// conversation carries on. Not while Claude's `/restart` is switched off, or
+/// once the worker answered that it has none: asking again cannot work then,
+/// so it is stopped and started now rather than when it rests (ADR 0125,
+/// 0197).
 /// Everything else gets the stop-and-revive the worker engine update performs,
 /// without replacing anything: the roster is written down before a worker is
 /// stopped, so an interruption still gets the workers back.
@@ -192,6 +194,7 @@ pub(super) async fn restart_superseded_workers(
             session.provider,
             release,
             claude_restart,
+            session.session_id,
             running,
         ) {
             in_place.push(session.session_id);

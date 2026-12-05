@@ -263,7 +263,7 @@ export type SupersededProvider = {
   worker_ids: string[];
   /** The roster name of each of those workers, by id. */
   worker_names: Record<string, string>;
-  /** Of those, the Claude workers Swarm moves onto it with /restart by itself (ADR 0122). */
+  /** Of those, the Claude workers Swarm moves onto it by itself: with /restart (ADR 0122), or by stopping and starting each as it rests where Claude has no /restart (ADR 0197). */
   in_place_worker_ids: string[];
   /** Of those, the ones already asked and still on the older release: Claude refused. */
   asked_worker_ids: string[];

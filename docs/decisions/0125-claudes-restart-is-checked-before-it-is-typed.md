@@ -8,6 +8,12 @@
   reading Claude's flag first or learning from Claude's reply, they chose
   reading the flag, with the reply as a backstop.
 - Amends: ADR 0122 (Claude workers move onto a new Claude release in place).
+- Amended by: ADR 0197. While `/restart` is off, Swarm stops and starts each
+  Claude worker behind the release itself when it rests, rather than leaving
+  it to Restart. A session that answers "Unknown command" after Swarm's ask
+  takes the same path once, whatever the flag says. Decision 2's "Restart stops
+  and starts them" and the last paragraph of "The flag outranks the screen" are
+  replaced.
 
 ## Context
 

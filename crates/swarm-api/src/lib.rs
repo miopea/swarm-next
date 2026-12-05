@@ -457,7 +457,8 @@ pub struct AppState {
     /// the whole snapshot again (ADR 0139). Holds only sessions live at the
     /// last look; only the roster refresh reads or writes it.
     provider_screens: Arc<Mutex<HashMap<WorkerSessionId, provider_activity::ScreenReading>>>,
-    /// The `/restart` requests Swarm has typed into Claude workers (ADR 0122).
+    /// The `/restart` requests Swarm has typed into Claude workers (ADR 0122),
+    /// and the workers it stopped and started instead (ADR 0197).
     provider_updates: Arc<provider_updates::ProviderUpdates>,
     /// The `/mcp reconnect all` asks Swarm has typed (ADR 0123).
     tool_reconnects: Arc<tool_reconnects::ToolReconnects>,
@@ -1975,8 +1976,12 @@ impl AppState {
             }
         }
         // Before ordinary deliveries, so a worker moving onto a new Claude is
-        // not also handed a message in the same pass (ADR 0122).
-        provider_updates::advance(self, &observed).await;
+        // not also handed a message in the same pass (ADR 0122). A worker it
+        // stopped because its Claude has no `/restart` is started again here,
+        // before anything is delivered (ADR 0197).
+        if provider_updates::advance(self, &observed).await > 0 {
+            self.revive_workers_owed_a_return().await;
+        }
         tool_reconnects::advance(self, &observed).await;
         self.deliver_coordination().await;
         self.deliver_notifications().await;
