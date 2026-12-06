@@ -115,7 +115,7 @@ impl DeferralReason {
                 "{subject} is queued until this provider is eligible for automation; experimental providers wait until Night Watch ends"
             ),
             Self::RecentDelivery => format!(
-                "{subject} is waiting so this terminal is not written to twice in a few minutes; it arrives with anything else that accumulates"
+                "{subject} is waiting so this worker's terminal is not written to twice within a minute; it arrives with anything else that accumulates"
             ),
         }
     }
@@ -4528,7 +4528,7 @@ mod tests {
             Some(swarm_persistence::REFUSAL_DELIVERY_HELD_UNSENT_TEXT)
         );
         // A COOLDOWN IS NOT ATTENTION. The other two sit in front of the
-        // operator until a person acts; this one clears itself in five minutes,
+        // operator until a person acts; this one clears itself within a minute,
         // and recording it would put a self-resolving entry on the surface that
         // exists to mean "something needs you" every time delivery worked.
         assert_eq!(

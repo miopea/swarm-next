@@ -172,7 +172,7 @@ mod tests {
         state.deliver_coordination().await;
         assert_eq!(
             state.coordination_deadline().get(),
-            Some(delivered_at + swarm_persistence::COORDINATION_DELIVERY_COOLDOWN_SECONDS)
+            Some(delivered_at + swarm_persistence::WORKER_COORDINATION_COOLDOWN_SECONDS)
         );
     }
 }

@@ -23,15 +23,38 @@ pub(super) fn coordination_is_cooling_down_from_connection(
     Ok(coordination_cooldown_until_from_connection(connection, session_id, now)?.is_some())
 }
 
+/// A Queen whose provider reports its own turns, so her terminal is paced by
+/// those turns rather than by a gap (ADR 0202).
+macro_rules! unpaced_queen {
+    ($profile:literal) => {
+        concat!(
+            "(",
+            $profile,
+            ".role = 'queen' AND ",
+            $profile,
+            ".provider = 'claude_code')"
+        )
+    };
+}
+
 pub(super) fn coordination_cooldown_until_from_connection(
     connection: &rusqlite::Connection,
     session_id: WorkerSessionId,
     now: i64,
 ) -> Result<Option<i64>, TaskStoreError> {
+    // Queen on Claude is never held for pacing (ADR 0202): what waits on her
+    // is what the Hive waits on, and Claude reports the turn each delivery
+    // opens, so her terminal takes one delivery per resting pause without a
+    // timer. A Queen on a provider that does not report its turns keeps the
+    // workers' gap, because only the screen says when hers ended.
     let last: Option<Option<i64>> = connection
         .query_row(
-            "SELECT last_coordination_delivery_at FROM worker_sessions
-             WHERE session_id = ?1 AND ended_at IS NULL",
+            concat!(
+                "SELECT session.last_coordination_delivery_at FROM worker_sessions session
+                 JOIN worker_profiles profile ON profile.id = session.worker_id
+                 WHERE session.session_id = ?1 AND session.ended_at IS NULL AND NOT ",
+                unpaced_queen!("profile")
+            ),
             [session_id.to_string()],
             |row| row.get(0),
         )
@@ -39,7 +62,7 @@ pub(super) fn coordination_cooldown_until_from_connection(
     // New and ended sessions have no applicable pacing hold.
     Ok(last
         .flatten()
-        .map(|at| at.saturating_add(crate::COORDINATION_DELIVERY_COOLDOWN_SECONDS))
+        .map(|at| at.saturating_add(crate::WORKER_COORDINATION_COOLDOWN_SECONDS))
         .filter(|until| *until > now))
 }
 
@@ -1876,9 +1899,14 @@ impl TaskStore {
     pub fn next_coordination_cooldown_end(&self, now: i64) -> Result<Option<i64>, TaskStoreError> {
         let connection = self.connection()?;
         Ok(connection.query_row(
-            "SELECT MIN(last_coordination_delivery_at + ?2) FROM worker_sessions
-             WHERE ended_at IS NULL AND last_coordination_delivery_at + ?2 > ?1",
-            params![now, crate::COORDINATION_DELIVERY_COOLDOWN_SECONDS],
+            concat!(
+                "SELECT MIN(session.last_coordination_delivery_at + ?2) FROM worker_sessions session
+                 JOIN worker_profiles profile ON profile.id = session.worker_id
+                 WHERE session.ended_at IS NULL AND NOT ",
+                unpaced_queen!("profile"),
+                " AND session.last_coordination_delivery_at + ?2 > ?1"
+            ),
+            params![now, crate::WORKER_COORDINATION_COOLDOWN_SECONDS],
             |row| row.get(0),
         )?)
     }
@@ -2694,7 +2722,7 @@ mod tests {
             store
                 .coordination_is_cooling_down(
                     session,
-                    1_000 + crate::COORDINATION_DELIVERY_COOLDOWN_SECONDS - 1
+                    1_000 + crate::WORKER_COORDINATION_COOLDOWN_SECONDS - 1
                 )
                 .unwrap(),
             "still inside the window"
@@ -2703,7 +2731,7 @@ mod tests {
             !store
                 .coordination_is_cooling_down(
                     session,
-                    1_000 + crate::COORDINATION_DELIVERY_COOLDOWN_SECONDS
+                    1_000 + crate::WORKER_COORDINATION_COOLDOWN_SECONDS
                 )
                 .unwrap(),
             "TIME RELEASES IT AND NOBODY HAS TO. An agent that exits, hangs, or \
@@ -2743,9 +2771,75 @@ mod tests {
         let reopened = TaskStore::open(&path).unwrap();
         assert!(
             reopened
-                .coordination_is_cooling_down(session, 1_100)
+                .coordination_is_cooling_down(
+                    session,
+                    1_000 + crate::WORKER_COORDINATION_COOLDOWN_SECONDS - 1
+                )
                 .unwrap(),
             "a cooldown that does not survive a restart floods every terminal on every restart"
+        );
+    }
+
+    /// ADR 0202: Queen on Claude takes coordination with no gap, because Claude
+    /// reports the turn each delivery opens. A Queen on a provider that does
+    /// not report its turns keeps the workers' gap, which is now a minute.
+    #[test]
+    fn only_a_queen_whose_turns_are_reported_goes_without_a_gap() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        let worker = store
+            .create_worker(
+                "Petal",
+                ProviderKind::ClaudeCode,
+                "/workspace/petal",
+                false,
+                1,
+            )
+            .unwrap();
+        let (queen_session, worker_session) = (WorkerSessionId::new(), WorkerSessionId::new());
+        store.bind_worker_session(queen.id, queen_session).unwrap();
+        store
+            .bind_worker_session(worker.id, worker_session)
+            .unwrap();
+        for session in [queen_session, worker_session] {
+            store.record_coordination_delivery(session, 1_000).unwrap();
+        }
+
+        assert!(
+            !store
+                .coordination_is_cooling_down(queen_session, 1_000)
+                .unwrap()
+        );
+        assert!(
+            store
+                .coordination_is_cooling_down(worker_session, 1_059)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .coordination_is_cooling_down(worker_session, 1_060)
+                .unwrap(),
+            "a worker's gap is one minute"
+        );
+        assert_eq!(
+            store.next_coordination_cooldown_end(1_000).unwrap(),
+            Some(1_060),
+            "only the worker's gap wakes the supervisor"
+        );
+
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE worker_profiles SET provider = 'codex' WHERE id = ?1",
+                [queen.id.to_string()],
+            )
+            .unwrap();
+        assert!(
+            store
+                .coordination_is_cooling_down(queen_session, 1_059)
+                .unwrap(),
+            "only the screen says when a Codex turn ended, so that Queen keeps the gap"
         );
     }
 
@@ -2774,7 +2868,7 @@ mod tests {
         store.record_coordination_delivery(early, 1_000).unwrap();
         store.record_coordination_delivery(ended, 950).unwrap();
         store.release_worker_session(ended).unwrap();
-        let cooldown = crate::COORDINATION_DELIVERY_COOLDOWN_SECONDS;
+        let cooldown = crate::WORKER_COORDINATION_COOLDOWN_SECONDS;
         assert_eq!(
             store.next_coordination_cooldown_end(1_000).unwrap(),
             Some(1_000 + cooldown),
