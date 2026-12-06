@@ -16,6 +16,10 @@
     the deploy on the task; Swarm lets that one exact workflow command run once
     in that worker's session. Slot swaps and migrations still go through a
     card."
+- Confirmed by: the operator, the same evening, on a decision card that
+  summarised the answers above. The interview ran at a worker's prompt, which
+  Swarm does not record as the operator's own words, so the card is the
+  ruling of record. They chose "Confirm as written".
 - Amends:
   - ADR 0158. Queen's judgment covers every card that names no operator
     reason, and the four reasons are narrowed.
