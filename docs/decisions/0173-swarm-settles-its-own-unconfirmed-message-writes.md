@@ -109,6 +109,11 @@ Measured on Claude Code 2.1.325 in a throwaway session (Queen runs 2.1.323):
 4. **Queen's oldest wait goes first.**
    - Each pass reads, for Queen's live terminal, when her oldest queued
      message, her oldest queued outcome, and her queued review began waiting.
+   - An item counts only while Queen could take it. An outcome whose task
+     has moved past the state it reports is never claimed, so it does not
+     count. Corrected 2026-12-06: one such outcome, left from a task moved
+     on while its report was being written, put outcomes first in every pass
+     for hours, and Queen's messages and review waited behind newer outcomes.
    - Messages go before outcomes when the oldest message is older.
    - A review that has yielded once loses its head start to an older message.
    - A tie keeps the old order. This is ordering only: cooldown, engagement,
