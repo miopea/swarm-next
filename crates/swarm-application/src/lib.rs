@@ -4531,7 +4531,10 @@ impl TaskService {
         now: i64,
     ) -> Result<(), ApplicationError> {
         let task = self.store.get_task(task_id)?;
-        if task.assigned_worker_id.is_none() {
+        // A Shared task is owed by its repository's workers (ADR 0198), and
+        // its wait brings it back Ready and still Shared, so blocking it needs
+        // no pin to one of them (ADR 0200).
+        if task.assigned_worker_id.is_none() && !self.store.task_is_shared(task_id)? {
             return Err(ApplicationError::TransitionNotPermitted(
                 "Blocked work needs somebody who owes it. Assign a worker first with \
                  swarm_assign_task — an unowned block is invisible to the sweep that \
@@ -7986,6 +7989,96 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].prerequisite_id, upstream.id);
         assert_eq!(links[0].reason, "Queen's own reason for the wait.");
+    }
+
+    /// ADR 0200: Queen parks Shared work behind its prerequisite without
+    /// pinning it to anyone, and it comes back Ready and still Shared when the
+    /// prerequisite completes. Work nobody owes is still refused.
+    #[test]
+    fn queen_blocks_shared_work_behind_its_prerequisite_and_it_returns_shared() {
+        let (service, queen, worker) = setup();
+        let queen_principal = AgentPrincipal::from(&queen);
+        let sibling = service
+            .store
+            .create_worker(
+                "Petal 2",
+                ProviderKind::ClaudeCode,
+                "/workspace/petal-2",
+                false,
+                2,
+            )
+            .unwrap();
+        for profile in [&worker, &sibling] {
+            service
+                .store
+                .set_worker_repository(profile.id, Some("/workspace/petal/.git"))
+                .unwrap();
+        }
+        let ready = |title: &str| {
+            let task = service
+                .store
+                .create_task(title, "/workspace/petal")
+                .unwrap();
+            service
+                .store
+                .transition_task(task.id, TaskState::Ready)
+                .unwrap()
+        };
+        let follow_up = ready("Batch 2 of 2");
+        let upstream = ready("Batch 1 of 2");
+        let unowned = ready("Routed to nobody");
+        match service.transition_task_naming_blocker(
+            queen_principal,
+            unowned.id,
+            TaskState::Blocked,
+            "Waits on batch 1.",
+            Some(BlockerLink::Prerequisite(upstream.id)),
+            10,
+        ) {
+            Err(ApplicationError::TransitionNotPermitted(reason)) => {
+                assert!(reason.contains("needs somebody who owes it"), "{reason}");
+            }
+            other => panic!("unowned work must not be parked, got {other:?}"),
+        }
+        let (_, routing) = service
+            .route_task(queen_principal, follow_up.id, worker.id, None)
+            .unwrap();
+        assert!(
+            matches!(routing, swarm_persistence::TaskRouting::Shared { .. }),
+            "{routing:?}"
+        );
+
+        let blocked = service
+            .transition_task_naming_blocker(
+                queen_principal,
+                follow_up.id,
+                TaskState::Blocked,
+                "Waits on batch 1.",
+                Some(BlockerLink::Prerequisite(upstream.id)),
+                20,
+            )
+            .expect("Shared work is owed by its repository's workers");
+        assert_eq!(blocked.state, TaskState::Blocked);
+        assert_eq!(blocked.assigned_worker_id, None);
+        assert!(service.store.task_is_shared(follow_up.id).unwrap());
+
+        service
+            .store
+            .assign_task_to_worker(upstream.id, sibling.id)
+            .unwrap();
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            service.store.transition_task(upstream.id, state).unwrap();
+        }
+        let resumed = service.store.resume_cleared_waits(30).unwrap();
+
+        assert_eq!(resumed.resumed, vec![follow_up.id]);
+        let back = service.store.get_task(follow_up.id).unwrap();
+        assert_eq!(back.state, TaskState::Ready);
+        assert_eq!(back.assigned_worker_id, None);
+        assert!(
+            service.store.task_is_shared(follow_up.id).unwrap(),
+            "it comes back to its repository's shared work, not to one worker"
+        );
     }
 
     /// A draft waiting on a pending operator decision blocks behind it the

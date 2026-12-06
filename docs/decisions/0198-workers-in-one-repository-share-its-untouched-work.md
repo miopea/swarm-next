@@ -2,7 +2,9 @@
 
 - Status: Accepted on 2026-12-04, with the backlog question answered below.
   It changes how Queen routes work to any repository with more than one
-  worker, and how Swarm hands that work out.
+  worker, and how Swarm hands that work out. Revised by ADR 0200 on
+  2026-12-06: Queen's pin holds only where a repository's workers differ in
+  kind, and Shared work can be Blocked.
 - Date: 2026-12-04
 - Asked for by: the operator, on 2026-12-04, in chat. Two workers share one
   repository. One had caught up on its work and the other had a backlog, and
