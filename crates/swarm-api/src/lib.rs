@@ -2358,8 +2358,9 @@ impl AppState {
         }
         self.run_deterministic_coordinator(store).await;
         // A review may yield once to notifications, but a continuing stream
-        // must not renew Queen's cooldown ahead of it forever. The common
-        // submission gate still prevents two cooled writes in one pause.
+        // must not take Queen's next pause ahead of it forever. Her pauses
+        // pace her, not a cooldown (ADR 0202), and the common submission gate
+        // still prevents two writes in one pause.
         //
         // ⚠️ AND NEITHER MAY STARVE A WORKER'S MESSAGE. Queen's terminal takes
         // one paced write per pause, and the first queue to write in a pass
@@ -25288,7 +25289,10 @@ mod tests {
             executable: PathBuf::from("/bin/sh"),
             arguments: vec![
                 "-lc".into(),
-                "stty -icanon; printf 'manual mode on · ? for shortcuts · ← for agents\\n❯ \\n'; while IFS= read -r value; do printf 'received:%s\\n❯ \\nmanual mode on · ? for shortcuts · ← for agents\\n' \"$value\"; done".into(),
+                // A Claude turn: a line taken opens it, and it stays open until
+                // the test ends it. Ending it clears the screen, because the
+                // working line anywhere on screen reads as Active.
+                "stty -icanon; printf 'manual mode on · ? for shortcuts · ← for agents\\n❯ \\n'; while IFS= read -r value; do if [ \"$value\" = __end_turn__ ]; then printf '\\033[2J\\033[H❯ \\nmanual mode on · ? for shortcuts · ← for agents\\n'; else printf 'received:%s\\n✻ Brewing… (12s · esc to interrupt)\\n' \"$value\"; fi; done".into(),
             ],
             working_directory: workspace.clone(),
         };
@@ -25340,6 +25344,60 @@ mod tests {
         let state = AppState::default()
             .with_terminal_host(HostClient::new(&socket), "secret")
             .with_task_store(store.clone());
+        // Queen ends her turn and rests again.
+        let end_turn = || {
+            let client = HostClient::new(&socket);
+            let session_id = queen_terminal.id();
+            async move {
+                client
+                    .request(&HostRequest::Write {
+                        session_id,
+                        bytes: b"__end_turn__\r".to_vec(),
+                        provenance: swarm_terminal::TerminalWriteProvenance::coordination(),
+                    })
+                    .await
+                    .unwrap();
+                wait_until_resting(&client, session_id).await;
+            }
+        };
+        // Waits until Queen's screen shows every piece. Layout whitespace is
+        // removed so a marker survives PTY wrapping; a whole id still matches.
+        let screen_shows = |pieces: Vec<String>| {
+            let client = HostClient::new(&socket);
+            let session_id = queen_terminal.id();
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                loop {
+                    let HostResponse::Output {
+                        resume: swarm_terminal::Resume::Snapshot { snapshot },
+                        ..
+                    } = client
+                        .request(&HostRequest::Read {
+                            session_id,
+                            after_sequence: None,
+                        })
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("terminal host should return Queen output");
+                    };
+                    let rendered = swarm_terminal::snapshot_plain_text(
+                        &snapshot.bytes,
+                        snapshot.rows,
+                        snapshot.columns,
+                    );
+                    let compact = rendered
+                        .chars()
+                        .filter(|character| !character.is_whitespace())
+                        .collect::<String>();
+                    if pieces.iter().all(|piece| compact.contains(piece.as_str())) {
+                        return;
+                    }
+                    assert!(tokio::time::Instant::now() < deadline, "{rendered}");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
         state.deliver_coordination().await;
 
         let task = store.get_task(task.id).unwrap();
@@ -25347,19 +25405,23 @@ mod tests {
             task.outcome_delivery_state,
             Some(swarm_domain::TaskOutcomeDeliveryState::Delivered)
         );
-        // TWO WRITES IN ONE PASS IS THE FLOOD, so the second is held. This test
-        // asserted both landed together until 2026-09-02, which was the
-        // behaviour the operator reported as "getting flooded each time you
-        // stop for even a second" — Queen's terminal written to twice at the
-        // first pause she produced.
+        screen_shows(vec![
+            "[Swarmworkeroutcome]".into(),
+            "DesktopandAndroidcheckspassed".into(),
+        ])
+        .await;
+        // ONE WRITE PER RESTING PAUSE. Two writes at one pause is the flood the
+        // operator reported on 2026-09-02 ("getting flooded each time you stop
+        // for even a second"), held off then by a five-minute gap. Queen on
+        // Claude has no gap now (ADR 0202): the turn the outcome opened is what
+        // holds the run, and it goes at her next pause.
         //
         // HELD IS NOT LOST, and that is the half worth asserting: the run is
         // deferred and retried, not dropped, so the board is not left unattended.
-        let automation = store.queen_automation_status(101).unwrap();
         assert_eq!(
-            automation.state,
+            store.queen_automation_status(101).unwrap().state,
             swarm_domain::QueenAutomationState::Queued,
-            "the outcome landed first and started a cooldown, so the run brief waits"
+            "the outcome opened Queen's turn, so the run brief waits for her next pause"
         );
 
         // Another worker outcome must not consume the next opportunity ahead
@@ -25373,41 +25435,29 @@ mod tests {
                 worker_session,
             )
             .unwrap();
-        // Prove ordering does not bypass the existing cooldown.
         state.deliver_coordination().await;
         assert_eq!(
             store.queen_automation_status(101).unwrap().state,
-            swarm_domain::QueenAutomationState::Queued
+            swarm_domain::QueenAutomationState::Queued,
+            "nothing is written while her turn is open"
         );
         assert_eq!(
             store.get_task(task.id).unwrap().outcome_delivery_state,
             Some(swarm_domain::TaskOutcomeDeliveryState::Queued)
         );
-        // Express elapsed time without erasing the delivery evidence that
-        // establishes the queued review's turn.
-        store
-            .record_coordination_delivery(queen_terminal.id(), unix_timestamp() - 301)
-            .unwrap();
+
+        end_turn().await;
         state.deliver_coordination().await;
         assert_eq!(
             store.get_task(task.id).unwrap().outcome_delivery_state,
             Some(swarm_domain::TaskOutcomeDeliveryState::Queued),
-            "the review gets this turn; the newer outcome is still queued"
+            "the review gets this pause; the newer outcome is still queued"
         );
-
         let automation = store.queen_automation_status(101).unwrap();
-        let snapshot = match queen_terminal.resume_after(None).unwrap() {
-            swarm_terminal::Resume::Snapshot { snapshot } => swarm_terminal::snapshot_plain_text(
-                &snapshot.bytes,
-                snapshot.rows,
-                snapshot.columns,
-            ),
-            swarm_terminal::Resume::Deltas { .. } => "unexpected delta response".to_owned(),
-        };
         assert_eq!(
             automation.state,
             swarm_domain::QueenAutomationState::Running,
-            "and once the terminal is no longer cooling, the held run brief arrives: {snapshot:?}"
+            "and once Queen rests, the held run brief arrives"
         );
         assert_eq!(
             automation.trigger,
@@ -25415,76 +25465,30 @@ mod tests {
         );
         assert_eq!(automation.actionable_count, 1);
         let run_id = automation.run_id.unwrap();
+        screen_shows(vec![
+            format!("[Swarmautomation{run_id}]"),
+            "DonotperformJira,Apiary,email,deployment".into(),
+        ])
+        .await;
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        let mut after_sequence = None;
-        let mut output = Vec::new();
-        let mut saw_outcome = false;
-        let mut saw_run = false;
-        let mut saw_external_effect_boundary = false;
-        loop {
-            let response = HostClient::new(&socket)
-                .request(&HostRequest::Read {
-                    session_id: queen_terminal.id(),
-                    after_sequence,
-                })
-                .await
-                .unwrap();
-            let HostResponse::Output { resume, .. } = response else {
-                panic!("terminal host should return Queen output");
-            };
-            match resume {
-                swarm_terminal::Resume::Deltas { frames } => {
-                    for frame in frames {
-                        after_sequence = Some(frame.sequence);
-                        output.extend_from_slice(&frame.bytes);
-                    }
-                }
-                swarm_terminal::Resume::Snapshot { snapshot } => {
-                    after_sequence = Some(snapshot.sequence);
-                    output = snapshot.bytes;
-                }
-            }
-            // Search what is visibly contiguous after terminal wrapping rather
-            // than the ANSI journal bytes that happened to draw it.
-            let rendered = swarm_terminal::snapshot_plain_text(
-                &output,
-                terminal_size.rows,
-                terminal_size.columns,
-            );
-            // A long automation brief scrolls the preceding outcome off a
-            // real 24-row terminal. Remember each visible milestone rather
-            // than requiring mutually exclusive screen contents to coexist.
-            // Removing layout whitespace lets a marker survive PTY wrapping;
-            // its complete UUID still has to match.
-            let compact = rendered
-                .chars()
-                .filter(|character| !character.is_whitespace())
-                .collect::<String>();
-            saw_outcome |= compact.contains("[Swarmworkeroutcome]")
-                && compact.contains("DesktopandAndroidcheckspassed");
-            saw_run |= compact.contains(&format!("[Swarmautomation{run_id}]"));
-            saw_external_effect_boundary |=
-                compact.contains("DonotperformJira,Apiary,email,deployment");
-            if saw_outcome && saw_run && saw_external_effect_boundary {
-                break;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "{rendered}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // The newer outcome takes the pause after the run's turn.
+        end_turn().await;
+        state.deliver_coordination().await;
+        assert_eq!(
+            store.get_task(task.id).unwrap().outcome_delivery_state,
+            Some(swarm_domain::TaskOutcomeDeliveryState::Delivered)
+        );
 
         // A finished provider turn without an explicit run finish is not a
         // completed review. Continue through the real host and normal guarded
         // delivery path, retaining this run and its finite attempt budget.
+        end_turn().await;
         let attempts_before = store.queen_automation_status(101).unwrap().attempts;
         coordination_delivery::continue_idle_queen_review(&state).await;
         assert_eq!(
             store.queen_automation_status(101).unwrap().state,
             swarm_domain::QueenAutomationState::Queued
         );
-        store
-            .record_coordination_delivery(queen_terminal.id(), unix_timestamp() - 301)
-            .unwrap();
         state.deliver_coordination().await;
         let continued = store.queen_automation_status(101).unwrap();
         assert_eq!(continued.run_id.as_deref(), Some(run_id.as_str()));

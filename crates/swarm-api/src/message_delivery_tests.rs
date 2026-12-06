@@ -179,6 +179,49 @@ fn unconfirmed_messages_to_queen(
     (store, queen_session, task.id, ids)
 }
 
+/// Messages from Queen to a worker that were written and never confirmed, for
+/// the paths a worker's gap governs (Queen on Claude has none; ADR 0202).
+#[cfg(unix)]
+fn unconfirmed_messages_to_a_worker(
+    count: usize,
+) -> (
+    TaskStore,
+    WorkerSessionId,
+    swarm_domain::TaskId,
+    Vec<String>,
+) {
+    let store = TaskStore::in_memory().unwrap();
+    let queen = store.ensure_queen("/workspace/queen").unwrap();
+    store
+        .bind_worker_session(queen.id, WorkerSessionId::new())
+        .unwrap();
+    let worker = store
+        .create_worker("Petal", ProviderKind::ClaudeCode, "/workspace", false, 1)
+        .unwrap();
+    let worker_session = WorkerSessionId::new();
+    store
+        .bind_worker_session(worker.id, worker_session)
+        .unwrap();
+    let task = store.create_task("Stalled answer", "/workspace").unwrap();
+    store.assign_task_to_worker(task.id, worker.id).unwrap();
+    let ids = (0..count)
+        .map(|_| {
+            store
+                .send_task_message(
+                    task.id,
+                    MessageEnd::queen(),
+                    MessageEnd::worker(worker.id),
+                    "Go ahead.",
+                    10,
+                )
+                .unwrap()
+                .id
+        })
+        .collect();
+    give_up_on_every_claim(&store);
+    (store, worker_session, task.id, ids)
+}
+
 #[cfg(unix)]
 fn give_up_on_every_claim(store: &TaskStore) {
     for claim in store.claim_task_messages(20).unwrap() {
@@ -284,11 +327,10 @@ async fn a_write_left_unsent_in_the_prompt_is_sent_and_delivered() {
         assert_eq!(message.delivered_session_id, Some(session));
     }
     assert!(
-        store
-            .next_coordination_cooldown_end(crate::unix_timestamp())
-            .unwrap()
-            .is_some(),
-        "a submitted write paces Queen's terminal like any other"
+        !store
+            .coordination_is_cooling_down(session, crate::unix_timestamp())
+            .unwrap(),
+        "Queen on Claude is paced by the turns Claude reports, not a gap (ADR 0202)"
     );
     assert!(
         store
@@ -452,11 +494,12 @@ async fn a_message_held_at_a_draft_is_listed_and_not_written() {
 
 /// The Enter that sends a stranded write is a delivery to that terminal, so
 /// it waits out the cooldown like any other. The write stays in the prompt
-/// meanwhile, and a pass after the cooldown sends it.
+/// meanwhile, and a pass after the cooldown sends it. A worker's terminal,
+/// because Queen on Claude has no gap (ADR 0202).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_stranded_write_waits_out_the_cooldown() {
-    let (store, session, task, ids) = unconfirmed_messages_to_queen(1);
+    let (store, session, task, ids) = unconfirmed_messages_to_a_worker(1);
     store
         .record_coordination_delivery(session, crate::unix_timestamp())
         .unwrap();
@@ -490,6 +533,40 @@ async fn a_stranded_write_waits_out_the_cooldown() {
             .unwrap()
             .len(),
         1
+    );
+    server.abort();
+}
+
+/// Queen on Claude has no gap (ADR 0202), so a stranded write to her is sent
+/// even right after another delivery: Claude reports the turn it opens.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stranded_write_to_queen_is_sent_right_after_a_delivery() {
+    let (store, session, task, ids) = unconfirmed_messages_to_queen(1);
+    store
+        .record_coordination_delivery(session, crate::unix_timestamp())
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("host.sock");
+    let (server, writes) = serve_terminal(
+        tokio::net::UnixListener::bind(&socket).unwrap(),
+        screen(
+            session,
+            &format!(
+                "● Done.\r\n\r\n❯ [Swarm delivery {}] [Pasted text #1 +40 lines]\r\n  auto mode on",
+                ids[0]
+            ),
+            None,
+        ),
+        screen(session, "✻ Thinking… (esc to interrupt)\r\n❯ ", None),
+    );
+    let client = HostClient::new(socket);
+
+    assert!(crate::coordination_delivery::recover_unconfirmed_task_messages(&store, &client).await);
+    assert_eq!(*writes.lock().unwrap(), [vec![b'\r']]);
+    assert_eq!(
+        store.task_messages(task).unwrap()[0].delivery_state,
+        "delivered"
     );
     server.abort();
 }

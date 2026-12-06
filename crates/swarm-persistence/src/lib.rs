@@ -556,10 +556,20 @@ const OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER: i64 = 237;
 const SHARED_TASKS_SCHEMA_MARKER: i64 = 238;
 const CURRENT_SCHEMA_VERSION: i64 = SHARED_TASKS_SCHEMA_MARKER;
 
-/// How long a terminal is left alone after coordination has written to it.
+/// How long a worker's terminal is left alone after coordination has written
+/// to it. Queen's terminal has no such gap (ADR 0202).
 ///
-/// MEASURED, NOT CHOSEN BY FEEL. Across 331 delivery events on this Hive the
-/// gaps between consecutive deliveries to one recipient ran: 10% under a
+/// SIXTY SECONDS SINCE 2026-12-06 (ADR 0202), down from the five minutes
+/// below. Over seven days of five minutes, workers' messages reached Queen at
+/// p50 8.2 min and p90 28.6 min, and on one busy afternoon her review waited
+/// 84 minutes behind deliveries that each restarted her gap. Every write still
+/// goes only into an empty resting prompt and is accepted only once the turn
+/// it starts is seen, so a terminal takes one delivery per resting pause
+/// whatever this is; the gap now only spaces a worker's pauses that come
+/// close together.
+///
+/// The original reasoning, kept for its measurement: MEASURED, NOT CHOSEN BY
+/// FEEL. Across 331 delivery events on this Hive the gaps between consecutive deliveries to one recipient ran: 10% under a
 /// minute, 39% between one and three minutes, 14% between three and five, and
 /// the rest longer. The complaint is about the middle band — the operator,
 /// watching a worker: "It sure feels like you are getting flooded each time you
@@ -569,7 +579,7 @@ const CURRENT_SCHEMA_VERSION: i64 = SHARED_TASKS_SCHEMA_MARKER;
 /// The cost is latency and it is real: a message that would have arrived in
 /// forty seconds can now wait five minutes. The operator chose that trade with
 /// the cost stated.
-pub const COORDINATION_DELIVERY_COOLDOWN_SECONDS: i64 = 300;
+pub const WORKER_COORDINATION_COOLDOWN_SECONDS: i64 = 60;
 pub const MAX_TASK_ACTIVITY_PAGE: usize = 100;
 pub const MAX_OPEN_TASKS_PER_ORDER: usize = 1_000;
 
