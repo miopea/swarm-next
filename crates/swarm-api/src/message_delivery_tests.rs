@@ -236,6 +236,21 @@ fn serve_terminal(
                     recorded.lock().unwrap().push(bytes);
                     HostResponse::Acknowledged
                 }
+                // A whole delivery pass asks whether the engine is draining.
+                HostRequest::HostStatus => HostResponse::HostStatus {
+                    status: swarm_terminal::TerminalHostStatus {
+                        protocol_version: swarm_terminal::PROTOCOL_VERSION,
+                        host_version: "fixture".into(),
+                        host_build_id: None,
+                        draining: false,
+                        running_sessions: 1,
+                        retained_sessions: 1,
+                        busy_sessions: None,
+                        unreadable_sessions: None,
+                        resources: None,
+                        takeover_relay: false,
+                    },
+                },
                 other => panic!("unexpected host request {other:?}"),
             };
             let mut bytes = serde_json::to_vec(&response).unwrap();
@@ -567,5 +582,120 @@ async fn sending_a_stranded_write_releases_its_hold() {
     );
     assert_eq!(writes.lock().unwrap().len(), 1);
     assert_eq!(holds(&store), 0, "the prompt no longer holds that text");
+    server.abort();
+}
+
+/// What a test's tracing subscriber wrote.
+#[cfg(unix)]
+#[derive(Clone, Default)]
+struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+#[cfg(unix)]
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// ADR 0204 over real passes. An answer held behind a busy worker is still
+/// tried on every pass, but its hold is logged once for its reason and no
+/// page is told anything until it goes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_held_answer_is_logged_once_and_published_to_no_page() {
+    let store = TaskStore::in_memory().unwrap();
+    let worker = store
+        .create_worker("Petal", ProviderKind::ClaudeCode, "/workspace", false, 1)
+        .unwrap();
+    let session = WorkerSessionId::new();
+    store.bind_worker_session(worker.id, session).unwrap();
+    let actions = vec!["Continue".to_owned()];
+    let decision = store
+        .create_decision_request(&swarm_persistence::NewDecisionRequest {
+            requesting_worker_id: worker.id,
+            task_id: None,
+            kind: swarm_domain::DecisionRequestKind::Input,
+            urgency: swarm_domain::DecisionUrgency::Normal,
+            title: "Which way",
+            summary: "Pick one.",
+            reason: "Two ways remain.",
+            risk: "",
+            evidence: "",
+            suggested_action: "",
+            allowed_actions: &actions,
+            operator_actions: &[],
+            questions: &[],
+            deadline: None,
+            requested_command: None,
+            requested_script: None,
+        })
+        .unwrap();
+    store
+        .resolve_decision_request(decision.id, "Continue", "", "test")
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("host.sock");
+    let busy = screen(session, "✻ Thinking… (esc to interrupt)\r\n❯ ", None);
+    let (server, writes) = serve_terminal(
+        tokio::net::UnixListener::bind(&socket).unwrap(),
+        busy.clone(),
+        busy,
+    );
+    let state = AppState::default()
+        .with_task_store(store.clone())
+        .with_terminal_host(HostClient::new(socket), "test-only");
+    let published = |store: &TaskStore| {
+        store
+            .list_control_room_events(0)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| event.kind == swarm_domain::ControlRoomEventKind::DecisionsChanged)
+            .count()
+    };
+    let before = published(&store);
+
+    let log = CapturedLog::default();
+    // tracing-core caches, per process, whether a line is wanted; a second
+    // live dispatcher makes it ask this test's subscriber too.
+    let _every_dispatcher_is_asked = tracing::Dispatch::new(tracing_subscriber::registry());
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let log = log.clone();
+            move || log.clone()
+        })
+        .with_ansi(false)
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    for _ in 0..3 {
+        state.deliver_coordination().await;
+    }
+
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "nothing was typed at a busy worker"
+    );
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logged
+            .matches("decision delivery is held at this worker's prompt")
+            .count(),
+        1,
+        "three held passes, one line: {logged}"
+    );
+    assert_eq!(published(&store), before, "and no page was told anything");
+    assert_eq!(
+        store
+            .get_decision_request(decision.id)
+            .unwrap()
+            .delivery_state,
+        Some(swarm_domain::DecisionDeliveryState::Queued),
+        "it is still waiting to go"
+    );
     server.abort();
 }

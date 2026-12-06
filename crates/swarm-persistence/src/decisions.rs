@@ -1470,9 +1470,10 @@ impl TaskStore {
                 ));
             }
         }
-        if !candidates.is_empty() {
-            insert_control_room_event(&transaction, ControlRoomEventKind::DecisionsChanged)?;
-        }
+        // Claiming is internal ownership for the length of one write, as it
+        // is for a briefing (ADR 0016). Publishing it made every open page
+        // reload the board twice a pass for an answer held behind a busy
+        // worker (ADR 0204); its delivery, failure or recovery publishes.
         transaction.commit()?;
         Ok(candidates)
     }
@@ -1520,9 +1521,8 @@ impl TaskStore {
              WHERE decision_id = ?1 AND state = 'dispatching'",
             params![id.to_string(), now],
         )? == 1;
-        if changed {
-            insert_control_room_event(&transaction, ControlRoomEventKind::DecisionsChanged)?;
-        }
+        // Back where the unpublished claim found it, so nothing a page shows
+        // has changed (ADR 0016, ADR 0204).
         transaction.commit()?;
         Ok(changed)
     }
@@ -6582,6 +6582,65 @@ mod tests {
                 .delivery_state,
             Some(DecisionDeliveryState::Delivered)
         );
+    }
+
+    /// ADR 0204, after ADR 0016's rule for briefings: an answer held behind a
+    /// busy worker is claimed and handed back on every pass without telling
+    /// any page, since nothing a page shows changed. Its delivery, a failed
+    /// attempt and crash recovery each still publish.
+    #[test]
+    fn a_held_answer_is_quiet_but_delivery_failure_and_recovery_publish() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let actions = vec!["continue".into()];
+        let published = |store: &TaskStore| {
+            store
+                .list_control_room_events(0)
+                .unwrap()
+                .events
+                .iter()
+                .filter(|event| event.kind == ControlRoomEventKind::DecisionsChanged)
+                .count()
+        };
+        let mut answered = Vec::new();
+        for _ in 0..3 {
+            let decision = store
+                .create_decision_request(&request(queen.id, &actions))
+                .unwrap();
+            store
+                .resolve_decision_request(decision.id, "continue", "", "test")
+                .unwrap();
+            answered.push(decision.id);
+        }
+        let before = published(&store);
+        for pass in 0..5 {
+            let claimed = store.claim_decision_deliveries(100 + pass).unwrap();
+            assert_eq!(claimed.len(), 3);
+            for delivery in &claimed {
+                assert!(
+                    store
+                        .defer_decision_delivery(delivery.decision_id, 100 + pass)
+                        .unwrap()
+                );
+            }
+        }
+        assert_eq!(
+            published(&store),
+            before,
+            "five held passes told no page anything"
+        );
+        assert_eq!(store.claim_decision_deliveries(200).unwrap().len(), 3);
+        store.complete_decision_delivery(answered[0], 201).unwrap();
+        assert_eq!(published(&store), before + 1, "a delivery publishes");
+        store
+            .fail_decision_delivery(answered[1], 202, DecisionDeliveryFailure::Retryable)
+            .unwrap();
+        assert_eq!(published(&store), before + 2, "a failed attempt publishes");
+        assert_eq!(store.recover_inflight_decision_deliveries().unwrap(), 1);
+        assert_eq!(published(&store), before + 3, "crash recovery publishes");
     }
 
     #[test]

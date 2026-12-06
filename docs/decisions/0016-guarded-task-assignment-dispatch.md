@@ -2,6 +2,9 @@
 
 Status: **Accepted**
 
+Amended by ADR 0204: decision answers and clarification questions follow
+this ADR's rule for briefings, and publish nothing when claimed or held.
+
 ## Context
 
 A Queen or operator can durably assign work, but a worker cannot act until it

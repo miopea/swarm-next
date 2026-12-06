@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-11-01
+- Amended by: ADR 0204. A cooldown's end runs a pass no sooner than five
+  seconds after the last one, and the interval counts from the last pass.
 - Decided by: the operator, who asked for the server follow-ups to ADR 0137 on
   2026-11-01, and Queen's review of ADR 0138. She asked for proof that "a
   message or an outcome that used to be delivered inline must not now wait for

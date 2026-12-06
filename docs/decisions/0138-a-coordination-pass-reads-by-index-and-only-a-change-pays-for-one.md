@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-11-01
+- Amended by: ADR 0204. A call's pass stands down when a pass that began
+  after its change has already finished.
 - Decided by: the operator, who asked for the server follow-ups to ADR 0137 on
   2026-11-01 ("keep going with the server follow-ups").
 - Amends: ADR 0016, which has the MCP request wrapper attempt delivery after

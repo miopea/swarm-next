@@ -548,16 +548,24 @@ fn start_background_services(state: &AppState) -> BackgroundServices {
     // IMMEDIATE ON START: this is the startup pass, run beside the listener
     // rather than in front of it (ADR 0178). It reconciles worker bindings,
     // starts autostart workers and asks Claude workers onto a new release.
+    //
+    // Every thirty seconds after its last pass, and when woken, no sooner
+    // than five seconds after it. Before that floor, staggered cooldown ends
+    // ran passes back to back, a median of 3.7 s apart (ADR 0204). A call that
+    // changed something still delivers at once, on its own pass.
     let supervisor = state.clone();
     services.periodic_with_wakeup(
-        std::time::Duration::from_secs(30),
-        true,
+        background_services::Cadence {
+            period: std::time::Duration::from_secs(30),
+            min_gap: std::time::Duration::from_secs(5),
+            immediate: true,
+        },
         Some(state.coordination_wakeup()),
         Some(state.coordination_deadline()),
-        move || {
+        move |kind| {
             let state = supervisor.clone();
             async move {
-                state.supervise_workers().await;
+                state.supervise(kind).await;
             }
         },
     );

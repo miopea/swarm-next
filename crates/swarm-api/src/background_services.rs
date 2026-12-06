@@ -10,6 +10,15 @@ pub(super) struct BackgroundServices {
     tasks: JoinSet<()>,
 }
 
+/// When a periodic service runs: every `period` after its last pass, and, when
+/// woken, no sooner than `min_gap` after it (ADR 0204).
+#[derive(Clone, Copy)]
+pub(super) struct Cadence {
+    pub(super) period: Duration,
+    pub(super) min_gap: Duration,
+    pub(super) immediate: bool,
+}
+
 impl BackgroundServices {
     pub(super) fn new() -> Self {
         let (stop, _) = watch::channel(false);
@@ -23,27 +32,40 @@ impl BackgroundServices {
         self.stop.clone()
     }
 
-    pub(super) fn periodic<F, Fut>(&mut self, period: Duration, immediate: bool, run: F)
+    pub(super) fn periodic<F, Fut>(&mut self, period: Duration, immediate: bool, mut run: F)
     where
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send,
     {
-        self.periodic_with_wakeup(period, immediate, None, None, run);
+        self.periodic_with_wakeup(
+            Cadence {
+                period,
+                min_gap: Duration::ZERO,
+                immediate,
+            },
+            None,
+            None,
+            move |_| run(),
+        );
     }
 
     pub(super) fn periodic_with_wakeup<F, Fut>(
         &mut self,
-        period: Duration,
-        immediate: bool,
+        cadence: Cadence,
         wakeup: Option<Arc<Notify>>,
         // Also runs a pass when this arrives (ADR 0140): the end of a pacing
         // cooldown that may be holding a delivery back.
         deadline: Option<Arc<swarm_api::CoordinationDeadline>>,
         mut run: F,
     ) where
-        F: FnMut() -> Fut + Send + 'static,
+        F: FnMut(swarm_api::PassKind) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send,
     {
+        let Cadence {
+            period,
+            min_gap,
+            immediate,
+        } = cadence;
         // ⚠️ A TRIPWIRE, NOT A CAPACITY LIMIT. Shutdown stops admission, lets the
         // current pass finish, and JOINS every service here; a service spawned
         // anywhere else is not joined and its half-written delivery is lost.
@@ -96,11 +118,12 @@ impl BackgroundServices {
             if !immediate {
                 interval.tick().await;
             }
+            let mut last_finished: Option<tokio::time::Instant> = None;
             loop {
                 if *stop.borrow() {
                     break;
                 }
-                tokio::select! {
+                let kind = tokio::select! {
                     biased;
                     _ = stop.changed() => break,
                     () = async {
@@ -109,21 +132,39 @@ impl BackgroundServices {
                         } else {
                             std::future::pending::<()>().await;
                         }
-                    } => {},
+                    } => swarm_api::PassKind::Wakeup,
                     () = async {
                         if let Some(deadline) = &deadline {
                             deadline.reached().await;
                         } else {
                             std::future::pending::<()>().await;
                         }
-                    } => {},
-                    _ = interval.tick() => {}
+                    } => swarm_api::PassKind::Deadline,
+                    _ = interval.tick() => swarm_api::PassKind::Tick,
+                };
+                // A woken pass waits out the gap after the last one, so a run
+                // of wakeups and staggered cooldown ends shares one pass
+                // instead of running them back to back (ADR 0204). What woke
+                // it is not lost: the pass reads everything due.
+                if let Some(finished) = last_finished {
+                    let ready = finished + min_gap;
+                    if kind != swarm_api::PassKind::Tick && tokio::time::Instant::now() < ready {
+                        tokio::select! {
+                            biased;
+                            _ = stop.changed() => break,
+                            () = tokio::time::sleep_until(ready) => {}
+                        }
+                    }
                 }
                 if *stop.borrow() {
                     break;
                 }
                 // Do not select cancellation against a partially written delivery.
-                run().await;
+                run(kind).await;
+                last_finished = Some(tokio::time::Instant::now());
+                // The interval counts from the end of the last pass, whatever
+                // ran it, so a tick never lands straight after a woken pass.
+                interval.reset();
             }
         });
     }
@@ -170,14 +211,18 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let entered = Arc::new(Notify::new());
         services.periodic_with_wakeup(
-            Duration::from_secs(3600),
-            false,
+            Cadence {
+                period: Duration::from_secs(3600),
+                min_gap: Duration::ZERO,
+                immediate: false,
+            },
             Some(Arc::new(Notify::new())),
             Some(deadline.clone()),
             {
                 let calls = calls.clone();
                 let entered = entered.clone();
-                move || {
+                move |kind| {
+                    assert_eq!(kind, swarm_api::PassKind::Deadline);
                     let calls = calls.clone();
                     let entered = entered.clone();
                     async move {
@@ -207,6 +252,67 @@ mod tests {
             "a spent deadline does not keep running passes"
         );
         services.shutdown().await;
+    }
+
+    /// ADR 0204: a woken pass waits out the gap after the last pass, the
+    /// interval counts from the end of the last pass whatever ran it, and each
+    /// pass is told why it ran.
+    #[tokio::test(start_paused = true)]
+    async fn a_woken_pass_waits_out_the_gap_and_the_tick_counts_from_the_last_pass() {
+        use swarm_api::PassKind::{Deadline, Tick, Wakeup};
+        let mut services = BackgroundServices::new();
+        let wakeup = Arc::new(Notify::new());
+        let deadline = Arc::new(swarm_api::CoordinationDeadline::default());
+        let start = tokio::time::Instant::now();
+        let passes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        services.periodic_with_wakeup(
+            Cadence {
+                period: Duration::from_secs(30),
+                min_gap: Duration::from_secs(5),
+                immediate: true,
+            },
+            Some(wakeup.clone()),
+            Some(deadline.clone()),
+            {
+                let passes = passes.clone();
+                move |kind| {
+                    passes
+                        .lock()
+                        .unwrap()
+                        .push((kind, start.elapsed().as_secs()));
+                    async {}
+                }
+            },
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        wakeup.notify_one();
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
+        deadline.set(Some(now + 1));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        services.shutdown().await;
+        let passes = passes.lock().unwrap().clone();
+        let kinds = passes.iter().map(|(kind, _)| *kind).collect::<Vec<_>>();
+        assert_eq!(kinds, [Tick, Wakeup, Deadline, Tick], "{passes:?}");
+        assert_eq!(passes[0].1, 0);
+        assert_eq!(
+            passes[1].1, 5,
+            "woken at 1 s, it waited out the gap: {passes:?}"
+        );
+        // The deadline is set in wall-clock seconds, so it lands a second
+        // either side; it is past the gap either way.
+        assert!((12..=14).contains(&passes[2].1), "{passes:?}");
+        assert_eq!(
+            passes[3].1,
+            passes[2].1 + 30,
+            "the tick counts from the last pass, not from the one before: {passes:?}"
+        );
     }
 
     #[tokio::test]
@@ -366,11 +472,14 @@ mod tests {
         // A request arriving before the task starts must not be lost.
         wakeup.notify_one();
         services.periodic_with_wakeup(
-            Duration::from_secs(3600),
-            false,
+            Cadence {
+                period: Duration::from_secs(3600),
+                min_gap: Duration::ZERO,
+                immediate: false,
+            },
             Some(wakeup.clone()),
             None,
-            move || {
+            move |_| {
                 let entered = entered.clone();
                 let gate = gate.clone();
                 let calls = calls.clone();
