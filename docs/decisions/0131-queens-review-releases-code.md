@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-29
+- Amended by: ADR 0203. Queen's instruction can name the exact merge or
+  deploy command it needs, which then runs once with no card.
 - Decided by: the operator. Asked whether to approve each merge or deploy, or
   approve a standing rule, they answered "I don't want to approve either. I
   want a queen's review to be enough to releas the code" (2026-10-29). They

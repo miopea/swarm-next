@@ -4786,7 +4786,7 @@ impl TaskService {
         command: &str,
         cwd: Option<&str>,
         current_sha256: impl Fn(&str) -> Option<String>,
-    ) -> Result<Option<DecisionRequestId>, ApplicationError> {
+    ) -> Result<Option<swarm_persistence::CommandGrantSource>, ApplicationError> {
         self.spend_grant(worker_id, command, cwd, current_sha256, false)
     }
 
@@ -4803,7 +4803,7 @@ impl TaskService {
         command: &str,
         cwd: Option<&str>,
         current_sha256: impl Fn(&str) -> Option<String>,
-    ) -> Result<Option<DecisionRequestId>, ApplicationError> {
+    ) -> Result<Option<swarm_persistence::CommandGrantSource>, ApplicationError> {
         self.spend_grant(worker_id, command, cwd, current_sha256, true)
     }
 
@@ -4814,7 +4814,7 @@ impl TaskService {
         cwd: Option<&str>,
         current_sha256: impl Fn(&str) -> Option<String>,
         operator_only: bool,
-    ) -> Result<Option<DecisionRequestId>, ApplicationError> {
+    ) -> Result<Option<swarm_persistence::CommandGrantSource>, ApplicationError> {
         for form in granted_forms(command, cwd) {
             let live = if operator_only {
                 self.store.live_operator_command_grant(worker_id, &form)?
@@ -4831,8 +4831,8 @@ impl TaskService {
             }
             return Ok(self
                 .store
-                .spend_command_grant(grant.decision_id)?
-                .then_some(grant.decision_id));
+                .spend_command_grant(&grant.source)?
+                .then_some(grant.source));
         }
         Ok(None)
     }
@@ -8857,7 +8857,7 @@ mod tests {
             service
                 .use_command_grant(queen.id, command, None, unchanged)
                 .unwrap(),
-            Some(decision.id),
+            Some(swarm_persistence::CommandGrantSource::Card(decision.id)),
             "a refused check left the grant live"
         );
         assert_eq!(asked.into_inner().as_deref(), Some(script.as_str()));
@@ -9038,7 +9038,7 @@ mod tests {
             service
                 .use_command_grant(queen.id, checked, Some("/srv/app"), unhashed)
                 .unwrap(),
-            Some(decision.id)
+            Some(swarm_persistence::CommandGrantSource::Card(decision.id))
         );
         assert_eq!(
             service
@@ -9155,7 +9155,7 @@ mod tests {
             service
                 .use_command_grant(worker.id, refused, Some("/srv/app"), unhashed)
                 .unwrap(),
-            Some(decision_id),
+            Some(swarm_persistence::CommandGrantSource::Card(decision_id)),
             "the command Claude checks after dropping the cd is the one granted"
         );
 

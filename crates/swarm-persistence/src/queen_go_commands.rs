@@ -1,0 +1,505 @@
+//! Queen's GO lets one exact merge or deploy command run once (ADR 0203).
+//!
+//! Queen's release instruction (ADR 0131) is enough authority for a worker to
+//! merge or deploy reviewed work, but Claude's auto mode could still refuse
+//! the command, and every refusal became a command card the operator
+//! answered. When Queen's message names the exact command, Swarm records it
+//! here with the message, and the worker's grant mod lets that text run once
+//! in the session that was live when she sent it, exactly as a granted card
+//! would (ADR 0129). No card is raised.
+//!
+//! Only two shapes are accepted, read token by token: a merge of one pull
+//! request at its exact head, and a `gh workflow run`. A deploy whose
+//! workflow swaps a production slot or migrates a database still goes
+//! through a card; Queen's guidance says so, because nothing in the command
+//! text shows it.
+
+use rusqlite::{OptionalExtension, params};
+use swarm_domain::{TaskId, WorkerId, WorkerMessagePurpose};
+
+use crate::{TaskMessage, TaskStore, TaskStoreError};
+
+/// The longest command Queen's GO may allow.
+pub const MAX_GO_COMMAND_BYTES: usize = 1_000;
+
+/// What a command allowed on Queen's GO does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoCommandKind {
+    /// `gh pr merge` of one pull request at its exact head.
+    Merge,
+    /// `gh workflow run` of one named workflow.
+    Deploy,
+}
+
+impl GoCommandKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Deploy => "deploy",
+        }
+    }
+}
+
+/// A command Queen's GO cannot allow, and what to send instead.
+const NOT_EXACT: &str = "write the command on one line, its words separated by single spaces, with no quotes, variables or other shell characters, so Swarm can match it exactly";
+const NOT_A_RELEASE: &str = "only `gh pr merge` or `gh workflow run` can be allowed on a GO; the worker files a command card for anything else";
+const MERGE_NEEDS_HEAD: &str = "a merge allowed on a GO names one pull request by number, one of --merge, --squash or --rebase, and its exact head with --match-head-commit and the head's full 40-character SHA";
+const MERGE_FLAGS: &str = "a merge allowed on a GO takes only --merge, --squash or --rebase, --match-head-commit, --repo and --delete-branch; --admin and --auto are never allowed";
+const DEPLOY_FLAGS: &str = "a deploy allowed on a GO names its workflow first and takes only --ref, --repo and -f or -F fields written key=value";
+
+/// Reads the command Queen's GO names, or says why it cannot be allowed.
+///
+/// # Errors
+/// Returns `GoCommandRefused` with the reason, written for Queen.
+pub fn go_command_kind(command: &str) -> Result<GoCommandKind, TaskStoreError> {
+    let refuse = |why: &'static str| TaskStoreError::GoCommandRefused { why };
+    let plain =
+        |character: char| character.is_ascii_alphanumeric() || "._-/=:@,+".contains(character);
+    if command.is_empty()
+        || command.len() > MAX_GO_COMMAND_BYTES
+        || !command
+            .chars()
+            .all(|character| character == ' ' || plain(character))
+    {
+        return Err(refuse(NOT_EXACT));
+    }
+    let words: Vec<&str> = command.split(' ').collect();
+    if words.iter().any(|word| word.is_empty()) {
+        return Err(refuse(NOT_EXACT));
+    }
+    match words.as_slice() {
+        ["gh", "pr", "merge", rest @ ..] => read_merge(rest).map(|()| GoCommandKind::Merge),
+        ["gh", "workflow", "run", rest @ ..] => read_deploy(rest).map(|()| GoCommandKind::Deploy),
+        _ => Err(refuse(NOT_A_RELEASE)),
+    }
+}
+
+fn is_repository(word: &str) -> bool {
+    let mut parts = word.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(owner), Some(name), None) if !owner.is_empty() && !name.is_empty()
+    )
+}
+
+fn read_merge(words: &[&str]) -> Result<(), TaskStoreError> {
+    let refuse = |why: &'static str| TaskStoreError::GoCommandRefused { why };
+    let (mut number, mut head, mut methods) = (false, false, 0);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match *word {
+            "--merge" | "--squash" | "--rebase" | "-m" | "-s" | "-r" => methods += 1,
+            "--delete-branch" | "-d" => {}
+            "--match-head-commit" => {
+                let sha = words.next().ok_or_else(|| refuse(MERGE_NEEDS_HEAD))?;
+                if head
+                    || sha.len() != 40
+                    || !sha
+                        .chars()
+                        .all(|character| matches!(character, '0'..='9' | 'a'..='f'))
+                {
+                    return Err(refuse(MERGE_NEEDS_HEAD));
+                }
+                head = true;
+            }
+            "--repo" | "-R" => {
+                if !words
+                    .next()
+                    .is_some_and(|repository| is_repository(repository))
+                {
+                    return Err(refuse(MERGE_FLAGS));
+                }
+            }
+            flag if flag.starts_with('-') => return Err(refuse(MERGE_FLAGS)),
+            pull_request => {
+                if number
+                    || !pull_request
+                        .chars()
+                        .all(|character| character.is_ascii_digit())
+                {
+                    return Err(refuse(MERGE_NEEDS_HEAD));
+                }
+                number = true;
+            }
+        }
+    }
+    if number && head && methods == 1 {
+        Ok(())
+    } else {
+        Err(refuse(MERGE_NEEDS_HEAD))
+    }
+}
+
+fn read_deploy(words: &[&str]) -> Result<(), TaskStoreError> {
+    let refuse = |why: &'static str| TaskStoreError::GoCommandRefused { why };
+    let Some((workflow, rest)) = words.split_first() else {
+        return Err(refuse(DEPLOY_FLAGS));
+    };
+    if workflow.starts_with('-') {
+        return Err(refuse(DEPLOY_FLAGS));
+    }
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        let valid = match *word {
+            "--ref" | "-r" => words
+                .next()
+                .is_some_and(|reference| !reference.starts_with('-')),
+            "--repo" | "-R" => words
+                .next()
+                .is_some_and(|repository| is_repository(repository)),
+            "-f" | "--raw-field" | "-F" | "--field" => words.next().is_some_and(|field| {
+                field
+                    .split_once('=')
+                    .is_some_and(|(key, _)| !key.is_empty())
+            }),
+            _ => false,
+        };
+        if !valid {
+            return Err(refuse(DEPLOY_FLAGS));
+        }
+    }
+    Ok(())
+}
+
+/// The sentence Swarm adds to Queen's message, so the worker reads exactly
+/// what it may run and that it runs once.
+fn allowance_sentence(command: &str) -> String {
+    format!(
+        "SWARM ALLOWS THIS COMMAND ONCE IN THIS SESSION, with no command card (ADR 0203): {command}\nRun exactly that text when the task is ready for it. Any other text, or a second run, goes through your permission checks as usual."
+    )
+}
+
+/// Queen's GO commands, one per message (ADR 0203).
+pub(crate) fn migrate_queen_go_commands(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS queen_go_commands (
+             message_id TEXT PRIMARY KEY REFERENCES task_messages(id) ON DELETE CASCADE,
+             task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+             worker_id TEXT NOT NULL REFERENCES worker_profiles(id),
+             session_id TEXT NOT NULL,
+             command TEXT NOT NULL,
+             kind TEXT NOT NULL CHECK (kind IN ('merge', 'deploy')),
+             created_at INTEGER NOT NULL,
+             consumed_at INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS queen_go_commands_live
+             ON queen_go_commands(worker_id) WHERE consumed_at IS NULL;",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
+impl TaskStore {
+    /// Queen's message to a task's worker that also lets it run one exact
+    /// merge or deploy command once, in its current session, with no command
+    /// card (ADR 0203). The message and the allowance are written together,
+    /// so neither exists without the other.
+    ///
+    /// Refused while the operator does not let Queen grant command cards
+    /// (ADR 0158), and for a worker with no open session: nothing could run
+    /// the command, and a later session would inherit a permission it was
+    /// never given.
+    ///
+    /// # Errors
+    /// Returns `GoCommandRefused` for a command shape Swarm cannot allow,
+    /// `QueenGoNeedsQueenGrants`, `QueenGoWorkerNotRunning`, or the refusals
+    /// and failures of an ordinary message to the task's worker.
+    pub fn send_queen_go(
+        &self,
+        task_id: TaskId,
+        worker_id: WorkerId,
+        body: &str,
+        command: &str,
+        now: i64,
+    ) -> Result<(TaskMessage, GoCommandKind), TaskStoreError> {
+        let kind = go_command_kind(command)?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        if !crate::queen_grants::enabled(&transaction)? {
+            return Err(TaskStoreError::QueenGoNeedsQueenGrants);
+        }
+        let session: Option<String> = transaction
+            .query_row(
+                "SELECT session_id FROM worker_sessions WHERE worker_id = ?1 AND ended_at IS NULL",
+                [worker_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let session = session.ok_or(TaskStoreError::QueenGoWorkerNotRunning)?;
+        let body = format!("{body}\n\n{}", allowance_sentence(command));
+        let message = Self::insert_queen_worker_message(
+            &transaction,
+            task_id,
+            worker_id,
+            WorkerMessagePurpose::AssignedTask,
+            &body,
+            now,
+        )?;
+        transaction.execute(
+            "INSERT INTO queen_go_commands (
+                 message_id, task_id, worker_id, session_id, command, kind, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                message.id,
+                task_id.to_string(),
+                worker_id.to_string(),
+                session,
+                command,
+                kind.as_str(),
+                now
+            ],
+        )?;
+        transaction.commit()?;
+        Ok((message, kind))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use swarm_domain::{ProviderKind, TaskState, WorkerSessionId};
+
+    use super::*;
+    use crate::CommandGrantSource;
+
+    const MERGE: &str =
+        "gh pr merge 207 --merge --match-head-commit 48118de230481b96d1b39b134e4c2c5cfb947866";
+
+    struct Hive {
+        store: TaskStore,
+        worker: WorkerId,
+        session: WorkerSessionId,
+        task: TaskId,
+    }
+
+    fn hive() -> Hive {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap().id;
+        store
+            .bind_worker_session(queen, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker(
+                "Shop",
+                ProviderKind::ClaudeCode,
+                "/workspace/shop",
+                false,
+                1,
+            )
+            .unwrap()
+            .id;
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker, session).unwrap();
+        let task = store
+            .create_task("Release the shop", "/workspace/shop")
+            .unwrap()
+            .id;
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task(task, session).unwrap();
+        store.set_queen_grants(true, 1).unwrap();
+        Hive {
+            store,
+            worker,
+            session,
+            task,
+        }
+    }
+
+    /// Only a merge at an exact head and a named workflow run, written so the
+    /// text can be matched exactly.
+    #[test]
+    fn a_go_allows_only_an_exact_merge_or_a_workflow_run() {
+        let sha = "48118de230481b96d1b39b134e4c2c5cfb947866";
+        let squash = format!(
+            "gh pr merge 12 --squash --delete-branch --repo owner/app --match-head-commit {sha}"
+        );
+        for (command, kind) in [
+            (MERGE, GoCommandKind::Merge),
+            (squash.as_str(), GoCommandKind::Merge),
+            ("gh workflow run deploy.yml", GoCommandKind::Deploy),
+            (
+                "gh workflow run deploy.yml --ref main -f environment=production --repo owner/app",
+                GoCommandKind::Deploy,
+            ),
+        ] {
+            assert_eq!(go_command_kind(command).unwrap(), kind, "{command}");
+        }
+        let refused = [
+            String::new(),
+            "gh pr merge 207 --merge".to_owned(),
+            "gh pr merge 207 --merge --match-head-commit 48118de2".to_owned(),
+            format!("gh pr merge 207 --merge --admin --match-head-commit {sha}"),
+            format!("gh pr merge 207 --merge --auto --match-head-commit {sha}"),
+            format!("gh pr merge 207 --match-head-commit {sha}"),
+            format!("gh pr merge 207 --merge --squash --match-head-commit {sha}"),
+            format!("gh pr merge 207 208 --merge --match-head-commit {sha}"),
+            format!("gh pr merge 207 --merge --match-head-commit {sha} && rm -rf /"),
+            format!("gh pr merge 207  --merge --match-head-commit {sha}"),
+            format!(
+                "gh pr merge 207 --merge --match-head-commit {}",
+                sha.to_uppercase()
+            ),
+            "gh workflow run".to_owned(),
+            "gh workflow run --ref main deploy.yml".to_owned(),
+            "gh workflow run deploy.yml --json".to_owned(),
+            "gh workflow run deploy.yml -f reason='a release'".to_owned(),
+            "gh workflow run deploy.yml -f =x".to_owned(),
+            "gh release create v1.0.0".to_owned(),
+            "./scripts/release.sh".to_owned(),
+            "gh workflow run deploy.yml\nrm -rf /".to_owned(),
+        ];
+        for command in refused {
+            assert!(
+                matches!(
+                    go_command_kind(&command),
+                    Err(TaskStoreError::GoCommandRefused { .. })
+                ),
+                "{command}"
+            );
+        }
+    }
+
+    /// Queen's GO records her message and its command together, and the
+    /// command runs once, in that session, without a card. It is never the
+    /// operator's own decision (ADR 0179).
+    #[test]
+    fn queens_go_lets_its_command_run_once_in_that_session() {
+        let hive = hive();
+        let (message, kind) = hive
+            .store
+            .send_queen_go(hive.task, hive.worker, "Reviewed. Go ahead.", MERGE, 10)
+            .unwrap();
+        assert_eq!(kind, GoCommandKind::Merge);
+        assert!(
+            message
+                .body
+                .starts_with("Reviewed. Go ahead.\n\nSWARM ALLOWS THIS COMMAND ONCE")
+        );
+        assert!(message.body.contains(MERGE));
+        assert_eq!(hive.store.task_messages(hive.task).unwrap().len(), 1);
+
+        assert_eq!(
+            hive.store
+                .live_operator_command_grant(hive.worker, MERGE)
+                .unwrap(),
+            None,
+            "Queen's GO is not the operator's decision"
+        );
+        assert_eq!(
+            hive.store
+                .live_command_grant(hive.worker, "gh pr merge 207 --merge")
+                .unwrap(),
+            None,
+            "only the exact text"
+        );
+        let grant = hive
+            .store
+            .live_command_grant(hive.worker, MERGE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            grant.source,
+            CommandGrantSource::QueenGo(message.id.clone())
+        );
+        assert_eq!(grant.script, None);
+        assert!(hive.store.spend_command_grant(&grant.source).unwrap());
+        assert!(
+            !hive.store.spend_command_grant(&grant.source).unwrap(),
+            "once"
+        );
+        assert_eq!(
+            hive.store.live_command_grant(hive.worker, MERGE).unwrap(),
+            None
+        );
+    }
+
+    /// A GO allows nothing while Queen may not grant command cards, for a
+    /// worker with no session, or for anyone but the task's worker, and then
+    /// records no message either.
+    #[test]
+    fn a_go_allows_nothing_queen_could_not_grant() {
+        let hive = hive();
+        hive.store.set_queen_grants(false, 2).unwrap();
+        assert!(matches!(
+            hive.store
+                .send_queen_go(hive.task, hive.worker, "Go ahead.", MERGE, 10),
+            Err(TaskStoreError::QueenGoNeedsQueenGrants)
+        ));
+        hive.store.set_queen_grants(true, 3).unwrap();
+
+        let other = hive
+            .store
+            .create_worker(
+                "Other",
+                ProviderKind::ClaudeCode,
+                "/workspace/other",
+                false,
+                1,
+            )
+            .unwrap()
+            .id;
+        assert!(matches!(
+            hive.store
+                .send_queen_go(hive.task, other, "Go ahead.", MERGE, 10),
+            Err(TaskStoreError::QueenGoWorkerNotRunning)
+        ));
+        hive.store
+            .bind_worker_session(other, WorkerSessionId::new())
+            .unwrap();
+        assert!(matches!(
+            hive.store
+                .send_queen_go(hive.task, other, "Go ahead.", MERGE, 10),
+            Err(TaskStoreError::QueenMessageRecipientNotAssigned)
+        ));
+        assert!(matches!(
+            hive.store
+                .send_queen_go(hive.task, hive.worker, "Go ahead.", "gh pr merge 207", 10),
+            Err(TaskStoreError::GoCommandRefused { .. })
+        ));
+        assert!(hive.store.task_messages(hive.task).unwrap().is_empty());
+        assert_eq!(
+            hive.store.live_command_grant(hive.worker, MERGE).unwrap(),
+            None
+        );
+    }
+
+    /// A GO's command ends with the session it named and with its task.
+    #[test]
+    fn a_go_command_ends_with_its_session_or_its_task() {
+        let first = hive();
+        first
+            .store
+            .send_queen_go(first.task, first.worker, "Go ahead.", MERGE, 10)
+            .unwrap();
+        assert!(first.store.release_worker_session(first.session).unwrap());
+        first
+            .store
+            .bind_worker_session(first.worker, WorkerSessionId::new())
+            .unwrap();
+        assert_eq!(
+            first.store.live_command_grant(first.worker, MERGE).unwrap(),
+            None,
+            "a later session does not inherit it"
+        );
+
+        let second = hive();
+        second
+            .store
+            .send_queen_go(second.task, second.worker, "Go ahead.", MERGE, 10)
+            .unwrap();
+        second
+            .store
+            .transition_task(second.task, TaskState::Abandoned)
+            .unwrap();
+        assert_eq!(
+            second
+                .store
+                .live_command_grant(second.worker, MERGE)
+                .unwrap(),
+            None
+        );
+    }
+}

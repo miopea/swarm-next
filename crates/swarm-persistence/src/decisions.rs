@@ -325,10 +325,29 @@ const LIVE_GRANT: &str = "g.consumed_at IS NULL AND EXISTS (
   AND EXISTS (SELECT 1 FROM worker_sessions s
               WHERE s.session_id = g.session_id AND s.ended_at IS NULL)";
 
-/// A grant the operator pressed and the worker has not yet used (ADR 0129).
+/// What let a command run once: a granted card, or Queen's GO.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CommandGrantSource {
+    /// A command card the operator or Queen granted (ADR 0129, ADR 0158).
+    Card(DecisionRequestId),
+    /// Queen's message carrying her GO named the command (ADR 0203). The
+    /// message's id.
+    QueenGo(String),
+}
+
+impl std::fmt::Display for CommandGrantSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Card(id) => write!(formatter, "card {id}"),
+            Self::QueenGo(message) => write!(formatter, "Queen's GO {message}"),
+        }
+    }
+}
+
+/// A grant the worker has not yet used (ADR 0129, ADR 0203).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiveCommandGrant {
-    pub decision_id: DecisionRequestId,
+    pub source: CommandGrantSource,
     /// The script the command runs and its hash when the request was filed.
     pub script: Option<swarm_domain::RequestedScript>,
 }
@@ -1328,7 +1347,7 @@ impl TaskStore {
     }
 
     /// A live grant for exactly `command` that the operator pressed, never one
-    /// Queen granted (ADR 0158): a merge of someone else's pull request in the
+    /// Queen granted (ADR 0158) and never one her GO allowed (ADR 0203): a merge of someone else's pull request in the
     /// operator's own public repository runs only on the operator's own
     /// decision, whatever Queen says (ADR 0179).
     ///
@@ -1369,13 +1388,33 @@ impl TaskStore {
                         .zip(row.get::<_, Option<String>>(2)?)
                         .map(|(path, sha256)| swarm_domain::RequestedScript { path, sha256 });
                     Ok(LiveCommandGrant {
-                        decision_id,
+                        source: CommandGrantSource::Card(decision_id),
                         script,
                     })
                 },
             )
             .optional()?;
-        Ok(grant)
+        if grant.is_some() || operator_only {
+            return Ok(grant);
+        }
+        // Queen's GO allowed it (ADR 0203). The same liveness as a card's
+        // grant: unspent, its task on the board, in the session it named.
+        let message: Option<String> = connection
+            .query_row(
+                &format!(
+                    "SELECT g.message_id FROM queen_go_commands g
+                     WHERE g.worker_id = ?1 AND g.command = ?2 AND {LIVE_GRANT}
+                     ORDER BY g.created_at, g.message_id
+                     LIMIT 1"
+                ),
+                params![worker_id.to_string(), command],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(message.map(|message| LiveCommandGrant {
+            source: CommandGrantSource::QueenGo(message),
+            script: None,
+        }))
     }
 
     /// Spends one grant, if it is still live. False means another use spent
@@ -1384,18 +1423,24 @@ impl TaskStore {
     ///
     /// # Errors
     /// Returns an error when the update fails.
-    pub fn spend_command_grant(
-        &self,
-        decision_id: DecisionRequestId,
-    ) -> Result<bool, TaskStoreError> {
+    pub fn spend_command_grant(&self, source: &CommandGrantSource) -> Result<bool, TaskStoreError> {
         let connection = self.connection()?;
-        let spent = connection.execute(
-            &format!(
-                "UPDATE decision_command_grants AS g SET consumed_at = unixepoch()
-                 WHERE g.decision_id = ?1 AND {LIVE_GRANT}"
-            ),
-            [decision_id.to_string()],
-        )?;
+        let spent = match source {
+            CommandGrantSource::Card(decision_id) => connection.execute(
+                &format!(
+                    "UPDATE decision_command_grants AS g SET consumed_at = unixepoch()
+                     WHERE g.decision_id = ?1 AND {LIVE_GRANT}"
+                ),
+                [decision_id.to_string()],
+            )?,
+            CommandGrantSource::QueenGo(message) => connection.execute(
+                &format!(
+                    "UPDATE queen_go_commands AS g SET consumed_at = unixepoch()
+                     WHERE g.message_id = ?1 AND {LIVE_GRANT}"
+                ),
+                [message],
+            )?,
+        };
         Ok(spent == 1)
     }
 
@@ -3172,10 +3217,13 @@ mod tests {
         command: &str,
     ) -> Option<DecisionRequestId> {
         let grant = store.live_command_grant(worker_id, command).unwrap()?;
+        let CommandGrantSource::Card(id) = grant.source.clone() else {
+            panic!("these tests grant through cards");
+        };
         store
-            .spend_command_grant(grant.decision_id)
+            .spend_command_grant(&grant.source)
             .unwrap()
-            .then_some(grant.decision_id)
+            .then_some(id)
     }
 
     const FORMULA_COLUMN: &str =
@@ -3907,7 +3955,7 @@ mod tests {
                 .live_command_grant(queen.id, "/srv/app/release.sh --slot staging")
                 .unwrap(),
             Some(LiveCommandGrant {
-                decision_id: decision.id,
+                source: CommandGrantSource::Card(decision.id),
                 script: Some(script),
             })
         );

@@ -584,13 +584,13 @@ impl AgentBridge {
             )
         };
         match spent {
-            Ok(Some(decision_id)) => {
+            Ok(Some(source)) => {
                 tracing::info!(
                     worker_id = %principal.worker_id,
-                    %decision_id,
-                    "a worker ran a command the operator granted"
+                    grant = %source,
+                    "a worker ran a granted command"
                 );
-                axum::Json(json!({ "granted": true, "decision_id": decision_id })).into_response()
+                axum::Json(json!({ "granted": true, "grant": source.to_string() })).into_response()
             }
             Ok(None) => axum::Json(json!({ "granted": false })).into_response(),
             Err(error) => {
@@ -929,7 +929,7 @@ struct AgentMcp {
 /// what one of them accepts. So the pin would not have fired, and this bump is
 /// by judgement rather than by the test catching it. Worth knowing before
 /// trusting the pin as complete.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 49;
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 50;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -948,7 +948,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 49;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "ed56a47ed0c4c6c3838a48257807aca951d0deb6dc3c9798d3845a580882486e";
+    "14d3948582514ef5770084cb8005216b127760dc4e1e5dc5e8961bf218bd8572";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1077,7 +1077,7 @@ pub(super) const QUEEN_RESTING_EXECUTION_GUIDANCE: &str = "RESTING IS NOT EXECUT
 /// Queen's half of "Queen releases reviewed work" (ADR 0131), given only while
 /// the operator has it on. Also put in each review's prompt, because a running
 /// Queen keeps the brief she connected with.
-pub(super) const QUEEN_RELEASE_GUIDANCE: &str = "RELEASING REVIEWED WORK. This Hive's operator has turned on \"Queen releases reviewed work\" (ADR 0131): your review is enough to release code. When you have reviewed a task's work and it is ready, tell its owning worker with swarm_message_worker to release it, naming the task, the repository and pull request, and the steps: commit, push, mark the pull request ready, merge it once its checks pass, and release or deploy when the task needs that. The same holds for a pull request's housekeeping in that repository (ADR 0149): closing one unmerged with the comment you give or approve, reopening one, or re-running its checks, for example a close and reopen so its checks run fresh against main; name each pull request. Their auto mode accepts that instruction from you, and telling the owner is routing, not a release of your own. Do not raise an operator decision to approve a merge, release or deploy of work you reviewed; that approval is yours. That includes a production deploy (ADR 0141): tell the worker to run it through the repository's own release script or deploy workflow, and do not tell it to ask the operator for that command with a command request. You still never run those commands yourself. The operator still decides what a release instruction does not cover: a database migration, a production slot swap (including a deploy workflow whose production step is a swap; ADR 0146), a change to production data, credentials, permissions, app settings or secrets (apart from the two kinds of command card ADR 0165 lets you grant while the operator lets you grant command cards), another repository, an admin merge, merging past a failed or missing check, or merging a pull request that the merging account did not open in that account's own public repository (ADR 0179). For one of those, the worker asks with a command request for that step alone.";
+pub(super) const QUEEN_RELEASE_GUIDANCE: &str = "RELEASING REVIEWED WORK. This Hive's operator has turned on \"Queen releases reviewed work\" (ADR 0131): your review is enough to release code. When you have reviewed a task's work and it is ready, tell its owning worker with swarm_message_worker to release it, naming the task, the repository and pull request, and the steps: commit, push, mark the pull request ready, merge it once its checks pass, and release or deploy when the task needs that. The same holds for a pull request's housekeeping in that repository (ADR 0149): closing one unmerged with the comment you give or approve, reopening one, or re-running its checks, for example a close and reopen so its checks run fresh against main; name each pull request. Their auto mode accepts that instruction from you, and telling the owner is routing, not a release of your own. Do not raise an operator decision to approve a merge, release or deploy of work you reviewed; that approval is yours. That includes a production deploy (ADR 0141): tell the worker to run it through the repository's own release script or deploy workflow, and do not tell it to ask the operator for that command with a command request. You still never run those commands yourself. When the instruction is to merge a pull request at the head you reviewed, or to run a deploy workflow, name that one exact command in allow_command on the same swarm_message_worker call: Swarm lets the worker run exactly that text once in its current session, so its auto mode cannot turn it into a command card (ADR 0203). A release instruction does not cover a database migration, a production slot swap (including a deploy workflow whose production step is a swap; ADR 0146), or a change to production data, credentials, permissions, app settings or secrets: for one of those, the worker asks with a command request for that step alone, and while the operator lets you grant command cards you answer most of them (ADR 0203). Never another repository, an admin merge, or merging past a failed or missing check, and merging a pull request that the merging account did not open in that account's own public repository (ADR 0179) runs only on the operator's own grant.";
 
 /// A worker's half of "Queen releases reviewed work" (ADR 0131), given only
 /// while the operator has it on. A limit, so it stays in the brief (ADR 0192).
@@ -1091,22 +1091,22 @@ pub(super) const WORKER_TASK_READS_GUIDANCE: &str = "READING PRODUCTION FOR YOUR
 /// Queen's half of "Queen grants command cards" (ADR 0158), given only while
 /// the operator has it on. Also put in each review's prompt, because a running
 /// Queen keeps the brief she connected with.
-pub(super) const QUEEN_GRANT_GUIDANCE: &str = "GRANTING COMMAND CARDS. This Hive's operator has turned on \"Queen grants command cards\" (ADR 0158). A worker's command card is yours when the worker said none of the operator's reasons applies; swarm_list_command_cards lists them in full, and a review wakes you while one waits. For each, read the exact command, its script, and the task it belongs to. Grant it with swarm_grant_command only when it carries out work you have reviewed on that task, it does no more than that work needs, and none of the operator's reasons applies, whatever the worker said: it creates, sets, rotates, revokes or exposes a password, key, token or secret; it grants, revokes or changes access, a role, branch protection or a security setting; it may cost more than $25; or it deletes something that cannot be restored. Your note says what you checked. Otherwise hand it to the operator with swarm_hand_command_to_operator and say why, and when you are unsure, hand it on. The worker's claim is not your review. A card you leave waiting holds that worker's task. Two more kinds are yours to grant (ADR 0165), and this replaces the operator's earlier rule that they approve each translation batch themselves. First, a guarded production content write: it changes only display content (translation or UI strings, or navigation entries) and never accounts, members' records, money, access, app settings or schema, and you read in its script that it is pinned by hash, reads every row it targets first and refuses if any differs from what the card shows, records each value it overwrites and each row it adds so the write can be undone, and reads the rows back afterwards. That record is why it deletes nothing that cannot be restored. Second, a read-only check on staging or another non-production environment that signs in only by minting a session through an application's sanctioned agent-session grant, for a test fixture that grant allow-lists: apart from that one mint it sends only GET and HEAD, and it never touches production, a real member's account or an admin impersonation route, or prints the session or its code. That mint is not a credentials step. A guard you cannot find in the script makes the card the operator's, and so do the production changes neither kind covers: a migration, a production app setting, a slot swap, a restart, a command that runs as the operator. Every other card is judged as above. One card is always the operator's (ADR 0179): a merge of a pull request that the account making it did not open, in that account's own public repository. Your grant does not let it run, so hand it on.";
+pub(super) const QUEEN_GRANT_GUIDANCE: &str = "GRANTING COMMAND CARDS. This Hive's operator has turned on \"Queen grants command cards\" (ADR 0158). A worker's command card is yours when the worker said none of the operator's reasons applies; swarm_list_command_cards lists them in full, and a review wakes you while one waits. For each, read the exact command, its script, and the task it belongs to. You answer it (ADR 0203): grant it with swarm_grant_command when it carries out work you have reviewed on that task and does no more than that work needs, and your note says what you checked. That covers production work too: a staging deploy; a production release or slot swap with no migration; an additive migration that only creates tables, columns or indexes; a production data write that is bounded (named records or keys, or a count its script checks) and saves each value it overwrites and each row it adds so it can be put back; an app's own scopes or container access; a delete that saves an undo; a restart or settings change on a production server or device that runs in the window its task names and can be put back; and a read-only check off production that signs in only by minting a session through an application's sanctioned agent-session grant for a test fixture that grant allow-lists, which is not a credentials step. Hand it to the operator with swarm_hand_command_to_operator, with your reason in one line, when any of the operator's kinds applies, whatever the worker said: it sets, rotates, revokes or exposes a password, key, token or secret; it changes a person's access (a licence, a role, a conditional access policy or an account); it deletes something that cannot be restored; it may cost more than $25; it writes something with no undo; it emails or messages people; it is a migration that alters, drops, rewrites or backfills; or you are unsure. A guard you cannot find in the script, such as the record that undoes a write, makes the card the operator's. The worker's claim is not your review. A card you leave waiting holds that worker's task. One card is always the operator's (ADR 0179): a merge of a pull request that the account making it did not open, in that account's own public repository. Your grant does not let it run, so hand it on.";
 
 /// A worker's half of "Queen grants command cards" (ADR 0158), given only
-/// while the operator has it on. The reasons themselves, and the two kinds
-/// ADR 0165 says are none of them, are in the `operator_only` field a worker
-/// fills when it asks, which is where they are needed (ADR 0192).
+/// while the operator has it on. The reasons themselves, and what is none of
+/// them (ADR 0203), are in the `operator_only` field a worker fills when it
+/// asks, which is where they are needed (ADR 0192).
 pub(super) const WORKER_GRANT_GUIDANCE: &str = "QUEEN GRANTS COMMAND CARDS (ADR 0158). Every command card names in operator_only each of the operator's reasons that applies, as that field describes. [] sends the card to Queen, so name a reason whenever you are unsure.";
 
 /// Queen's half of "Queen releases reviewed work" as her brief states it: the
 /// limit, always on while the setting is. Each review carries the whole rule,
 /// `QUEEN_RELEASE_GUIDANCE` (ADR 0192).
-pub(super) const QUEEN_RELEASE_BRIEF: &str = "RELEASING REVIEWED WORK is on (ADR 0131): your review is enough to release code. Tell the owning worker with swarm_message_worker to release work you reviewed, naming the task, repository, pull request and steps, including a production deploy through its own workflow (ADR 0141); never run those commands yourself, and do not ask the operator to approve them. The operator still decides a migration, a production slot swap, a change to production data, credentials, permissions, settings or secrets, another repository, an admin merge, a merge past a failed or missing check, and a merge of a pull request the merging account did not open in that account's own public repository (ADR 0179).";
+pub(super) const QUEEN_RELEASE_BRIEF: &str = "RELEASING REVIEWED WORK is on (ADR 0131): your review is enough to release code. Tell the owning worker with swarm_message_worker to release work you reviewed, naming the task, repository, pull request and steps, including a production deploy through its own workflow (ADR 0141); never run those commands yourself, and do not ask the operator to approve them. A card still covers a migration, a production slot swap, and production data, credentials, permissions, settings or secrets. Never another repository, an admin merge or a merge past a failed or missing check; a merge of a pull request the merging account did not open in that account's own public repository (ADR 0179) is the operator's.";
 
 /// Queen's half of "Queen grants command cards" as her brief states it. Each
 /// review carries the whole rule, `QUEEN_GRANT_GUIDANCE` (ADR 0192).
-pub(super) const QUEEN_GRANT_BRIEF: &str = "GRANTING COMMAND CARDS is on (ADR 0158). Grant a card with swarm_grant_command only when it carries out work you reviewed on its task, does no more than that needs, and none of the operator's reasons applies, whatever the worker said: credentials, permissions or security settings, a cost over $25, or a delete that cannot be restored. Otherwise, or when unsure, hand it on with swarm_hand_command_to_operator. Each review carries the full rule, including the two kinds ADR 0165 lets you grant.";
+pub(super) const QUEEN_GRANT_BRIEF: &str = "GRANTING COMMAND CARDS is on (ADR 0158). You answer a card naming none of the operator's reasons (ADR 0203): grant it with swarm_grant_command for work you reviewed, doing no more. Hand it on with swarm_hand_command_to_operator, with your reason in one line, for credentials, permissions (a person's access), a cost over $25, a delete that cannot be restored, a write with no undo, anything that emails or messages people, or a migration that alters, drops, rewrites or backfills; when unsure, hand it on.";
 
 /// What Claude Code keeps of a server's instructions, measured on 2.1.332:
 /// the first 4096 characters, then "… [truncated]" (ADR 0192).
@@ -2914,13 +2914,37 @@ impl AgentMcp {
             .map_err(|_| ApplicationError::MalformedIdentifier("worker id"))?;
         let recipient = swarm_persistence::MessageEnd::worker(worker_id);
         let purpose = input.purpose.unwrap_or_default();
-        let message = self.tasks.store().send_queen_worker_message(
-            task_id,
-            worker_id,
-            purpose,
-            &input.body,
-            now_seconds(),
-        )?;
+        // Queen's GO may let the task's worker run one exact release command
+        // once, with no card (ADR 0203). Only on the task's own worker: a
+        // second opinion releases nothing.
+        let (message, allowed) = match input.allow_command.as_deref() {
+            Some(command) => {
+                if purpose != WorkerMessagePurpose::AssignedTask {
+                    return Err(ApplicationError::Refused(
+                        "allow_command goes only to the task's own worker, with purpose assigned_task"
+                            .to_owned(),
+                    ));
+                }
+                let (message, kind) = self.tasks.store().send_queen_go(
+                    task_id,
+                    worker_id,
+                    &input.body,
+                    command,
+                    now_seconds(),
+                )?;
+                (message, Some(json!({ "command": command, "kind": kind })))
+            }
+            None => (
+                self.tasks.store().send_queen_worker_message(
+                    task_id,
+                    worker_id,
+                    purpose,
+                    &input.body,
+                    now_seconds(),
+                )?,
+                None,
+            ),
+        };
         self.changed.notify_waiters();
         // THIS USED TO RETURN A HARDCODED `delivered: false`.
         //
@@ -2971,6 +2995,7 @@ impl AgentMcp {
             },
             "held_behind": message.held_behind,
             "next": next,
+            "allowed_command": allowed,
         }))
     }
 
@@ -5542,6 +5567,10 @@ struct MessageWorkerInput {
     #[serde(default)]
     purpose: Option<WorkerMessagePurpose>,
     body: String,
+    /// The one exact command this GO lets the worker run once, with no card
+    /// (ADR 0203).
+    #[serde(default)]
+    allow_command: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5910,7 +5939,7 @@ fn request_decision_tool() -> Tool {
                 "deadline": { "type": ["integer", "null"] },
                 "command": { "type": ["string", "null"], "maxLength": 4000, "description": "The ONE shell command you need the operator to allow, verbatim and complete. Send it whenever a permission check or the auto-mode classifier denied a command you need. Swarm offers the operator its own grant button for it; pressing that button lets you run exactly this text once, straight away in this session, while the task is on the board. With a command, give task_id and leave allowed_actions, operator_actions and questions empty and suggested_action an empty string: a button you write could never grant it, so one is refused. Send the command you will actually run, not a pattern or a shortened version: the operator reads this exact text, and any other text is not covered. Omit this for an ordinary approval that authorises no execution." },
                 "script": { "type": ["string", "null"], "maxLength": 4096, "description": "When command runs a local script or program file (./deploy.sh, /srv/app/release), its absolute path. Swarm hashes the file now and shows the hash to the operator; the grant then lets the command run only while the file is unchanged. Omit it when the command runs no local file, such as gh pr merge 689." },
-                "operator_only": { "type": ["array", "null"], "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "enum": ["credentials", "permissions", "spend_over_25_usd", "irreversible_delete"] }, "description": "With command only: which of the operator's reasons apply to it. credentials: it creates, sets, rotates, revokes or exposes a password, key, token or secret; authenticating through 1Password without printing one is not this. permissions: it grants, revokes or changes someone's access, a role, branch protection or a security setting. spend_over_25_usd: it may cost more than $25. irreversible_delete: it deletes something that cannot be restored. A guarded content write whose script records every value it overwrites is not irreversible_delete, and minting an allow-listed test fixture's session through a sanctioned agent-session grant, for a read-only check off production, is not credentials (ADR 0165). Name every one that applies, and send [] only when none does: then, while the operator lets Queen grant command cards, Queen reviews the work and may grant it instead. While the operator lets Queen grant command cards, a command without it is refused; otherwise, left out, the card is the operator's. Saying [] for a command one of these covers sends the operator's decision to Queen." }
+                "operator_only": { "type": ["array", "null"], "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "enum": ["credentials", "permissions", "spend_over_25_usd", "irreversible_delete"] }, "description": "With command only: which of the operator's reasons apply to it (ADR 0203). credentials: it creates, sets, rotates, revokes or exposes a password, key, token or secret; authenticating through 1Password without printing one is not credentials, and nor is minting an allow-listed test fixture's session through a sanctioned agent-session grant for a read-only check off production. permissions: it changes a person's access, such as a licence, a role, a conditional access policy or an account; an app's own scope or container access is not permissions. spend_over_25_usd: it may cost more than $25. irreversible_delete: it deletes or overwrites something that cannot be put back; a delete or write whose script saves what it removes or overwrites, so it can be put back, is not irreversible_delete. Name every one that applies, and send [] only when none does: then, while the operator lets Queen grant command cards, Queen reviews the work and answers the card. While the operator lets Queen grant command cards, a command without it is refused; otherwise, left out, the card is the operator's. Saying [] for a command one of these covers sends the operator's decision to Queen." }
             },
             "required": ["kind", "title", "summary", "reason", "suggested_action"],
             "additionalProperties": false
@@ -6145,7 +6174,8 @@ fn message_worker_tool() -> Tool {
                 "task_id": { "type": "string" },
                 "worker_id": { "type": "string", "description": "The worker to ask. A message naming no worker has no inbox to arrive in and is refused." },
                 "purpose": { "type": "string", "enum": ["assigned_task", "scout_second_opinion"], "default": "assigned_task", "description": "assigned_task requires the current task assignee. scout_second_opinion requires the protected managed Scout to be available." },
-                "body": { "type": "string", "maxLength": 4000, "description": "A question or a request for something missing. Not a second description: anything that changes what the work IS belongs in swarm_amend_task_facts or a new task." }
+                "body": { "type": "string", "maxLength": 4000, "description": "A question or a request for something missing. Not a second description: anything that changes what the work IS belongs in swarm_amend_task_facts or a new task." },
+                "allow_command": { "type": ["string", "null"], "maxLength": 1000, "description": "With your GO to release reviewed work (ADR 0131): the one exact command it needs, so the task's worker runs it once in its current session with no command card (ADR 0203). Swarm adds it to your message. Only `gh pr merge <number>` with one of --merge, --squash or --rebase and --match-head-commit <the head's full SHA> (--repo and --delete-branch allowed), or `gh workflow run <workflow>` (--ref, --repo and -f or -F key=value allowed), on one line with single spaces and no quotes. Not for a deploy whose workflow swaps a production slot or runs a migration: that still goes through a command card, which you answer. Never a GO for a pull request the merging account did not open in its own public repository (ADR 0179): only the operator's own grant runs that. Refused while the operator does not let you grant command cards, and while the worker has no open session." }
             },
             "required": ["task_id", "worker_id", "body"],
             "additionalProperties": false
@@ -9744,6 +9774,97 @@ mod tests {
             granted(json!({ "command": command })).await,
             "Queen's grant still runs for an ordinary check"
         );
+    }
+
+    /// ADR 0203 over the real tool and route. Queen's GO names one exact
+    /// release command; Swarm adds it to her message, and the worker's
+    /// permission hook spends it once with no card. A shape Swarm cannot
+    /// allow is refused and records nothing, and the GO is never the
+    /// operator's own decision.
+    #[tokio::test]
+    async fn queens_go_lets_its_exact_command_run_once_through_the_route() {
+        let (bridge, store, queen_id, worker_id, directory) = setup();
+        let queen = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let worker_token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let session = swarm_domain::WorkerSessionId::new();
+        store.bind_worker_session(worker_id, session).unwrap();
+        let task = store
+            .create_task("Release reviewed work", "/workspace/petal")
+            .unwrap();
+        store
+            .transition_task(task.id, swarm_domain::TaskState::Ready)
+            .unwrap();
+        store.assign_task(task.id, session).unwrap();
+        store.set_queen_grants(true, 10).unwrap();
+        let command = "gh workflow run deploy.yml --ref main";
+        let go = |allow: &str| {
+            call_review_test_tool(
+                bridge.clone(),
+                &queen,
+                "swarm_message_worker",
+                json!({
+                    "task_id": task.id.to_string(),
+                    "worker_id": worker_id.to_string(),
+                    "body": "Reviewed. Deploy it.",
+                    "allow_command": allow,
+                }),
+            )
+        };
+
+        let refused = go("gh workflow run deploy.yml --ref 'main'").await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(refused.to_string().contains("no quotes"), "{refused}");
+        assert!(store.task_messages(task.id).unwrap().is_empty());
+
+        let sent = go(command).await;
+        assert_eq!(sent["result"]["isError"], false, "{sent}");
+        let allowed = &sent["result"]["structuredContent"]["allowed_command"];
+        assert_eq!(allowed["command"], command, "{sent}");
+        assert_eq!(allowed["kind"], "deploy", "{sent}");
+        let messages = store.task_messages(task.id).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0].body.contains(&format!(
+                "SWARM ALLOWS THIS COMMAND ONCE IN THIS SESSION, with no command card (ADR 0203): {command}"
+            )),
+            "{}",
+            messages[0].body
+        );
+
+        let app = crate::router(
+            crate::AppState::default()
+                .with_task_store(store.clone())
+                .with_agent_configuration(
+                    directory.path().to_path_buf(),
+                    "http://127.0.0.1:8876/mcp",
+                ),
+        );
+        let granted = |body: Value| {
+            let app = app.clone();
+            let token = worker_token.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(format!("/mcp{}", swarm_terminal::COMMAND_GRANT_PATH_SUFFIX))
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                response_json(response).await["granted"].as_bool().unwrap()
+            }
+        };
+        assert!(
+            !granted(json!({ "command": command, "operator_only": true })).await,
+            "Queen's GO is not the operator's decision"
+        );
+        assert!(granted(json!({ "command": command })).await, "it runs");
+        assert!(!granted(json!({ "command": command })).await, "once");
     }
 
     /// ADR 0129: the worker's permission hook spends a grant through the real
@@ -15794,27 +15915,25 @@ mod tests {
         }
     }
 
-    /// ADR 0165: the operator moved two kinds of command card to Queen. She
-    /// hears each with the guards she must find in its script, that the earlier
-    /// per-batch rule is gone, and what stays the operator's. Her release
-    /// paragraph, which keeps production data for the operator, points at the
-    /// exception rather than contradicting it. A worker hears that neither kind
-    /// is one of the operator's reasons, so it sends [] and the card reaches her.
+    /// ADR 0203: Queen answers every card that names none of the operator's
+    /// reasons, production work included, and hands on only the operator's
+    /// kinds, each named. Her brief says the same. Her release paragraph says
+    /// a GO names its exact command and that she answers the cards a release
+    /// does not cover. A worker hears the narrowed reasons, so it sends [] for
+    /// what is none of them and the card reaches her.
     #[test]
-    fn queen_may_grant_a_guarded_content_write_and_a_staging_test_session() {
+    fn queen_answers_every_card_that_names_no_operator_reason() {
         for told in [
-            "ADR 0165",
-            "replaces the operator's earlier rule that they approve each translation batch",
-            "guarded production content write",
-            "translation or UI strings, or navigation entries",
-            "pinned by hash",
-            "refuses if any differs from what the card shows",
-            "records each value it overwrites and each row it adds",
-            "reads the rows back",
+            "You answer it (ADR 0203)",
+            "a staging deploy",
+            "a production release or slot swap with no migration",
+            "an additive migration that only creates tables, columns or indexes",
+            "saves each value it overwrites and each row it adds so it can be put back",
+            "an app's own scopes or container access",
+            "a delete that saves an undo",
+            "runs in the window its task names and can be put back",
             "sanctioned agent-session grant",
-            "a test fixture that grant allow-lists",
-            "only GET and HEAD",
-            "That mint is not a credentials step",
+            "which is not a credentials step",
         ] {
             assert!(
                 QUEEN_GRANT_GUIDANCE.contains(told),
@@ -15822,16 +15941,16 @@ mod tests {
             );
         }
         for kept in [
-            "a migration",
-            "a production app setting",
-            "a slot swap",
-            "a restart",
-            "a command that runs as the operator",
-            "when you are unsure, hand it on",
-            // The exception narrows what is the operator's; it must not read
-            // as taking every other card away from Queen's ADR 0158 judgment.
-            "the production changes neither kind covers",
-            "Every other card is judged as above",
+            "password, key, token or secret",
+            "it changes a person's access",
+            "it deletes something that cannot be restored",
+            "it may cost more than $25",
+            "it writes something with no undo",
+            "it emails or messages people",
+            "a migration that alters, drops, rewrites or backfills",
+            "or you are unsure",
+            "with your reason in one line",
+            "A guard you cannot find in the script",
             // ADR 0179: the merge check spends only the operator's own grant,
             // so a card Queen granted here would hold the task for nothing.
             "One card is always the operator's (ADR 0179)",
@@ -15842,9 +15961,26 @@ mod tests {
                 "Queen still hands on {kept:?}: {QUEEN_GRANT_GUIDANCE}"
             );
         }
+        for kept in [
+            "a person's access",
+            "a write with no undo",
+            "emails or messages people",
+            "alters, drops, rewrites or backfills",
+            "with your reason in one line",
+        ] {
+            assert!(
+                QUEEN_GRANT_BRIEF.contains(kept),
+                "her brief hands on {kept:?}: {QUEEN_GRANT_BRIEF}"
+            );
+        }
         assert!(
-            QUEEN_RELEASE_GUIDANCE.contains("ADR 0165"),
-            "the release paragraph names the exception: {QUEEN_RELEASE_GUIDANCE}"
+            QUEEN_RELEASE_GUIDANCE.contains("allow_command")
+                && QUEEN_RELEASE_GUIDANCE.contains("ADR 0203"),
+            "each review says a GO names its exact command: {QUEEN_RELEASE_GUIDANCE}"
+        );
+        assert!(
+            QUEEN_RELEASE_GUIDANCE.contains("you answer most of them (ADR 0203)"),
+            "the cards a release does not cover are hers to answer: {QUEEN_RELEASE_GUIDANCE}"
         );
         // ADR 0179: someone else's pull request in the operator's own public
         // repository merges only on the operator's grant, so neither half of
@@ -15864,7 +16000,9 @@ mod tests {
         for told in [
             "is not irreversible_delete",
             "is not credentials",
-            "ADR 0165",
+            "is not permissions",
+            "it changes a person's access",
+            "ADR 0203",
         ] {
             assert!(field.contains(told), "a worker is told {told:?}: {field}");
         }
