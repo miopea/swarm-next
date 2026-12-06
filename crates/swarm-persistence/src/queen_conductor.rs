@@ -1324,21 +1324,6 @@ fn waiting_reason(
         return Ok(Some("Waiting for Queen to wake".into()));
     };
     let session = WorkerSessionId::from_str(&session).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let pacing = crate::workers::coordination_cooldown_until_from_connection(
-        connection, session, now,
-    )?
-    .map(|until| match chrono::DateTime::from_timestamp(until, 0) {
-        Some(time) => format!(
-            "Pacing Queen's next review until {} after a recent delivery",
-            time.format("%Y-%m-%d %H:%M:%S UTC")
-        ),
-        None => {
-            "Queen's review has an invalid pacing timestamp; runtime diagnostics are needed".into()
-        }
-    });
-    if pacing.is_some() {
-        return Ok(pacing);
-    }
     // Match the current run AND live session. An old prompt observation must
     // not explain a replacement session or a subsequent review request.
     let hold: Option<String> = connection
@@ -1718,44 +1703,30 @@ mod tests {
     }
 
     #[test]
-    fn queued_queen_review_explains_pacing_and_clears_at_the_shared_boundary() {
+    /// ADR 0202: a delivery to Queen does not hold her next review back. The
+    /// review waited up to 84 minutes behind deliveries that each restarted
+    /// her five-minute gap; now only her own resting prompt paces her.
+    fn queued_queen_review_is_not_paced_by_a_recent_delivery() {
         let store = TaskStore::in_memory().unwrap();
         let queen = store.ensure_queen("/workspace/queen").unwrap();
         let session = WorkerSessionId::new();
         store.bind_worker_session(queen.id, session).unwrap();
         store.request_queen_automation_run(100).unwrap();
+        store.record_coordination_delivery(session, 100).unwrap();
         assert_eq!(
             store.queen_automation_status(100).unwrap().waiting_reason,
-            None
+            None,
+            "nothing to wait for the moment after a delivery"
         );
-        store.record_coordination_delivery(session, 100).unwrap();
-        let boundary = 100 + crate::COORDINATION_DELIVERY_COOLDOWN_SECONDS;
+        assert!(!store.coordination_is_cooling_down(session, 100).unwrap());
         assert_eq!(
-            store
-                .queen_automation_status(boundary - 1)
-                .unwrap()
-                .waiting_reason
-                .as_deref(),
-            Some(
-                "Pacing Queen's next review until 1970-01-01 00:06:40 UTC after a recent delivery"
-            )
+            store.next_coordination_cooldown_end(100).unwrap(),
+            None,
+            "Queen's terminal gives the supervisor nothing to wake for"
         );
         assert!(
-            store
-                .coordination_is_cooling_down(session, boundary - 1)
-                .unwrap()
-        );
-        assert_eq!(
-            store
-                .queen_automation_status(boundary)
-                .unwrap()
-                .waiting_reason,
-            None
-        );
-        assert!(
-            !store
-                .coordination_is_cooling_down(session, boundary)
-                .unwrap()
+            store.queen_review_has_yielded_to_delivery().unwrap(),
+            "the ordering after a yield is unchanged"
         );
         store
             .renew_worker_engagement(session, None, 101, 60)
