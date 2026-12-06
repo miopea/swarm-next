@@ -185,6 +185,8 @@ pub struct TaskRouteMarks {
 pub struct SharedWorkPass {
     pub handed_over: Vec<(TaskId, WorkerId)>,
     pub returned: Vec<TaskId>,
+    /// Ready work nobody held that this pass shared or assigned (ADR 0201).
+    pub routed: Vec<(TaskId, crate::ReadyRouting)>,
 }
 
 impl TaskStore {
@@ -270,7 +272,7 @@ impl TaskStore {
         } else if let Some(mark) = shared
             && untouched(&transaction, id)?
         {
-            share_within(&transaction, id, worker_id, &mark, actor)?;
+            share_within(&transaction, id, worker_id, &mark, actor, "")?;
             TaskRouting::Shared {
                 mark,
                 declined_pin: pin_reason.is_some(),
@@ -287,8 +289,11 @@ impl TaskStore {
     /// Settles shared work for one delivery pass (ADR 0198, Decisions 9 to 14).
     ///
     /// First a handed-over task whose worker stopped before starting it
-    /// returns to Shared. Then each Shared Ready task, in board order, goes to
-    /// the first of its repository's workers that is live, in `resting`,
+    /// returns to Shared, and so does untouched work Queen pinned (ADR 0200).
+    /// Ready work nobody holds is routed by its repository (ADR 0201), so what
+    /// it shares is handed over in the same pass. Then each Shared Ready task,
+    /// in board order, goes to the first of its repository's workers that is
+    /// live, in `resting`,
     /// unengaged, admitted by presence, and holds no Active or Ready task.
     /// Each hand-over is its own transaction, and it takes the task only where
     /// the task is still Shared, so two passes cannot both take one task.
@@ -303,8 +308,10 @@ impl TaskStore {
     ) -> Result<SharedWorkPass, TaskStoreError> {
         let mut returned = self.return_untouched_work_of_stopped_workers()?;
         returned.extend(self.return_queens_pins_on_untouched_work()?);
+        let routed = self.route_unheld_ready_work()?;
         let mut pass = SharedWorkPass {
             returned,
+            routed,
             ..SharedWorkPass::default()
         };
         for _ in 0..MAX_HAND_OVERS_PER_PASS {
@@ -689,7 +696,7 @@ fn worker_name(
 }
 
 /// The repository's workers, in the order Swarm offers them work.
-fn repository_mark(
+pub(crate) fn repository_mark(
     connection: &rusqlite::Connection,
     repository: &str,
 ) -> Result<SharedTaskMark, TaskStoreError> {
@@ -745,7 +752,10 @@ fn shared_repository_mark(
 
 /// Whether nobody has started the task: it is Draft, Ready or Blocked and has
 /// never been Active (Decision 6). Started work stays with whoever takes it.
-fn untouched(transaction: &rusqlite::Transaction<'_>, id: TaskId) -> Result<bool, TaskStoreError> {
+pub(crate) fn untouched(
+    transaction: &rusqlite::Transaction<'_>,
+    id: TaskId,
+) -> Result<bool, TaskStoreError> {
     Ok(transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM tasks t
                  WHERE t.id = ?1 AND t.removed_at IS NULL
@@ -783,12 +793,16 @@ fn release_holder(
     Ok(())
 }
 
-fn share_within(
+/// Makes a task Shared in `mark`'s repository, in the folder of `worker_id`.
+/// `why` leads the history line when something other than an assignment
+/// shared it.
+pub(crate) fn share_within(
     transaction: &rusqlite::Transaction<'_>,
     id: TaskId,
     worker_id: WorkerId,
     mark: &SharedTaskMark,
     actor: &TaskActivityActor,
+    why: &str,
 ) -> Result<(), TaskStoreError> {
     release_holder(transaction, id)?;
     transaction.execute(
@@ -805,7 +819,7 @@ fn share_within(
         .map(|worker| worker.name.as_str())
         .collect::<Vec<_>>();
     let note = format!(
-        "Shared with the workers of {}: {}. Swarm hands it to the first of them to rest with no work of its own.",
+        "{why}Shared with the workers of {}: {}. Swarm hands it to the first of them to rest with no work of its own.",
         mark.label,
         names.join(", ")
     );
@@ -952,12 +966,12 @@ fn hand_over_within(
     Ok(true)
 }
 
-fn parse_task_id(value: &str) -> Result<TaskId, TaskStoreError> {
+pub(crate) fn parse_task_id(value: &str) -> Result<TaskId, TaskStoreError> {
     TaskId::from_str(value)
         .map_err(|_| TaskStoreError::IntegrityFailure("a stored task id is invalid".into()))
 }
 
-fn parse_worker_id(value: &str) -> Result<WorkerId, TaskStoreError> {
+pub(crate) fn parse_worker_id(value: &str) -> Result<WorkerId, TaskStoreError> {
     WorkerId::from_str(value)
         .map_err(|_| TaskStoreError::IntegrityFailure("a stored worker id is invalid".into()))
 }

@@ -1048,7 +1048,7 @@ pub(super) const QUEEN_JUDGMENT_GUIDANCE: &str = "JUDGMENT AND DELEGATION. Trust
 
 pub(super) const QUEEN_WAKE_GUIDANCE: &str = "WORKER LIFECYCLE. Use swarm_start_worker with a specific reason to start a stopped worker that needs to continue its assigned work. Preserve the task's actual state: do not cycle Active, Blocked or Review through Ready merely to wake its worker. Assigning READY work may queue a guarded automatic wake; recheck the worker and delivery before repeating an assignment. A current session and task ownership are different facts. Use swarm_sleep_worker for a deliberate stand-down. Starts remain subject to machine capacity and provider eligibility; experimental providers cannot be started by Queen during Night Watch. A hold is not permission to change provider, bypass policy or interrupt a running worker. Observe the live session and current task before deciding the next move.";
 
-pub(super) const QUEEN_BLOCK_RECOVERY_GUIDANCE: &str = "BLOCK RECOVERY. Read blocked_reassessment in swarm_list_coordination_attention. These tasks have no pending linked operator decision, unfinished explicit prerequisite, or future recorded hold; that is a reason to investigate, NOT proof that their blocker cleared. Read current task history and decisions, and ask the assigned worker when evidence is missing. When the blocker is verified cleared, use swarm_transition_task to move Blocked to Ready, preserving ownership and current active work; assign an unowned task to its proper worker. Capacity or your routing backlog is not a blocker. If another task is still required, record its verified prerequisite link; do not invent links from prose. For a verified future calendar window or dated operator instruction, use swarm_reassess_task_block with the latest activity sequence, checked evidence and not_before. A date written only in prose is not a scheduled hold. Preserve the source's time zone; do not invent a date or use a cooldown to hide work. When the date arrives Queen must recheck the gate; it does not authorize automatic resumption. Preserve explicit operator deferrals and external resource constraints. If recovery genuinely needs operator judgment, create one task-linked Needs You decision with the blocker, worker view and your concise recommendation. If several tasks genuinely wait on the same pending decision, read each task's current review evidence and use swarm_set_task_decision_link to record additional blockers. Keep one Needs You question; do not broaden command authorization. An answered or withdrawn decision is not a current gate: reassess each task's remaining blocker instead of keeping it parked on the old request. Do not leave an unfiled operator question buried in a block note or escalate solely because time passed.";
+pub(super) const QUEEN_BLOCK_RECOVERY_GUIDANCE: &str = "BLOCK RECOVERY. Read blocked_reassessment in swarm_list_coordination_attention. These tasks have no pending linked operator decision, unfinished explicit prerequisite, or future recorded hold; that is a reason to investigate, NOT proof that their blocker cleared. Read current task history and decisions, and ask the assigned worker when evidence is missing. When the blocker is verified cleared, use swarm_transition_task to move Blocked to Ready, preserving ownership and current active work. An unowned task then routes itself to its repository's workers (ADR 0201); assign it yourself only when the answer says routing unrouted. Capacity or your routing backlog is not a blocker. If another task is still required, record its verified prerequisite link; do not invent links from prose. For a verified future calendar window or dated operator instruction, use swarm_reassess_task_block with the latest activity sequence, checked evidence and not_before. A date written only in prose is not a scheduled hold. Preserve the source's time zone; do not invent a date or use a cooldown to hide work. When the date arrives Queen must recheck the gate; it does not authorize automatic resumption. Preserve explicit operator deferrals and external resource constraints. If recovery genuinely needs operator judgment, create one task-linked Needs You decision with the blocker, worker view and your concise recommendation. If several tasks genuinely wait on the same pending decision, read each task's current review evidence and use swarm_set_task_decision_link to record additional blockers. Keep one Needs You question; do not broaden command authorization. An answered or withdrawn decision is not a current gate: reassess each task's remaining blocker instead of keeping it parked on the old request. Do not leave an unfiled operator question buried in a block note or escalate solely because time passed.";
 
 /// What Queen is told about a task that waits on her answer (ADR 0166).
 pub(super) const QUEEN_WAIT_GUIDANCE: &str = "WAITS ON YOU. A worker that needs your answer or GO blocks with \"Waiting on: Queen\" (ADR 0166). That task is yours: it is in your queue and wakes you until you answer its worker on it with swarm_message_worker, and your message brings it back to them. Answer what its Needs line asks. If what it needs is the operator's, such as a migration, a release step they run or a ruling, ask them with one task-linked Needs You decision rather than leaving the worker waiting on you for them. A wait on you that nobody answers is escalated to the operator after twelve hours, as other unattended blocked work is.";
@@ -3286,6 +3286,11 @@ impl AgentMcp {
             )?
         };
         crate::deliver_jira_transition_batch(store, &self.jira, self.changed.as_ref()).await;
+        let (task, routing_answer) = if input.state == TaskState::Ready {
+            self.route_made_ready(task_id, task)?
+        } else {
+            (task, None)
+        };
         let next_step =
             review_evidence_next_step(input.state, &store.completion_evidence(task_id)?);
         let mut payload = serde_json::to_value(task).map_err(|error| {
@@ -3293,6 +3298,11 @@ impl AgentMcp {
         })?;
         if let (Some(next_step), Some(object)) = (next_step, payload.as_object_mut()) {
             object.insert("next_step".to_owned(), json!(next_step));
+        }
+        if let (Some(answer), Some(object)) = (routing_answer, payload.as_object_mut()) {
+            for (key, value) in answer {
+                object.insert(key.to_owned(), value);
+            }
         }
         // SHOWN, NEVER REFUSED (ADR 0171). The move has already happened; this
         // only tells the worker what Queen will see beside it, so a failed
@@ -3318,6 +3328,32 @@ impl AgentMcp {
             }
         }
         structured(payload)
+    }
+
+    /// ADR 0201: Ready work nobody holds routes itself, and the answer says
+    /// how, so Queen knows whether it is still hers to assign. The move has
+    /// already happened, so a failed route is left to the next delivery pass,
+    /// which routes the same way, rather than reported as a failure.
+    fn route_made_ready(
+        &self,
+        task_id: TaskId,
+        task: swarm_domain::Task,
+    ) -> Result<(swarm_domain::Task, Option<AnswerFields>), ApplicationError> {
+        let store = self.tasks.store();
+        let routing = store.route_ready_task(task_id).unwrap_or_else(|error| {
+            tracing::warn!(task_id = %task_id, message = %error, "Ready work could not be routed");
+            None
+        });
+        let Some(routing) = routing else {
+            return Ok((task, None));
+        };
+        let task = if routing.routed() {
+            store.get_task(task_id)?
+        } else {
+            task
+        };
+        let answer = ready_routing_answer(&routing, &task);
+        Ok((task, Some(answer)))
     }
 
     async fn list_jira_comments(
@@ -5065,6 +5101,90 @@ swarm_read_task_history before acting on it."
     }
 }
 
+/// Fields added to a tool's answer, each under its key.
+type AnswerFields = Vec<(&'static str, Value)>;
+
+/// What Queen reads after making a task Ready that nobody held (ADR 0201):
+/// whether Swarm routed it, and when it did not, that it is still hers.
+fn ready_routing_answer(
+    routing: &swarm_persistence::ReadyRouting,
+    task: &swarm_domain::Task,
+) -> AnswerFields {
+    use swarm_persistence::ReadyRouting;
+    match routing {
+        ReadyRouting::Shared(mark) => {
+            let names = mark
+                .workers
+                .iter()
+                .map(|worker| worker.name.as_str())
+                .collect::<Vec<_>>();
+            vec![
+                ("routing", json!("shared")),
+                (
+                    "shared_with",
+                    json!({ "repository": mark.label, "workers": names }),
+                ),
+                (
+                    "what_happens",
+                    json!(format!(
+                        "Nobody held it, so Swarm shared it with the workers of {}: {}. The \
+                         first of them to rest with no work of its own takes it. You need not \
+                         assign it.",
+                        mark.label,
+                        names.join(", ")
+                    )),
+                ),
+            ]
+        }
+        ReadyRouting::Assigned { worker, .. } => {
+            let mut answer = vec![
+                ("routing", json!("assigned")),
+                ("assigned_to", json!(worker)),
+                (
+                    "what_happens",
+                    json!(format!(
+                        "Nobody held it, so Swarm assigned it to {worker}, the only worker of \
+                         its repository, who is briefed as on any assignment."
+                    )),
+                ),
+            ];
+            if task.assigned_session_id.is_none() {
+                answer.push(("reached_nobody", json!(true)));
+                answer.push((
+                    "what_to_do",
+                    json!(
+                        "That worker has no session, so its briefing reached nobody. Start it \
+                         with swarm_start_worker."
+                    ),
+                ));
+            }
+            answer
+        }
+        ReadyRouting::NoWorker => vec![
+            ("routing", json!("unrouted")),
+            (
+                "what_to_do",
+                json!(format!(
+                    "No worker works in {}, so Swarm could not route it and it waits in your \
+                     queue. Assign it with swarm_assign_task to the worker who should do it.",
+                    task.workspace
+                )),
+            ),
+        ],
+        ReadyRouting::StartedInSharedRepository { label } => vec![
+            ("routing", json!("unrouted")),
+            (
+                "what_to_do",
+                json!(format!(
+                    "It was started before, and only one folder of {label} holds its branch, so \
+                     Swarm left it to you. Assign it with swarm_assign_task to the worker whose \
+                     folder that is."
+                )),
+            ),
+        ],
+    }
+}
+
 /// What a worker still owes after moving a task to Review.
 ///
 /// A task that ships records evidence with one call, which auto-completes it.
@@ -6747,7 +6867,7 @@ fn transition_task_tool() -> Tool {
     tool(
         "swarm_transition_task",
         DESCRIPTION.get_or_init(|| format!(
-            "Move a task through its explicit lifecycle. Workers may report only Active, Blocked, or Review for their own assignment. Queen must wake an assigned sleeping worker and observe its live session before moving Ready or Blocked work to Active. Include a concise Blocked reason or Review handoff note. WHEN BLOCKING ON SOMEONE, name the wait in the note and the task comes back to you by itself: \"Waiting on: operator\" with \"Needs: <what they must do>\" puts it in the operator's Needs you with Done, for something they DO; a question or a choice is a decision instead, asked with swarm_request_decision, because Done answers nothing; \"Waiting on: Queen\" with \"Needs: <what she must answer>\" and no Recheck puts it in Queen's queue until she answers you on the task; \"Waiting on: <who>\", where <who> is someone OFF the board, with \"Needs: <what must happen>\" and \"Recheck: <UTC time, e.g. 2026-10-20T13:00:00Z>\" brings it back to you at that time to check; \"Blocked until: <UTC time>\" alone brings it back on that date. Another worker on the board is never a \"Waiting on:\": link the task it must finish with prerequisite_id. A Needs line that is the operator's move belongs to \"Waiting on: operator\" or a decision, not under another name. Times are one hour to 30 days ahead. Completed requires verification evidence, including release or handoff evidence when shipping was part of done. Awaiting release is for work you have ACCEPTED that is finished and merely unshipped — it needs no evidence to enter, and it completes ITSELF when a WHOLE-TASK deployment is recorded, so send work there rather than holding it in review or closing it on a nothing-to-deploy claim that is really ships-later; it is a resting state and not a trap, and work that turns out unfinished returns through Active. SHIPPING ONE INCREMENT OF SEVERAL DOES NOT CLOSE IT: record that with delivers_whole_task=false and the evidence is kept while the task stays exactly where it is, however many deployments it already carries. So a multi-line DONE WHEN belongs here rather than in Blocked -- unmet acceptance lines are unfinished work, not an external dependency, and parking them as a blocker hides real remaining work among genuine waits. Abandoned closes work that was superseded or given up on and asks for no evidence, because nothing shipped and nothing is coming; it is Queen's to set, like Completed. THE MOVES THAT EXIST, and every move not listed here is refused with \"task cannot move from X to Y\": {}. Read that as the exits, not only the entries: a state's meaning does not tell you what you can do next, and reading only entry conditions is how a task got parked behind a door somebody then could not find the handle for. Completed and Abandoned are the only genuinely final states. Refusal is about the SHAPE of the move and never about your authority — being told a move does not exist is different from being told it is not yours to make, and the second says so.",
+            "Move a task through its explicit lifecycle. Workers may report only Active, Blocked, or Review for their own assignment. Queen must wake an assigned sleeping worker and observe its live session before moving Ready or Blocked work to Active. MOVING WORK TO READY ROUTES IT (ADR 0201): a Ready task nobody holds is shared where two or more workers work in its repository, or assigned where one does, and the answer's `routing` says which; `unrouted` means it is still yours to route, and its `what_to_do` says how. Include a concise Blocked reason or Review handoff note. WHEN BLOCKING ON SOMEONE, name the wait in the note and the task comes back to you by itself: \"Waiting on: operator\" with \"Needs: <what they must do>\" puts it in the operator's Needs you with Done, for something they DO; a question or a choice is a decision instead, asked with swarm_request_decision, because Done answers nothing; \"Waiting on: Queen\" with \"Needs: <what she must answer>\" and no Recheck puts it in Queen's queue until she answers you on the task; \"Waiting on: <who>\", where <who> is someone OFF the board, with \"Needs: <what must happen>\" and \"Recheck: <UTC time, e.g. 2026-10-20T13:00:00Z>\" brings it back to you at that time to check; \"Blocked until: <UTC time>\" alone brings it back on that date. Another worker on the board is never a \"Waiting on:\": link the task it must finish with prerequisite_id. A Needs line that is the operator's move belongs to \"Waiting on: operator\" or a decision, not under another name. Times are one hour to 30 days ahead. Completed requires verification evidence, including release or handoff evidence when shipping was part of done. Awaiting release is for work you have ACCEPTED that is finished and merely unshipped — it needs no evidence to enter, and it completes ITSELF when a WHOLE-TASK deployment is recorded, so send work there rather than holding it in review or closing it on a nothing-to-deploy claim that is really ships-later; it is a resting state and not a trap, and work that turns out unfinished returns through Active. SHIPPING ONE INCREMENT OF SEVERAL DOES NOT CLOSE IT: record that with delivers_whole_task=false and the evidence is kept while the task stays exactly where it is, however many deployments it already carries. So a multi-line DONE WHEN belongs here rather than in Blocked -- unmet acceptance lines are unfinished work, not an external dependency, and parking them as a blocker hides real remaining work among genuine waits. Abandoned closes work that was superseded or given up on and asks for no evidence, because nothing shipped and nothing is coming; it is Queen's to set, like Completed. THE MOVES THAT EXIST, and every move not listed here is refused with \"task cannot move from X to Y\": {}. Read that as the exits, not only the entries: a state's meaning does not tell you what you can do next, and reading only entry conditions is how a task got parked behind a door somebody then could not find the handle for. Completed and Abandoned are the only genuinely final states. Refusal is about the SHAPE of the move and never about your authority — being told a move does not exist is different from being told it is not yours to make, and the second says so.",
             lifecycle_moves(),
         )).as_str(),
         &json!({
@@ -12888,6 +13008,84 @@ mod tests {
         let listing = listed["result"]["structuredContent"].to_string();
         assert!(listing.contains("\"shared_note\""), "{listed}");
         assert!(listing.contains("needs Claude in Chrome"), "{listed}");
+    }
+
+    /// Queen making a draft Ready routes it when a worker can take it, and
+    /// her answer says how, or that it is still hers to assign (ADR 0201).
+    #[tokio::test]
+    async fn making_unheld_work_ready_routes_it_and_says_how() {
+        let (bridge, store, queen_id, _worker_id, _) = setup();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        for (name, workspace, repository, position) in [
+            ("Fern", "/workspace/fern", "/workspace/fern/.git", 2),
+            ("Fern 2", "/workspace/fern-2", "/workspace/fern/.git", 3),
+            ("Moss", "/workspace/moss", "/workspace/moss/.git", 4),
+        ] {
+            let worker = store
+                .create_worker(
+                    name,
+                    swarm_domain::ProviderKind::ClaudeCode,
+                    workspace,
+                    false,
+                    position,
+                )
+                .unwrap();
+            store
+                .set_worker_repository(worker.id, Some(repository))
+                .unwrap();
+        }
+        let make_ready = |workspace: &'static str| {
+            let bridge = bridge.clone();
+            let token = queen_token.clone();
+            let task = store.create_task("Triaged", workspace).unwrap();
+            async move {
+                response_json(
+                    handle(
+                        bridge,
+                        plain_state(),
+                        mcp_request(
+                            Some(&token),
+                            "tools/call",
+                            &json!({ "name": "swarm_transition_task", "arguments": {
+                                "task_id": task.id.to_string(), "state": "ready",
+                            }}),
+                        ),
+                    )
+                    .await,
+                )
+                .await["result"]["structuredContent"]
+                    .clone()
+            }
+        };
+
+        let pooled = make_ready("/workspace/fern-2").await;
+        let single = make_ready("/workspace/moss").await;
+        let nowhere = make_ready("/workspace/fallow").await;
+
+        assert_eq!(pooled["state"], json!("ready"), "{pooled}");
+        assert_eq!(pooled["routing"], json!("shared"), "{pooled}");
+        assert_eq!(pooled["shared_with"]["workers"], json!(["Fern", "Fern 2"]));
+        assert!(
+            pooled["what_happens"]
+                .as_str()
+                .is_some_and(|text| text.contains("You need not assign it")),
+            "{pooled}"
+        );
+        assert_eq!(single["routing"], json!("assigned"), "{single}");
+        assert_eq!(single["assigned_to"], json!("Moss"));
+        assert_eq!(
+            single["reached_nobody"],
+            json!(true),
+            "Moss has no session, so Queen is told to start it: {single}"
+        );
+        assert_eq!(nowhere["routing"], json!("unrouted"), "{nowhere}");
+        assert_eq!(nowhere["assigned_worker_id"], Value::Null);
+        assert!(
+            nowhere["what_to_do"].as_str().is_some_and(
+                |text| text.contains("/workspace/fallow") && text.contains("swarm_assign_task")
+            ),
+            "{nowhere}"
+        );
     }
 
     /// ADR 0200: where every worker of the repository is the same kind, Queen's
