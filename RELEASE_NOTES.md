@@ -12,6 +12,16 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.29.2
+
+Two changes to what Swarm tells its sessions. No database update and no new worker engine, so installing it keeps your workers running. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### New features
+- Swarm's skills are shorter. Each now keeps to about 60 lines, and the detail it leaves out sits in a README beside it, which a session opens only when it needs it. Nothing was dropped. Queen's coordinate skill becomes a short index of her procedures, with the full text in its README, taken from the same text her reviews carry. Each worker picks up the new skills at its next start.
+
+### Fixes
+- The independent checker's brief now says that read only covers databases and services as well as files. A checker may not write to, or run DDL against, a shared or production database, even inside a transaction that rolls back, because that still takes locks other sessions wait on. A check that cannot run without doing so is reported as not run, with the reason.
+
 ## 1.29.1
 
 One fix. No database update and no new worker engine, so installing it keeps your workers running. Engine protocol 19, unchanged: install with `swarm-package update`.
