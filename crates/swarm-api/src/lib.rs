@@ -3309,10 +3309,15 @@ impl AppState {
         // Shared work is handed over first, so this pass's claim briefs it like
         // any assigned task (ADR 0198).
         match store.settle_shared_work(unix_timestamp(), &self.resting_sessions().await) {
-            Ok(pass) if !pass.handed_over.is_empty() || !pass.returned.is_empty() => {
+            Ok(pass)
+                if !pass.handed_over.is_empty()
+                    || !pass.returned.is_empty()
+                    || !pass.routed.is_empty() =>
+            {
                 tracing::info!(
                     handed_over = pass.handed_over.len(),
                     returned = pass.returned.len(),
+                    routed = pass.routed.len(),
                     "shared work settled"
                 );
                 self.control_room_notify.notify_waiters();

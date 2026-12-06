@@ -224,9 +224,15 @@ impl TaskStore {
     /// Ordering evidence, like the yield below, never delivery permission. A
     /// queue whose oldest item is held for its own reason can be put first in a
     /// pass and write nothing, so it cannot block the others. Outcomes date from
-    /// the report that raised them. A message counts only while Queen could take
-    /// it: queued, not superseded, its task not removed, and nobody engaged in
-    /// her terminal.
+    /// the report that raised them. Each counts only while Queen could take it:
+    /// a message queued, not superseded, its task not removed; an outcome
+    /// queued with its task still in the state it reports, as the claim
+    /// requires; and nobody engaged in her terminal.
+    ///
+    /// ⚠️ An outcome whose task has moved on is never claimed. Counted, it put
+    /// outcomes first in every pass for good: on 2026-12-06 one from 04:51 let
+    /// newer outcomes take Queen's every write while her messages and review
+    /// waited from 19:01.
     ///
     /// # Errors
     /// Returns an error when the queues cannot be read.
@@ -243,8 +249,11 @@ impl TaskStore {
                         AND NOT EXISTS(SELECT 1 FROM worker_engagements e
                             WHERE e.worker_id = queen.id AND e.expires_at > ?1)),
                    (SELECT MIN(a.occurred_at) FROM task_outcome_deliveries o
+                      JOIN tasks t ON t.id = o.task_id AND t.state = o.target_state
                       JOIN task_activity a ON a.sequence = o.activity_sequence
-                      WHERE o.recipient_worker_id = queen.id AND o.state = 'queued'),
+                      WHERE o.recipient_worker_id = queen.id AND o.state = 'queued'
+                        AND NOT EXISTS(SELECT 1 FROM worker_engagements e
+                            WHERE e.worker_id = queen.id AND e.expires_at > ?1)),
                    (SELECT requested_at FROM queen_automation WHERE id = 1 AND state = 'queued')
                  FROM worker_profiles queen
                  JOIN worker_sessions session
@@ -3655,6 +3664,114 @@ mod tests {
             store.queen_paced_waits(reported).unwrap(),
             QueenPacedWaits::default(),
             "nothing is paced for a Queen with no live terminal"
+        );
+    }
+
+    /// ⚠️ THE 2026-12-06 STALL. An outcome reported Blocked, then its task
+    /// moved on, so it can never be claimed. It must not date the outcome
+    /// queue: when it did, a newer outcome went ahead of an older message in
+    /// every pass and took Queen's one write per pause, for hours.
+    #[test]
+    fn an_outcome_queen_can_never_take_does_not_put_outcomes_first() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker(
+                "Petal",
+                ProviderKind::ClaudeCode,
+                "/workspace/petal",
+                false,
+                1,
+            )
+            .unwrap();
+        let worker_session = WorkerSessionId::new();
+        store
+            .bind_worker_session(worker.id, worker_session)
+            .unwrap();
+        let blocked = |title: &str| {
+            let task = store.create_task(title, "/workspace/petal").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            store.assign_task(task.id, worker_session).unwrap();
+            store.transition_task(task.id, TaskState::Active).unwrap();
+            store
+                .transition_worker_task(
+                    task.id,
+                    TaskState::Blocked,
+                    "Need a ruling",
+                    worker_session,
+                )
+                .unwrap();
+            task
+        };
+        let reported_at = |task: swarm_domain::TaskId| -> i64 {
+            store
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT a.occurred_at FROM task_outcome_deliveries o
+                     JOIN task_activity a ON a.sequence = o.activity_sequence
+                     WHERE o.task_id = ?1",
+                    [task.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+
+        let moot = blocked("Settled since");
+        // The live case: Queen moved the task on in the second its outcome was
+        // being written, so the move's cleanup of queued outcomes missed it,
+        // and the write's deferral then queued it again.
+        let reported = reported_at(moot.id);
+        let in_flight = store.claim_task_outcomes(reported).unwrap();
+        assert_eq!(in_flight.len(), 1);
+        store
+            .transition_task(moot.id, TaskState::Abandoned)
+            .unwrap();
+        assert!(
+            store
+                .defer_task_outcome(&in_flight[0].id, reported)
+                .unwrap()
+        );
+        // Reported hours ago, as the live one was.
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = occurred_at - 3600
+                 WHERE sequence = (SELECT activity_sequence FROM task_outcome_deliveries
+                                   WHERE task_id = ?1)",
+                [moot.id.to_string()],
+            )
+            .unwrap();
+        assert!(
+            store.claim_task_outcomes(reported + 1).unwrap().is_empty(),
+            "the claim never takes it"
+        );
+        assert_eq!(
+            store.queen_paced_waits(0).unwrap().oldest_outcome,
+            None,
+            "so it is not waiting on Queen"
+        );
+
+        let live = blocked("Still blocked");
+        let live_reported = reported_at(live.id);
+        store
+            .send_task_message(
+                live.id,
+                crate::MessageEnd::worker(worker.id),
+                crate::MessageEnd::queen(),
+                "Found a regression",
+                live_reported - 5,
+            )
+            .unwrap();
+        let waits = store.queen_paced_waits(live_reported).unwrap();
+        assert_eq!(waits.oldest_outcome, Some(live_reported));
+        assert!(
+            waits.messages_before_outcomes(),
+            "the older message goes ahead of the outcome Queen can take: {waits:?}"
         );
     }
 

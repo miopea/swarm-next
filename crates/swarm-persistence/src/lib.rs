@@ -91,6 +91,7 @@ mod worker_engine_updates;
 mod worker_recovery;
 pub use worker_engine_returns::WorkerEngineReturnSession;
 mod command_scripts;
+mod ready_routing;
 mod shared_tasks;
 mod task_block;
 mod task_decision_links;
@@ -105,6 +106,7 @@ pub use coordinator::{
     StaleOwnedWorkCandidate, UnreachableAssignment, WorkerCannotStartCandidate,
 };
 pub use passkeys::RegisteredPasskey;
+pub use ready_routing::ReadyRouting;
 pub use shared_tasks::{
     MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker, SharedWorkPass,
     TaskPin, TaskRouteMarks, TaskRouting, repository_label,
