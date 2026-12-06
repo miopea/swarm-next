@@ -350,6 +350,7 @@ fn checker_prompt(
          \n\
          RULES\n\
          - Read only. Do not edit files, commit, push, or change anything in the repository or anywhere else.\n\
+         - Read only covers databases and services too. Write nothing to a shared or production database or service, and run no DDL there, even inside a transaction that rolls back: it still takes locks other sessions wait on. If a check cannot run without that, do not run it; report it as not run and say why.\n\
          - Judge what is in front of you. Do not ask the author what they meant.\n\
          \n\
          THE TASK\n",
@@ -829,5 +830,26 @@ pub(crate) mod tests {
         let prompt = checker_prompt(&task(""), &[], &[commit], Some(&[]));
         assert!(prompt.contains("no description beyond its title"));
         assert!(prompt.contains("Title: Make the petals bloom"));
+    }
+
+    /// A checker read "rolled back" as "changed nothing" and ran DDL against
+    /// a shared database to make tests run. The fixed rules say read only
+    /// covers databases, rolled-back transactions included, and that a check
+    /// needing a write is reported as not run.
+    #[test]
+    fn the_rules_say_read_only_covers_shared_databases_even_when_rolled_back() {
+        let prompt = checker_prompt(&task("Make the petals bloom."), &[], &[], Some(&[]));
+        let rules = &prompt[..prompt.find("THE TASK").unwrap()];
+        for words in [
+            "Read only covers databases and services too.",
+            "Write nothing to a shared or production database or service",
+            "run no DDL there, even inside a transaction that rolls back",
+            "report it as not run and say why",
+        ] {
+            assert!(
+                rules.contains(words),
+                "missing {words:?} from the rules: {rules}"
+            );
+        }
     }
 }

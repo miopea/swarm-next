@@ -34,7 +34,11 @@ a reading still covered the work after another commit.
      verdict (`pass`, `partial` or `fail`), what the checker ran, and its
      findings.
 2. **Swarm writes the checker's input, and the worker adds nothing.** It holds:
-   - fixed rules: read only, judge what is there, do not ask the author;
+   - fixed rules: read only, judge what is there, do not ask the author.
+     Since 2026-12-06, read only also says it covers databases and services.
+     It allows no write or DDL against a shared or production database, even
+     inside a transaction that rolls back, and a check that needs one is
+     reported as not run;
    - the task's title, description and amendments;
    - the recorded commits, oldest first by commit time, each with its subject,
      repository and changed paths. Commit times are whole seconds, so within
