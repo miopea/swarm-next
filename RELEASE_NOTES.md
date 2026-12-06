@@ -12,6 +12,17 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.29.3
+
+Work no longer waits on Queen to be routed, and Queen hears her workers again under load. No database update and no new worker engine, so installing it keeps your workers running. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### New features
+- Ready work routes itself. A Ready task nobody holds is shared with the workers of its repository when it has two or more, assigned when it has one, and left for Queen only when it has none. Tasks already waiting are routed on the first pass after installing. Queen and you can still route anything elsewhere, and the task's history says who routed it and why.
+
+### Fixes
+- Queen could go hours without receiving a worker's message or starting her review. Her terminal takes one write every five minutes, and the queue that has waited longest goes first. An outcome report left over from a task that had since moved on counted as the oldest wait, so newer outcome reports took every write. Now only items Queen can actually be sent count toward that order.
+- Untouched work stays shared among workers of the same kind. Queen pins a task to one worker only where a repository's workers differ in what they can do, and pins she set on never-started work go back to the pool. A shared task can now be Blocked, and comes back shared when its wait ends.
+
 ## 1.29.2
 
 Two changes to what Swarm tells its sessions. No database update and no new worker engine, so installing it keeps your workers running. Engine protocol 19, unchanged: install with `swarm-package update`.
