@@ -74,7 +74,7 @@ pub(crate) fn migrate_queen_grants(
     Ok(())
 }
 
-fn enabled(connection: &Connection) -> Result<bool, TaskStoreError> {
+pub(crate) fn enabled(connection: &Connection) -> Result<bool, TaskStoreError> {
     Ok(connection
         .query_row(
             "SELECT enabled FROM queen_grant_settings WHERE singleton = 1",
@@ -488,7 +488,7 @@ mod tests {
         store
             .live_command_grant(worker, RELEASE)
             .unwrap()
-            .is_some_and(|grant| store.spend_command_grant(grant.decision_id).unwrap())
+            .is_some_and(|grant| store.spend_command_grant(&grant.source).unwrap())
     }
 
     fn refusal(result: Result<swarm_domain::DecisionRequest, TaskStoreError>) -> String {
@@ -781,8 +781,8 @@ mod tests {
             hive.store
                 .live_command_grant(hive.worker, RELEASE)
                 .unwrap()
-                .map(|grant| grant.decision_id),
-            Some(by_queen.id),
+                .map(|grant| grant.source),
+            Some(crate::CommandGrantSource::Card(by_queen.id)),
             "and still runs where Queen's grant is enough"
         );
         assert!(use_grant(&hive.store, hive.worker));
@@ -798,8 +798,8 @@ mod tests {
             hive.store
                 .live_operator_command_grant(hive.worker, RELEASE)
                 .unwrap()
-                .map(|grant| grant.decision_id),
-            Some(by_operator.id),
+                .map(|grant| grant.source),
+            Some(crate::CommandGrantSource::Card(by_operator.id)),
             "the operator's own press is"
         );
     }

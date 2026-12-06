@@ -6,6 +6,8 @@
   sessions) and by ADR 0179 (a card Queen grants does not let a merge of
   someone else's pull request in the operator's own public repository run)
 - Date: 2026-11-05
+- Amended by: ADR 0203. Queen answers every card that names none of the
+  operator's reasons, and the four reasons are narrowed.
 - Decided by: the operator, 2026-11-05. They said they had been pressing
   Allow on command cards without reading them, and that the ones they did
   read were obvious approvals: "How do we better automate these?" Offered

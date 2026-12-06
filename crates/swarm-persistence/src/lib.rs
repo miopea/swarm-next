@@ -91,6 +91,7 @@ mod worker_engine_updates;
 mod worker_recovery;
 pub use worker_engine_returns::WorkerEngineReturnSession;
 mod command_scripts;
+mod queen_go_commands;
 mod ready_routing;
 mod shared_tasks;
 mod task_block;
@@ -106,6 +107,7 @@ pub use coordinator::{
     StaleOwnedWorkCandidate, UnreachableAssignment, WorkerCannotStartCandidate,
 };
 pub use passkeys::RegisteredPasskey;
+pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind};
 pub use ready_routing::ReadyRouting;
 pub use shared_tasks::{
     MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker, SharedWorkPass,
@@ -209,9 +211,9 @@ pub use dogfood_evidence::{EvidenceError, EvidenceWrite};
 mod passkeys;
 mod presence;
 pub use decisions::{
-    CommandGrantOutcome, DecisionDeliveryFailure, DecisionDispatch, DecisionIndexPage,
-    FollowedApproval, LiveCommandGrant, MAX_PENDING_REFUSED_COMMANDS, NewDecisionRequest,
-    RaiseRecord, RefusalWording, RefusedCommand, RefusedCommandFiling,
+    CommandGrantOutcome, CommandGrantSource, DecisionDeliveryFailure, DecisionDispatch,
+    DecisionIndexPage, FollowedApproval, LiveCommandGrant, MAX_PENDING_REFUSED_COMMANDS,
+    NewDecisionRequest, RaiseRecord, RefusalWording, RefusedCommand, RefusedCommandFiling,
 };
 pub use email::{
     EmailAttachmentSnapshot, EmailImport, EmailMessageSnapshot, EmailReplyDispatch,
@@ -554,7 +556,9 @@ const WORKER_SKILLS_SCHEMA_MARKER: i64 = 236;
 const OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER: i64 = 237;
 /// Workers in one repository share its untouched work (ADR 0198).
 const SHARED_TASKS_SCHEMA_MARKER: i64 = 238;
-const CURRENT_SCHEMA_VERSION: i64 = SHARED_TASKS_SCHEMA_MARKER;
+/// Queen's GO lets one exact merge or deploy command run once (ADR 0203).
+const QUEEN_GO_COMMANDS_SCHEMA_MARKER: i64 = 239;
+const CURRENT_SCHEMA_VERSION: i64 = QUEEN_GO_COMMANDS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1107,6 +1111,22 @@ pub enum TaskStoreError {
         "a task-scoped worker question must go to that task's current assignee; assign the work first, or explicitly request a managed Scout second opinion"
     )]
     QueenMessageRecipientNotAssigned,
+    /// Queen's GO named a command Swarm cannot allow without a card
+    /// (ADR 0203). `why` says what to send instead.
+    #[error("{why}")]
+    GoCommandRefused { why: &'static str },
+    /// Queen's GO cannot allow a command while she may not grant command
+    /// cards (ADR 0158, ADR 0203).
+    #[error(
+        "the operator has not turned on \"Queen grants command cards\", so a GO cannot allow a command; send the instruction without allow_command, and the worker files a command card if its auto mode refuses the command"
+    )]
+    QueenGoNeedsQueenGrants,
+    /// Queen's GO cannot allow a command for a worker with no open session
+    /// (ADR 0203).
+    #[error(
+        "that worker has no open session, so nothing could run the command; a later session would inherit a permission it was never given. Send the instruction once its session is running"
+    )]
+    QueenGoWorkerNotRunning,
     /// Queen messaged a worker on a closed task (ADR 0184).
     #[error(
         "that task is {state}, and a message on a closed task is dropped before its worker can read it, so nothing was sent. Send it with swarm_message_worker on an open task of that worker, or tell the operator if none is open"
@@ -5229,6 +5249,12 @@ fn migrate_worker_skill_schema_steps(
     }
     if schema_version < SHARED_TASKS_SCHEMA_MARKER {
         crate::shared_tasks::migrate_shared_tasks(transaction, SHARED_TASKS_SCHEMA_MARKER)?;
+    }
+    if schema_version < QUEEN_GO_COMMANDS_SCHEMA_MARKER {
+        crate::queen_go_commands::migrate_queen_go_commands(
+            transaction,
+            QUEEN_GO_COMMANDS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -11966,6 +11992,16 @@ mod tests {
                  ALTER TABLE worker_profiles DROP COLUMN repository",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'trigger' AND name = 'shared_task_has_no_holder')",
+        },
+        // Queen's GO lets one exact merge or deploy command run once
+        // (ADR 0203): one table and its index.
+        SchemaStep {
+            table: "queen_go_commands",
+            artifact: "queen_go_commands",
+            undo_sql: "DROP INDEX IF EXISTS queen_go_commands_live;
+                 DROP TABLE queen_go_commands;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'queen_go_commands')",
         },
     ];
 
