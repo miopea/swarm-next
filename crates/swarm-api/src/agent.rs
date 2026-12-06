@@ -1787,8 +1787,8 @@ impl AgentMcp {
                     worker_id,
                     input.pin_reason.as_deref(),
                 )?;
-                if let swarm_persistence::TaskRouting::Shared(mark) = &routing {
-                    return structured(self.shared_assignment_answer(&task, mark)?);
+                if let swarm_persistence::TaskRouting::Shared { mark, declined_pin } = &routing {
+                    return structured(self.shared_assignment_answer(&task, mark, *declined_pin)?);
                 }
                 // SAYS SO AT THE MOMENT OF THE CALL. Assigning to a worker with
                 // no session succeeds and reaches nobody: there is no session to
@@ -4098,11 +4098,13 @@ impl AgentMcp {
     }
 
     /// What Queen is told when assigning shared a task (ADR 0198): who it is
-    /// shared with, and whether any of them can take it without her.
+    /// shared with, whether any of them can take it without her, and why a
+    /// pin she asked for was declined (ADR 0200).
     fn shared_assignment_answer(
         &self,
         task: &swarm_domain::Task,
         mark: &swarm_persistence::SharedTaskMark,
+        declined_pin: bool,
     ) -> Result<Value, ApplicationError> {
         let live = self
             .tasks
@@ -4120,8 +4122,8 @@ impl AgentMcp {
         let what_happens = if mark.workers.iter().any(|worker| live.contains(&worker.id)) {
             format!(
                 "Shared in {} with {names}. No worker holds it: Swarm hands it to the first of \
-                 them to rest with no work of its own. To give it to one of them now, assign \
-                 again with pin_reason.",
+                 them to rest with no work of its own, in board order. To hold it back until \
+                 other work is done, block it with prerequisite_id.",
                 mark.label
             )
         } else {
@@ -4136,6 +4138,15 @@ impl AgentMcp {
             object.insert("routing".into(), json!("shared"));
             object.insert("shared".into(), json!(mark));
             object.insert("what_happens".into(), json!(what_happens));
+            if declined_pin {
+                object.insert("pin_declined".into(), json!(format!(
+                    "pin_reason was not applied. Every worker of {} is the same kind of worker, \
+                     so none lacks what a pin would be for, and untouched work stays shared by \
+                     all of them (ADR 0200). Continuity is not a reason to pin: whoever is free \
+                     takes the next task.",
+                    mark.label
+                )));
+            }
         }
         Ok(value)
     }
@@ -6419,7 +6430,7 @@ fn assign_task_tool() -> Tool {
         "swarm_assign_task",
         "Queen only: assign durable work to the stable worker whose workspace owns the task's repository. Sleeping workers are valid: assignment queues a guarded wake, and Queen must observe the live session before moving work to Active. \
          SHARED REPOSITORIES (ADR 0198): where two or more workers work in the named worker's repository, assigning untouched work (Draft, Ready or Blocked, never started) WITHOUT pin_reason SHARES it with all of them. No worker holds it; Swarm hands it to the first of them to rest with no work of its own, and the answer says routing=shared and names the repository and its workers. Swarm wakes nobody for Shared work: while none of them is live it stays in your queue until you wake one. \
-         Pass pin_reason to give the task to the named worker alone, for example work that needs a browser or a tool only that worker has; the answer says routing=pinned. Swarm does not know which worker has which tools, so routing such work without a pin is a mistake only you can prevent. Started work goes to the named worker as before (routing=assigned), and so does all work in a repository with one worker.",
+         PINS (ADR 0200): pin_reason gives untouched work to the named worker alone ONLY where that repository's workers are not all the same kind (provider), for example work that needs Claude in Chrome when a sibling runs another model; the answer says routing=pinned. Where every worker there is the same kind, none lacks what a pin would be for, so the pin is declined and the task is shared anyway (routing=shared with pin_declined). Continuity, who ran similar work, or who knows the code is never a reason to pin: whoever is free takes the next task in board order. To keep work in order, block the later task with prerequisite_id; a Shared task can be Blocked and comes back Ready and still shared. Started work goes to the named worker as before (routing=assigned), and so does all work in a repository with one worker.",
         &json!({
             "type": "object",
             "properties": {
@@ -6429,7 +6440,7 @@ fn assign_task_tool() -> Tool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": swarm_persistence::MAX_PIN_REASON_CHARS,
-                    "description": "Why this task must go to the named worker alone. Recorded in its history and shown on its card."
+                    "description": "What the named worker has that its repository's other workers lack. Applied only where they are not all the same kind (ADR 0200); recorded in its history and shown on its card."
                 }
             },
             "required": ["task_id", "worker_id"],
@@ -12770,24 +12781,29 @@ mod tests {
 
     /// Queen is told what assigning did where a repository has two workers
     /// (ADR 0198): untouched work is Shared with both and names them, a pin
-    /// gives it to one with its reason, and her listing shows the same.
+    /// gives it to one with its reason where they differ in kind (ADR 0200),
+    /// and her listing shows the same.
     #[tokio::test]
     async fn assigning_in_a_shared_repository_says_whether_it_was_shared_or_pinned() {
         let (bridge, store, queen_id, _worker_id, _) = setup();
         let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
         let workers = [
-            ("Fern", "/workspace/fern", 2),
-            ("Fern 2", "/workspace/fern-2", 3),
+            (
+                "Fern",
+                swarm_domain::ProviderKind::ClaudeCode,
+                "/workspace/fern",
+                2,
+            ),
+            (
+                "Fern 2",
+                swarm_domain::ProviderKind::Codex,
+                "/workspace/fern-2",
+                3,
+            ),
         ]
-        .map(|(name, workspace, position)| {
+        .map(|(name, kind, workspace, position)| {
             let worker = store
-                .create_worker(
-                    name,
-                    swarm_domain::ProviderKind::ClaudeCode,
-                    workspace,
-                    false,
-                    position,
-                )
+                .create_worker(name, kind, workspace, false, position)
                 .unwrap();
             store
                 .set_worker_repository(worker.id, Some("/workspace/fern/.git"))
@@ -12829,7 +12845,7 @@ mod tests {
         .await;
         let pinned = assign(json!({
             "task_id": tasks[1].id.to_string(),
-            "worker_id": workers[1].id.to_string(),
+            "worker_id": workers[0].id.to_string(),
             "pin_reason": "needs Claude in Chrome",
         }))
         .await;
@@ -12853,7 +12869,7 @@ mod tests {
         assert_eq!(pinned["pin_reason"], json!("needs Claude in Chrome"));
         assert_eq!(
             pinned["assigned_worker_id"],
-            json!(workers[1].id.to_string())
+            json!(workers[0].id.to_string())
         );
 
         let listed = response_json(
@@ -12872,6 +12888,68 @@ mod tests {
         let listing = listed["result"]["structuredContent"].to_string();
         assert!(listing.contains("\"shared_note\""), "{listed}");
         assert!(listing.contains("needs Claude in Chrome"), "{listed}");
+    }
+
+    /// ADR 0200: where every worker of the repository is the same kind, Queen's
+    /// pin on untouched work is declined. The task is shared anyway, and the
+    /// answer says so and why, so she stops pinning for continuity.
+    #[tokio::test]
+    async fn a_pin_among_workers_of_one_kind_is_declined_and_says_why() {
+        let (bridge, store, queen_id, _worker_id, _) = setup();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let workers = [
+            ("Moss", "/workspace/moss", 2),
+            ("Moss 2", "/workspace/moss-2", 3),
+        ]
+        .map(|(name, workspace, position)| {
+            let worker = store
+                .create_worker(
+                    name,
+                    swarm_domain::ProviderKind::ClaudeCode,
+                    workspace,
+                    false,
+                    position,
+                )
+                .unwrap();
+            store
+                .set_worker_repository(worker.id, Some("/workspace/moss/.git"))
+                .unwrap();
+            worker
+        });
+        let task = store
+            .create_task("Same ingest family", "/workspace/moss")
+            .unwrap();
+        store
+            .transition_task(task.id, swarm_domain::TaskState::Ready)
+            .unwrap();
+
+        let answer = response_json(
+            handle(
+                bridge,
+                plain_state(),
+                mcp_request(
+                    Some(&queen_token),
+                    "tools/call",
+                    &json!({ "name": "swarm_assign_task", "arguments": {
+                        "task_id": task.id.to_string(),
+                        "worker_id": workers[1].id.to_string(),
+                        "pin_reason": "Worker 2 runs these",
+                    }}),
+                ),
+            )
+            .await,
+        )
+        .await["result"]["structuredContent"]
+            .clone();
+
+        assert_eq!(answer["routing"], json!("shared"), "{answer}");
+        assert_eq!(answer["assigned_worker_id"], Value::Null);
+        let declined = answer["pin_declined"].as_str().unwrap_or_default();
+        assert!(declined.contains("same kind of worker"), "{answer}");
+        assert!(
+            declined.contains("Continuity is not a reason to pin"),
+            "{answer}"
+        );
     }
 
     /// A session that appeared with no explanation is the same failure a silent
