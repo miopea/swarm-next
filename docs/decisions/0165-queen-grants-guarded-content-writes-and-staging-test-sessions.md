@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-11-06
+- Amended by: ADR 0203. These two kinds are no longer the only production
+  work Queen may grant.
 - Decided by: the operator, 2026-11-06. They asked for a review of the
   command cards they had approved, "to see if we can move more to the queen
   and also is the queen approving them as we planned or are they getting hung

@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-11-02
+- Amended by: ADR 0203. Queen can name the exact deploy workflow command,
+  which then runs once with no card.
 - Decided by: the operator, on task 01a19a4b (2026-11-02). They asked for
   ideas to cut the "allow this command" cards that stall workers. Of four,
   they chose "Queen's go covers deploys" ("Queen stops asking for a command

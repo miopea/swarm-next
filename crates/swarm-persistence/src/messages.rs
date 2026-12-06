@@ -305,6 +305,23 @@ impl TaskStore {
     ) -> Result<TaskMessage, TaskStoreError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction()?;
+        let message =
+            Self::insert_queen_worker_message(&tx, task_id, worker_id, purpose, body, now)?;
+        tx.commit()?;
+        Ok(message)
+    }
+
+    /// Queen's message to a worker inside the caller's transaction, with every
+    /// check `send_queen_worker_message` makes. Queen's GO (ADR 0203) writes
+    /// its allowance in the same transaction.
+    pub(crate) fn insert_queen_worker_message(
+        tx: &rusqlite::Transaction<'_>,
+        task_id: TaskId,
+        worker_id: WorkerId,
+        purpose: WorkerMessagePurpose,
+        body: &str,
+        now: i64,
+    ) -> Result<TaskMessage, TaskStoreError> {
         let task: Option<(Option<String>, String)> = tx
             .query_row(
                 "SELECT assigned_worker_id, state FROM tasks WHERE id = ?1 AND removed_at IS NULL",
@@ -373,7 +390,7 @@ impl TaskStore {
             }
         }
         let message = Self::insert_task_message(
-            &tx,
+            tx,
             task_id,
             MessageEnd::queen(),
             MessageEnd::worker(worker_id),
@@ -384,9 +401,8 @@ impl TaskStore {
         // (ADR 0166), recorded with it so neither exists without the other.
         // The coordination pass brings the task back.
         if purpose == WorkerMessagePurpose::AssignedTask {
-            crate::task_waits::answer_queen_wait(&tx, task_id, now)?;
+            crate::task_waits::answer_queen_wait(tx, task_id, now)?;
         }
-        tx.commit()?;
         Ok(message)
     }
 

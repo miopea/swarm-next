@@ -11536,6 +11536,14 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "queen_message_routing_refused",
             error.to_string(),
         ),
+        TaskStoreError::GoCommandRefused { .. } => ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "go_command_refused",
+            error.to_string(),
+        ),
+        TaskStoreError::QueenGoNeedsQueenGrants | TaskStoreError::QueenGoWorkerNotRunning => {
+            ApiError::new(StatusCode::CONFLICT, "queen_go_refused", error.to_string())
+        }
         TaskStoreError::InvalidTaskMessage { .. } => ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_task_message",
