@@ -6,6 +6,10 @@
 //! writes the skills a worker is offered and its brief into `<worker>.skills`,
 //! beside its MCP config, as a plugin named `swarm`. The terminal host loads
 //! that folder with `--plugin-dir` once it holds the plugin's manifest.
+//!
+//! Each skill keeps to 60 lines at 80-column wrap, and the detail it leaves
+//! out is in a `README.md` beside it, which a session reads only when it opens
+//! it (ADR 0199).
 
 use std::{
     collections::BTreeSet,
@@ -30,10 +34,14 @@ use super::{ApiError, AppState, authorize, task_store, task_store_error, unix_ti
 /// actually has.
 const SERVER_PLACEHOLDER: &str = "{{SWARM_SERVER}}";
 
-/// The placeholder `coordinate` uses for Queen's procedures. They are written
-/// from the same text each review's prompt carries, so the two cannot drift
-/// (ADR 0192).
+/// The placeholder `coordinate`'s README uses for Queen's procedures. They are
+/// written from the same text each review's prompt carries, so the two cannot
+/// drift (ADR 0192, ADR 0199).
 const QUEEN_PROCEDURES_PLACEHOLDER: &str = "{{QUEEN_PROCEDURES}}";
+
+/// The file beside each `SKILL.md` that holds what the skill leaves out
+/// (ADR 0199).
+const README_FILE: &str = "README.md";
 
 /// One of Swarm's skills.
 pub(crate) struct WorkerSkill {
@@ -44,6 +52,9 @@ pub(crate) struct WorkerSkill {
     /// The roles it is offered to.
     pub(crate) roles: &'static [WorkerRole],
     text: &'static str,
+    /// The detail and the cases behind the skill, written beside it as
+    /// `README.md` (ADR 0199).
+    readme: &'static str,
 }
 
 /// Every skill Swarm ships, in the order Settings lists them.
@@ -53,6 +64,7 @@ pub(crate) const WORKER_SKILLS: &[WorkerSkill] = &[
         summary: "Files work raised in the middle of other work to the board as a draft, so the ask survives and the current work carries on.",
         roles: &[WorkerRole::Queen, WorkerRole::Worker],
         text: include_str!("../skills/task/SKILL.md"),
+        readme: include_str!("../skills/task/README.md"),
     },
     // Queen does not commit work, so the checkpoint is not hers.
     WorkerSkill {
@@ -60,6 +72,7 @@ pub(crate) const WORKER_SKILLS: &[WorkerSkill] = &[
         summary: "Runs the project's checks, then commits only what the worker changed, or commits nothing and says what failed.",
         roles: &[WorkerRole::Worker],
         text: include_str!("../skills/swarm-checkpoint/SKILL.md"),
+        readme: include_str!("../skills/swarm-checkpoint/README.md"),
     },
     // Queen's procedures outside a review: her brief keeps only her rules.
     WorkerSkill {
@@ -67,6 +80,7 @@ pub(crate) const WORKER_SKILLS: &[WorkerSkill] = &[
         summary: "Queen's procedures for triaging, routing and recovering work when she is not in a review, the same ones each review's prompt carries.",
         roles: &[WorkerRole::Queen],
         text: include_str!("../skills/coordinate/SKILL.md"),
+        readme: include_str!("../skills/coordinate/README.md"),
     },
     // Queen routes and reviews; checking a task before building it is a
     // worker's step.
@@ -75,18 +89,21 @@ pub(crate) const WORKER_SKILLS: &[WorkerSkill] = &[
         summary: "Checks a task's claims against live state before building, so work already done or resting on something no longer true is found in minutes.",
         roles: &[WorkerRole::Worker],
         text: include_str!("../skills/verify-premise/SKILL.md"),
+        readme: include_str!("../skills/verify-premise/README.md"),
     },
     WorkerSkill {
         name: "decisions",
         summary: "Writes decision requests whose every option can be defended, and cites a decision only for what the operator decided.",
         roles: &[WorkerRole::Queen, WorkerRole::Worker],
         text: include_str!("../skills/decisions/SKILL.md"),
+        readme: include_str!("../skills/decisions/README.md"),
     },
     WorkerSkill {
         name: "report-a-finding",
         summary: "Makes a reported finding checkable by its reader, and rules out the ways a session's own view fakes an absence.",
         roles: &[WorkerRole::Queen, WorkerRole::Worker],
         text: include_str!("../skills/report-a-finding/SKILL.md"),
+        readme: include_str!("../skills/report-a-finding/README.md"),
     },
 ];
 
@@ -187,6 +204,8 @@ fn write_plugin(
         private_directory(&directory)?;
         let text = skill_text(skill, server);
         crate::agent::write_private_atomic(&directory.join("SKILL.md"), text.as_bytes())?;
+        let readme = readme_text(skill, server);
+        crate::agent::write_private_atomic(&directory.join(README_FILE), readme.as_bytes())?;
     }
     crate::agent::write_private_atomic(
         &folder.join(RESUME_BRIEF_FILE),
@@ -242,19 +261,31 @@ fn resume_hooks() -> String {
 }
 
 /// A skill's text as its worker receives it: tools named under that worker's
-/// server, and Queen's procedures written in where `coordinate` asks.
+/// server.
 fn skill_text(skill: &WorkerSkill, server: &str) -> String {
-    skill.text.replace(SERVER_PLACEHOLDER, server).replace(
+    rendered(skill.text, server)
+}
+
+/// A skill's README as its worker receives it: tools named under that
+/// worker's server, and Queen's procedures written in where `coordinate`'s
+/// asks.
+fn readme_text(skill: &WorkerSkill, server: &str) -> String {
+    rendered(skill.readme, server)
+}
+
+fn rendered(text: &str, server: &str) -> String {
+    text.replace(SERVER_PLACEHOLDER, server).replace(
         QUEEN_PROCEDURES_PLACEHOLDER,
         &crate::agent::QUEEN_PROCEDURES.join("\n\n"),
     )
 }
 
-/// Every Swarm tool a skill's text names, as a session reads it: bare, or
-/// under its server's `mcp__` prefix.
+/// Every Swarm tool a skill's text or its README names, as a session reads
+/// it: bare, or under its server's `mcp__` prefix.
 #[cfg(test)]
 pub(crate) fn tools_named(skill: &WorkerSkill) -> BTreeSet<String> {
-    skill_text(skill, "swarm")
+    [skill_text(skill, "swarm"), readme_text(skill, "swarm")]
+        .join("\n")
         .split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
         .filter_map(|word| word.rsplit("__").next())
         .filter(|word| word.starts_with("swarm_"))
@@ -402,8 +433,9 @@ mod tests {
         );
     }
 
-    /// ADR 0192: Queen's procedures left her brief for `coordinate`, which is
-    /// written from the same text each review's prompt carries, whole.
+    /// ADR 0192, ADR 0199: Queen's procedures left her brief for
+    /// `coordinate`, whose README is written from the same text each review's
+    /// prompt carries, whole. The skill itself indexes them, one line each.
     #[test]
     fn queens_coordinate_skill_holds_every_procedure_her_brief_left_out() {
         let directory = tempfile::tempdir().unwrap();
@@ -416,20 +448,80 @@ mod tests {
         )
         .unwrap();
 
-        let coordinate =
-            std::fs::read_to_string(folder.join("skills/coordinate/SKILL.md")).unwrap();
+        let skill = std::fs::read_to_string(folder.join("skills/coordinate/SKILL.md")).unwrap();
+        let readme = std::fs::read_to_string(folder.join("skills/coordinate/README.md")).unwrap();
+        let index = skill.to_lowercase();
         for procedure in crate::agent::QUEEN_PROCEDURES {
-            assert!(coordinate.contains(procedure), "missing: {procedure}");
+            assert!(readme.contains(procedure), "missing: {procedure}");
+            // The index names each procedure by its heading, so a procedure
+            // added or renamed without its index line fails here.
+            let heading = procedure
+                .split_once(". ")
+                .map_or(procedure, |(heading, _)| heading)
+                .to_lowercase();
+            assert!(
+                index.contains(&format!("**{heading}:**")),
+                "the index misses {heading}: {skill}"
+            );
+        }
+        assert_eq!(
+            skill.matches("\n- **").count(),
+            crate::agent::QUEEN_PROCEDURES.len(),
+            "{skill}"
+        );
+        for text in [&skill, &readme] {
+            assert!(!text.contains(QUEEN_PROCEDURES_PLACEHOLDER), "{text}");
         }
         assert!(
-            !coordinate.contains(QUEEN_PROCEDURES_PLACEHOLDER),
-            "{coordinate}"
+            readme.contains("nothing below widens what you may do"),
+            "{readme}"
         );
         assert!(
-            coordinate.contains("nothing below widens what you may do"),
-            "{coordinate}"
+            skill.contains("nothing in them widens what you may do"),
+            "{skill}"
         );
         assert!(!folder.join("skills/swarm-checkpoint").exists());
+    }
+
+    /// Lines as the operator's budget counts them: at 80-column wrap, so a
+    /// 200-character line counts 3, and a blank line counts none.
+    fn wrapped_lines(text: &str) -> usize {
+        text.lines()
+            .map(|line| line.chars().count().div_ceil(80))
+            .sum()
+    }
+
+    /// ADR 0199: each skill, as Queen or a worker receives it, keeps to the
+    /// 60 lines the operator set for every shared skill, and names the README
+    /// that holds what it leaves out.
+    #[test]
+    fn each_skill_keeps_to_sixty_lines_and_names_its_readme() {
+        const BUDGET: usize = 60;
+        // The count measures: a long line counts by its wrap, a blank by
+        // nothing, and coordinate with Queen's procedures written into it,
+        // as it was before ADR 0199, is over.
+        assert_eq!(wrapped_lines(&format!("{}\n\nx", "a".repeat(200))), 4);
+        assert!(wrapped_lines(&crate::agent::QUEEN_PROCEDURES.join("\n\n")) > BUDGET);
+
+        for skill in WORKER_SKILLS {
+            let text = skill_text(skill, "swarm-next");
+            let lines = wrapped_lines(&text);
+            assert!(
+                lines <= BUDGET,
+                "{} is {lines} lines; what it leaves out belongs in its {README_FILE}",
+                skill.name
+            );
+            assert!(
+                text.contains(README_FILE),
+                "{} must name its {README_FILE}",
+                skill.name
+            );
+            let readme = readme_text(skill, "swarm-next");
+            assert!(readme.starts_with("# "), "{}: {readme}", skill.name);
+            for written in [&text, &readme] {
+                assert!(!written.contains("{{"), "{}: {written}", skill.name);
+            }
+        }
     }
 
     /// ADR 0191: a skill the operator turned off is left out, and it is
@@ -480,6 +572,18 @@ mod tests {
         );
         assert!(!task.contains(SERVER_PLACEHOLDER), "{task}");
         assert!(folder.join("skills/swarm-checkpoint/SKILL.md").is_file());
+        for skill in [
+            "task",
+            "swarm-checkpoint",
+            "verify-premise",
+            "decisions",
+            "report-a-finding",
+        ] {
+            let readme =
+                std::fs::read_to_string(folder.join(format!("skills/{skill}/{README_FILE}")))
+                    .unwrap();
+            assert!(readme.starts_with("# "), "{skill}: {readme}");
+        }
     }
 
     /// A skill turned off since the last start leaves the folder. A worker
