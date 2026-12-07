@@ -65,6 +65,7 @@ mod message_delivery_tests;
 mod microsoft_oauth;
 mod migration;
 mod native_operator_sources;
+mod notices;
 mod notifications;
 mod orchestration;
 mod outlook;
@@ -5568,6 +5569,8 @@ fn api_router(state: AppState) -> Router {
             "/api/v1/runtime/queen-history",
             get(queen_run_history::list),
         )
+        .route("/api/v1/notices", get(notices::list))
+        .route("/api/v1/notices/{id}/read", post(notices::mark_read))
         .route(
             "/api/v1/runtime/coordination-passes",
             get(coordination_passes::read),
