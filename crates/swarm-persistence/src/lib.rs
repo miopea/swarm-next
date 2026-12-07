@@ -71,13 +71,13 @@ mod queen_releases;
 pub use permission_prompts::PermissionPrompt;
 mod release_cards;
 pub use release_cards::{
-    RELEASE_CARD_ACTION, RELEASE_CARD_GRACE_SECONDS, RELEASE_CARD_WITHDRAWAL, ReleaseCardDue,
-    ReleaseCardFiling, ReleaseCardTask,
+    RELEASE_CARD_ACTION, RELEASE_CARD_GRACE_SECONDS, RELEASE_CARD_SERVED_WITHDRAWAL,
+    RELEASE_CARD_WITHDRAWAL, ReleaseCardDue, ReleaseCardFiling, ReleaseCardTask,
 };
 mod release_waits;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
-    ReleaseWaitCard, ReleaseWaitMerge, ReleaseWaitRead,
+    ReleaseWaitCard, ReleaseWaitDeployment, ReleaseWaitMerge, ReleaseWaitRead,
 };
 mod settings_restart;
 mod task_reads;
@@ -586,7 +586,10 @@ const NOTICES_SCHEMA_MARKER: i64 = 243;
 const RELAYED_WAITS_SCHEMA_MARKER: i64 = 244;
 /// The write Swarm made to a terminal and never saw it draw (ADR 0212).
 const UNDRAWN_WRITES_SCHEMA_MARKER: i64 = 245;
-const CURRENT_SCHEMA_VERSION: i64 = UNDRAWN_WRITES_SCHEMA_MARKER;
+/// Merged work a production deployment already carries waits for no release
+/// (ADR 0216).
+const SERVED_RELEASE_WAITS_SCHEMA_MARKER: i64 = 246;
+const CURRENT_SCHEMA_VERSION: i64 = SERVED_RELEASE_WAITS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5316,6 +5319,17 @@ fn migrate_worker_skill_schema_steps(
     }
     if schema_version < UNDRAWN_WRITES_SCHEMA_MARKER {
         crate::undrawn_writes::migrate(transaction, UNDRAWN_WRITES_SCHEMA_MARKER)?;
+    }
+    if schema_version < SERVED_RELEASE_WAITS_SCHEMA_MARKER {
+        // NULL on every stay already read: the next sweep reads each live one
+        // again and says whether production carries its merge.
+        add_column_once(
+            transaction,
+            "release_waits",
+            "served_by",
+            "TEXT CHECK (served_by IS NULL OR merged_at IS NOT NULL)",
+            SERVED_RELEASE_WAITS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -12116,6 +12130,13 @@ mod tests {
             artifact: "undrawn_write_marker",
             undo_sql: "ALTER TABLE worker_sessions DROP COLUMN undrawn_write_sequence;
                        ALTER TABLE worker_sessions DROP COLUMN undrawn_write_marker",
+            probe_sql: "",
+        },
+        // Merged work production already carries (ADR 0216).
+        SchemaStep {
+            table: "release_waits",
+            artifact: "served_by",
+            undo_sql: "",
             probe_sql: "",
         },
     ];

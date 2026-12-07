@@ -13,12 +13,14 @@
 //!   place, records nothing, so the next sweep asks again.
 //! - **It does not see squash or rebase merges.** Their recorded commits never
 //!   reach the default branch, so such a stay reads as not merged.
+//! - **It does not trust a deployment's words.** A stay is serving only when a
+//!   production record names a commit git places after its merge (ADR 0216).
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use swarm_persistence::ReleaseWaitMerge;
+use swarm_persistence::{ReleaseWaitDeployment, ReleaseWaitMerge};
 
 use crate::AppState;
 use crate::runtime::git_output;
@@ -62,6 +64,13 @@ impl AppState {
                 continue;
             };
             if let Some(merge) = merge_of_stay(workspace, &branch, &read.commits) {
+                // Only a live stay can raise a row or a card, so only its
+                // deployments are worth asking git about.
+                let merge = if read.left_at.is_none() {
+                    with_serving_deployment(workspace, merge, &read.deployments)
+                } else {
+                    merge
+                };
                 observed.push((read, merge));
             }
         }
@@ -121,7 +130,57 @@ fn merge_of_stay(workspace: &Path, branch: &str, commits: &[String]) -> Option<R
     Some(ReleaseWaitMerge::Merged {
         merged_at,
         merge_commit,
+        served_by: None,
     })
+}
+
+/// The most commit names one deployment record is searched for.
+const MAX_COMMITS_PER_DEPLOYMENT: usize = 4;
+
+/// Names the production deployment that already carries a merged stay's
+/// merge: the newest record naming a commit that the merge is part of
+/// (ADR 0216).
+///
+/// A record's reference is free text, and its environment saying production
+/// says where, not what. So a commit it names counts only when git places the
+/// merge at or before it. A name git cannot read, such as a run number or
+/// another repository's commit, counts for nothing.
+fn with_serving_deployment(
+    workspace: &Path,
+    merge: ReleaseWaitMerge,
+    deployments: &[ReleaseWaitDeployment],
+) -> ReleaseWaitMerge {
+    let ReleaseWaitMerge::Merged {
+        merged_at,
+        merge_commit,
+        ..
+    } = merge
+    else {
+        return merge;
+    };
+    let served_by = deployments
+        .iter()
+        .find(|deployment| {
+            named_commits(&deployment.reference)
+                .any(|named| is_ancestor(workspace, &merge_commit, named) == Some(true))
+        })
+        .map(|deployment| deployment.id.clone());
+    ReleaseWaitMerge::Merged {
+        merged_at,
+        merge_commit,
+        served_by,
+    }
+}
+
+/// The commit names a reference carries: words of 7 to 40 hex digits. Hex
+/// only, so none can be read as an option or a revision expression.
+fn named_commits(reference: &str) -> impl Iterator<Item = &str> {
+    reference
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| {
+            (7..=40).contains(&word.len()) && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .take(MAX_COMMITS_PER_DEPLOYMENT)
 }
 
 /// When one commit reached the default branch, and the commit that brought it.
@@ -197,9 +256,11 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use swarm_persistence::ReleaseWaitMerge;
+    use swarm_persistence::{ReleaseWaitDeployment, ReleaseWaitMerge};
 
-    use super::{CommitMerge, default_branch, merge_of_commit, merge_of_stay};
+    use super::{
+        CommitMerge, default_branch, merge_of_commit, merge_of_stay, with_serving_deployment,
+    };
 
     /// A real repository with a real remote, because every answer here is a
     /// fact about what git says. A stub would only repeat this author's
@@ -290,6 +351,91 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
+    /// A stay is served only by a production record naming a commit git
+    /// places at or after its merge (ADR 0216). Measured 2026-12-07: one task's
+    /// merge reached production in later deploys whose records named only the
+    /// commits deployed, and it raised a release card eight times in a day.
+    #[test]
+    fn production_serves_a_merge_only_through_a_commit_that_carries_it() {
+        let repository = Repository::new();
+        repository.git(&["checkout", "--quiet", "-b", "feature"]);
+        let head = repository.commit("work", 2_000);
+        repository.git(&["checkout", "--quiet", "main"]);
+        repository.git_at(
+            &["merge", "--quiet", "--no-ff", "-m", "merge", "feature"],
+            3_000,
+        );
+        let merge = repository.git(&["rev-parse", "HEAD"]);
+        let later = repository.commit("later", 4_000);
+        repository.git(&["checkout", "--quiet", "-b", "older", &format!("{merge}~1")]);
+        let before = repository.commit("before", 2_500);
+        repository.git(&["checkout", "--quiet", "main"]);
+
+        let served_by = |references: &[&str]| {
+            let deployments = references
+                .iter()
+                .enumerate()
+                .map(|(index, reference)| ReleaseWaitDeployment {
+                    id: format!("deployment-{index}"),
+                    reference: (*reference).to_owned(),
+                })
+                .collect::<Vec<_>>();
+            match with_serving_deployment(
+                repository.path(),
+                ReleaseWaitMerge::Merged {
+                    merged_at: 3_000,
+                    merge_commit: merge.clone(),
+                    served_by: None,
+                },
+                &deployments,
+            ) {
+                ReleaseWaitMerge::Merged { served_by, .. } => served_by,
+                ReleaseWaitMerge::NotMerged => panic!("a merged stay stays merged"),
+            }
+        };
+
+        // A later deploy carries it, named in full or abbreviated, among other
+        // words; so does a record naming the merge itself.
+        assert_eq!(
+            served_by(&[&format!(
+                "swap 12345678901 serves main {later} (carries #9)"
+            )]),
+            Some("deployment-0".to_owned())
+        );
+        assert_eq!(
+            served_by(&[&format!("main {}", &later[..8])]),
+            Some("deployment-0".to_owned())
+        );
+        assert_eq!(
+            served_by(&["release-9", &format!("#9, merged as {merge}")]),
+            Some("deployment-1".to_owned()),
+            "the first record that carries it"
+        );
+        // Never through a commit before the merge, the pull request's own head,
+        // a commit beside it, a name git cannot place, or words alone.
+        for reference in [
+            format!("main {before}"),
+            format!("pull request head {head}"),
+            "main 0123456789abcdef0123456789abcdef01234567".to_owned(),
+            "production, run 47919211716".to_owned(),
+            "release-9".to_owned(),
+        ] {
+            assert_eq!(served_by(&[&reference]), None, "{reference}");
+        }
+        assert_eq!(
+            with_serving_deployment(
+                repository.path(),
+                ReleaseWaitMerge::NotMerged,
+                &[ReleaseWaitDeployment {
+                    id: "deployment-0".to_owned(),
+                    reference: format!("main {later}"),
+                }],
+            ),
+            ReleaseWaitMerge::NotMerged,
+            "work that has not merged is never served"
+        );
+    }
+
     #[test]
     fn a_merged_pull_request_is_dated_by_its_merge_commit() {
         let repository = Repository::new();
@@ -355,6 +501,7 @@ mod tests {
             Some(ReleaseWaitMerge::Merged {
                 merged_at: 2_000,
                 merge_commit: first,
+                served_by: None,
             })
         );
     }

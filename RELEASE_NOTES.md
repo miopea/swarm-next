@@ -22,6 +22,7 @@ else the release carries.
 This release brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update.
 
 ### Fixes
+- The Release it card no longer comes back for merged work that is already in production. Work shipped in pieces stays in Awaiting release until its last piece, and the card kept asking you to release a merge production was already running, as often as every two hours. Swarm now checks the deployments recorded for the task, and a card already showing for such work is taken down.
 - A terminal that stops reading what is typed into it, as Claude's does while it compacts, no longer holds up typing into every other terminal, or the reports their hooks send. Text sent to the busy terminal still lands. A second message sent while it is still busy is turned away whole instead of piling up behind the first. (after the worker engine update)
 - An answer you give in a worker's terminal now settles its card in Needs you even when Claude attached its own tracking details to the question. Before, those answers were dropped without a word and the card stayed in Needs you. (after the worker engine update)
 - When Queen's review lands in her prompt late, which happens when she has just compacted, Swarm now presses Enter on it once she is at rest. Before, it sat there unsent until somebody pressed Enter in her terminal.
