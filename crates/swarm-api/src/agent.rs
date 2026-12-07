@@ -929,7 +929,7 @@ struct AgentMcp {
 /// what one of them accepts. So the pin would not have fired, and this bump is
 /// by judgement rather than by the test catching it. Worth knowing before
 /// trusting the pin as complete.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 51;
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 52;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -939,7 +939,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 51;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 51. Update this and the revision together.
+/// The served surface as of revision 52. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -948,7 +948,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 51;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "8f843bc8f19316b9798313aac32c7c4962a4af17f04dfbb03b95ca2d6854bb56";
+    "80efa26ab921848f0578a3e8bbb24600a52fe4f75ae82d1512b38feb09f6ed55";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1307,6 +1307,7 @@ impl ServerHandler for AgentMcp {
                 retire_task_tool(),
                 hold_reviewed_work_tool(),
                 promote_task_tool(),
+                correct_task_workspace_tool(),
                 sleep_worker_tool(),
                 start_worker_tool(),
                 list_apiary_hives_tool(),
@@ -1440,6 +1441,7 @@ impl AgentMcp {
             "swarm_retire_task" => self.retire_task(arguments),
             "swarm_hold_reviewed_work" => self.hold_reviewed_work(arguments),
             "swarm_promote_task" => self.promote_task(arguments),
+            "swarm_correct_task_workspace" => self.correct_task_workspace(arguments),
             "swarm_sleep_worker" => self.sleep_worker(arguments).await,
             "swarm_start_worker" => self.start_worker(arguments).await,
             "swarm_transition_task" => self.transition_task(arguments).await,
@@ -2579,6 +2581,28 @@ impl AgentMcp {
             "promoted": true,
             "state": task.state,
             "state_changed": false,
+        }))
+    }
+
+    /// Points a task at the workspace its work is in (ADR 0214).
+    fn correct_task_workspace(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<CorrectTaskWorkspaceInput>(arguments)?;
+        let task_id = TaskId::from_str(&input.task_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
+        let (task, previous) = self.tasks.correct_task_workspace(
+            self.principal,
+            task_id,
+            &input.workspace,
+            &input.reason,
+        )?;
+        structured(json!({
+            "task_id": input.task_id,
+            "workspace": task.workspace,
+            "previous_workspace": previous,
+            "state": task.state,
+            "recorded": "The old workspace, the new one and your reason are in this task's history.",
+            "commits": "Commits recorded before this keep the verdict they were read with. They are read in the new workspace when the worker records them again with swarm_record_task_commits, so tell it to.",
+            "assignment": "Unchanged. The workspace says where the code lives, not who works it: if the worker is wrong too, use swarm_assign_task.",
         }))
     }
 
@@ -5665,6 +5689,13 @@ struct PromoteTaskInput {
 }
 
 #[derive(Debug, Deserialize)]
+struct CorrectTaskWorkspaceInput {
+    task_id: String,
+    workspace: String,
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HoldReviewedWorkInput {
     task_id: String,
@@ -6201,6 +6232,24 @@ fn promote_task_tool() -> Tool {
                 "task_id": { "type": "string", "format": "uuid" }
             },
             "required": ["task_id"],
+            "additionalProperties": false
+        }),
+        false,
+    )
+}
+
+fn correct_task_workspace_tool() -> Tool {
+    tool(
+        "swarm_correct_task_workspace",
+        "Queen only: correct the workspace a task was filed against, when its work lives in another repository (ADR 0214). A task's commits are read in its workspace, and unheld Ready work routes to that workspace's workers (ADR 0201), so a task filed against the wrong one has its commits read where they never were. Name a workspace a worker is configured on, exactly as swarm_list_workers shows it, and say why: the old workspace, the new one and your reason go on the task's record. Nothing else moves: not the state, not who holds it. Commits recorded before the correction keep their verdict until the worker records them again. Finished tasks are not changed.",
+        &json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "format": "uuid" },
+                "workspace": { "type": "string", "minLength": 1, "maxLength": 4096 },
+                "reason": { "type": "string", "minLength": 1, "maxLength": 1000 }
+            },
+            "required": ["task_id", "workspace", "reason"],
             "additionalProperties": false
         }),
         false,
@@ -9476,6 +9525,8 @@ mod tests {
         "swarm_hold_reviewed_work",
         // Ordering the board is routing, and routing is Queen's.
         "swarm_promote_task",
+        // Where work belongs is routing too (ADR 0214).
+        "swarm_correct_task_workspace",
         // Standing a worker down is roster work. A worker stopping itself is a
         // different thing and is not this.
         "swarm_sleep_worker",
@@ -18137,6 +18188,143 @@ mod tests {
         assert_eq!(lifted["changed"], true);
         let board = call_as(&bridge, &state, &queen_token, "swarm_list_tasks", json!({})).await;
         assert!(review_entry(&board, &task).get("must_not_touch").is_none());
+    }
+
+    /// ADR 0214 through the real tools: a task filed against the wrong
+    /// workspace is corrected by Queen, with her reason on the record, and the
+    /// worker's next commit report is read in the repository the work is in.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn queen_corrects_a_tasks_workspace_and_commits_are_then_read_there() {
+        use crate::independent_check::tests::{commit_file, repository};
+
+        let (bridge, store, queen_id, _, _directory) = setup();
+        let state = plain_state();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let filed_in = repository();
+        commit_file(filed_in.path(), "README.md", "cards\n", "chore: start");
+        let lives_in = repository();
+        let sha = commit_file(lives_in.path(), "fix.js", "fixed\n", "fix: reconnect");
+        let wrong = filed_in.path().to_str().unwrap();
+        let right = lives_in.path().to_str().unwrap();
+        let worker = store
+            .create_worker("Cards", ProviderKind::ClaudeCode, wrong, false, 1)
+            .unwrap();
+        store
+            .create_worker("Tavern", ProviderKind::ClaudeCode, right, false, 2)
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store.create_task("Fix the bound preset", wrong).unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        let token = bearer_from_path(&bridge.ensure_worker_config(worker.id).unwrap());
+        let id = task.id.to_string();
+        let ok = |response: &Value| {
+            assert_eq!(response["result"]["isError"], false, "{response}");
+            response["result"]["structuredContent"].clone()
+        };
+        let record = || {
+            call_as(
+                &bridge,
+                &state,
+                &token,
+                "swarm_record_task_commits",
+                json!({ "task_id": id, "commits": [sha] }),
+            )
+        };
+
+        // Read where it was filed, the commit is only found elsewhere.
+        let before = ok(&record().await);
+        assert_eq!(before["workspace"], wrong, "{before}");
+        assert_eq!(before["commits"][0]["verdict"], "in_another_workspace");
+        assert_eq!(before["commits"][0]["found_in"], right);
+
+        // A worker has no such tool, and its call changes nothing.
+        let listed = tool_schemas(&bridge, &state, &token).await;
+        assert!(!listed.contains_key("swarm_correct_task_workspace"));
+        let attempt = call_as(
+            &bridge,
+            &state,
+            &token,
+            "swarm_correct_task_workspace",
+            json!({ "task_id": id, "workspace": right, "reason": "It is mine." }),
+        )
+        .await;
+        assert_eq!(attempt["result"]["isError"], true, "{attempt}");
+        assert_eq!(store.get_task(task.id).unwrap().workspace, wrong);
+
+        // Queen is refused a workspace no worker is configured on, the one it
+        // already has, and a correction with no reason.
+        for (arguments, why) in [
+            (
+                json!({ "task_id": id, "workspace": "/nowhere/at/all", "reason": "Moved." }),
+                "not configured",
+            ),
+            (
+                json!({ "task_id": id, "workspace": wrong, "reason": "Moved." }),
+                "unchanged",
+            ),
+            (
+                json!({ "task_id": id, "workspace": right, "reason": "   " }),
+                "no reason",
+            ),
+        ] {
+            let refused = call_as(
+                &bridge,
+                &state,
+                &queen_token,
+                "swarm_correct_task_workspace",
+                arguments,
+            )
+            .await;
+            assert_eq!(refused["result"]["isError"], true, "{why}: {refused}");
+            assert_eq!(store.get_task(task.id).unwrap().workspace, wrong, "{why}");
+        }
+
+        let corrected = ok(&call_as(
+            &bridge,
+            &state,
+            &queen_token,
+            "swarm_correct_task_workspace",
+            json!({ "task_id": id, "workspace": right, "reason": "The fix lives in the fork." }),
+        )
+        .await);
+        assert_eq!(corrected["workspace"], right, "{corrected}");
+        assert_eq!(corrected["previous_workspace"], wrong, "{corrected}");
+        let now = store.get_task(task.id).unwrap();
+        assert_eq!(now.workspace, right);
+        // Only the workspace moved: not the state, not who holds it.
+        assert_eq!(now.state, TaskState::Active);
+        assert_eq!(now.assigned_worker_id, Some(worker.id));
+
+        // The record names both workspaces and the reason, and who wrote it.
+        let events = store.list_task_activity(task.id, 50).unwrap().events;
+        let entry = events
+            .iter()
+            .rev()
+            .find(|event| event.kind == swarm_domain::TaskActivityKind::DetailsUpdated)
+            .expect("the correction is in the history");
+        assert!(entry.note.contains(wrong), "{}", entry.note);
+        assert!(entry.note.contains(right), "{}", entry.note);
+        assert!(
+            entry.note.contains("The fix lives in the fork."),
+            "{}",
+            entry.note
+        );
+        assert_eq!(
+            entry.actor_id.as_deref(),
+            Some(queen_id.to_string().as_str())
+        );
+
+        // Recorded again, it is read where the work is.
+        let after = ok(&record().await);
+        assert_eq!(after["workspace"], right, "{after}");
+        assert_eq!(after["commits"][0]["verdict"], "present", "{after}");
+        assert_eq!(after["commits"][0]["on_default_branch"], true, "{after}");
+        assert_eq!(after["commits"][0]["found_in"], Value::Null, "{after}");
     }
 
     /// An unreadable patterns row is said to be unreadable on Queen's board

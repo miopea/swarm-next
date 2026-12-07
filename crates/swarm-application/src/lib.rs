@@ -55,6 +55,7 @@ pub use command_scripts::{MAX_GRANTED_SCRIPT_BYTES, read_script, script_sha256};
 pub use conversation_rotation::{QUEEN_CONVERSATION_SECONDS, conversation_due_for_rotation};
 pub use must_not_touch::MAX_MUST_NOT_TOUCH_REASON_CHARS;
 mod decision_clarification;
+mod workspace_correction;
 mod workspace_settings;
 pub use workspace_settings::WorkspaceSettingsService;
 #[cfg(test)]
