@@ -3002,13 +3002,18 @@ impl AppState {
     }
 
     /// Names merged work that has waited too long for its release to Queen,
-    /// and reminds whoever releases it, once per stay (ADR 0180).
+    /// and reminds whoever releases it, once per stay (ADR 0180). An hour past
+    /// that threshold, the operator gets one card for the release line
+    /// (ADR 0205).
     ///
     /// Reads only what the release sweep recorded: the git work happens there,
     /// on a blocking thread, and this pass decides from stored facts. It
-    /// releases nothing, moves nothing, and never tells the operator.
+    /// releases nothing and moves nothing.
     fn observe_merged_work_waiting(&self, store: &TaskStore) {
         let now = unix_timestamp();
+        // Cards come first, so a line the operator now holds raises no row
+        // for Queen in the same pass.
+        self.file_release_cards(store, now);
         let candidates = match store.merged_work_waiting_candidates(now) {
             Ok(candidates) => candidates,
             Err(error) => {
@@ -3039,6 +3044,56 @@ impl AppState {
                 }
                 Err(error) => {
                     tracing::warn!(message = %error, "merged-work attention could not be recorded");
+                }
+            }
+        }
+    }
+
+    /// Takes down release cards whose work has left Awaiting release, then
+    /// files the operator a card for each release line an hour past its
+    /// threshold (ADR 0205).
+    fn file_release_cards(&self, store: &TaskStore, now: i64) {
+        match store.withdraw_released_release_cards(now) {
+            Ok(0) => {}
+            Ok(withdrawn) => {
+                tracing::info!(
+                    withdrawn,
+                    "release cards taken down: their work left Awaiting release"
+                );
+                self.control_room_notify.notify_waiters();
+            }
+            Err(error) => {
+                tracing::warn!(message = %error, "released work's cards could not be taken down");
+            }
+        }
+        let due = match store.release_cards_due(now) {
+            Ok(due) => due,
+            Err(error) => {
+                tracing::warn!(message = %error, "deterministic coordinator could not inspect release cards due");
+                return;
+            }
+        };
+        for line in due {
+            match store.file_release_card(&line, now) {
+                Ok(swarm_persistence::ReleaseCardFiling::Filed(decision)) => {
+                    tracing::info!(
+                        decision_id = %decision,
+                        task_id = %line.task_id,
+                        releaser = %line.releaser,
+                        waiting = line.waiting.len(),
+                        "merged work nobody released went to the operator"
+                    );
+                    self.control_room_notify.notify_waiters();
+                }
+                Ok(swarm_persistence::ReleaseCardFiling::Skipped) => {}
+                Ok(swarm_persistence::ReleaseCardFiling::InboxFull) => {
+                    tracing::warn!(
+                        task_id = %line.task_id,
+                        "the release card waits: the decision inbox is full"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(message = %error, "a release card could not be filed");
                 }
             }
         }
@@ -11905,6 +11960,13 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::DecisionAlreadyResolved | TaskStoreError::DecisionInboxFull => {
             ApiError::new(StatusCode::CONFLICT, "decision_conflict", error.to_string())
         }
+        // Its own code: nothing is wrong with the request, and the remedy is
+        // to release the work, not to retry (ADR 0205).
+        TaskStoreError::ReleaseCardIsSwarms => ApiError::new(
+            StatusCode::CONFLICT,
+            "release_card_is_swarms",
+            error.to_string(),
+        ),
         TaskStoreError::QueenGrantRefused(_) => ApiError::new(
             StatusCode::CONFLICT,
             "queen_grant_refused",

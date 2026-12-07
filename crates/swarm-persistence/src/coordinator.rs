@@ -340,10 +340,12 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                    -- change to the task, which the revision check above sees,
                    -- and the next pass raises it again if it still waits.
                    -- So does a card filed for the operator, who then has it
-                   -- in Needs you (ADR 0181).
+                   -- in Needs you (ADR 0181), and Swarm's release card for
+                   -- its repository (ADR 0205).
                    OR (action.kind = 'merged_work_waiting_attention'
                        AND task.state = 'awaiting_release' AND task.removed_at IS NULL
-                       AND NOT ", crate::release_waits::operator_holds_release!("task"), ")
+                       AND NOT ", crate::release_waits::operator_holds_release!("task"), "
+                       AND NOT ", crate::release_cards::release_card_holds_workspace!("task"), ")
                    OR (action.kind = 'assigned_ready_work_not_started_attention'
                        AND task.assigned_worker_id = action.worker_id
                        AND task.state = 'ready' AND session.ended_at IS NULL

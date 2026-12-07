@@ -481,7 +481,9 @@ pub enum RefusedCommandFiling {
 
 impl TaskStore {
     /// Returns the workers with an unresolved explicit operator decision. A
-    /// command card that is Queen's to grant is hers, not theirs (ADR 0158).
+    /// command card that is Queen's to grant is hers, not theirs (ADR 0158),
+    /// and a release card is Swarm's, filed for its releaser so the answer
+    /// reaches them, not a question they wait on (ADR 0205).
     ///
     /// # Errors
     /// Returns database or persisted-identity failures.
@@ -492,7 +494,9 @@ impl TaskStore {
              FROM decision_requests d
              JOIN local_hive_identity l ON l.hive_id = d.hive_id AND l.singleton = 1
              WHERE d.state = 'pending' AND NOT ",
-            crate::queen_grants::queen_card!("d")
+            crate::queen_grants::queen_card!("d"),
+            " AND NOT ",
+            crate::release_cards::release_card!("d")
         ))?;
         statement
             .query_map([], |row| row.get::<_, String>(0))?
@@ -737,6 +741,11 @@ impl TaskStore {
         )?;
         if !allowed {
             return Err(TaskStoreError::DecisionNotFound);
+        }
+        // The operator's floor is the card itself (ADR 0205): it goes when its
+        // work leaves Awaiting release, and no agent takes it down first.
+        if crate::release_cards::is_release_card(&transaction, id)? {
+            return Err(TaskStoreError::ReleaseCardIsSwarms);
         }
         let updated = transaction.execute(
             "UPDATE decision_requests SET state = 'withdrawn', withdrawn_at = unixepoch(),
@@ -1818,6 +1827,20 @@ pub(crate) fn mint_command_grant(
 /// `operator_reasons` is what a command card's worker said of the operator's
 /// reasons (ADR 0158); `None` for every other request. A card that is Queen's
 /// to grant notifies nobody here: it is not the operator's to answer.
+/// Files a card whose every word Swarm wrote, for the worker named as
+/// requesting it, inside the caller's transaction (ADR 0205). Validated and
+/// stored exactly as a worker's card, so the operator's answer reaches that
+/// worker the ordinary way.
+pub(crate) fn insert_swarm_card(
+    transaction: &rusqlite::Transaction<'_>,
+    request: &NewDecisionRequest<'_>,
+) -> Result<DecisionRequestId, TaskStoreError> {
+    validate_new_request(request)?;
+    let id = DecisionRequestId::new();
+    insert_decision_request(transaction, request, id, None)?;
+    Ok(id)
+}
+
 fn insert_decision_request(
     transaction: &rusqlite::Transaction<'_>,
     request: &NewDecisionRequest<'_>,

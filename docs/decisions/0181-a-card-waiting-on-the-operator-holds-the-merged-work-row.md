@@ -5,6 +5,8 @@
 - Decided by: the operator (2026-11-22), answering "Revised scopes": put "no
   operator card" as a gate on the merged-work row, instead of refusing to park
   work that has no card.
+- Amended by: ADR 0205. Swarm's release card holds the row for its whole
+  release line, not only for the task it hangs off.
 - Amends: ADR 0180, which left this open ("It does not hide the row while a
   card waits on the operator. That is a separate decision.").
 
