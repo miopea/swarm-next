@@ -29,6 +29,7 @@ This release carries seven database updates (239 to 245). They add tables and co
 - Developer Dogfood shows p50 and p90 for each browser timing, and how coordination passes are timed and why each ran.
 
 ### Fixes
+- Work completes only once it reaches production or a release. A pushed tag completes a task only when it is a release tag: `v` followed by digits and dots. A package, archive or upstream tag, or a pre-release, completes nothing. A deployment record naming staging is kept as partial, so its task waits in Awaiting release until production is recorded. Tasks already completed stay completed.
 - After Queen's context was compacted, her terminal could draw nothing for a minute or two while it looked ready. Messages written into it piled up unread until someone pressed Enter. One hold lasted 48 minutes. Now the first message waits there, is sent once the terminal draws again, and the rest follow.
 - Work waiting on Queen reaches her at her next pause, not up to five minutes after the last delivery. Workers wait one minute between deliveries instead of five.
 - Coordination runs fewer, quieter passes. Open pages reload far less often, and a held delivery is logged once rather than on every pass.
