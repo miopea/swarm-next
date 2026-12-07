@@ -1,5 +1,6 @@
 import { demoDecision, demoTasks, demoWorkers } from "./productFixtures";
 import type { TaskActivityPage } from "../api";
+import type { CoordinationPassSummary } from "../api/coordinationPasses";
 import { fixtureSettingsRestart } from "./SettingsRestartFixture";
 import { nextMinor } from "./workspaceVersion";
 
@@ -84,6 +85,14 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
       { request_id: "fixture-return-b", returned_on_build: "1.6.0-dev-fictional-review", returned_at: now-90, answered_at: null },
     ] },
   };
+  // Coordination pass timing (ADR 0204); synthetic, and kept in memory on a real Hive.
+  if (path === "/api/v1/runtime/coordination-passes") return {
+    window_seconds: 3600, capacity: 2048, oldest_at: now - 3000,
+    kinds: [
+      { kind: "tick", passes: 120, coalesced: 0, p50_ms: 12, p90_ms: 40, max_ms: 180, total_ms: 2400 },
+      { kind: "after_change", passes: 30, coalesced: 12, p50_ms: 15, p90_ms: 55, max_ms: 90, total_ms: 600 },
+    ],
+  } satisfies CoordinationPassSummary;
   if (path === "/api/v1/diagnostics/browser-evidence") {
     const empty = { count: 0, total_ms: 0, max_ms: 0 };
     return ["1.4.1-dev-synthetic-a", "1.4.1-dev-synthetic-b"].map((build, index) => ({
