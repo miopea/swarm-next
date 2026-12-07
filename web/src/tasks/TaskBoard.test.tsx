@@ -1,8 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import type { HiveIdentity, Task, TaskActivityPage, TaskState, Worker } from "../api";
 import TaskBoard from "./TaskBoard";
+import { TASK_TABS, tabOf } from "./taskBoardModel";
+import { DEFAULT_TASK_VIEW, type TaskView } from "./taskView";
 
 afterEach(() => {
   cleanup();
@@ -27,13 +30,55 @@ const jiraTaskLink = {
   remote_updated_at: "2026-08-13T13:00:00Z", last_synced_at: 1, outbound_state: null,
 } as const;
 
-function renderBoard(overrides: Partial<React.ComponentProps<typeof TaskBoard>> = {}) {
-  const props: React.ComponentProps<typeof TaskBoard> = {
+type BoardProps = React.ComponentProps<typeof TaskBoard>;
+
+/** The view a board opens on in these tests: the first open task's tab, with its card open. */
+function firstTaskView(tasks: readonly Task[]): TaskView {
+  const first = tasks.find((candidate) => tabOf(candidate) !== null);
+  const tab = first ? tabOf(first) : null;
+  return first && tab ? { ...DEFAULT_TASK_VIEW, tab, open: first.id } : DEFAULT_TASK_VIEW;
+}
+
+/**
+ * The board as App holds it, its view in state (ADR 0211). A test that passes
+ * a view controls it; otherwise the first open task's card is open.
+ */
+function Board(props: BoardProps) {
+  const [held, setHeld] = useState<TaskView>(() => firstTaskView(props.tasks));
+  return <TaskBoard {...props} view={props.view ?? held} onViewChange={(change) => { props.onViewChange?.(change); setHeld((current) => ({ ...current, ...change })); }} />;
+}
+
+/** Opens a task's card through its tab and row, as the operator does, and returns it. */
+function openCard(task: Task) {
+  const shown = screen.queryByRole("article", { name: task.title });
+  if (shown) return within(shown);
+  const label = TASK_TABS.find((tab) => tab.id === tabOf(task))?.label;
+  if (!label) throw new Error(`${task.title} is not open work`);
+  fireEvent.click(screen.getByRole("tab", { name: new RegExp(`^${label} `) }));
+  fireEvent.click(screen.getByRole("button", { name: task.title, expanded: false }));
+  return within(screen.getByRole("article", { name: task.title }));
+}
+
+/** A task's one-line row. */
+function rowOf(task: Task): HTMLElement {
+  const row = document.querySelector<HTMLElement>(`.task-row[data-task-id="${CSS.escape(task.id)}"]`);
+  if (!row) throw new Error(`no row for ${task.title}`);
+  return row;
+}
+
+/** The open tab's rows, by title, in the order shown. */
+const rowTitles = () => [...document.querySelectorAll(".task-row-title")].map((title) => title.textContent);
+
+/** The form that writes a new task, apart from the board's own filters. */
+const composer = () => within(screen.getByRole("region", { name: "What should the Hive take on next?" }));
+
+function renderBoard(overrides: Partial<BoardProps> = {}) {
+  const props: BoardProps = {
     tasks: [task], jiraTaskLinks: [], operatorToken: "operator-token", sessions: [], workers: [worker], busy: false,
     onCreate: vi.fn(), onUpdate: vi.fn(), onRemove: vi.fn(), onRestore: vi.fn(), onTransition: vi.fn(), onAssign: vi.fn(), onStartWorker: vi.fn(), onOpenWorker: vi.fn(), onFetchActivity: vi.fn().mockResolvedValue({ events: [], truncated: false }), onFetchJiraComments: vi.fn().mockResolvedValue([]), onAddJiraComment: vi.fn().mockResolvedValue({ state: "delivered" }), onRetryJira: vi.fn(), onJiraImported: vi.fn().mockResolvedValue(undefined), onReorder: vi.fn(),
     ...overrides,
   };
-  return { props, ...render(<TaskBoard {...props} />) };
+  return { props, ...render(<Board {...props} />) };
 }
 
 test("links prerequisites from the task card and does not offer premature resumption", () => {
@@ -48,7 +93,7 @@ test("links prerequisites from the task card and does not offer premature resump
   expect(screen.getByText("Waiting for prerequisites · Queen coordinates the next move")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Shared API contract" }));
   expect(onOpenTask).toHaveBeenCalledWith("upstream");
-  rerender(<TaskBoard {...props} tasks={[{ ...blocked, prerequisites: [{ ...blocked.prerequisites[0], state: "completed" }] }]} />);
+  rerender(<Board {...props} tasks={[{ ...blocked, prerequisites: [{ ...blocked.prerequisites[0], state: "completed" }] }]} />);
   expect(screen.getByRole("button", { name: "Mark ready" })).toBeEnabled();
   expect(screen.getByText("Prerequisites completed · Queen checks remaining blockers before resuming")).toBeVisible();
 });
@@ -66,25 +111,25 @@ test("a draft Queen routed behind unfinished work reads as waiting, apart from d
     next_move_owner: "queen" as const, prerequisites: [upstream("abandoned")] };
   const asked = { ...routed, id: "asked", title: "The operator holds this one", next_move_owner: "operator" as const };
   renderBoard({ tasks: [routed, filed, untouched, released, asked] });
-  const card = (title: string) => within(screen.getByRole("article", { name: title }));
+  const card = openCard;
 
-  expect(card(routed.title).getByText("Routed · waiting on 2 tasks")).toHaveClass("task-state", "waiting");
-  expect(card(routed.title).queryByRole("button", { name: "Mark ready" })).not.toBeInTheDocument();
-  expect(card(filed.title).getByText("Draft · waiting on 1 task")).toHaveClass("task-state", "waiting");
-  expect(card(untouched.title).getByText("Draft")).not.toHaveClass("waiting");
-  expect(card(untouched.title).getByRole("button", { name: "Mark ready" })).toBeEnabled();
+  expect(card(routed).getByText("Routed · waiting on 2 tasks")).toHaveClass("task-state", "waiting");
+  expect(card(routed).queryByRole("button", { name: "Mark ready" })).not.toBeInTheDocument();
+  expect(card(filed).getByText("Draft · waiting on 1 task")).toHaveClass("task-state", "waiting");
+  expect(card(untouched).getByText("Draft")).not.toHaveClass("waiting");
+  expect(card(untouched).getByRole("button", { name: "Mark ready" })).toBeEnabled();
   // Abandoned work never finishes, so it holds nothing (ADR 0135): the draft is Queen's.
-  expect(card(released.title).getByText("Draft")).not.toHaveClass("waiting");
-  expect(card(released.title).getByRole("button", { name: "Mark ready" })).toBeEnabled();
+  expect(card(released).getByText("Draft")).not.toHaveClass("waiting");
+  expect(card(released).getByRole("button", { name: "Mark ready" })).toBeEnabled();
   // The server never calls a draft the operator holds blocked, so neither does the card.
-  expect(card(asked.title).getByText("Draft")).not.toHaveClass("waiting");
+  expect(card(asked).getByText("Draft")).not.toHaveClass("waiting");
 });
 
 test("unblocks assigned work into Ready without starting it over the worker's active task", () => {
   const blocked = { ...task, state: "blocked" as const, assigned_worker_id: worker.id };
   const active = { ...task, id: "current-task", title: "Current work", state: "active" as const, assigned_worker_id: worker.id };
   const { props } = renderBoard({ tasks: [active, blocked], workers: [{ ...worker, running: true, active_session_id: "session-1" }] });
-  fireEvent.click(within(screen.getByRole("article", { name: blocked.title })).getByRole("button", { name: "Mark ready" }));
+  fireEvent.click(openCard(blocked).getByRole("button", { name: "Mark ready" }));
   expect(props.onTransition).toHaveBeenCalledExactlyOnceWith(blocked, "ready");
   expect(props.onStartWorker).not.toHaveBeenCalled();
 });
@@ -126,7 +171,7 @@ test("opens and focuses task creation when requested from global navigation", as
   const { props, rerender } = renderBoard({ tasks: [], composeRequest: 0 });
 
   expect(screen.queryByLabelText("Task title")).not.toBeInTheDocument();
-  rerender(<TaskBoard {...props} composeRequest={1} />);
+  rerender(<Board {...props} composeRequest={1} />);
 
   const title = await screen.findByLabelText("Task title");
   await waitFor(() => expect(title).toHaveFocus());
@@ -162,7 +207,7 @@ test("keeps task creation focused after navigating from a completed task", async
   const { props, rerender } = renderBoard({ tasks: [completed], focusTaskId: completed.id, focusRequest: 1, composeRequest: 0 });
   await waitFor(() => expect(screen.getByRole("article", { name: completed.title })).toHaveFocus());
 
-  rerender(<TaskBoard {...props} tasks={[completed]} focusTaskId={completed.id} focusRequest={1} composeRequest={1} />);
+  rerender(<Board {...props} tasks={[completed]} focusTaskId={completed.id} focusRequest={1} composeRequest={1} />);
 
   await waitFor(() => expect(screen.getByLabelText("Task title")).toHaveFocus());
 });
@@ -172,7 +217,7 @@ test("dragging a task exposes only legal workflow targets and performs the drop"
   renderBoard({ onTransition });
   const dataTransfer = { effectAllowed: "none", setData: vi.fn() };
 
-  fireEvent.dragStart(screen.getByRole("article", { name: task.title }), { dataTransfer });
+  fireEvent.dragStart(rowOf(task), { dataTransfer });
 
   expect(screen.getByText(task.title, { selector: ".task-drop-strip strong" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Ready" })).toBeInTheDocument();
@@ -193,7 +238,7 @@ test("creates a task with useful context and priority", () => {
   fireEvent.change(screen.getByLabelText("Task title"), { target: { value: "Ship task editing" } });
   expect(screen.getByRole("button", { name: "Create draft" })).toBeDisabled();
   fireEvent.change(screen.getByLabelText(/Description/), { target: { value: "Keep failed forms open" } });
-  fireEvent.change(screen.getByLabelText("Priority"), { target: { value: "urgent" } });
+  fireEvent.change(composer().getByLabelText("Priority"), { target: { value: "urgent" } });
   fireEvent.change(screen.getByLabelText("Who should handle this?"), { target: { value: worker.id } });
   fireEvent.click(screen.getByRole("button", { name: "Create draft" }));
 
@@ -206,32 +251,23 @@ test("creates a task with useful context and priority", () => {
 });
 
 test("offers one clear recovery action when filters hide every open task", () => {
-  const onQueryChange = vi.fn();
-  const onFilterChange = vi.fn();
-  const onSourceChange = vi.fn();
-  const onProjectChange = vi.fn();
-  const onWorkerChange = vi.fn();
+  const onViewChange = vi.fn();
   renderBoard({
-    query: "missing",
-    filter: "assigned",
-    source: "jira",
-    project: "WEB",
-    worker: worker.id,
-    onQueryChange,
-    onFilterChange,
-    onSourceChange,
-    onProjectChange,
-    onWorkerChange,
+    view: {
+      ...DEFAULT_TASK_VIEW, tab: "draft", sort: "newest", open: task.id,
+      text: "missing", source: "jira", project: "WEB", worker: worker.id, repository: "/elsewhere", priority: "low", recent: true, shared: true, waitingOnYou: true,
+    },
+    onViewChange,
   });
 
-  expect(screen.getByText("One or more board filters are hiding open work.")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Show all open work" }));
+  expect(screen.getByText("One or more board filters are hiding it.")).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Draft 0 of 1 task" })).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Show all of it" }));
 
-  expect(onQueryChange).toHaveBeenCalledWith("");
-  expect(onFilterChange).toHaveBeenCalledWith("all");
-  expect(onSourceChange).toHaveBeenCalledWith("all");
-  expect(onProjectChange).toHaveBeenCalledWith("all");
-  expect(onWorkerChange).toHaveBeenCalledWith("all");
+  // Every filter clears; the tab, the order and the open card stay.
+  expect(onViewChange).toHaveBeenCalledExactlyOnceWith({
+    text: "", source: "all", project: "all", worker: "all", repository: "all", priority: "all", recent: false, shared: false, waitingOnYou: false,
+  });
 });
 
 test("preserves selected email work while the operator switches task entry paths", async () => {
@@ -248,15 +284,15 @@ test("preserves selected email work while the operator switches task entry paths
   renderBoard();
 
   fireEvent.click(screen.getByRole("button", { name: "Use email" }));
-  const message = await screen.findByRole("checkbox");
+  const message = await composer().findByRole("checkbox");
   fireEvent.click(message);
   expect(message).toBeChecked();
 
   fireEvent.click(screen.getByRole("button", { name: "Write task" }));
-  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  expect(composer().queryByRole("checkbox")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Use email" }));
 
-  expect(screen.getByRole("checkbox")).toBeChecked();
+  expect(composer().getByRole("checkbox")).toBeChecked();
 });
 
 test("lets the operator recover removed local work without mixing in Jira work", async () => {
@@ -370,7 +406,7 @@ test("creates Apiary work from Tasks instead of the supervisory Apiary view", as
   fireEvent.click(screen.getByRole("radio", { name: /Apiary/ }));
   fireEvent.change(screen.getByLabelText("Task title"), { target: { value: "  Coordinate release  " } });
   fireEvent.change(screen.getByLabelText(/Description/), { target: { value: "  Across both Hives  " } });
-  fireEvent.change(screen.getByLabelText("Priority"), { target: { value: "high" } });
+  fireEvent.change(composer().getByLabelText("Priority"), { target: { value: "high" } });
   await waitFor(() => expect(screen.getByLabelText(/Route to a Hive/)).toHaveTextContent("Clover Hive"));
   fireEvent.change(screen.getByLabelText(/Route to a Hive/), { target: { value: "hive-2" } });
   fireEvent.click(screen.getByRole("button", { name: "Create for Apiary" }));
@@ -482,9 +518,9 @@ test("refreshes shared work on invalidation and ignores an older in-flight respo
   vi.stubGlobal("fetch", fetchMock);
   const { props, rerender } = renderBoard({ tasks: [], hiveIdentity: memberIdentity(), sharedWorkRefreshKey: "0" });
   await screen.findByRole("button", { name: "Claim for this Hive" });
-  rerender(<TaskBoard {...props} sharedWorkRefreshKey="1" />);
+  rerender(<Board {...props} sharedWorkRefreshKey="1" />);
   await waitFor(() => expect(reads).toBe(2));
-  rerender(<TaskBoard {...props} sharedWorkRefreshKey="2" />);
+  rerender(<Board {...props} sharedWorkRefreshKey="2" />);
   fireEvent.click(await screen.findByRole("button", { name: "Show closed shared work · 1" }));
   await screen.findByText("Closed · retained in shared history.");
   await act(async () => { resolveOld(ok([apiaryTask()])); });
@@ -503,7 +539,7 @@ test("keeps last-known shared work on refresh failure and can retry", async () =
   const { props, rerender } = renderBoard({ tasks: [], hiveIdentity: memberIdentity(), sharedWorkRefreshKey: "0" });
   await screen.findByText("Prepare shared brief");
   fail = true;
-  rerender(<TaskBoard {...props} sharedWorkRefreshKey="1" />);
+  rerender(<Board {...props} sharedWorkRefreshKey="1" />);
   await screen.findByRole("button", { name: "Retry Apiary work" });
   expect(screen.getByText("Prepare shared brief")).toBeInTheDocument();
   fail = false;
@@ -589,8 +625,8 @@ test("distinguishes assigned work from work that has started", () => {
   const active = { ...assignedReady, id: "task-2", title: "Actively implement reload", state: "active" as const };
   renderBoard({ tasks: [assignedReady, active] });
 
-  expect(within(screen.getByRole("article", { name: assignedReady.title })).getByText("Assigned", { selector: ".task-state" })).toBeInTheDocument();
-  expect(within(screen.getByRole("article", { name: active.title })).getByText("In progress", { selector: ".task-state" })).toBeInTheDocument();
+  expect(openCard(assignedReady).getByText("Assigned", { selector: ".task-state" })).toBeInTheDocument();
+  expect(openCard(active).getByText("In progress", { selector: ".task-state" })).toBeInTheDocument();
 });
 
 test("records verification evidence before review work can be completed", async () => {
@@ -675,7 +711,7 @@ test("bounds linked image downloads, shows ready previews and cancels on close",
   const { props, rerender } = renderBoard({ jiraTaskLinks: [jiraTaskLink] });
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   await waitFor(() => expect(pending).toHaveLength(3));
-  rerender(<TaskBoard {...props} jiraTaskLinks={[{ ...jiraTaskLink }]} workers={[{ ...worker }]} />);
+  rerender(<Board {...props} jiraTaskLinks={[{ ...jiraTaskLink }]} workers={[{ ...worker }]} />);
   expect(pending).toHaveLength(3);
   expect(pending.every(({ signal }) => !signal.aborted)).toBe(true);
   // The second image finishes first; it need not wait for the first or last.
@@ -1029,19 +1065,21 @@ test("leaving the task board cancels an unfinished history read", async () => {
   await act(async () => finish({ events: [], truncated: false }));
 });
 
-test("a worker, source or project filter turns reordering off, though every card still shows", () => {
-  // Both cards match every filter below, so each card is on screen and the
+test("a worker, source or project filter turns reordering off, though every row still shows", () => {
+  // Both tasks match every filter below, so each row is on screen and the
   // only thing a filter changes is whether the queue may be reordered.
-  const first = { ...task, assigned_worker_id: worker.id };
+  const first = { ...task, state: "ready" as const, assigned_worker_id: worker.id };
   const second = { ...first, id: "task-2", title: "Second task", position: 1 };
   const links = [jiraTaskLink, { ...jiraTaskLink, issue_id: "20002", issue_key: "WEB-43", task_id: second.id }];
   const unfiltered = renderBoard({ tasks: [first, second], jiraTaskLinks: links });
+  expect(rowOf(first)).toHaveAttribute("draggable", "true");
   expect(screen.getByRole("article", { name: first.title })).toHaveAttribute("draggable", "true");
   unfiltered.unmount();
   for (const filter of [{ worker: worker.id }, { source: "jira" as const }, { project: "WEB" }]) {
-    const { unmount } = renderBoard({ tasks: [first, second], jiraTaskLinks: links, ...filter });
+    const { unmount } = renderBoard({ tasks: [first, second], jiraTaskLinks: links, view: { ...DEFAULT_TASK_VIEW, open: first.id, ...filter } });
     const card = screen.getByRole("article", { name: first.title });
-    expect(screen.getByRole("article", { name: second.title })).toBeInTheDocument();
+    expect(rowOf(second)).toBeInTheDocument();
+    expect(rowOf(first)).toHaveAttribute("draggable", "false");
     expect(card).toHaveAttribute("draggable", "false");
     fireEvent.contextMenu(card);
     expect(screen.getByRole("menuitem", { name: "Move later" })).toBeDisabled();
@@ -1057,27 +1095,42 @@ test("the search box promises only what search matches", () => {
 });
 
 test("moves open tasks with keyboard-accessible ordering controls", () => {
-  const second = { ...task, id: "task-2", title: "Second task", position: 1 };
+  // Ready work is in queue order, the order that reorders.
+  const ready = { ...task, state: "ready" as const };
+  const second = { ...ready, id: "task-2", title: "Second task", position: 1 };
   const onReorder = vi.fn().mockResolvedValue(undefined);
-  renderBoard({ tasks: [second, task], onReorder });
+  renderBoard({ tasks: [second, ready], onReorder });
 
-  fireEvent.contextMenu(screen.getByRole("article", { name: task.title }));
-  expect(screen.getByRole("menu", { name: `${task.title} actions` })).toBeInTheDocument();
+  openCard(ready);
+  fireEvent.contextMenu(screen.getByRole("article", { name: ready.title }));
+  expect(screen.getByRole("menu", { name: `${ready.title} actions` })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("menuitem", { name: "Move later" }));
 
-  expect(onReorder).toHaveBeenCalledWith([second.id, task.id]);
-  expect(screen.queryByRole("menu", { name: `${task.title} actions` })).not.toBeInTheDocument();
+  expect(onReorder).toHaveBeenCalledWith([second.id, ready.id]);
+  expect(screen.queryByRole("menu", { name: `${ready.title} actions` })).not.toBeInTheDocument();
 
   onReorder.mockClear();
   const dataTransfer = { effectAllowed: "none", setData: vi.fn() };
-  fireEvent.dragStart(screen.getByRole("article", { name: second.title }), { dataTransfer });
-  fireEvent.dragOver(screen.getByRole("article", { name: task.title }), { dataTransfer });
-  expect(screen.getByRole("article", { name: task.title })).toHaveClass("drop-target-before");
-  fireEvent.drop(screen.getByRole("article", { name: task.title }), { dataTransfer });
-  expect(onReorder).toHaveBeenCalledWith([second.id, task.id]);
+  fireEvent.dragStart(rowOf(second), { dataTransfer });
+  fireEvent.dragOver(rowOf(ready), { dataTransfer });
+  expect(rowOf(ready)).toHaveClass("drop-target");
+  fireEvent.drop(rowOf(ready), { dataTransfer });
+  expect(onReorder).toHaveBeenCalledWith([second.id, ready.id]);
 });
 
-test("blocked work sits in a Blocked lane and a Scheduled lane, and a move in Active work keeps their places (ADR 0210)", () => {
+test("a tab whose own order is not the queue's does not reorder until queue order is chosen", () => {
+  // Drafts read newest first, so a move among them has no meaning there.
+  const second = { ...task, id: "task-2", title: "Second task", position: 1, created_at: 2 };
+  const onReorder = vi.fn().mockResolvedValue(undefined);
+  const { props, rerender } = renderBoard({ tasks: [second, task], onReorder, view: { ...DEFAULT_TASK_VIEW, tab: "draft" } });
+  expect(rowTitles()).toEqual(["Second task", task.title]);
+  expect(rowOf(task)).toHaveAttribute("draggable", "false");
+  rerender(<Board {...props} view={{ ...DEFAULT_TASK_VIEW, tab: "draft", sort: "queue" }} />);
+  expect(rowTitles()).toEqual([task.title, "Second task"]);
+  expect(rowOf(task)).toHaveAttribute("draggable", "true");
+});
+
+test("blocked work has a Blocked tab and a Scheduled tab, and a move in Ready keeps their places (ADR 0210, 0211)", () => {
   const first = { ...task, id: "first", title: "First", state: "ready" as const, position: 0 };
   const waits = { ...task, id: "waits", title: "Needs the operator", state: "blocked" as const, lane: "blocked" as const, next_move_owner: "operator" as const, position: 1,
     wait: { kind: "operator_action" as const, needs: "sign in to the portal", party: null, resume_at: null, done_at: null, cleared: false } };
@@ -1087,24 +1140,37 @@ test("blocked work sits in a Blocked lane and a Scheduled lane, and a move in Ac
   const onReorder = vi.fn().mockResolvedValue(undefined);
   const onOpenNeedsYou = vi.fn();
   renderBoard({ tasks: [first, waits, review, last], onReorder, onOpenNeedsYou });
-  const lane = (name: string) => within(screen.getByRole("region", { name }));
+  const tab = (name: string) => screen.getByRole("tab", { name });
 
-  expect(lane("Active work").getAllByRole("article").map((card) => card.getAttribute("aria-label"))).toEqual(["First", "Last"]);
-  const blocked = lane("Blocked").getByRole("article", { name: waits.title });
-  expect(within(blocked).getByText("Blocked")).toHaveClass("task-state");
-  expect(within(blocked).getByText("You: sign in to the portal")).toBeVisible();
-  fireEvent.click(within(blocked).getByRole("button", { name: "Waiting on you" }));
-  expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
-  const scheduled = lane("Scheduled").getByRole("article", { name: review.title });
-  expect(within(scheduled).getByText("Scheduled")).toHaveClass("task-state", "scheduled");
-  expect(scheduled).toHaveClass("lane-scheduled");
-  expect(within(scheduled).getByText(/^App Review: the build approved, back /)).toBeVisible();
-  expect(within(scheduled).queryByRole("button", { name: "Waiting on you" })).not.toBeInTheDocument();
+  expect(tab("Ready 2 tasks")).toHaveAttribute("aria-selected", "true");
+  expect(tab("Blocked 1 task")).toBeInTheDocument();
+  expect(tab("Scheduled 1 task")).toBeInTheDocument();
+  expect(rowTitles()).toEqual(["First", "Last"]);
 
-  // Active work reorders among itself; the lanes keep their queue places.
+  // Ready reorders among itself; blocked work keeps its queue places.
   fireEvent.contextMenu(screen.getByRole("article", { name: "First" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Move later" }));
   expect(onReorder).toHaveBeenCalledWith(["last", "waits", "review", "first"]);
+
+  // A wait on the operator says so on its row, and opens Needs you.
+  fireEvent.click(tab("Blocked 1 task"));
+  expect(rowTitles()).toEqual([waits.title]);
+  fireEvent.click(within(rowOf(waits)).getByRole("button", { name: "Waiting on you" }));
+  expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
+  const blocked = openCard(waits);
+  expect(blocked.getByText("Blocked")).toHaveClass("task-state");
+  expect(blocked.getByText("You: sign in to the portal")).toBeVisible();
+
+  // A scheduled row says who it waits on and when it is checked again.
+  fireEvent.click(tab("Scheduled 1 task"));
+  expect(within(rowOf(review)).getByText(/^Waiting on App Review, rechecks /)).toBeVisible();
+  expect(within(rowOf(review)).queryByRole("button", { name: "Waiting on you" })).not.toBeInTheDocument();
+  openCard(review);
+  const scheduled = screen.getByRole("article", { name: review.title });
+  expect(within(scheduled).getByText("Scheduled")).toHaveClass("task-state", "scheduled");
+  expect(scheduled).toHaveClass("lane-scheduled");
+  expect(within(scheduled).getByText(/^App Review: the build approved, back /)).toBeVisible();
+  // Scheduled reads soonest back first, not in queue order, so it does not reorder.
   fireEvent.contextMenu(scheduled);
   expect(screen.getByRole("menuitem", { name: "Move earlier" })).toBeDisabled();
   expect(screen.getByRole("menuitem", { name: "Move later" })).toBeDisabled();
@@ -1136,13 +1202,14 @@ test.each([
 });
 
 test("task metadata resumes its ordinary status after delivery and respects later blocking", () => {
+  // The open card follows its task into the Blocked tab, so it stays on screen.
   const pending = { ...task, state: "active" as const, assigned_worker_id: worker.id, dispatch_state: "queued" as const };
   const { props, rerender } = renderBoard({ tasks: [pending] });
   expect(screen.getByText("Awaiting briefing")).toBeVisible();
-  rerender(<TaskBoard {...props} tasks={[{ ...pending, dispatch_state: "delivered" }]} />);
+  rerender(<Board {...props} tasks={[{ ...pending, dispatch_state: "delivered" }]} />);
   expect(screen.queryByText("Awaiting briefing")).not.toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Swarm details" })).getByText("In progress")).toBeVisible();
-  rerender(<TaskBoard {...props} tasks={[{ ...pending, state: "blocked", dispatch_state: "uncertain" }]} />);
+  rerender(<Board {...props} tasks={[{ ...pending, state: "blocked", dispatch_state: "uncertain" }]} />);
   expect(within(screen.getByRole("region", { name: "Swarm details" })).getByText("Blocked")).toBeVisible();
 });
 
@@ -1154,15 +1221,15 @@ test("shows the shared queue hold reason and drops stale delivery or ownership e
   expect(screen.getByText("Briefing held: behind Contract checks")).toBeVisible();
   expect(screen.queryByText(/quiet moment/)).not.toBeInTheDocument();
 
-  rerender(<TaskBoard {...props} tasks={[{ ...queued, dispatch_state: "delivered" }]} />);
+  rerender(<Board {...props} tasks={[{ ...queued, dispatch_state: "delivered" }]} />);
   expect(screen.queryByText(/Briefing held:/)).not.toBeInTheDocument();
   expect(screen.getByText("The worker has this task's briefing")).toBeVisible();
 
-  rerender(<TaskBoard {...props} tasks={[{ ...queued, assigned_worker_id: "another-worker" }]} />);
+  rerender(<Board {...props} tasks={[{ ...queued, assigned_worker_id: "another-worker" }]} />);
   expect(screen.queryByText(/Briefing held:/)).not.toBeInTheDocument();
   expect(screen.getByText("Briefing queued · delivery has not started")).toBeVisible();
 
-  rerender(<TaskBoard {...props} heldBriefings={[]} />);
+  rerender(<Board {...props} heldBriefings={[]} />);
   expect(screen.queryByText(/Briefing held:/)).not.toBeInTheDocument();
   expect(screen.getByText("Briefing queued · delivery has not started")).toBeVisible();
 });

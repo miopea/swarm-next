@@ -24542,6 +24542,49 @@ mod tests {
         );
     }
 
+    /// The board list carries each open task's repository and when it entered
+    /// its state, which the Tasks page groups, filters and sorts by.
+    #[tokio::test]
+    async fn the_board_list_carries_each_task_s_repository_and_time_in_state() {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker(
+                "Platform",
+                swarm_domain::ProviderKind::ClaudeCode,
+                "/work/platform",
+                false,
+                1,
+            )
+            .unwrap();
+        store
+            .set_worker_repository(worker.id, Some("/work/platform/.git"))
+            .unwrap();
+        let task = store.create_task("Open", "/work/platform").unwrap();
+        let elsewhere = store.create_task("Elsewhere", "/elsewhere").unwrap();
+        let app = router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(store),
+        );
+        let board = response_json(authorized_get(app, "/api/v1/tasks").await).await;
+        let listed = |id: swarm_domain::TaskId| {
+            board
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id.to_string())
+                .unwrap()
+                .clone()
+        };
+        let open = listed(task.id);
+        assert_eq!(open["repository"]["label"], "platform");
+        assert_eq!(open["repository"]["repository"], "/work/platform/.git");
+        assert_eq!(open["state_entered_at"], open["created_at"]);
+        let unworked = listed(elsewhere.id);
+        assert!(unworked.get("repository").is_none());
+        assert!(unworked["state_entered_at"].is_i64());
+    }
+
     #[tokio::test]
     async fn read_link_route_authenticates_and_returns_the_tasks_links() {
         let store = TaskStore::in_memory().unwrap();

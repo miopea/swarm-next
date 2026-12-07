@@ -44,3 +44,38 @@ export function scheduledLabel(task: Task) {
   const back = returnsAt(task);
   return back ? `A date, back ${when(back)}` : "A date";
 }
+
+function shortDate(seconds: number) {
+  return new Date(seconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/**
+ * What a blocked task waits on, in a few words for its row: "waiting on
+ * Google Play, rechecks Dec 9" (ADR 0211). The full wait is on its card.
+ */
+export function waitLine(task: Task): string | null {
+  if (task.state !== "blocked") return null;
+  const wait = task.wait;
+  if (!wait) {
+    if (task.blocked_until) return `Back ${shortDate(task.blocked_until)}`;
+    const upstream = (task.prerequisites ?? []).filter((item) => !item.removed && item.state !== "completed");
+    if (upstream.length > 0) return `Waiting on “${upstream[0].title}”${upstream.length > 1 ? ` and ${upstream.length - 1} more` : ""}`;
+    return null;
+  }
+  switch (wait.kind) {
+    case "operator_action":
+      return wait.done_at ? "You: done" : "Waiting on you";
+    case "queen":
+      return wait.done_at ? "Queen answered" : "Waiting on Queen";
+    case "decision":
+      return "Waiting on a decision";
+    case "task": {
+      const upstream = (task.prerequisites ?? []).find((item) => !item.removed && item.state !== "completed");
+      return upstream ? `Waiting on “${upstream.title}”` : "Waiting on another task";
+    }
+    case "outside":
+      return `Waiting on ${wait.party ?? "an outside party"}${wait.resume_at ? `, rechecks ${shortDate(wait.resume_at)}` : ""}`;
+    case "date":
+      return wait.resume_at ? `Back ${shortDate(wait.resume_at)}` : "Waiting on a date";
+  }
+}

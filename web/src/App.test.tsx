@@ -251,6 +251,9 @@ test("restores tasks and workers after a refresh", async () => {
 
   render(<App />);
 
+  // Active work is under its tab (ADR 0211).
+  fireEvent.click(await screen.findByRole("tab", { name: "Active 1 task" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stable reload" }));
   expect(await screen.findByRole("heading", { name: "Stable reload" })).toBeInTheDocument();
   expect(screen.queryByLabelText("Operator token")).not.toBeInTheDocument();
   const sessionRequestHeaders = fetch.mock.calls[1]?.[1]?.headers as Headers;
@@ -1203,7 +1206,10 @@ test("creates a persisted task draft from the task board", async () => {
   fireEvent.change(screen.getByLabelText("Who should handle this?"), { target: { value: worker.id } });
   fireEvent.click(screen.getByRole("button", { name: "Create draft" }));
 
+  // The new draft shows: its tab chosen and its card open, with the form still there.
   expect(await screen.findByRole("heading", { name: task.title })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Draft 1 task" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByLabelText("Task title")).toHaveValue("");
   expect(fetch).toHaveBeenCalledWith(
     "/api/v1/tasks",
     expect.objectContaining({ method: "POST", body: JSON.stringify({ title: task.title, description: "", priority: "normal", workspace: task.workspace }) }),
@@ -1252,6 +1258,7 @@ test("waking a task worker assigns the stable worker rather than its new session
   fireEvent.click(await screen.findByRole("button", { name: "Open quick navigation" }));
   expect(screen.getByRole("option", { name: /Daisy Wake sleeping worker/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(await screen.findByRole("button", { name: task.title }));
   fireEvent.click(await screen.findByRole("button", { name: "Wake Daisy" }));
 
   await waitFor(() => expect(fetch).toHaveBeenCalledWith(

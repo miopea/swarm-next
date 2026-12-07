@@ -1,4 +1,5 @@
 import { demoDecision, demoTasks, demoWorkers } from "./productFixtures";
+import { largeBoardTasks } from "./largeBoardFixture";
 import type { TaskActivityPage } from "../api";
 import type { CoordinationPassSummary } from "../api/coordinationPasses";
 import { fixtureSettingsRestart } from "./SettingsRestartFixture";
@@ -318,6 +319,7 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
         ? [{ worker_id: "demo-history-worker", name: "Petal", freshness: { state: "unknown", reason: "No readable conversation entry in this synthetic workspace" } }]
         : [] };
     case "/api/v1/tasks":
+      if (new URLSearchParams(window.location.search).get("board") === "large") return largeBoardTasks(now);
       return new URLSearchParams(window.location.search).get("dependencies") === "linked"
         ? demoTasks.map((task, index) => index === 3 ? { ...task, prerequisites: [{
           task_id: task.id, prerequisite_id: demoTasks[2].id, title: demoTasks[2].title,

@@ -2,33 +2,82 @@ import type { JiraTaskLink, Task, TaskPriority, TaskState, Worker } from "../api
 import { isClosedTaskState, isOpenTaskState } from "../api/tasks";
 import { laneOf, returnsAt } from "./taskWait";
 
-export type TaskBoardFilter = "all" | "unassigned" | "assigned" | "active" | "attention";
+/**
+ * The board's tabs (ADR 0211): one per open state, with blocked work split
+ * into its two lanes (ADR 0210).
+ */
+export type TaskTab = "draft" | "ready" | "active" | "blocked" | "scheduled" | "review" | "awaiting_release";
+export const TASK_TABS: readonly { id: TaskTab; label: string }[] = [
+  { id: "draft", label: "Draft" },
+  { id: "ready", label: "Ready" },
+  { id: "active", label: "Active" },
+  { id: "blocked", label: "Blocked" },
+  { id: "scheduled", label: "Scheduled" },
+  { id: "review", label: "Review" },
+  { id: "awaiting_release", label: "Awaiting release" },
+];
+
 export type TaskBoardSource = "all" | "jira" | "email" | "local";
-export type TaskBoardSort = "queue" | "priority" | "status" | "created" | "updated" | "worker" | "project";
+export type TaskBoardSort =
+  | "default"
+  | "queue"
+  | "newest"
+  | "oldest"
+  | "in_state"
+  | "returns"
+  | "updated"
+  | "priority"
+  | "worker"
+  | "project";
+export type TaskOrder = Exclude<TaskBoardSort, "default">;
+
+/**
+ * Each tab's own order, what "default" sorts by. Agreed with the operator: a
+ * draft is read newest first, the queue in queue order, blocked work longest
+ * waiting first, scheduled work soonest back first, and finished work oldest
+ * first. Active work keeps the queue's order.
+ */
+export const TAB_ORDER: Record<TaskTab, TaskOrder> = {
+  draft: "newest",
+  ready: "queue",
+  active: "queue",
+  blocked: "in_state",
+  scheduled: "returns",
+  review: "oldest",
+  awaiting_release: "oldest",
+};
 
 export type TaskBoardQuery = {
+  tab: TaskTab;
   text: string;
-  filter: TaskBoardFilter;
   source: TaskBoardSource;
   sort: TaskBoardSort;
+  /** A Jira project key, or "all". */
   project: string;
+  /** A worker id, "unassigned", or "all". */
   worker: string;
+  /** A repository key from `repositoryOf`, or "all". */
+  repository: string;
+  priority: TaskPriority | "all";
+  /** Only work created in the last 24 hours. */
+  recent: boolean;
+  /** Only work Shared by a repository's workers (ADR 0198). */
+  shared: boolean;
+  /** Only work whose next move is the operator's. */
+  waitingOnYou: boolean;
 };
 
 export type TaskBoardView = {
-  /** Open work that is not blocked: Active work. */
-  open: Task[];
-  /**
-   * The two lanes of blocked work (ADR 0210). Blocked waits on the board: a
-   * task, Queen, the operator, or nothing named. Scheduled waits on a date or
-   * a party off the board, soonest back first, whatever the sort.
-   */
-  blocked: Task[];
-  scheduled: Task[];
+  /** The open tab's tasks that match the view, in its order. */
+  rows: Task[];
+  /** The order `rows` is in, with "default" read as the tab's own. */
+  order: TaskOrder;
+  /** Each tab's tasks that match the view. */
+  tabCounts: Record<TaskTab, number>;
+  /** Each tab's tasks before the view's filters. */
+  allTabCounts: Record<TaskTab, number>;
   /** Every open task's id in queue order, for a reorder, which names them all. */
   queueOrder: string[];
-  /** How many of each there are before the filters, beside `allOpenCount`. */
-  allCounts: { open: number; blocked: number; scheduled: number };
   /**
    * Finished, with nothing showing it to be live.
    *
@@ -43,26 +92,68 @@ export type TaskBoardView = {
   jiraByTask: Map<string, JiraTaskLink>;
 };
 
+const DAY_SECONDS = 24 * 60 * 60;
+
+/** The tab an open task is listed under, or null for finished work. */
+export function tabOf(task: Task): TaskTab | null {
+  if (task.state === "blocked") return laneOf(task) === "scheduled" ? "scheduled" : "blocked";
+  if (!isOpenTaskState(task.state)) return null;
+  return task.state as Exclude<TaskState, "blocked" | "completed" | "abandoned">;
+}
+
+/**
+ * The repository a task is worked in, as the server read it from git's common
+ * directory, so one repository's several folders are one (ADR 0198). A task
+ * whose folder no worker works in falls back to the folder itself.
+ */
+export function repositoryOf(task: Task): { key: string; label: string } {
+  if (task.repository) return { key: task.repository.repository, label: task.repository.label };
+  const parts = task.workspace.split(/[\\/]/).filter(Boolean);
+  return { key: task.workspace, label: parts.at(-1) ?? task.workspace };
+}
+
+/** The repositories open work is in, once each, by name. */
+export function repositoryChoices(tasks: readonly Task[]): { key: string; label: string }[] {
+  const byKey = new Map<string, string>();
+  for (const task of tasks) {
+    if (!isOpenTaskState(task.state)) continue;
+    const { key, label } = repositoryOf(task);
+    byKey.set(key, label);
+  }
+  return [...byKey].map(([key, label]) => ({ key, label })).sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key));
+}
+
+/** When a task entered its state; its creation where the server did not say. */
+export function enteredStateAt(task: Task): number {
+  return task.state_entered_at ?? task.created_at;
+}
+
 const priorityOrder: Record<TaskPriority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
-const stateOrder: Record<TaskState, number> = { blocked: 0, review: 1, awaiting_release: 2, active: 3, ready: 4, draft: 5, completed: 6, abandoned: 7 };
 
 function taskComparator(
-  sort: TaskBoardSort,
+  order: TaskOrder,
   workerNames: Map<string, string>,
   jiraProjects: Map<string, string>,
 ): (left: Task, right: Task) => number {
-  if (sort === "priority") return (left, right) => priorityOrder[left.priority] - priorityOrder[right.priority] || left.position - right.position;
-  if (sort === "status") return (left, right) => stateOrder[left.state] - stateOrder[right.state] || left.position - right.position;
-  // Oldest first, and that is the point of having it. updated_at moves whenever
-  // anything touches a task, including automation, so it answers "what changed
-  // recently"; created_at answers "what has been waiting longest", which is the
-  // question that surfaces neglect. Newest-first would bury exactly the tasks
-  // this ordering exists to find.
-  if (sort === "created") return (left, right) => left.created_at - right.created_at || left.position - right.position;
-  if (sort === "updated") return (left, right) => right.updated_at - left.updated_at || left.position - right.position;
-  if (sort === "worker") return (left, right) => (workerNames.get(left.assigned_worker_id ?? "") ?? "Unassigned").localeCompare(workerNames.get(right.assigned_worker_id ?? "") ?? "Unassigned") || left.position - right.position;
-  if (sort === "project") return (left, right) => (jiraProjects.get(left.id) ?? "Local work").localeCompare(jiraProjects.get(right.id) ?? "Local work") || left.position - right.position;
-  return (left, right) => left.position - right.position;
+  const byPosition = (left: Task, right: Task) => left.position - right.position;
+  switch (order) {
+    case "priority": return (left, right) => priorityOrder[left.priority] - priorityOrder[right.priority] || byPosition(left, right);
+    case "newest": return (left, right) => right.created_at - left.created_at || byPosition(left, right);
+    // updated_at moves whenever anything touches a task, including
+    // automation, so it answers "what changed recently"; created_at answers
+    // "what has been waiting longest", which surfaces neglect.
+    case "oldest": return (left, right) => left.created_at - right.created_at || byPosition(left, right);
+    case "in_state": return (left, right) => enteredStateAt(left) - enteredStateAt(right) || byPosition(left, right);
+    case "returns": return (left, right) => (returnsAt(left) ?? Infinity) - (returnsAt(right) ?? Infinity) || byPosition(left, right);
+    case "updated": return (left, right) => right.updated_at - left.updated_at || byPosition(left, right);
+    case "worker": return (left, right) => (workerNames.get(left.assigned_worker_id ?? "") ?? "Unassigned").localeCompare(workerNames.get(right.assigned_worker_id ?? "") ?? "Unassigned") || byPosition(left, right);
+    case "project": return (left, right) => (jiraProjects.get(left.id) ?? "Local work").localeCompare(jiraProjects.get(right.id) ?? "Local work") || byPosition(left, right);
+    case "queue": return byPosition;
+  }
+}
+
+function emptyCounts(): Record<TaskTab, number> {
+  return { draft: 0, ready: 0, active: 0, blocked: 0, scheduled: 0, review: 0, awaiting_release: 0 };
 }
 
 export function buildTaskBoardView(
@@ -71,6 +162,7 @@ export function buildTaskBoardView(
   workers: Worker[],
   query: TaskBoardQuery,
   emailTaskIds: ReadonlySet<string> = new Set(),
+  now: number = Date.now(),
 ): TaskBoardView {
   const allOpen = tasks.filter((task) => isOpenTaskState(task.state));
   const completed = tasks.filter((task) => isClosedTaskState(task.state));
@@ -78,11 +170,12 @@ export function buildTaskBoardView(
   const jiraProjects = new Map(jiraTaskLinks.map((link) => [link.task_id, link.project_name]));
   const workerNames = new Map(workers.map((worker) => [worker.id, worker.name]));
   const normalizedText = query.text.trim().toLocaleLowerCase();
+  const createdSince = Math.floor(now / 1000) - DAY_SECONDS;
 
-  // One predicate for both lists. Filtering and sorting used to apply to open
-  // work only, so choosing a source narrowed the top of the board and left
-  // finished work below it untouched — the operator sorted by email and watched
-  // the closed tasks ignore them.
+  // One predicate for open and finished work alike. Filtering and sorting used
+  // to apply to open work only, so choosing a source narrowed the top of the
+  // board and left finished work below it untouched — the operator sorted by
+  // email and watched the closed tasks ignore them.
   const matches = (task: Task) => {
     const jiraLink = jiraByTask.get(task.id);
     const source = jiraLink ? "jira" : emailTaskIds.has(task.id) ? "email" : "local";
@@ -93,32 +186,38 @@ export function buildTaskBoardView(
     if (query.project !== "all" && jiraLink?.project_key !== query.project) return false;
     if (query.worker === "unassigned" && task.assigned_worker_id) return false;
     if (query.worker !== "all" && query.worker !== "unassigned" && task.assigned_worker_id !== query.worker) return false;
+    if (query.repository !== "all" && repositoryOf(task).key !== query.repository) return false;
+    if (query.priority !== "all" && task.priority !== query.priority) return false;
+    if (query.recent && task.created_at < createdSince) return false;
     return true;
   };
+  // Who holds work and whose move it is describe work in progress, so they
+  // say nothing about finished work and are not asked of it.
+  const matchesOpen = (task: Task) => matches(task)
+    && (!query.shared || Boolean(task.shared))
+    && (!query.waitingOnYou || task.next_move_owner === "operator");
 
-  const open = allOpen.filter((task) => {
-    if (!matches(task)) return false;
-    // State filters describe work in progress, so they say nothing about work
-    // that is finished and are not asked of it.
-    if (query.filter === "unassigned") return !task.assigned_worker_id;
-    if (query.filter === "assigned") return Boolean(task.assigned_worker_id);
-    if (query.filter === "active") return task.state === "active";
-    // Scheduled work needs nobody until it is back, so it is not attention.
-    if (query.filter === "attention") return laneOf(task) === "blocked" || task.state === "review";
-    return true;
-  });
+  const tabCounts = emptyCounts();
+  const allTabCounts = emptyCounts();
+  const rows: Task[] = [];
+  for (const task of allOpen) {
+    const tab = tabOf(task);
+    if (!tab) continue;
+    allTabCounts[tab] += 1;
+    if (!matchesOpen(task)) continue;
+    tabCounts[tab] += 1;
+    if (tab === query.tab) rows.push(task);
+  }
+  const order = query.sort === "default" ? TAB_ORDER[query.tab] : query.sort;
+  rows.sort(taskComparator(order, workerNames, jiraProjects));
 
-  const comparator = taskComparator(query.sort, workerNames, jiraProjects);
-  open.sort(comparator);
-  const blocked = open.filter((task) => laneOf(task) === "blocked");
-  const scheduled = open
-    .filter((task) => laneOf(task) === "scheduled")
-    .sort((left, right) => (returnsAt(left) ?? Infinity) - (returnsAt(right) ?? Infinity) || left.position - right.position);
   const closed = completed.filter(matches);
   // Queue order is a place in the queue, and finished work has left it. In
-  // that order the closed list reads most recently closed first, as the
-  // server sends it; every other sort applies to both lists alike.
-  closed.sort(query.sort === "queue" ? (left, right) => right.updated_at - left.updated_at : comparator);
+  // that order, or the tab's own, the closed list reads most recently closed
+  // first, as the server sends it; every other sort applies to both lists.
+  closed.sort(order === "queue" || query.sort === "default"
+    ? (left, right) => right.updated_at - left.updated_at
+    : taskComparator(order, workerNames, jiraProjects));
   // Evidence, not deployment. A task closed on a no-deployment claim Queen
   // approved is properly finished — somebody looked and agreed there was
   // nothing to ship — and keying this off deployment_recorded alone called 30
@@ -152,15 +251,11 @@ export function buildTaskBoardView(
       !ownedElsewhere(task),
   );
   return {
-    open: open.filter((task) => task.state !== "blocked"),
-    blocked,
-    scheduled,
+    rows,
+    order,
+    tabCounts,
+    allTabCounts,
     queueOrder: [...allOpen].sort((left, right) => left.position - right.position).map((task) => task.id),
-    allCounts: {
-      open: allOpen.filter((task) => task.state !== "blocked").length,
-      blocked: allOpen.filter((task) => laneOf(task) === "blocked").length,
-      scheduled: allOpen.filter((task) => laneOf(task) === "scheduled").length,
-    },
     unverified,
     // ABANDONED WORK BELONGS HERE, and the alternative was invisibility. It
     // is excluded from `unverified` because it owes no evidence, so unless
@@ -179,11 +274,11 @@ export function buildTaskBoardView(
 }
 
 /**
- * The whole queue, with `reordered` in the places Active work holds, so a move
- * there leaves blocked and scheduled work where it stood in the queue (ADR
- * 0210). The server takes only a complete order.
+ * The whole queue, with `reordered` in the places its tasks held, so a move
+ * within one tab leaves every other task where it stood in the queue. The
+ * server takes only a complete order.
  */
-export function withLanesInPlace(queueOrder: readonly string[], reordered: readonly string[]): string[] {
+export function withOthersInPlace(queueOrder: readonly string[], reordered: readonly string[]): string[] {
   const moved = new Set(reordered);
   const next = [...reordered];
   return queueOrder.map((id) => (moved.has(id) ? next.shift() ?? id : id));

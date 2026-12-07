@@ -1,0 +1,130 @@
+import type { Task, TaskWait } from "../api";
+import type { SharedRepository } from "../api/tasks";
+
+/**
+ * A board the size of a real one, about two hundred tasks, for looking at the
+ * Tasks page as the operator sees it (ADR 0211): `?board=large`.
+ *
+ * Shaped like a live board rather than evenly spread. Blocked work is the
+ * largest state, and most of it waits on a date or an outside party. Two
+ * folders are one repository, as a worktree is. Some titles are long, because
+ * real ones are, and a row has to survive them at phone width. Everything is
+ * fictional and generated, the same on every load.
+ */
+
+const HIVE = "0199ffff-0000-7000-8000-000000000000";
+const WORKERS = [
+  "0199aaaa-0000-7000-8000-000000000002",
+  "0199aaaa-0000-7000-8000-000000000003",
+  "0199aaaa-0000-7000-8000-000000000004",
+  "0199aaaa-0000-7000-8000-000000000005",
+  "0199aaaa-0000-7000-8000-000000000006",
+];
+
+const orchardWeb: SharedRepository = { repository: "/home/you/projects/orchard-web/.git", label: "orchard-web" };
+const REPOSITORIES: { workspace: string; repository?: SharedRepository }[] = [
+  { workspace: "/home/you/projects/orchard-web", repository: orchardWeb },
+  // A second checkout of the same repository is the same repository.
+  { workspace: "/home/you/projects/orchard-web-2", repository: orchardWeb },
+  { workspace: "/home/you/projects/orchard-api", repository: { repository: "/home/you/projects/orchard-api/.git", label: "orchard-api" } },
+  { workspace: "/home/you/projects/field-notes", repository: { repository: "/home/you/projects/field-notes/.git", label: "field-notes" } },
+  { workspace: "/home/you/projects/meadow", repository: { repository: "/home/you/projects/meadow/.git", label: "meadow" } },
+  { workspace: "/home/you/projects/hedgerow", repository: { repository: "/home/you/projects/hedgerow/.git", label: "hedgerow" } },
+  // A folder no worker works in, which names itself.
+  { workspace: "/home/you/scratch/one-off-script" },
+];
+
+const SUBJECTS = [
+  "the checkout total", "nightly export", "the pricing page redirect", "invoice PDFs", "the sign-in banner",
+  "search results paging", "the mobile menu", "webhook retries", "the release notes page", "image uploads",
+  "the audit log", "password reset email", "the settings form", "map tiles", "the onboarding tour",
+];
+const VERBS = ["Fix", "Repair", "Speed up", "Tidy", "Explain", "Test", "Rework", "Measure"];
+const LONG = " so that a visitor on a slow phone connection still sees the right page before the session finishes loading";
+
+const ASKS = ["sign in to the store console and approve the listing", "send the signed contract", "confirm the new domain's DNS records"];
+const PARTIES: [string, string][] = [
+  ["Google Play", "the release reviewed"],
+  ["App Store review", "the build approved"],
+  ["the payment provider", "a test account enabled"],
+  ["the hosting support desk", "the certificate reissued"],
+];
+
+const PRIORITIES: Task["priority"][] = ["normal", "normal", "high", "normal", "low", "urgent", "normal", "high"];
+
+const HOUR = 3_600;
+const DAY = 24 * HOUR;
+
+type Plan = { state: Task["state"]; count: number };
+const PLAN: Plan[] = [
+  { state: "draft", count: 25 },
+  { state: "ready", count: 30 },
+  { state: "active", count: 6 },
+  { state: "blocked", count: 85 },
+  { state: "review", count: 20 },
+  { state: "awaiting_release", count: 14 },
+  { state: "completed", count: 20 },
+];
+
+function wait(kind: TaskWait["kind"], needs: string, party: string | null, resumeAt: number | null): TaskWait {
+  return { kind, needs, party, resume_at: resumeAt, done_at: null, cleared: false };
+}
+
+export function largeBoardTasks(now: number): Task[] {
+  const tasks: Task[] = [];
+  let index = 0;
+  for (const { state, count } of PLAN) {
+    for (let within = 0; within < count; within += 1, index += 1) {
+      const place = REPOSITORIES[index % REPOSITORIES.length];
+      const subject = SUBJECTS[index % SUBJECTS.length];
+      const title = `${VERBS[index % VERBS.length]} ${subject}${index % 9 === 4 ? LONG : ""}`;
+      // Ages spread from minutes to weeks, and the time in the state is a part of the age.
+      const age = (index * 7_919) % (21 * DAY) + 5 * 60;
+      const inState = Math.floor(age * ((index % 5) + 1) / 6);
+      const worker = state === "draft" || (state === "ready" && index % 4 === 0) ? null : WORKERS[index % WORKERS.length];
+      const task: Task = {
+        id: `0199cccc-0000-7000-8000-${String(index).padStart(12, "0")}`,
+        hive_id: HIVE,
+        title,
+        description: `Fictional work on ${subject}, generated for a full-size board.`,
+        operator_instruction: "",
+        priority: PRIORITIES[index % PRIORITIES.length],
+        workspace: place.workspace,
+        repository: place.repository,
+        state,
+        next_move_owner: state === "completed" ? "nobody" : state === "awaiting_release" ? "release" : state === "active" || (state === "ready" && worker) ? "worker" : "queen",
+        assigned_worker_id: worker,
+        assigned_session_id: null,
+        position: index,
+        created_at: now - age,
+        updated_at: now - Math.min(age, (index * 613) % (2 * DAY) + 60),
+        state_entered_at: now - inState,
+        closed_on_evidence: state === "completed" ? true : undefined,
+        worked_here: true,
+      };
+      if (state === "ready" && index % 7 === 3) task.shared = { ...orchardWeb, workers: [{ id: WORKERS[0], name: "Orchard Web" }] };
+      if (state === "blocked") Object.assign(task, blockedShape(within, now));
+      tasks.push(task);
+    }
+  }
+  return tasks;
+}
+
+/** Of the blocked work, about half waits on a date or someone off the board, as on a live board. */
+function blockedShape(within: number, now: number): Partial<Task> {
+  const back = now + ((within * 5) % 14 + 1) * DAY + (within % 6) * HOUR;
+  switch (within % 6) {
+    case 0:
+      return { lane: "blocked", next_move_owner: "operator", wait: wait("operator_action", ASKS[within % ASKS.length], null, null) };
+    case 1:
+      return { lane: "blocked", next_move_owner: "queen", wait: wait("queen", "a ruling on which release this belongs in", null, null) };
+    case 2: {
+      const [party, needs] = PARTIES[within % PARTIES.length];
+      return { lane: "scheduled", next_move_owner: "blocked", wait: wait("outside", needs, party, back) };
+    }
+    case 3:
+      return { lane: "blocked", next_move_owner: "blocked", wait: wait("task", "the API contract to land first", null, null) };
+    default:
+      return { lane: "scheduled", next_move_owner: "blocked", blocked_until: back, wait: wait("date", "the next billing cycle", null, back) };
+  }
+}

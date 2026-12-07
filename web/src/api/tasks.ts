@@ -175,6 +175,14 @@ export type Task = {
   shared?: SharedTaskMark;
   /** Why this task was given to its worker alone, in a shared repository. */
   pin?: { worker_id: string; reason: string };
+  /**
+   * The repository its workspace is worked in, by git's common directory, so
+   * one repository's several folders read as one. Present on the board's list
+   * only, and absent where no worker works in that folder.
+   */
+  repository?: SharedRepository;
+  /** When it entered its current state, Unix seconds. On the board's list only. */
+  state_entered_at?: number;
   dispatch_state?: "queued" | "dispatching" | "delivered" | "uncertain" | null;
   outcome_delivery_state?: "queued" | "dispatching" | "delivered" | "uncertain" | null;
   position: number;
