@@ -200,6 +200,66 @@ fn actual_controlled_input_and_native_result_are_retained_across_reader_replacem
     assert!(registry.native_interview_evidence().unwrap().is_empty());
 }
 
+/// Claude Code fills in its own `metadata` on a question now and then. Each
+/// hook carrying it used to be refused as unreadable, so an answer the
+/// operator gave in the terminal never reached the card it answered.
+#[test]
+fn an_answer_whose_question_carries_claudes_metadata_is_kept_as_operator_evidence() {
+    let (registry, session, conversation, grant) = fixture();
+    let metadata = json!({"source":"fictional-skill"});
+    let with_metadata = |completed: bool| {
+        let mut event: serde_json::Value =
+            serde_json::from_slice(&payload(conversation, completed)).unwrap();
+        event["tool_input"]["metadata"] = metadata.clone();
+        serde_json::to_vec(&event).unwrap()
+    };
+    assert!(
+        observe(&registry, session.id(), &CAPABILITY, &with_metadata(false)).unwrap(),
+        "the question was not admitted"
+    );
+    registry
+        .write_controlled(session.id(), grant.identity, grant.generation, b"Amber")
+        .unwrap();
+    registry
+        .write_controlled(session.id(), grant.identity, grant.generation, b"\r")
+        .unwrap();
+    assert!(
+        registry
+            .observe_native_interview(session.id(), &CAPABILITY, &with_metadata(true))
+            .unwrap(),
+        "the answer was not observed"
+    );
+    let batch = serde_json::to_vec(&json!({"hook_event_name":"PostToolBatch",
+        "session_id":conversation, "tool_calls":[{
+        "tool_name":"AskUserQuestion", "tool_use_id":"toolu_fixture",
+        "tool_input":{"questions":[{"question":"Which fictional jar?", "header":"Jar",
+            "options":[{"label":"Amber"},{"label":"Blue"}]}], "metadata":metadata},
+        "tool_response":"Your questions have been answered: \"Which fictional jar?\"=\"Amber\". You can now continue with these answers in mind."
+    }]}))
+    .unwrap();
+    assert!(
+        registry
+            .observe_native_interview(session.id(), &CAPABILITY, &batch)
+            .unwrap(),
+        "the final batch did not confirm the answer"
+    );
+    let evidence = registry.native_interview_evidence().unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(
+        evidence[0]
+            .answers
+            .get("Which fictional jar?")
+            .map(String::as_str),
+        Some("Amber")
+    );
+    assert_eq!(evidence[0].devices, vec![grant.identity.device]);
+    assert_eq!(
+        evidence[0].final_result,
+        Some(swarm_domain::NativeInterviewFinalResult::ExactBatch),
+        "kept unconfirmed, so it could never resolve a card"
+    );
+}
+
 #[test]
 fn wrong_capability_session_conversation_and_resume_boundary_refuse_capture() {
     let (registry, session, conversation, grant) = fixture();

@@ -308,6 +308,19 @@ struct InterviewInput {
     answers: BTreeMap<String, String>,
     #[serde(default)]
     annotations: BTreeMap<String, InterviewAnnotation>,
+    /// Claude Code's own tracking field. Its tool schema describes it as
+    /// metadata "for tracking and analytics purposes" that is "not displayed
+    /// to user", so it is the one field here the operator never saw, and it
+    /// is accepted by name and ignored. Every other unknown field still fails
+    /// closed, because it may be something the operator read.
+    ///
+    /// ⚠️ Before this was named, a model that filled it in lost the
+    /// operator's answer. Measured 2026-12-07: four hook payloads (two cards,
+    /// each the question and its answer) were refused with "unknown field
+    /// `metadata`", so both cards stayed lit in Needs you after the operator
+    /// had answered them in the worker's terminal.
+    #[serde(default, rename = "metadata")]
+    _metadata: Option<serde::de::IgnoredAny>,
 }
 
 /// What the operator added to one answer. Only notes are read: a preview
@@ -998,6 +1011,32 @@ mod tests {
         let mut event = payload(true);
         event["tool_response"]["unknown_answer_context"] = json!("Only after review");
         assert!(read(&event).is_none());
+    }
+
+    #[test]
+    fn claudes_tracking_metadata_does_not_refuse_an_interview() {
+        let metadata = json!({"source":"fictional-skill"});
+        let mut request = payload(false);
+        request["tool_input"]["metadata"] = metadata.clone();
+        let requested = read(&request).expect("a question carrying Claude's metadata is read");
+        assert_eq!(requested.phase, NativeInterviewPhase::Requested);
+
+        let mut answer = payload(true);
+        answer["tool_input"]["metadata"] = metadata.clone();
+        answer["tool_response"]["metadata"] = metadata;
+        let completed = read(&answer).expect("an answer carrying Claude's metadata is read");
+        assert!(completed.completes(&requested));
+        assert_eq!(
+            completed.recorded_answers(),
+            read(&payload(true)).unwrap().recorded_answers(),
+            "the metadata changes nothing that is recorded"
+        );
+
+        // Only that field. Anything else unknown may be something the
+        // operator read, so it still refuses.
+        let mut other = payload(true);
+        other["tool_input"]["unknown_input_context"] = json!("Only after review");
+        assert!(read(&other).is_none());
     }
 
     #[test]
