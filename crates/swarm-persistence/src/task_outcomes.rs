@@ -2118,6 +2118,30 @@ mod completion_evidence_tests {
         );
     }
 
+    /// A staging record does not close Review work either: Completed means in
+    /// production (ADR 0213).
+    #[test]
+    fn a_staging_record_does_not_close_reviewed_work() {
+        let store = TaskStore::in_memory().unwrap();
+        let staged = task(&store);
+        store
+            .record_task_deployment(
+                staged,
+                "web STAGING slot. Production NOT swapped",
+                "834faf01",
+                1_000,
+            )
+            .unwrap();
+
+        assert!(
+            store
+                .complete_reviewed_work_with_deployment()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.get_task(staged).unwrap().state, TaskState::Review);
+    }
+
     /// And the sweep still closes FULLY delivered work with nobody in the loop.
     /// Trading one silent failure for a queue of manual approvals would be the
     /// worse outcome, and it is the thing the ticket explicitly warned against.

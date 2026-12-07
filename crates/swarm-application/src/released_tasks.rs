@@ -32,6 +32,8 @@ use swarm_persistence::MAX_DEPLOYMENT_FIELD_BYTES;
 /// the rest, which is what that state is for and what a reader of the board
 /// would expect it to mean.
 ///
+/// ONLY A RELEASE TAG COUNTS: see [`is_release_tag`].
+///
 /// NO COMMITS IS NOT EVERY COMMIT. A task that reported an empty list built
 /// nothing, so no release can carry it, and an empty slice answers `None` rather
 /// than vacuously true -- which would auto-close every no-code task in Awaiting
@@ -41,8 +43,26 @@ pub fn release_carrying_every_commit(tags_by_commit: &[Vec<String>]) -> Option<S
     let (first, rest) = tags_by_commit.split_first()?;
     first
         .iter()
+        .filter(|tag| is_release_tag(tag))
         .find(|tag| rest.iter().all(|tags| tags.contains(tag)))
         .cloned()
+}
+
+/// Whether a tag names a release: `v` and a version of digits and dots, such
+/// as `v6.2.740` or `v1.29.4` (ADR 0213).
+///
+/// ⚠️ ANY TAG USED TO COUNT. A package publish, `ui-v0.92.0`, carried a web
+/// app's commits and completed ten of its tasks, none of them in production.
+/// Package tags (`editor-v0.3.3`), stash and archive tags (`preserve/...`)
+/// and an upstream project's bare versions (`1.13.1`) release nothing a task
+/// is about. A pre-release such as `v2.0.0-rc.1` does not count either: it
+/// is not the release.
+fn is_release_tag(tag: &str) -> bool {
+    tag.strip_prefix('v').is_some_and(|version| {
+        version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
 }
 
 /// Marks a reference the budget cut short, so a partial claim reads as one.
@@ -109,7 +129,8 @@ fn truncate_to_budget(reference: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_DEPLOYMENT_FIELD_BYTES, release_carrying_every_commit, release_deployment_reference,
+        MAX_DEPLOYMENT_FIELD_BYTES, is_release_tag, release_carrying_every_commit,
+        release_deployment_reference,
     };
 
     fn tags(values: &[&str]) -> Vec<String> {
@@ -140,6 +161,44 @@ mod tests {
     fn a_commit_no_tag_contains_holds_the_whole_task_back() {
         let carried = release_carrying_every_commit(&[tags(&["v1.8.0"]), tags(&[])]);
         assert_eq!(carried, None);
+    }
+
+    #[test]
+    fn only_a_v_and_digits_tag_is_a_release() {
+        for tag in ["v6.2.740", "v1.29.4", "v0.0.1", "v2", "v10.0.0.1"] {
+            assert!(is_release_tag(tag), "{tag} is a release");
+        }
+        for tag in [
+            "ui-v0.92.0",
+            "editor-v0.3.3",
+            "app-logger-v1.0.0",
+            "preserve/v1.2.0",
+            "1.13.1",
+            "v2.0.0-rc.1",
+            "V1.2.3",
+            "v",
+            "v1.",
+            "v1..2",
+            ".v1",
+            "vnext",
+        ] {
+            assert!(!is_release_tag(tag), "{tag} is not a release");
+        }
+    }
+
+    #[test]
+    fn a_package_tag_carrying_the_work_completes_nothing() {
+        // The case behind the rule: a package publish carried app commits.
+        assert_eq!(
+            release_carrying_every_commit(&[tags(&["ui-v0.92.0"]), tags(&["ui-v0.92.0"])]),
+            None
+        );
+        // A release that carries it later still does.
+        let carried = release_carrying_every_commit(&[
+            tags(&["ui-v0.92.0", "v6.3.0"]),
+            tags(&["ui-v0.92.0", "v6.3.0"]),
+        ]);
+        assert_eq!(carried.as_deref(), Some("v6.3.0"));
     }
 
     #[test]

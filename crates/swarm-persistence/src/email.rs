@@ -682,6 +682,11 @@ impl TaskStore {
     ) -> Result<TaskDeploymentRecord, TaskStoreError> {
         let environment = environment.trim();
         let reference = reference.trim();
+        // A STAGING RECORD NEVER COMPLETES A TASK (ADR 0213), whatever scope
+        // its recorder gave it. It is kept as evidence of part of the way, and
+        // the task waits for a record of production.
+        let delivers_whole_task =
+            swarm_domain::deployment_completes_task(environment, delivers_whole_task);
         if !bounded_text(environment, MAX_DEPLOYMENT_FIELD_BYTES)
             || !bounded_text(reference, MAX_DEPLOYMENT_FIELD_BYTES)
             || deployed_at <= 0
@@ -2442,6 +2447,49 @@ mod tests {
             TaskState::Completed,
             "and the whole-task deployment still closes it, prior record or not"
         );
+    }
+
+    /// Completed means in production (ADR 0213). A staging record is kept as
+    /// part of the way, whatever scope its recorder gave it, and production
+    /// closes the task.
+    #[test]
+    fn a_staging_record_holds_awaiting_release_and_production_closes_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let task = store.create_task("Ships by a swap", "/workspace").unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store.transition_task(task.id, TaskState::Review).unwrap();
+        store
+            .transition_task(task.id, TaskState::AwaitingRelease)
+            .unwrap();
+
+        store
+            .record_task_deployment(task.id, "staging (staging.example.org)", "e2f5a496", 1_000)
+            .unwrap();
+        assert_eq!(
+            store.get_task(task.id).unwrap().state,
+            TaskState::AwaitingRelease,
+            "staging is not production"
+        );
+        let whole: bool = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT delivers_whole_task FROM task_deployments WHERE task_id = ?1",
+                [task.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!whole, "kept as part of the way");
+        // A retry of the same record is the same receipt, not a conflict.
+        store
+            .record_task_deployment(task.id, "staging (staging.example.org)", "e2f5a496", 1_000)
+            .unwrap();
+
+        store
+            .record_task_deployment(task.id, "production (example.org)", "e2f5a496", 2_000)
+            .unwrap();
+        assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Completed);
     }
 
     #[test]
