@@ -952,6 +952,7 @@ pub(super) async fn submit_coordination_message(
                     tracing::warn!(message = %error, %session_id, "an undrawn write was sent but its cooldown could not be recorded");
                 }
                 settle_task_message_sent_late(store, session_id, &undrawn.marker);
+                settle_queen_review_sent_late(store, session_id, &undrawn.marker);
                 // This message was not written: the Enter just started a turn,
                 // and the message waits for the rest that follows it.
                 return Ok(TerminalSubmission::Deferred(DeferralReason::ProviderBusy));
@@ -1151,6 +1152,28 @@ fn settle_task_message_sent_late(store: &TaskStore, session_id: WorkerSessionId,
             write,
             swarm_persistence::UnconfirmedWriteSettlement::Delivered,
         );
+    }
+}
+
+/// Enter sent a write this terminal drew late, and it was Queen's review,
+/// whose delivery went uncertain when its write was not answered (ADR 0217).
+/// She has it now, so the run is confirmed delivered rather than left
+/// uncertain while she works it.
+fn settle_queen_review_sent_late(store: &TaskStore, session_id: WorkerSessionId, marker: &str) {
+    let Ok(Some((run_id, uncertain_session))) = store.uncertain_queen_delivery() else {
+        return;
+    };
+    if uncertain_session != session_id || run_id != marker {
+        return;
+    }
+    match store.confirm_queen_automation_delivered(&run_id, session_id, unix_timestamp()) {
+        Ok(true) => {
+            tracing::info!(%run_id, "an uncertain Queen review drawn late was sent and resumed");
+        }
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%run_id, message = %error, "an uncertain Queen review sent late could not be settled");
+        }
     }
 }
 
@@ -1421,8 +1444,9 @@ fn payload_write_ended(response: Option<HostResponse>, submit: bool) -> Option<T
             Some(TerminalSubmission::Rejected { code, message })
         }
         // Timed out, or answered with something else. The host never said it
-        // wrote the bytes, so an idle terminal might never draw past them, and
-        // nothing is kept for them (ADR 0212).
+        // wrote the bytes. A timed-out write is kept by the caller anyway,
+        // because the host goes on to write it (ADR 0217). Any other answer
+        // keeps nothing (ADR 0212).
         None | Some(_) => Some(TerminalSubmission::Uncertain),
     }
 }
@@ -1430,12 +1454,13 @@ fn payload_write_ended(response: Option<HostResponse>, submit: bool) -> Option<T
 /// Submits, and says whether the terminal was left holding a write it never
 /// drew: the output sequence before the write when it was (ADR 0212).
 ///
-/// Only a payload the host acknowledged writing, and that the terminal never
-/// drew, counts: its bytes are in the terminal's input, so the terminal draws
-/// them or ends. A write the host never acknowledged may not be there at all,
-/// and an idle terminal would never draw past it. A write whose render was
-/// seen and whose Enter went unconfirmed is in the prompt for anyone to read,
-/// and is not this either.
+/// A payload the host acknowledged writing, and that the terminal never drew,
+/// counts: its bytes are in the terminal's input, so the terminal draws them
+/// or ends. So does a payload the host did not answer in time, which it goes
+/// on to write (ADR 0217). A write the host answered with anything other than
+/// an acknowledgement may not be there at all, and an idle terminal would
+/// never draw past it. A write whose render was seen and whose Enter went
+/// unconfirmed is in the prompt for anyone to read, and is not this either.
 async fn submit_terminal_message_observed(
     client: &HostClient,
     session_id: WorkerSessionId,
@@ -1495,8 +1520,13 @@ async fn submit_terminal_message_observed(
             Baseline::Refused(outcome) => return Ok((outcome, None)),
         };
     let response = write_payload(client, session_id, marker, baseline, framed, bytes).await?;
+    // ⚠️ UNANSWERED IS NOT UNWRITTEN (ADR 0217). Every write the host failed
+    // to answer on 2026-12-07 landed in Queen's prompt within about a minute,
+    // and the next delivery went in behind it unread, where no marker matched
+    // the two together. So it is kept like an undrawn write.
+    let unanswered = response.is_none().then_some(baseline);
     if let Some(outcome) = payload_write_ended(response, submit) {
-        return Ok((outcome, None));
+        return Ok((outcome, unanswered));
     }
     // Claude can redraw a long paste dozens of times before the bounded marker
     // reaches the canonical screen. Observe elapsed time rather than frame
