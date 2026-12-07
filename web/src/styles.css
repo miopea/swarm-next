@@ -71,6 +71,8 @@
   --muted: #5f6a5e;
   --text-muted: var(--muted);
   --quiet: #7d8377;
+  /* Text in a state's colour, dark enough for small type on every panel. */
+  --quiet-strong: #666b61;
   --accent: #d69c28;
   --accent-strong: #b77d12;
   --accent-soft: #f3dfad;
@@ -105,6 +107,7 @@
   --ink: var(--text);
   --link: var(--accent-strong);
   --good: #748766;
+  --good-strong: #5f6e53;
   /* Work actually happening. Distinct from --good, which is a soft success
      tone that sits 14 dE from the resting grey — technically different and
      indistinguishable at badge size. */
@@ -129,6 +132,7 @@
   --bad-strong: #7d4340;
   --bad-soft: #eed8d4;
   --blocked: #84739c;
+  --blocked-strong: #73638b;
   --blocked-soft: #e5deec;
   --focus: #687d5d;
   --terminal-frame: #111a19;
@@ -159,6 +163,7 @@
   --text: #f2ead8;
   --muted: #b3bbad;
   --quiet: #869387;
+  --quiet-strong: #869387;
   --accent: #dfaa40;
   --accent-strong: #e9b74f;
   --accent-soft: #443b24;
@@ -168,6 +173,7 @@
   --attention-badge: #e9b74f;
   --attention-badge-ring: #e9b74f;
   --good: #9aaa89;
+  --good-strong: #9aaa89;
   --busy: #7fd070;
   --with-operator: #b79bf0;
   --good-soft: #314333;
@@ -179,6 +185,7 @@
   /* 4.60:1 on --bad-soft; the dark hue is already strong enough. */
   --bad-strong: #d58e89;
   --blocked: #b4a1c8;
+  --blocked-strong: #b4a1c8;
   --blocked-soft: #373044;
   --focus: #c6d6b6;
   --terminal-frame: #0a0f0f;
@@ -463,14 +470,14 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .outside-workspace-warning span { display: grid; gap: 3px; }
 .outside-workspace-warning small { color: var(--muted); font-weight: 400; line-height: 1.4; }
 .state-dot, .presence { display: block; width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--quiet); }
-.state-ready { --state: var(--good); }
-.state-active { --state: var(--warn); }
-.state-blocked { --state: var(--blocked); }
-.state-review { --state: var(--bad); }
-.state-draft { --state: var(--quiet); }
-.state-completed { --state: var(--good); }
-.state-awaiting_release { --state: var(--busy); }
-.state-abandoned { --state: var(--muted); }
+.state-ready { --state: var(--good); --state-ink: var(--good-strong); }
+.state-active { --state: var(--warn); --state-ink: var(--warn-strong); }
+.state-blocked { --state: var(--blocked); --state-ink: var(--blocked-strong); }
+.state-review { --state: var(--bad); --state-ink: var(--bad-strong); }
+.state-draft { --state: var(--quiet); --state-ink: var(--quiet-strong); }
+.state-completed { --state: var(--good); --state-ink: var(--good-strong); }
+.state-awaiting_release { --state: var(--busy); --state-ink: var(--busy); }
+.state-abandoned { --state: var(--muted); --state-ink: var(--muted); }
 .state-dot { background: var(--state); }
 
 .worker-list { display: grid; gap: 4px; }
@@ -1295,7 +1302,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .task-meta-label { color: var(--quiet); font-size: .58rem; font-weight: 700; letter-spacing: .065em; line-height: 1.2; text-transform: uppercase; }
 .task-owner-link { width: auto; padding: 2px 0; border: 0; border-radius: 0; color: var(--muted); background: transparent; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
 .task-owner-link:hover, .task-owner-link:focus-visible { color: var(--text); background: transparent; text-decoration-color: currentColor; }
-.task-state { display: inline-flex; align-items: center; gap: 6px; color: var(--state); font-size: .69rem; font-weight: 500; letter-spacing: .055em; text-transform: uppercase; }
+.task-state { display: inline-flex; align-items: center; gap: 6px; color: var(--state-ink, var(--state)); font-size: .69rem; font-weight: 500; letter-spacing: .055em; text-transform: uppercase; }
 .task-state::before { width: 7px; height: 7px; border-radius: 50%; background: currentColor; content: ""; }
 .task-card h4 { grid-area: title; align-self: end; margin: 0; color: var(--text); font-size: .96rem; line-height: 1.36; }
 .task-jira-origin strong { padding: 3px 7px; border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line)); border-radius: 999px; background: color-mix(in srgb, var(--accent-soft) 70%, var(--panel)); color: var(--text); letter-spacing: .03em; }
@@ -2195,7 +2202,7 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 /* A draft Queen routed behind unfinished work (ADR 0135). It keeps the draft's
    card, and its status takes the colour of work held by something else, so it
    stands apart from a draft nobody has looked at yet. */
-.task-state.waiting { --state: var(--blocked); }
+.task-state.waiting { --state: var(--blocked); --state-ink: var(--blocked-strong); }
 /* The status and priority values wrap inside their own cells.
    "Finished · unverified" is 151px of unbreakable text — white-space: nowrap is
    inherited here — in a 59px cell, so it ran straight across the Priority label

@@ -21,6 +21,60 @@ test("every task state gives its card a state colour", () => {
   }
 });
 
+/**
+ * A task's state label is small uppercase text in its state's colour. The
+ * light theme's state colours are tuned for the card edge, and five of them
+ * measured under 4.5:1 as text (In progress 2.33). So the label reads its own
+ * ink, and this resolves that ink per theme and measures it on every panel the
+ * label sits on: a card, a hovered card, and the softer settings ground.
+ */
+test("every task state label clears 4.5:1 on every panel, in both themes", () => {
+  const darkStart = stylesheet.indexOf(':root[data-theme="dark"]');
+  const themes = {
+    light: stylesheet.slice(0, darkStart),
+    dark: stylesheet.slice(darkStart, stylesheet.indexOf("\n}", darkStart)),
+  };
+  const resolve = (block: string, name: string): string => {
+    const value = block.match(new RegExp(`\\n  ${name}:\\s*([^;]+);`))?.[1].trim();
+    if (value === undefined) {
+      if (block === themes.dark) return resolve(themes.light, name);
+      throw new Error(`${name} is not defined`);
+    }
+    const alias = value.match(/^var\((--[a-z0-9-]+)\)$/)?.[1];
+    return alias ? resolve(block, alias) : value;
+  };
+  const luminance = (hex: string) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255)
+      .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [luminance(a), luminance(b)];
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  };
+
+  expect(stylesheet).toMatch(/\.task-state\s*\{[^}]*color:\s*var\(--state-ink,/);
+  const states: Record<TaskState, true> = {
+    draft: true, ready: true, active: true, blocked: true, review: true,
+    awaiting_release: true, completed: true, abandoned: true,
+  };
+  const labels = Object.keys(states).map((state) => [state, `\\.state-${state}`]);
+  labels.push(["waiting draft", "\\.task-state\\.waiting"]);
+  for (const [label, selector] of labels) {
+    const ink = stylesheet.match(new RegExp(`\\n${selector}\\s*\\{[^}]*--state-ink:\\s*var\\((--[a-z0-9-]+)\\)`))?.[1];
+    expect(ink, `${label} names its label ink`).toBeDefined();
+    for (const [theme, block] of Object.entries(themes)) {
+      for (const ground of ["--panel", "--panel-raised", "--panel-soft"]) {
+        expect(
+          contrast(resolve(block, ink ?? ""), resolve(block, ground)),
+          `${label} label on ${ground} in the ${theme} theme`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+});
+
 test("Apiary management owns scrolling inside the fixed-height workspace", () => {
   const rule = stylesheet.match(/\.apiary-management\s*\{([^}]+)\}/)?.[1];
   expect(rule).toMatch(/flex:\s*1/);
