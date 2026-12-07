@@ -24,6 +24,22 @@ const jiraLink: JiraTaskLink = {
 
 const baseQuery: TaskBoardQuery = { text: "", filter: "all", source: "all", sort: "queue", project: "all", worker: "all" };
 
+test("in queue order, completed work reads most recently closed first", () => {
+  const older = { ...tasks[3], id: "older", title: "Closed earlier", position: 0, updated_at: 10 };
+  const newer = { ...tasks[3], id: "newer", title: "Closed later", position: 9, updated_at: 20 };
+  const view = buildTaskBoardView([older, newer], [], [worker], baseQuery);
+  expect(view.completed.map((task) => task.id)).toEqual(["newer", "older"]);
+  const byCreated = buildTaskBoardView([older, newer], [], [worker], { ...baseQuery, sort: "created" });
+  expect(byCreated.completed.map((task) => task.id)).toEqual(["older", "newer"]);
+});
+
+test("search finds what its box promises: title, description, Jira key and project", () => {
+  for (const text of ["repair", "cart fails", "wwd-42", "website development"]) {
+    const view = buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, text });
+    expect(view.open.map((task) => task.id), text).toEqual(["jira"]);
+  }
+});
+
 test("separates completed work and retains the total open count while filtering", () => {
   const view = buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, filter: "attention" });
   expect(view.open.map((task) => task.id)).toEqual(["blocked"]);

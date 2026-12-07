@@ -4,9 +4,22 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
+import type { TaskState } from "./api";
+
 declare const process: { cwd(): string };
 
 const stylesheet = readFileSync(`${process.cwd()}/src/styles.css`, "utf8");
+
+test("every task state gives its card a state colour", () => {
+  // A Record, so a new state fails to compile here until it has a colour.
+  const states: Record<TaskState, true> = {
+    draft: true, ready: true, active: true, blocked: true, review: true,
+    awaiting_release: true, completed: true, abandoned: true,
+  };
+  for (const state of Object.keys(states)) {
+    expect(stylesheet, state).toMatch(new RegExp(`\\.state-${state}\\s*\\{\\s*--state:`));
+  }
+});
 
 test("Apiary management owns scrolling inside the fixed-height workspace", () => {
   const rule = stylesheet.match(/\.apiary-management\s*\{([^}]+)\}/)?.[1];

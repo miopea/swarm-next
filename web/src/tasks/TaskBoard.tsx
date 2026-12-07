@@ -371,7 +371,10 @@ export default function TaskBoard({
   }, [canCreateApiaryWork, workScope]);
   const { open: openTasks, unverified: unverifiedTasks, completed: completedTasks, jiraByTask } = taskView;
   const focusedTaskCompleted = Boolean(focusTaskId && completedTasks.some((task) => task.id === focusTaskId));
-  const canReorder = sort === "queue" && !query.trim() && filter === "all";
+  // Any filter hides tasks, and a move among hidden ones lands somewhere the
+  // operator cannot see. Only the whole queue, in queue order, reorders.
+  const canReorder = sort === "queue" && !query.trim() && filter === "all"
+    && source === "all" && project === "all" && worker === "all";
   // No refresh prop: the write emits a TasksChanged control-room event and the
   // board already re-reads on that stream, which is how every other mutation
   // here lands.
