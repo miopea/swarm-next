@@ -1,0 +1,90 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+
+import type { Task, Worker } from "../api";
+import TaskRow from "./TaskRow";
+
+afterEach(cleanup);
+
+const NOW = 1_800_000_000 * 1000;
+const seconds = NOW / 1000;
+
+const worker = { id: "worker-1", name: "Daisy" } as Worker;
+const task: Task = {
+  id: "task-1", hive_id: "hive-1", title: "Repair checkout", workspace: "/projects/shop-2", state: "review",
+  description: "", operator_instruction: "", priority: "urgent", assigned_worker_id: worker.id, assigned_session_id: null,
+  position: 0, created_at: seconds - 86_400, updated_at: seconds - 2 * 3600, state_entered_at: seconds - 40 * 60,
+  repository: { repository: "/projects/shop/.git", label: "shop" },
+};
+
+function renderRow(overrides: Partial<Task> = {}, props: Partial<React.ComponentProps<typeof TaskRow>> = {}) {
+  const onToggle = vi.fn();
+  render(
+    <ul>
+      <TaskRow
+        task={{ ...task, ...overrides }} workers={[worker]} open={false} cardId="card-1" now={NOW} onToggle={onToggle}
+        draggable={false} dropTarget={false} onDragStart={vi.fn()} onDragEnd={vi.fn()} onDragTarget={vi.fn()} onDragLeave={vi.fn()} onDropBefore={vi.fn()}
+        {...props}
+      />
+    </ul>,
+  );
+  return { onToggle, row: within(screen.getByRole("listitem")) };
+}
+
+test("a row reads title, repository, time in its state, update, worker and priority", () => {
+  const { row } = renderRow();
+  expect(row.getByRole("button", { name: "Repair checkout" })).toBeInTheDocument();
+  // The repository, not the worktree folder the task was filed from.
+  expect(row.getByText("shop")).toHaveAttribute("title", "/projects/shop/.git");
+  expect(row.getByText("In Review for 40m")).toBeInTheDocument();
+  expect(row.getByText("Updated 2h ago")).toBeInTheDocument();
+  expect(row.getByText("Daisy")).toBeInTheDocument();
+  expect(row.getByText("Urgent")).toBeInTheDocument();
+});
+
+test("a row says who holds the work: Shared, a worker, or nobody", () => {
+  expect(renderRow({ shared: { repository: "/projects/shop/.git", label: "shop", workers: [] } }).row.getByText("Shared")).toBeInTheDocument();
+  cleanup();
+  expect(renderRow({ assigned_worker_id: null }).row.getByText("Unassigned")).toBeInTheDocument();
+});
+
+test("a task whose folder no worker works in is named by its folder", () => {
+  const { row } = renderRow({ repository: undefined });
+  expect(row.getByText("shop-2")).toHaveAttribute("title", "/projects/shop-2");
+});
+
+test("a scheduled row says who it waits on and when it is checked again", () => {
+  const { row } = renderRow({
+    state: "blocked", lane: "scheduled",
+    wait: { kind: "outside", needs: "the build approved", party: "Google Play", resume_at: seconds + 2 * 86_400, done_at: null, cleared: false },
+  });
+  expect(row.getByText(/^Waiting on Google Play, rechecks \S+ \d+$/)).toBeInTheDocument();
+  expect(row.getByText(/^In Scheduled for /)).toBeInTheDocument();
+});
+
+test("a wait on the operator is a way into Needs you", () => {
+  const onOpenNeedsYou = vi.fn();
+  const { row } = renderRow({
+    state: "blocked", lane: "blocked", next_move_owner: "operator",
+    wait: { kind: "operator_action", needs: "sign in", party: null, resume_at: null, done_at: null, cleared: false },
+  }, { onOpenNeedsYou });
+  fireEvent.click(row.getByRole("button", { name: "Waiting on you" }));
+  expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
+  // Said once, not twice.
+  expect(row.getAllByText("Waiting on you")).toHaveLength(1);
+});
+
+test("the title opens and closes the card it names", () => {
+  const { onToggle, row } = renderRow({}, { open: true });
+  const title = row.getByRole("button", { name: "Repair checkout" });
+  expect(title).toHaveAttribute("aria-expanded", "true");
+  expect(title).toHaveAttribute("aria-controls", "card-1");
+  fireEvent.click(title);
+  expect(onToggle).toHaveBeenCalledTimes(1);
+});
+
+test("a task that just entered its state says so plainly", () => {
+  const { row } = renderRow({ state_entered_at: seconds - 5, updated_at: seconds - 5 });
+  expect(row.getByText("In Review for under a minute")).toBeInTheDocument();
+  expect(row.getByText("Updated just now")).toBeInTheDocument();
+});

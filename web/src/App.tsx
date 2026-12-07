@@ -185,7 +185,9 @@ import { useSettingsDeepLinks } from "./settings/useSettingsDeepLinks";
 import { isSurface, readSavedSurface, saveSurface, surfaceWasRequested, type Surface } from "./navigation/startSurface";
 import { PresenceController, deviceClass, presenceDeviceId, type LockDetectionState } from "./presence/PresenceController";
 import { NotificationController, type NotificationCapabilityState } from "./notifications/NotificationController";
-import TaskBoardControls, { type TaskBoardFilter, type TaskBoardSort, type TaskBoardSource } from "./tasks/TaskBoardControls";
+import TaskBoardControls from "./tasks/TaskBoardControls";
+import { repositoryChoices, tabOf } from "./tasks/taskBoardModel";
+import { useTaskView } from "./tasks/taskView";
 import { SHARED_CHOICE_PREFIX } from "./tasks/TaskAssignment";
 import TerminalLoadBoundary from "./terminal/TerminalLoadBoundary";
 import { initialMobileKeysVisibility, rememberMobileKeysVisibility } from "./terminal/MobileTerminalComposer";
@@ -554,12 +556,8 @@ export function App() {
     return fetchTaskActivity(operatorToken, taskId, 30, signal, before);
   }, [operatorToken]);
   const [taskComposeRequest, setTaskComposeRequest] = useState(0);
-  const [taskQuery, setTaskQuery] = useState("");
-  const [taskFilter, setTaskFilter] = useState<TaskBoardFilter>("all");
-  const [taskSource, setTaskSource] = useState<TaskBoardSource>("all");
-  const [taskSort, setTaskSort] = useState<TaskBoardSort>("queue");
-  const [taskProject, setTaskProject] = useState("all");
-  const [taskWorker, setTaskWorkerFilter] = useState("all");
+  // Kept in the address, so a reload or a shared link keeps the view (ADR 0211).
+  const [taskView, changeTaskView] = useTaskView();
   const workerRail = useWorkerRailWidth();
   const [decisionFocus, setDecisionFocus] = useState<{ id: string; request: number }>();
   const [showBroadcast, setShowBroadcast] = useState(false);
@@ -1220,6 +1218,10 @@ export function App() {
       });
       task = await assignTask(operatorToken, task.id, worker.id);
       setTasks((current) => [task, ...current]);
+      // Show what was made: its tab, its card open. Focus stays in the form,
+      // which stays open for the next one.
+      const tab = tabOf(task);
+      if (tab) changeTaskView({ tab, open: task.id });
     });
   }
 
@@ -2081,13 +2083,12 @@ export function App() {
     ),
     [tasks],
   );
-  /// Shows the board as this worker's queue: filtered to that worker and
-  /// ordered by state, which is the order the roster and the context chip
-  /// already imply. A focused task is pointless behind a filter that hides it,
-  /// so both entry points set the filter rather than only the chip's target.
+  /// Shows the board as this worker's queue: filtered to that worker, each
+  /// tab in its own order. A focused task is pointless behind a filter that
+  /// hides it, so both entry points set the filter rather than only the chip's
+  /// target, and the focus opens the task's tab.
   function openWorkerQueue(workerId: string, focusTaskId?: string) {
-    setTaskWorkerFilter(workerId);
-    setTaskSort("status");
+    changeTaskView({ worker: workerId, sort: "default" });
     if (focusTaskId) {
       setTaskFocus((current) => ({ id: focusTaskId, request: (current?.request ?? 0) + 1 }));
     }
@@ -2129,6 +2130,7 @@ export function App() {
     name: link.project_name,
     url: jiraProjectUrl(link),
   }])).values()].sort((left, right) => left.name.localeCompare(right.name)), [jiraTaskLinks]);
+  const taskRepositories = useMemo(() => repositoryChoices(tasks), [tasks]);
   const openSettings = (section: SettingsSection = "settings-hive") => {
     navigateToSettingsSection(section);
     setSettingsSection(section);
@@ -2428,7 +2430,7 @@ export function App() {
                   </div>
                 ) : null}
                 {surface === "tasks" ? (
-                  <TaskBoardControls query={taskQuery} filter={taskFilter} source={taskSource} sort={taskSort} project={taskProject} worker={taskWorker} workers={workers} projects={taskProjects} openCount={openTaskCount} busy={busy} onQueryChange={setTaskQuery} onFilterChange={setTaskFilter} onSourceChange={(value) => { setTaskSource(value); if (value === "email" || value === "local") setTaskProject("all"); }} onSortChange={setTaskSort} onProjectChange={setTaskProject} onWorkerChange={setTaskWorkerFilter} onSync={() => void syncJiraBoard()} />
+                  <TaskBoardControls view={taskView} onChange={changeTaskView} workers={workers} projects={taskProjects} repositories={taskRepositories} openCount={openTaskCount} busy={busy} onSync={() => void syncJiraBoard()} />
                 ) : null}
               </div>
               {surface === "tasks" ? null : workers.length === 0 && orphanSessions.length === 0 ? (
@@ -3021,7 +3023,7 @@ export function App() {
           </Suspense>
         ) : surface === "tasks" ? (
           <Suspense fallback={<WorkspaceLoading label="task board" />}>
-            <TaskBoard tasks={boardTasks} sharedWorkRefreshKey={`${heldDeliveryRefresh}:${recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0}`} heldBriefings={heldBriefings} onPrerequisiteChanged={replaceTask} onCompletedPanelOpen={() => { if (operatorToken) loadSettledTasks(operatorToken); }} jiraTaskLinks={jiraTaskLinks} operatorToken={operatorToken} hiveIdentity={hiveIdentity} focusTaskId={taskFocus?.id} focusRequest={taskFocus?.request} composeRequest={taskComposeRequest} sessions={sessions} workers={workers} busy={busy} query={taskQuery} filter={taskFilter} source={taskSource} sort={taskSort} project={taskProject} worker={taskWorker} projects={taskProjects} onQueryChange={setTaskQuery} onFilterChange={setTaskFilter} onSourceChange={(value) => { setTaskSource(value); if (value === "email" || value === "local") setTaskProject("all"); }} onSortChange={setTaskSort} onProjectChange={setTaskProject} onWorkerChange={setTaskWorkerFilter} onJiraSync={() => void syncJiraBoard()} onCreate={addTask} onUpdate={editTask} onRemove={removeTaskFromHive} onRestore={restoreTaskToHive} onTransition={moveTask} onAssign={setTaskWorker} onStartWorker={startWorkerForTask} onOpenWorker={openWorker} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); void refreshControlRoom(); }} onOpenNeedsYou={() => showSurface("decisions")} onFetchActivity={readTaskActivity} onFetchJiraComments={(taskId) => fetchJiraComments(operatorToken, taskId)} onAddJiraComment={(taskId, body) => addJiraComment(operatorToken, taskId, body)} onRetryJira={retryTaskJira} onJiraImported={refreshControlRoom} onEmailImported={refreshControlRoom} onReorder={reorderOpenTasks} />
+            <TaskBoard tasks={boardTasks} sharedWorkRefreshKey={`${heldDeliveryRefresh}:${recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0}`} heldBriefings={heldBriefings} onPrerequisiteChanged={replaceTask} onCompletedPanelOpen={() => { if (operatorToken) loadSettledTasks(operatorToken); }} jiraTaskLinks={jiraTaskLinks} operatorToken={operatorToken} hiveIdentity={hiveIdentity} focusTaskId={taskFocus?.id} focusRequest={taskFocus?.request} composeRequest={taskComposeRequest} sessions={sessions} workers={workers} busy={busy} view={taskView} onViewChange={changeTaskView} projects={taskProjects} onJiraSync={() => void syncJiraBoard()} onCreate={addTask} onUpdate={editTask} onRemove={removeTaskFromHive} onRestore={restoreTaskToHive} onTransition={moveTask} onAssign={setTaskWorker} onStartWorker={startWorkerForTask} onOpenWorker={openWorker} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); void refreshControlRoom(); }} onOpenNeedsYou={() => showSurface("decisions")} onFetchActivity={readTaskActivity} onFetchJiraComments={(taskId) => fetchJiraComments(operatorToken, taskId)} onAddJiraComment={(taskId, body) => addJiraComment(operatorToken, taskId, body)} onRetryJira={retryTaskJira} onJiraImported={refreshControlRoom} onEmailImported={refreshControlRoom} onReorder={reorderOpenTasks} />
           </Suspense>
         ) : surface === "apiary" && hiveIdentity ? (
           <Suspense fallback={<WorkspaceLoading label="Apiary" />}>

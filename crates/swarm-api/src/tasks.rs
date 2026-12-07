@@ -134,18 +134,26 @@ pub(super) async fn list_tasks(
 
 /// Each board task, with its Shared mark or its pin where it has one
 /// (ADR 0198): who a Shared task waits for, and why a pinned one is held.
+/// An open task also carries its repository and when it entered its state,
+/// which the board groups, filters and sorts by.
 fn with_route_marks(
     state: &AppState,
     tasks: Vec<swarm_domain::Task>,
 ) -> Result<Vec<serde_json::Value>, ApiError> {
-    let mut marks = task_store(state)?
+    let store = task_store(state)?;
+    let mut marks = store
         .task_route_marks()
+        .map_err(|error| task_store_error(&error))?;
+    let mut facts = store
+        .task_board_facts()
         .map_err(|error| task_store_error(&error))?;
     Ok(tasks
         .into_iter()
         .map(|task| {
             let shared = marks.shared.remove(&task.id);
             let pin = marks.pins.remove(&task.id);
+            let repository = facts.repositories.remove(&task.id);
+            let entered = facts.state_entered_at.remove(&task.id);
             let mut value = serde_json::json!(task);
             if let Some(object) = value.as_object_mut() {
                 if let Some(shared) = shared {
@@ -153,6 +161,12 @@ fn with_route_marks(
                 }
                 if let Some(pin) = pin {
                     object.insert("pin".into(), serde_json::json!(pin));
+                }
+                if let Some(repository) = repository {
+                    object.insert("repository".into(), serde_json::json!(repository));
+                }
+                if let Some(entered) = entered {
+                    object.insert("state_entered_at".into(), serde_json::json!(entered));
                 }
             }
             value

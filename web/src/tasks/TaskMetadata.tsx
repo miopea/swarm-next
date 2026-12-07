@@ -2,7 +2,8 @@ import type { JiraTaskLink, Task, TaskPriority, TaskState } from "../api";
 import { prerequisiteOutstanding } from "../api/tasks";
 import { laneOf } from "./taskWait";
 import TaskCiStatus from "./TaskCiStatus";
-import { taskAgeTitle, taskCreatedOn } from "./taskAge";
+import { taskAge, taskAgeTitle, taskCreatedOn } from "./taskAge";
+import { repositoryOf } from "./taskBoardModel";
 
 const stateLabels: Record<TaskState, string> = {
   draft: "Draft",
@@ -90,6 +91,11 @@ export default function TaskMetadata({ task, jiraLink, busy, onRetryJira, operat
               "which of these has gone wrong" but never answers "when was this
               raised", and only one of those can be read off a row. */}
           <div><dt>Created</dt><dd><span className="task-age" title={taskAgeTitle(task.created_at, Date.now())}>{taskCreatedOn(task.created_at, Date.now())}</span></dd></div>
+          {/* Where the work is, how long it has sat in this state, and when
+              anything last touched it (ADR 0211). */}
+          <div><dt>Repository</dt><dd className="task-text-value" title={task.repository?.repository ?? task.workspace}>{repositoryOf(task).label}</dd></div>
+          {task.state_entered_at !== undefined && <div><dt>In state</dt><dd title={new Date(task.state_entered_at * 1000).toLocaleString()}>{taskAge(task.state_entered_at, Date.now())}</dd></div>}
+          <div><dt>Updated</dt><dd title={new Date(task.updated_at * 1000).toLocaleString()}>{taskAge(task.updated_at, Date.now())}{taskAge(task.updated_at, Date.now()) === "just now" ? "" : " ago"}</dd></div>
         </dl>
       </section>
       {jiraLink && (

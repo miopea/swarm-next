@@ -98,6 +98,7 @@ mod worker_engine_returns;
 mod worker_engine_updates;
 mod worker_recovery;
 pub use worker_engine_returns::WorkerEngineReturnSession;
+mod board_facts;
 mod command_scripts;
 mod queen_go_commands;
 mod ready_routing;
@@ -107,6 +108,7 @@ mod task_decision_links;
 mod task_prerequisites;
 mod task_read_links;
 mod task_waits;
+pub use board_facts::TaskBoardFacts;
 pub use coordinator::{
     AUTOMATIC_WAKE_BATCH_LIMIT, AssignedReadyWorkNotStartedCandidate, BackgroundWorkReading,
     CoordinatorAttention, CoordinatorRefusal, CoordinatorStatus, CoordinatorWorkerWake,

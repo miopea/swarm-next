@@ -37,6 +37,7 @@ macro_rules! home_repository {
         )
     };
 }
+pub(crate) use home_repository;
 
 /// What routing a Ready task that nobody held did (ADR 0201).
 #[derive(Clone, Debug, Eq, PartialEq)]

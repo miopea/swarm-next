@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import type { JiraTaskLink, Task, Worker } from "../api";
-import { buildTaskBoardView, withLanesInPlace, type TaskBoardQuery } from "./taskBoardModel";
+import { TASK_TABS, buildTaskBoardView, repositoryChoices, repositoryOf, tabOf, withOthersInPlace, type TaskBoardQuery, type TaskTab } from "./taskBoardModel";
 
 const worker: Worker = {
   id: "worker-a", hive_id: "hive", name: "Daisy", role: "worker", provider: "claude_code",
@@ -22,29 +22,39 @@ const jiraLink: JiraTaskLink = {
   jira_assignee_account_id: "me", jira_assignee_name: "Operator", remote_updated_at: "2026-08-13T12:00:00Z", last_synced_at: 1, outbound_state: null,
 };
 
-const baseQuery: TaskBoardQuery = { text: "", filter: "all", source: "all", sort: "queue", project: "all", worker: "all" };
+const baseQuery: TaskBoardQuery = {
+  tab: "ready", text: "", source: "all", sort: "queue", project: "all", worker: "all",
+  repository: "all", priority: "all", recent: false, shared: false, waitingOnYou: false,
+};
+
+const ids = (list: readonly Task[]) => list.map((task) => task.id);
 
 test("in queue order, completed work reads most recently closed first", () => {
   const older = { ...tasks[3], id: "older", title: "Closed earlier", position: 0, updated_at: 10 };
   const newer = { ...tasks[3], id: "newer", title: "Closed later", position: 9, updated_at: 20 };
   const view = buildTaskBoardView([older, newer], [], [worker], baseQuery);
-  expect(view.completed.map((task) => task.id)).toEqual(["newer", "older"]);
-  const byCreated = buildTaskBoardView([older, newer], [], [worker], { ...baseQuery, sort: "created" });
-  expect(byCreated.completed.map((task) => task.id)).toEqual(["older", "newer"]);
+  expect(ids(view.completed)).toEqual(["newer", "older"]);
+  // And in each tab's own order, which means nothing to finished work.
+  expect(ids(buildTaskBoardView([older, newer], [], [worker], { ...baseQuery, sort: "default" }).completed)).toEqual(["newer", "older"]);
+  const byCreated = buildTaskBoardView([older, newer], [], [worker], { ...baseQuery, sort: "oldest" });
+  expect(ids(byCreated.completed)).toEqual(["older", "newer"]);
 });
 
 test("search finds what its box promises: title, description, Jira key and project", () => {
   for (const text of ["repair", "cart fails", "wwd-42", "website development"]) {
     const view = buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, text });
-    expect(view.open.map((task) => task.id), text).toEqual(["jira"]);
+    expect(ids(view.rows), text).toEqual(["jira"]);
   }
 });
 
 test("separates completed work and retains the total open count while filtering", () => {
-  const view = buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, filter: "attention" });
-  expect(view.open.map((task) => task.id)).toEqual([]);
-  expect(view.blocked.map((task) => task.id)).toEqual(["blocked"]);
-  expect(view.completed.map((task) => task.id)).toEqual(["done"]);
+  const onYou = tasks.map((task) => (task.id === "blocked" ? { ...task, next_move_owner: "operator" } as Task : task));
+  const view = buildTaskBoardView(onYou, [jiraLink], [worker], { ...baseQuery, waitingOnYou: true });
+  expect(ids(view.rows)).toEqual([]);
+  expect(view.tabCounts).toEqual({ draft: 0, ready: 0, active: 0, blocked: 1, scheduled: 0, review: 0, awaiting_release: 0 });
+  expect(view.allTabCounts).toEqual({ draft: 1, ready: 1, active: 0, blocked: 1, scheduled: 0, review: 0, awaiting_release: 0 });
+  // Whose move it is says nothing about finished work, so it stays listed.
+  expect(ids(view.completed)).toEqual(["done"]);
   expect(view.allOpenCount).toBe(3);
 });
 
@@ -132,26 +142,31 @@ test("a local task nobody worked on is still Swarm's to account for", () => {
   expect(view.unverified.map((task) => task.id)).toEqual(["local"]);
 });
 
-test("searches Jira identity and combines project, worker, and assignment filters", () => {
+test("searches Jira identity and combines project, worker, repository and priority filters", () => {
   const view = buildTaskBoardView(tasks, [jiraLink], [worker], {
-    ...baseQuery, text: "wwd-42", project: "WWD", worker: worker.id, filter: "assigned",
+    ...baseQuery, text: "wwd-42", project: "WWD", worker: worker.id, repository: "/projects/a", priority: "urgent",
   });
-  expect(view.open.map((task) => task.id)).toEqual(["jira"]);
+  expect(ids(view.rows)).toEqual(["jira"]);
+  for (const narrower of [{ worker: "unassigned" }, { repository: "/projects/b" }, { priority: "high" as const }]) {
+    expect(ids(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, ...narrower }).rows), JSON.stringify(narrower)).toEqual([]);
+  }
   expect(view.jiraByTask.get("jira")?.project_name).toBe("Website Development");
 });
 
 test("sorts by product meaning while preserving queue position as the tie breaker", () => {
-  // Blocked work has its own lane (ADR 0210), sorted the same way within it.
-  const sorted = (sort: TaskBoardQuery["sort"]) => buildTaskBoardView([...tasks, { ...tasks[1], id: "review", state: "review", priority: "high", updated_at: 3 }], [jiraLink], [worker], { ...baseQuery, sort }).open.map((task) => task.id);
+  const ready = [{ ...tasks[0], state: "ready" } as Task, tasks[1], { ...tasks[1], id: "review", priority: "high", updated_at: 3, position: 5 } as Task];
+  const sorted = (sort: TaskBoardQuery["sort"]) => ids(buildTaskBoardView(ready, [jiraLink], [worker], { ...baseQuery, sort }).rows);
   expect(sorted("priority")).toEqual(["jira", "review", "local"]);
   expect(sorted("updated")).toEqual(["jira", "review", "local"]);
   expect(sorted("project")).toEqual(["local", "review", "jira"]);
 });
 
 test("separates Jira, email, and Swarm-created sources without losing Jira projects", () => {
-  expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, source: "jira", project: "WWD" }, new Set(["blocked"])).open.map((task) => task.id)).toEqual(["jira"]);
-  expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, source: "email" }, new Set(["blocked"])).blocked.map((task) => task.id)).toEqual(["blocked"]);
-  expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, source: "local" }, new Set(["blocked"])).open.map((task) => task.id)).toEqual(["local"]);
+  const rows = (query: Partial<TaskBoardQuery>) => ids(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, ...query }, new Set(["blocked"])).rows);
+  expect(rows({ source: "jira", project: "WWD" })).toEqual(["jira"]);
+  expect(rows({ source: "email", tab: "blocked" })).toEqual(["blocked"]);
+  expect(rows({ source: "email" })).toEqual([]);
+  expect(rows({ source: "local", tab: "draft" })).toEqual(["local"]);
 });
 
 test("filters and sorts finished work the same way as work in progress", () => {
@@ -167,7 +182,7 @@ test("filters and sorts finished work the same way as work in progress", () => {
     [open, closedLocal, closedEmail],
     [],
     [],
-    { text: "", filter: "all", source: "email", sort: "updated", project: "all", worker: "all" },
+    { ...baseQuery, source: "email", sort: "updated" },
     new Set(["open-email", "closed-email"]),
   );
 
@@ -180,7 +195,7 @@ test("filters and sorts finished work the same way as work in progress", () => {
     [open, oldest, newest],
     [],
     [],
-    { text: "", filter: "all", source: "all", sort: "updated", project: "all", worker: "all" },
+    { ...baseQuery, sort: "updated" },
     new Set(),
   );
   expect(ordered.completed.map((entry) => entry.title)).toEqual(["Newest", "Oldest"]);
@@ -196,14 +211,14 @@ test("orders by when work was created, oldest first, so neglect surfaces", () =>
     { ...tasks[0], id: "oldest", created_at: 100, updated_at: 999, position: 1 },
     { ...tasks[0], id: "middle", created_at: 500, updated_at: 500, position: 2 },
   ];
-  const byCreated = buildTaskBoardView(aged, [], [worker], { ...baseQuery, sort: "created" });
-  expect(byCreated.open.map((task) => task.id)).toEqual(["oldest", "middle", "newest"]);
+  const byCreated = buildTaskBoardView(aged, [], [worker], { ...baseQuery, tab: "draft", sort: "oldest" });
+  expect(ids(byCreated.rows)).toEqual(["oldest", "middle", "newest"]);
 
   // And it is a different answer from "recently updated", which is the whole
   // reason for adding it: the oldest task here was touched most recently.
-  const byUpdated = buildTaskBoardView(aged, [], [worker], { ...baseQuery, sort: "updated" });
-  expect(byUpdated.open.map((task) => task.id)).toEqual(["oldest", "newest", "middle"]);
-  expect(byCreated.open.map((task) => task.id)).not.toEqual(byUpdated.open.map((task) => task.id));
+  const byUpdated = buildTaskBoardView(aged, [], [worker], { ...baseQuery, tab: "draft", sort: "updated" });
+  expect(ids(byUpdated.rows)).toEqual(["oldest", "newest", "middle"]);
+  expect(ids(byCreated.rows)).not.toEqual(ids(byUpdated.rows));
 });
 
 /**
@@ -226,7 +241,8 @@ const abandoned: Task = {
 test("abandoned work is not open, and never asks for evidence", () => {
   const view = buildTaskBoardView([...tasks, abandoned], [jiraLink], [worker], baseQuery);
 
-  expect(view.open.map((task) => task.id)).not.toContain("dropped");
+  expect(Object.values(view.allTabCounts).reduce((sum, count) => sum + count, 0)).toBe(3);
+  expect(view.queueOrder).not.toContain("dropped");
   expect(view.unverified.map((task) => task.id)).not.toContain("dropped");
   // Still visible: a state that only exists in the database is not a state.
   expect(view.completed.map((task) => task.id)).toContain("dropped");
@@ -241,29 +257,129 @@ test("abandoned work is excluded from the open count", () => {
 test("blocked work splits into a Blocked lane and a Scheduled lane, soonest back first (ADR 0210)", () => {
   const blocked = tasks[2];
   const wait = (kind: "task" | "outside" | "date", resume_at: number | null) => ({ kind, needs: "x", party: kind === "outside" ? "App Review" : null, resume_at, done_at: null, cleared: false });
-  const onTask = { ...blocked, id: "on-task", lane: "blocked", wait: wait("task", null), position: 4 } as Task;
+  const onTask = { ...blocked, id: "on-task", lane: "blocked", wait: wait("task", null), position: 4, state_entered_at: 50 } as Task;
   const later = { ...blocked, id: "later", lane: "scheduled", wait: wait("date", 900), position: 5 } as Task;
   const sooner = { ...blocked, id: "sooner", lane: "scheduled", wait: wait("outside", 500), position: 6 } as Task;
   const held = { ...blocked, id: "held", lane: "scheduled", wait: null, blocked_until: 700, position: 7 } as Task;
   const all = [...tasks, onTask, later, sooner, held];
-  const view = buildTaskBoardView(all, [jiraLink], [worker], baseQuery);
-  expect(view.open.map((task) => task.id)).toEqual(["local", "jira"]);
+  const view = (tab: TaskTab) => buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, tab, sort: "default" });
   // A blocked task from a server that sent no lane is in Blocked, as before.
-  expect(view.blocked.map((task) => task.id)).toEqual(["blocked", "on-task"]);
-  expect(view.scheduled.map((task) => task.id)).toEqual(["sooner", "held", "later"]);
-  expect(view.allCounts).toEqual({ open: 2, blocked: 2, scheduled: 3 });
-  expect(view.allOpenCount).toBe(7);
-  // Scheduled work needs nobody until it is back, so it is not attention.
-  const attention = buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, filter: "attention" });
-  expect(attention.blocked.map((task) => task.id)).toEqual(["blocked", "on-task"]);
-  expect(attention.scheduled).toEqual([]);
-  expect(attention.allCounts.scheduled).toBe(3);
+  expect(ids(view("blocked").rows)).toEqual(["blocked", "on-task"]);
+  expect(ids(view("scheduled").rows)).toEqual(["sooner", "held", "later"]);
+  expect(view("blocked").allTabCounts).toEqual({ draft: 1, ready: 1, active: 0, blocked: 2, scheduled: 3, review: 0, awaiting_release: 0 });
+  expect(view("blocked").allOpenCount).toBe(7);
+  expect(all.map(tabOf)).toEqual(["draft", "ready", "blocked", null, "blocked", "scheduled", "scheduled", "scheduled"]);
 });
 
-test("reordering Active work leaves blocked and scheduled work where it stood in the queue", () => {
+test("reordering one tab leaves every other task where it stood in the queue", () => {
   const queue = ["a", "blocked", "b", "scheduled", "c"];
-  expect(withLanesInPlace(queue, ["c", "a", "b"])).toEqual(["c", "blocked", "a", "scheduled", "b"]);
-  expect(withLanesInPlace(queue, ["a", "b", "c"])).toEqual(queue);
+  expect(withOthersInPlace(queue, ["c", "a", "b"])).toEqual(["c", "blocked", "a", "scheduled", "b"]);
+  expect(withOthersInPlace(queue, ["a", "b", "c"])).toEqual(queue);
   const view = buildTaskBoardView([tasks[2], tasks[0], tasks[1]], [], [worker], baseQuery);
   expect(view.queueOrder).toEqual(["local", "jira", "blocked"]);
+});
+
+/**
+ * Each tab's own order (ADR 0211), agreed with the operator. The fixture gives
+ * every order a different answer: queue position, creation, time in the state
+ * and the time a task comes back all disagree, so a tab sorted the wrong way
+ * fails here rather than looking plausible.
+ */
+const ordered = (state: Task["state"], extra: Partial<Task> = {}) => [
+  // position, created, entered its state, comes back
+  { ...tasks[0], ...extra, state, id: "first-in-queue", position: 0, created_at: 200, state_entered_at: 300, blocked_until: 3_000 },
+  { ...tasks[0], ...extra, state, id: "newest", position: 1, created_at: 300, state_entered_at: 100, blocked_until: 2_000 },
+  { ...tasks[0], ...extra, state, id: "oldest", position: 2, created_at: 100, state_entered_at: 200, blocked_until: 1_000 },
+] as Task[];
+
+const defaultOrder = (tab: TaskTab, list: Task[]) => ids(buildTaskBoardView(list, [], [worker], { ...baseQuery, tab, sort: "default" }).rows);
+
+test("Draft lists the newest draft first", () => {
+  expect(defaultOrder("draft", ordered("draft"))).toEqual(["newest", "first-in-queue", "oldest"]);
+});
+
+test("Ready lists work in queue order, the order workers take it", () => {
+  expect(defaultOrder("ready", ordered("ready"))).toEqual(["first-in-queue", "newest", "oldest"]);
+});
+
+test("Active keeps queue order", () => {
+  expect(defaultOrder("active", ordered("active"))).toEqual(["first-in-queue", "newest", "oldest"]);
+});
+
+test("Blocked lists the work waiting longest first", () => {
+  // Waiting longest is time in the state, not age: "newest" was created last
+  // and has been blocked longest.
+  expect(defaultOrder("blocked", ordered("blocked", { lane: "blocked" }))).toEqual(["newest", "oldest", "first-in-queue"]);
+});
+
+test("Scheduled lists what comes back soonest first", () => {
+  expect(defaultOrder("scheduled", ordered("blocked", { lane: "scheduled" }))).toEqual(["oldest", "newest", "first-in-queue"]);
+});
+
+test("Review lists the oldest work first", () => {
+  expect(defaultOrder("review", ordered("review"))).toEqual(["oldest", "first-in-queue", "newest"]);
+});
+
+test("Awaiting release lists the oldest work first", () => {
+  expect(defaultOrder("awaiting_release", ordered("awaiting_release"))).toEqual(["oldest", "first-in-queue", "newest"]);
+});
+
+test("a chosen order applies to whichever tab is open", () => {
+  const list = ordered("review");
+  const rows = (sort: TaskBoardQuery["sort"]) => ids(buildTaskBoardView(list, [], [worker], { ...baseQuery, tab: "review", sort }).rows);
+  expect(rows("queue")).toEqual(["first-in-queue", "newest", "oldest"]);
+  expect(rows("newest")).toEqual(["newest", "first-in-queue", "oldest"]);
+  expect(rows("in_state")).toEqual(["newest", "oldest", "first-in-queue"]);
+  expect(buildTaskBoardView(list, [], [worker], { ...baseQuery, tab: "review", sort: "default" }).order).toBe("oldest");
+});
+
+test("a task with no state-entered time reads as in its state since it was made", () => {
+  const list = ordered("blocked", { lane: "blocked" }).map((task) => (task.id === "first-in-queue" ? { ...task, state_entered_at: undefined, created_at: 50 } : task));
+  expect(defaultOrder("blocked", list)).toEqual(["first-in-queue", "newest", "oldest"]);
+});
+
+test("there is a tab for every open state and none for finished work", () => {
+  expect(TASK_TABS.map((tab) => tab.id)).toEqual(["draft", "ready", "active", "blocked", "scheduled", "review", "awaiting_release"]);
+  expect(tabOf({ ...tasks[0], state: "completed" } as Task)).toBeNull();
+  expect(tabOf({ ...tasks[0], state: "abandoned" } as Task)).toBeNull();
+});
+
+test("one repository's worktrees are one repository", () => {
+  const home = { repository: "/projects/app/.git", label: "app" };
+  const main = { ...tasks[1], id: "main", workspace: "/projects/app", repository: home } as Task;
+  const tree = { ...tasks[1], id: "tree", workspace: "/projects/app-2", repository: home, position: 2 } as Task;
+  const stray = { ...tasks[1], id: "stray", workspace: "/projects/other/", position: 3 } as Task;
+  expect(repositoryOf(tree)).toEqual({ key: "/projects/app/.git", label: "app" });
+  // A folder no worker works in is its own repository, named by its folder.
+  expect(repositoryOf(stray)).toEqual({ key: "/projects/other/", label: "other" });
+  const done = { ...main, id: "done", state: "completed", repository: { repository: "/projects/gone/.git", label: "gone" } } as Task;
+  expect(repositoryChoices([stray, tree, main, done])).toEqual([{ key: "/projects/app/.git", label: "app" }, { key: "/projects/other/", label: "other" }]);
+  const view = buildTaskBoardView([main, tree, stray], [], [worker], { ...baseQuery, repository: "/projects/app/.git" });
+  expect(ids(view.rows)).toEqual(["main", "tree"]);
+});
+
+test("the last day's work is what was created in the last 24 hours", () => {
+  const now = 1_000_000_000_000;
+  const seconds = now / 1000;
+  const fresh = { ...tasks[1], id: "fresh", created_at: seconds - 60 } as Task;
+  const edge = { ...tasks[1], id: "edge", created_at: seconds - 24 * 3600, position: 2 } as Task;
+  const stale = { ...tasks[1], id: "stale", created_at: seconds - 24 * 3600 - 1, updated_at: seconds, position: 3 } as Task;
+  const view = buildTaskBoardView([fresh, edge, stale], [], [worker], { ...baseQuery, recent: true }, new Set(), now);
+  // Created, not touched: the stale task was updated a moment ago.
+  expect(ids(view.rows)).toEqual(["fresh", "edge"]);
+  expect(view.tabCounts.ready).toBe(2);
+  expect(view.allTabCounts.ready).toBe(3);
+});
+
+test("Shared and waiting on you narrow open work only", () => {
+  const shared = { ...tasks[1], id: "shared", shared: { repository: "/projects/a/.git", label: "a", workers: [] } } as Task;
+  const mine = { ...tasks[1], id: "mine", next_move_owner: "operator", position: 2 } as Task;
+  const closed = { ...tasks[3], id: "closed" } as Task;
+  const list = [shared, mine, tasks[1], closed];
+  const sharedView = buildTaskBoardView(list, [], [worker], { ...baseQuery, shared: true });
+  expect(ids(sharedView.rows)).toEqual(["shared"]);
+  expect(ids(sharedView.completed)).toEqual(["closed"]);
+  const yours = buildTaskBoardView(list, [], [worker], { ...baseQuery, waitingOnYou: true });
+  expect(ids(yours.rows)).toEqual(["mine"]);
+  expect(ids(yours.completed)).toEqual(["closed"]);
 });
