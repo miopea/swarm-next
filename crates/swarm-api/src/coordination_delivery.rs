@@ -5343,6 +5343,30 @@ mod tests {
         }
     }
 
+    /// Queen closed a run with a "Waiting on you" list in her terminal, which
+    /// the operator does not read, and named an answered card in it.
+    #[test]
+    fn queens_review_says_what_waits_on_the_operator_is_a_pending_card() {
+        let review = queen_automation_message(&QueenAutomationDelivery {
+            run_id: "run-1".to_owned(),
+            session_id: WorkerSessionId::new(),
+            worker_id: WorkerId::new(),
+            trigger: QueenAutomationTrigger::ActionableWork,
+            actionable_count: 1,
+            presence: PresenceMode::AtHive,
+        });
+        let review = std::str::from_utf8(&review.bytes).unwrap();
+        for rule in [
+            "THE OPERATOR READS NEEDS YOU, NOT YOUR TERMINAL",
+            "Do not close a run with a list of what waits on them",
+            "an item with no card waits on you to file it, not on them",
+            "name only cards that swarm_list_decisions shows pending as you write",
+            "an answered or withdrawn card waits on no one",
+        ] {
+            assert!(review.contains(rule), "the review prompt lacks: {rule}");
+        }
+    }
+
     #[test]
     fn every_delivered_message_ends_with_the_submit_byte() {
         let session = WorkerSessionId::new();
