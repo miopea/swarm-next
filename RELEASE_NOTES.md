@@ -23,6 +23,7 @@ This release brings a new worker engine build, which applies by itself once ever
 
 ### Fixes
 - A terminal that stops reading what is typed into it, as Claude's does while it compacts, no longer holds up typing into every other terminal, or the reports their hooks send. Text sent to the busy terminal still lands. A second message sent while it is still busy is turned away whole instead of piling up behind the first. (after the worker engine update)
+- An answer you give in a worker's terminal now settles its card in Needs you even when Claude attached its own tracking details to the question. Before, those answers were dropped without a word and the card stayed in Needs you. (after the worker engine update)
 
 ## 1.30.0
 
