@@ -164,10 +164,23 @@ pub(super) enum TerminalSubmission {
     Uncertain,
 }
 
+/// What the screen said after an Enter. Each carries the content-free reason
+/// it was read that way, for the log line that says how a delivery ended.
 enum SubmissionObservation {
-    Accepted,
-    RetryAfter(u64),
-    Uncertain,
+    Accepted(&'static str),
+    RetryAfter { sequence: u64, still: &'static str },
+    Uncertain(&'static str),
+}
+
+impl SubmissionObservation {
+    /// The outcome, and why the screen was read that way.
+    fn described(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Accepted(why) => ("accepted", why),
+            Self::RetryAfter { still, .. } => ("pressing_again", still),
+            Self::Uncertain(why) => ("uncertain", why),
+        }
+    }
 }
 
 enum MarkerObservation {
@@ -1322,6 +1335,74 @@ async fn submit_terminal_message(
     )
 }
 
+/// Writes a delivery's payload, and says how the write ended, without its
+/// content.
+///
+/// ⚠️ A WRITE THE HOST DID NOT ANSWER IN TIME MAY STILL LAND. Dropping the
+/// request closes its socket and nothing more; the host can carry the write out
+/// afterwards, into a prompt nobody presses Enter on. Until this line, that
+/// path said nothing at all, and the terminal host's late answers showed only
+/// as "Broken pipe" on its own side.
+async fn write_payload(
+    client: &HostClient,
+    session_id: WorkerSessionId,
+    marker: &[u8],
+    baseline_sequence: u64,
+    framed: bool,
+    bytes: Vec<u8>,
+) -> Result<Option<HostResponse>, swarm_terminal::IpcError> {
+    let written = bytes.len();
+    let started = Instant::now();
+    let response = coordination_request(
+        client,
+        &HostRequest::Write {
+            session_id,
+            bytes,
+            provenance: TerminalWriteProvenance::coordination(),
+        },
+    )
+    .await?;
+    let marker = String::from_utf8_lossy(marker);
+    let elapsed_ms = millis(started.elapsed());
+    if response.is_none() {
+        tracing::warn!(
+            %session_id,
+            %marker,
+            baseline_sequence,
+            framed,
+            bytes = written,
+            elapsed_ms,
+            "a coordination write was not answered in time; the terminal host may still write it"
+        );
+    } else {
+        tracing::info!(
+            %session_id,
+            %marker,
+            baseline_sequence,
+            framed,
+            bytes = written,
+            elapsed_ms,
+            answer = host_answer(response.as_ref()),
+            "coordination message written"
+        );
+    }
+    Ok(response)
+}
+
+/// The kind of answer the host gave, never its message text.
+fn host_answer(response: Option<&HostResponse>) -> &str {
+    match response {
+        None => "timed_out",
+        Some(HostResponse::Acknowledged) => "acknowledged",
+        Some(HostResponse::Error { code, .. }) => code,
+        Some(_) => "unexpected",
+    }
+}
+
+fn millis(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// The host's answer to a payload write, when that answer ends the delivery.
 /// None when the write was acknowledged and Enter is still to come.
 fn payload_write_ended(response: Option<HostResponse>, submit: bool) -> Option<TerminalSubmission> {
@@ -1413,15 +1494,7 @@ async fn submit_terminal_message_observed(
             }
             Baseline::Refused(outcome) => return Ok((outcome, None)),
         };
-    let response = coordination_request(
-        client,
-        &HostRequest::Write {
-            session_id,
-            bytes,
-            provenance: TerminalWriteProvenance::coordination(),
-        },
-    )
-    .await?;
+    let response = write_payload(client, session_id, marker, baseline, framed, bytes).await?;
     if let Some(outcome) = payload_write_ended(response, submit) {
         return Ok((outcome, None));
     }
@@ -1450,6 +1523,8 @@ async fn submit_terminal_message_observed(
             paste_placeholder,
         } => {
             tracing::info!(
+                %session_id,
+                marker = %String::from_utf8_lossy(marker),
                 observed_sequence = sequence,
                 "coordination message never settled; submitting it rather than stranding it"
             );
@@ -1566,10 +1641,20 @@ async fn submit_rendered_message(
         )
         .await;
         if !matches!(submit_response, Ok(Some(HostResponse::Acknowledged))) {
+            tracing::warn!(
+                %session_id,
+                marker = %String::from_utf8_lossy(marker),
+                attempt = attempt + 1,
+                answer = match &submit_response {
+                    Ok(response) => host_answer(response.as_ref()),
+                    Err(_) => "transport_failed",
+                },
+                "a coordination Enter was not acknowledged by the terminal host"
+            );
             return Ok(TerminalSubmission::Uncertain);
         }
 
-        match observe_terminal_submission(
+        let observation = observe_terminal_submission(
             client,
             session_id,
             provider,
@@ -1577,11 +1662,24 @@ async fn submit_rendered_message(
             rendered_paste_placeholder,
             observed_sequence,
         )
-        .await?
-        {
-            SubmissionObservation::Accepted => return Ok(TerminalSubmission::Acknowledged),
-            SubmissionObservation::RetryAfter(sequence) => observed_sequence = sequence,
-            SubmissionObservation::Uncertain => return Ok(TerminalSubmission::Uncertain),
+        .await?;
+        // One line per Enter, content-free: an Enter that is pressed and not
+        // taken has so far been reconstructed only afterwards, from a prompt
+        // somebody photographed.
+        let (outcome, reason) = observation.described();
+        tracing::info!(
+            %session_id,
+            marker = %String::from_utf8_lossy(marker),
+            attempt = attempt + 1,
+            from_sequence = observed_sequence,
+            outcome,
+            reason,
+            "coordination Enter observed"
+        );
+        match observation {
+            SubmissionObservation::Accepted(_) => return Ok(TerminalSubmission::Acknowledged),
+            SubmissionObservation::RetryAfter { sequence, .. } => observed_sequence = sequence,
+            SubmissionObservation::Uncertain(_) => return Ok(TerminalSubmission::Uncertain),
         }
         if attempt == 2 {
             return Ok(TerminalSubmission::Uncertain);
@@ -1599,7 +1697,8 @@ async fn observe_stable_marker(
     baseline_paste_placeholder: Option<&[u8]>,
     framed: bool,
 ) -> Result<MarkerObservation, swarm_terminal::IpcError> {
-    let render_deadline = Instant::now() + Duration::from_secs(10);
+    let render_started = Instant::now();
+    let render_deadline = render_started + Duration::from_secs(10);
     let mut rendered_stability = RenderStability::default();
     // Whether the message was ever on screen, as opposed to never arriving at
     // all. The two failures are different: one leaves a prompt a person must
@@ -1644,6 +1743,14 @@ async fn observe_stable_marker(
         let new_claude_paste_is_visible = new_claude_paste.is_some();
         let rendered = write_is_rendered(framed, marker_is_visible, new_claude_paste_is_visible);
         if rendered && rendered_stability.observe(Instant::now(), Duration::from_millis(750)) {
+            tracing::info!(
+                %session_id,
+                marker = %String::from_utf8_lossy(marker),
+                rendered_sequence = snapshot.sequence,
+                chip = new_claude_paste_is_visible,
+                waited_ms = millis(render_started.elapsed()),
+                "coordination message rendered"
+            );
             return Ok(MarkerObservation::Rendered {
                 sequence: snapshot.sequence,
                 paste_placeholder: new_claude_paste.map(<[u8]>::to_vec),
@@ -1662,6 +1769,8 @@ async fn observe_stable_marker(
             // actually observed. Content-free: sequences and whether the marker
             // was found, never what the terminal was showing.
             tracing::warn!(
+                %session_id,
+                marker = %String::from_utf8_lossy(marker),
                 baseline_sequence = baseline,
                 observed_sequence = snapshot.sequence,
                 marker_is_visible,
@@ -1760,7 +1869,7 @@ async fn observe_terminal_submission(
         ),
     )
     .await
-    .unwrap_or(Ok(SubmissionObservation::Uncertain))
+    .unwrap_or(Ok(SubmissionObservation::Uncertain("timed_out")))
 }
 
 async fn observe_terminal_submission_inner(
@@ -1787,7 +1896,7 @@ async fn observe_terminal_submission_inner(
             })
             .await?
         else {
-            return Ok(SubmissionObservation::Uncertain);
+            return Ok(SubmissionObservation::Uncertain("unreadable"));
         };
         // Claude's UserPromptSubmit makes this exact: the message was taken
         // the moment the turn opens, whatever the screen has drawn yet.
@@ -1800,7 +1909,7 @@ async fn observe_terminal_submission_inner(
         )
         .activity;
         if activity == ProviderActivity::Active {
-            return Ok(SubmissionObservation::Accepted);
+            return Ok(SubmissionObservation::Accepted("working"));
         }
         let visible = snapshot_plain_text(&snapshot.bytes, snapshot.rows, snapshot.columns);
         let submitted_paste_is_still_open = submitted_claude_paste_is_still_open(
@@ -1816,23 +1925,26 @@ async fn observe_terminal_submission_inner(
                 Instant::now(),
                 Duration::from_millis(1_500),
             ) {
-                return Ok(SubmissionObservation::RetryAfter(snapshot.sequence));
+                return Ok(SubmissionObservation::RetryAfter {
+                    sequence: snapshot.sequence,
+                    still: "in_the_prompt",
+                });
             }
             continue;
         }
         match activity {
             ProviderActivity::Active => unreachable!("active submissions return above"),
             ProviderActivity::AwaitingOperator => {
-                return Ok(SubmissionObservation::Accepted);
+                return Ok(SubmissionObservation::Accepted("asking"));
             }
             ProviderActivity::Unknown if snapshot.sequence > observed_sequence => {
-                return Ok(SubmissionObservation::Accepted);
+                return Ok(SubmissionObservation::Accepted("redrawn"));
             }
             ProviderActivity::Resting
                 if snapshot.sequence > observed_sequence
                     && resting_prompt_follows_marker(visible.as_bytes(), marker) =>
             {
-                return Ok(SubmissionObservation::Accepted);
+                return Ok(SubmissionObservation::Accepted("prompt_after_it"));
             }
             ProviderActivity::Resting => {
                 if resting_stability.observe(
@@ -1840,7 +1952,10 @@ async fn observe_terminal_submission_inner(
                     Instant::now(),
                     Duration::from_millis(1_500),
                 ) {
-                    return Ok(SubmissionObservation::RetryAfter(snapshot.sequence));
+                    return Ok(SubmissionObservation::RetryAfter {
+                        sequence: snapshot.sequence,
+                        still: "at_rest_unchanged",
+                    });
                 }
             }
             ProviderActivity::Unknown => resting_stability.reset(),
@@ -2824,6 +2939,37 @@ mod tests {
         )
     }
 
+    /// Swarm's `/compact` runs 40–60 s after one of Queen's runs (ADR 0208), and
+    /// her next run, her messages and outcomes queue behind it. A delivery
+    /// typed in already holds the box, so the footer has lost its interrupt
+    /// hint; and `/compact` opens no turn, so her turn report says the last one
+    /// ended. Neither may read as a prompt that takes another write.
+    #[test]
+    fn nothing_more_is_written_while_claude_compacts() {
+        let session = WorkerSessionId::new();
+        let mut response = prompt_observation(
+            session,
+            "❯ /compact\r\n✶ Compacting conversation… (3s · ↓ 293 tokens)\r\n  ⎿  Tip: Use /permissions to pre-approve tools\r\n────────────────────────────────────────\r\n❯ [Swarm delivery run-7] [Pasted text #2 +7 lines]\r\n────────────────────────────────────────\r\n  paste again to expand",
+            true,
+        );
+        if let HostResponse::Output { provider_turn, .. } = &mut response {
+            *provider_turn = Some(swarm_terminal::ProviderTurn {
+                phase: swarm_terminal::ProviderTurnPhase::Ended,
+                ..swarm_terminal::ProviderTurn::default()
+            });
+        }
+        assert!(matches!(
+            baseline_from_response(
+                session,
+                ProviderKind::ClaudeCode,
+                b"[Swarm delivery outcome-3]",
+                BusyPolicy::Wait,
+                response,
+            ),
+            Baseline::Refused(TerminalSubmission::Deferred(DeferralReason::ProviderBusy))
+        ));
+    }
+
     /// ⚠️ THE FROZEN FRAME (ADR 0212). After a compaction Queen's terminal drew
     /// nothing for over a minute while its last frame was an empty resting
     /// prompt. The ordinary check reads that frame as ready, which is how three
@@ -3623,7 +3769,7 @@ mod tests {
         server.abort();
         let _ = server.await;
         assert!(
-            matches!(result, Ok(Ok(SubmissionObservation::Uncertain))),
+            matches!(result, Ok(Ok(SubmissionObservation::Uncertain(_)))),
             "observation must return uncertainty before the outer test deadline"
         );
     }
