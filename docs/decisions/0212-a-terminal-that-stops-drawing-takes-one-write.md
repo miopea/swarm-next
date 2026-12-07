@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-07
+- Amended by: ADR 0217. A write the host did not answer in time is kept too,
+  because the host goes on to write it.
 - Decided by: no product choice. Every delivery already promised one write
   into an empty resting prompt (ADR 0067). This keeps that promise when a
   terminal stops drawing, and changes nothing a person does.

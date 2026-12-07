@@ -35,7 +35,8 @@ pub(super) fn migrate(tx: &Transaction<'_>, version: i64) -> rusqlite::Result<()
     )
 }
 
-/// A write a terminal acknowledged and never drew.
+/// A write a terminal never drew: one the host acknowledged, or one it did not
+/// answer in time and goes on to write (ADR 0217).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UndrawnWrite {
     /// The marker the write carried, which is how the prompt shows it.
@@ -87,7 +88,7 @@ impl TaskStore {
         })
     }
 
-    /// Keeps a write the terminal acknowledged and never drew. The first one
+    /// Keeps a write the terminal never drew. The first one
     /// stands: nothing else is written there until the terminal draws, so a
     /// second can only come from a race, and the first is the one in front.
     ///

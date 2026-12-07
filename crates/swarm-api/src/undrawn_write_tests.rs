@@ -41,6 +41,9 @@ enum Terminal {
     /// Shows the frozen frame, and answers a write with something other than
     /// an acknowledgement, so nothing says the bytes reached the terminal.
     Unacknowledging,
+    /// Shows the frozen frame, and never answers a write. The host goes on to
+    /// write it later, as Queen's did after a compaction (ADR 0217).
+    Unanswering,
 }
 
 fn screen(session_id: WorkerSessionId, text: &str, sequence: u64) -> HostResponse {
@@ -74,14 +77,16 @@ fn serve(
     let writes = Writes::default();
     let recorded = writes.clone();
     let server = tokio::spawn(async move {
+        // Requests never answered, held open as a host still working on them.
+        let mut unanswered = Vec::new();
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
             let response = match serde_json::from_str::<HostRequest>(&line).unwrap() {
-                HostRequest::Read { .. } => match *terminal.lock().unwrap() {
-                    Terminal::Frozen | Terminal::Unacknowledging => {
+                HostRequest::Read { .. } => Some(match *terminal.lock().unwrap() {
+                    Terminal::Frozen | Terminal::Unacknowledging | Terminal::Unanswering => {
                         screen(session_id, "❯ \r\nauto mode on", FROZEN_AT)
                     }
                     Terminal::ShowsTheFirstWrite | Terminal::ShowsTheFirstWriteAndFumblesEnter => {
@@ -96,25 +101,28 @@ fn serve(
                         "✻ Thinking… (esc to interrupt)\r\n❯ ",
                         FROZEN_AT + 60,
                     ),
-                },
+                }),
                 HostRequest::Write { bytes, .. } => {
                     let mut state = terminal.lock().unwrap();
                     if *state == Terminal::ShowsTheFirstWrite && bytes == b"\r" {
                         *state = Terminal::Working;
                     }
                     recorded.lock().unwrap().push(bytes);
-                    if matches!(
-                        *state,
-                        Terminal::Unacknowledging | Terminal::ShowsTheFirstWriteAndFumblesEnter
-                    ) {
-                        HostResponse::Pong {
-                            protocol_version: swarm_terminal::PROTOCOL_VERSION,
+                    match *state {
+                        Terminal::Unanswering => None,
+                        Terminal::Unacknowledging | Terminal::ShowsTheFirstWriteAndFumblesEnter => {
+                            Some(HostResponse::Pong {
+                                protocol_version: swarm_terminal::PROTOCOL_VERSION,
+                            })
                         }
-                    } else {
-                        HostResponse::Acknowledged
+                        _ => Some(HostResponse::Acknowledged),
                     }
                 }
                 other => panic!("unexpected host request {other:?}"),
+            };
+            let Some(response) = response else {
+                unanswered.push(reader);
+                continue;
             };
             let mut bytes = serde_json::to_vec(&response).unwrap();
             bytes.push(b'\n');
@@ -394,6 +402,96 @@ async fn a_write_the_host_never_acknowledged_is_not_kept() {
     );
     assert_eq!(writes.lock().unwrap().len(), 1);
     assert_eq!(store.undrawn_write(session).unwrap(), None);
+    server.abort();
+}
+
+/// A write the host never answers is kept (ADR 0217). Measured 2026-12-07 at
+/// 23:24Z: right after Queen's `/compact`, her review's write and a worker's
+/// message were each unanswered for ten seconds, one after the other. The
+/// host wrote both later, and they sat together in her prompt, unsent, where
+/// neither recovery found its own. Here the second write never happens, and
+/// when the first lands alone it is sent and its run confirmed.
+#[tokio::test]
+async fn a_write_the_host_never_answers_is_kept_and_sent_when_it_lands() {
+    let store = TaskStore::in_memory().unwrap();
+    let queen = store.ensure_queen("/workspace/queen").unwrap();
+    let session = WorkerSessionId::new();
+    store.bind_worker_session(queen.id, session).unwrap();
+    let now = crate::unix_timestamp();
+    store.request_queen_automation_run(now - 3).unwrap();
+    let run = store.claim_queen_automation(now - 2).unwrap().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("host.sock");
+    let terminal = Arc::new(Mutex::new(Terminal::Unanswering));
+    let (server, writes) = serve(
+        tokio::net::UnixListener::bind(&socket).unwrap(),
+        session,
+        terminal.clone(),
+        format!("[Swarm delivery {}] [Pasted text #90 +6 lines]", run.run_id),
+    );
+    let client = HostClient::new(socket);
+
+    // The review's write is not answered, and its delivery goes uncertain.
+    // The clock stands still only for the ten seconds the write waits.
+    tokio::time::pause();
+    assert_eq!(
+        submit_coordination_message(&store, &client, session, message(&run.run_id, "Review."))
+            .await
+            .unwrap(),
+        TerminalSubmission::Uncertain
+    );
+    tokio::time::resume();
+    store
+        .fail_queen_automation_delivery(
+            &run.run_id,
+            now - 1,
+            swarm_persistence::QueenAutomationFailure::Uncertain,
+        )
+        .unwrap();
+    assert_eq!(
+        store.undrawn_write(session).unwrap(),
+        UndrawnWrite::new(run.run_id.as_bytes(), FROZEN_AT)
+    );
+
+    // The worker's message waits instead of going in behind it.
+    assert_eq!(
+        submit_coordination_message(
+            &store,
+            &client,
+            session,
+            message("[Swarm delivery message-2]", "Ready for review.")
+        )
+        .await
+        .unwrap(),
+        TerminalSubmission::Deferred(DeferralReason::TerminalHasNotDrawnSinceWrite)
+    );
+    assert_eq!(writes.lock().unwrap().len(), 1, "one write, unanswered");
+
+    // The host writes it, alone. The next delivery sends it, and the run that
+    // went uncertain is delivered.
+    *terminal.lock().unwrap() = Terminal::ShowsTheFirstWrite;
+    assert_eq!(
+        submit_coordination_message(
+            &store,
+            &client,
+            session,
+            message("[Swarm delivery message-2]", "Ready for review.")
+        )
+        .await
+        .unwrap(),
+        TerminalSubmission::Deferred(DeferralReason::ProviderBusy)
+    );
+    assert_eq!(writes.lock().unwrap()[1..], [b"\r".to_vec()]);
+    assert_eq!(*terminal.lock().unwrap(), Terminal::Working);
+    assert_eq!(store.undrawn_write(session).unwrap(), None);
+    assert_eq!(store.uncertain_queen_delivery().unwrap(), None);
+    assert_eq!(
+        store
+            .queen_automation_status(crate::unix_timestamp())
+            .unwrap()
+            .state,
+        swarm_domain::QueenAutomationState::Running
+    );
     server.abort();
 }
 
