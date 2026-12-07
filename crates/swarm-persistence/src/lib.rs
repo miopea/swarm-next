@@ -55,6 +55,7 @@ mod github_asks;
 mod github_reviews;
 mod independent_checks;
 mod must_not_touch;
+mod workspace_correction;
 pub use github_asks::{GithubAskArrival, GithubAskFiling, GithubReviewOwed, StandingGithubAsk};
 pub use github_reviews::{
     GithubReviewDispatch, GithubReviewProposal, GithubReviewProposalRefusal,
@@ -63,6 +64,7 @@ pub use github_reviews::{
 };
 pub use independent_checks::{IndependentCheckRecording, IndependentCheckResult};
 pub use must_not_touch::MustNotTouchChange;
+pub use workspace_correction::WorkspaceCorrection;
 mod permission_prompts;
 mod queen_grants;
 mod queen_releases;
