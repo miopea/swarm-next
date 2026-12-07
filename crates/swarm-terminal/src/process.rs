@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    io::{Read, Write},
+    io::Read,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
@@ -110,6 +110,11 @@ pub enum SessionRegistryError {
     History(#[from] HistoryError),
     #[error("terminal session lock was poisoned")]
     LockPoisoned,
+    /// The terminal has not yet taken earlier input, which its writer still
+    /// holds. Nothing of this input was written, so sending it again later
+    /// cannot duplicate it (ADR 0215).
+    #[error("the terminal has not read earlier input yet; none of this input was written")]
+    InputPending,
     /// ⚠️ SEVEN CONDITIONS USED TO SHARE ONE SENTENCE, and the sentence named
     /// none of them. An operator on 2026-09-22 reported a worker that flashed
     /// "No conversation found to continue" and went back to sleep, on a build
@@ -311,12 +316,14 @@ pub struct ProcessTerminalSession {
     provider_turn: Mutex<Option<crate::ProviderTurn>>,
     /// What maintenance admission may believe about this session's turns and
     /// the input written since them (ADR 0156). Taken after `provider_turn`,
-    /// and after `writer`; never before either.
+    /// and after `input`; never before either.
     turn_ledger: Mutex<crate::turn_ledger::TurnLedger>,
     control: TerminalControlGate,
     control_changes: watch::Sender<()>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// The session's input: its guard, its writer thread, the release a stop
+    /// uses, and its order (ADR 0215).
+    input: crate::session_input::TerminalInput,
     master: Mutex<Box<dyn MasterPty + Send>>,
     terminal_state: Arc<Mutex<CanonicalTerminalState>>,
     output_state: watch::Sender<bool>,
@@ -439,7 +446,7 @@ impl ProcessTerminalSession {
             configure_provider_lifecycle(id, provider, fork, &mut command_builder)?;
         configure_terminal_environment(&mut command_builder, &command.executable);
         let mut reader = pair.master.try_clone_reader().map_err(terminal_error)?;
-        let writer = pair.master.take_writer().map_err(terminal_error)?;
+        let input = start_input(id, pair.master.as_ref())?;
         let terminal_state = Arc::new(Mutex::new(CanonicalTerminalState::new(limits, size)));
         let history_owner = ReaderHistoryOwner::start(id, history.as_ref().map(Arc::clone))?;
         if let Some(history) = &history {
@@ -522,7 +529,7 @@ impl ProcessTerminalSession {
             turn_ledger: Mutex::new(crate::turn_ledger::TurnLedger::default()),
             control_changes: watch::channel(()).0,
             child: Mutex::new(child),
-            writer: Mutex::new(writer),
+            input,
             master: Mutex::new(pair.master),
             terminal_state,
             output_state,
@@ -785,22 +792,44 @@ impl ProcessTerminalSession {
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), SessionRegistryError> {
         self.control
             .legacy(false, || self.write_input_unchecked(bytes))
-            .map_err(control_error)
+            .map_err(input_error)
     }
 
     fn write_input_unchecked(&self, bytes: &[u8]) -> Result<(), SessionRegistryError> {
-        let mut writer = lock(&self.writer)?;
+        use crate::session_input::{InputRefusal, Written};
+        let input = lock(&self.input.guard)?;
         if self.stop_pending_release.load(Ordering::Acquire) {
             return Err(SessionRegistryError::Terminal(
                 "session is stopped pending context release".into(),
             ));
         }
+        // Refuse before counting anything: input refused here wrote nothing.
+        if input.busy() {
+            return Err(SessionRegistryError::InputPending);
+        }
         // Disarm and count before attempting bytes: a failed write may have
         // been partial.
         lock(&self.startup_failure)?.disarm();
         lock(&self.turn_ledger)?.observe_write(bytes);
-        writer.write_all(bytes).map_err(terminal_error)?;
-        writer.flush().map_err(terminal_error)
+        match input.write(bytes) {
+            Ok(Written::Whole) => Ok(()),
+            // ⚠️ ACKNOWLEDGED, NOT YET IN THE TERMINAL. The writer finishes it
+            // whole, in order, when the program reads again, so the bytes are
+            // committed. Saying otherwise would have a caller send them twice.
+            Ok(Written::Finishing) => {
+                warn!(
+                    session_id = %self.id,
+                    byte_count = bytes.len(),
+                    "terminal is not reading its input; the session's writer will finish this write when it does"
+                );
+                Ok(())
+            }
+            Err(InputRefusal::Pending) => Err(SessionRegistryError::InputPending),
+            Err(InputRefusal::Closed) => Err(SessionRegistryError::Terminal(
+                "the session's terminal writer has ended".into(),
+            )),
+            Err(InputRefusal::Failed(error)) => Err(terminal_error(error)),
+        }
     }
 
     /// Whether stopping this session now can lose nothing (ADR 0156).
@@ -979,20 +1008,20 @@ impl ProcessTerminalSession {
     ) -> Result<(), SessionRegistryError> {
         self.control
             .input(identity, generation, || self.write_input_unchecked(bytes))
-            .map_err(control_error)
+            .map_err(input_error)
     }
 
     /// Writes input under takeover authority the registry has already checked.
     fn write_takeover_input(&self, bytes: &[u8]) -> Result<(), SessionRegistryError> {
         self.control
             .takeover(|| self.write_input_unchecked(bytes))
-            .map_err(control_error)
+            .map_err(input_error)
     }
 
     fn write_coordination(&self, bytes: &[u8]) -> Result<(), SessionRegistryError> {
         self.control
             .legacy(true, || self.write_input_unchecked(bytes))
-            .map_err(control_error)
+            .map_err(input_error)
     }
 
     /// Returns retained deltas or a deterministic snapshot requirement.
@@ -1157,6 +1186,10 @@ impl ProcessTerminalSession {
         if child.try_wait().map_err(terminal_error)?.is_none() {
             child.kill().map_err(terminal_error)?;
         }
+        drop(child);
+        // A write the program had not read would otherwise wait forever: the
+        // kernel does not wake it when the program dies (ADR 0215).
+        self.input.release.release();
         Ok(())
     }
 
@@ -1404,9 +1437,9 @@ impl SessionRegistry {
                 limit: self.max_sessions,
             });
         }
-        // Span the evidence check AND spawn. Input owns writer; stop, callbacks
+        // Span the evidence check AND spawn. Input owns `input`; stop, callbacks
         // and manual fences own child. No one can disarm between check/effect.
-        let _writer = lock(&session.writer)?;
+        let _input = lock(&session.input.guard)?;
         let mut child = lock(&session.child)?;
         let capture = lock(&session.startup_failure)?;
         let exit = child.try_wait().map_err(terminal_error)?;
@@ -1600,9 +1633,12 @@ impl SessionRegistry {
         if lease.revision == 0 || lease.expires_at <= unix_timestamp() {
             return Err(SessionRegistryError::TakeoverDenied);
         }
-        self.get(session_id)?;
+        let session = self.get(session_id)?;
+        // Ordered against this session's writes, which check takeovers before
+        // writing and do not hold the registry's takeover lock while they do.
+        let _ordered = lock(&session.input.order)?;
         let mut takeovers = lock(&self.takeovers)?;
-        if self.get(session_id)?.control_status()?.1.is_some() {
+        if session.control_status()?.1.is_some() {
             return Err(SessionRegistryError::TakeoverConflict);
         }
         if let Some(current) = takeovers.get(&session_id).copied()
@@ -1785,8 +1821,11 @@ impl SessionRegistry {
                     return Err(SessionRegistryError::TakeoverDenied);
                 }
                 takeovers.remove(&session_id);
-                // Keep the takeover lock until the session guard has checked and
-                // executed the write. Remote authority cannot appear in that gap.
+                // Remote authority cannot appear between this check and the
+                // write: installing it takes this session's input order, which
+                // audit_write holds until the write has ended. The registry's
+                // takeover lock is not held across the write (ADR 0215).
+                drop(takeovers);
                 self.get(session_id)?
                     .write_controlled(identity, generation, bytes)
             },
@@ -1828,9 +1867,20 @@ impl SessionRegistry {
         write: impl FnOnce() -> Result<(), SessionRegistryError>,
     ) -> Result<(), SessionRegistryError> {
         let now = unix_timestamp();
+        // ⚠️ THIS SESSION'S ORDER ONLY. The registry-wide audit lock used to be
+        // held across `write()`, which waited on the kernel, so one terminal
+        // that stopped reading held up every write and hook report on the host
+        // (ADR 0215). Each session's input order keeps its own writes, takeover
+        // changes and hook reports in order; the audit lock is held only to
+        // append. An unknown session writes nothing, so it needs no order.
+        let session = self.get(session_id).ok();
+        let _ordered = session
+            .as_ref()
+            .map(|session| lock(&session.input.order))
+            .transpose()?;
+        let result = write();
         let mut audit = lock(&self.write_audit)?;
         prune_write_audit(&mut audit, now);
-        let result = write();
         let mut sequence = lock(&self.next_write_audit_sequence)?;
         let entry = TerminalWriteAuditEntry {
             sequence: *sequence,
@@ -1870,8 +1920,8 @@ impl SessionRegistry {
         payload: &[u8],
     ) -> Result<bool, SessionRegistryError> {
         if let Some(conversation) = crate::provider_interview::final_batch_conversation(payload) {
-            let _ordered = lock(&self.write_audit)?;
             let session = self.get(session_id)?;
+            let _ordered = lock(&session.input.order)?;
             let mut child = lock(&session.child)?;
             let mut gate = lock(&session.provider_lifecycle)?;
             // ⚠️ EVERY REFUSAL SAYS WHICH GATE IT WAS. This function had six ways
@@ -1975,8 +2025,8 @@ impl SessionRegistry {
         ) -> T,
     ) -> Result<T, SessionRegistryError> {
         let observation = crate::read_claude_interview(payload);
-        let _ordered = lock(&self.write_audit)?;
         let session = self.get(session_id)?;
+        let _ordered = lock(&session.input.order)?;
         let mut child = lock(&session.child)?;
         let mut gate = lock(&session.provider_lifecycle)?;
         // Same reasoning as observe_native_interview: a refusal that names no
@@ -2389,6 +2439,36 @@ fn control_error<E: std::fmt::Display>(error: ControlGateError<E>) -> SessionReg
     }
 }
 
+/// As [`control_error`], keeping a refusal that wrote nothing as itself, so
+/// the caller can tell it from a write that may have landed (ADR 0215).
+fn input_error(error: ControlGateError<SessionRegistryError>) -> SessionRegistryError {
+    match error {
+        ControlGateError::Effect(SessionRegistryError::InputPending) => {
+            SessionRegistryError::InputPending
+        }
+        other => control_error(other),
+    }
+}
+
+/// Starts the session's writer thread on the terminal's writing end
+/// (ADR 0215).
+fn start_input(
+    id: WorkerSessionId,
+    master: &dyn MasterPty,
+) -> Result<crate::session_input::TerminalInput, SessionRegistryError> {
+    let writer = master.take_writer().map_err(terminal_error)?;
+    #[cfg(unix)]
+    let terminal_end = master.tty_name();
+    #[cfg(not(unix))]
+    let terminal_end = None;
+    crate::session_input::SessionInput::start(
+        format!("terminal-writer-{id:?}"),
+        writer,
+        terminal_end,
+    )
+    .map_err(terminal_error)
+}
+
 fn terminal_error(error: impl std::fmt::Display) -> SessionRegistryError {
     SessionRegistryError::Terminal(error.to_string())
 }
@@ -2400,6 +2480,10 @@ mod native_interview_tests;
 #[cfg(all(test, unix))]
 #[path = "maintenance_process_tests.rs"]
 mod maintenance_process_tests;
+
+#[cfg(all(test, unix))]
+#[path = "stalled_input_tests.rs"]
+mod stalled_input_tests;
 
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) mod control_tests {
@@ -3649,7 +3733,7 @@ mod tests {
                 }
                 // Fixture-only write bypasses input observation to isolate the
                 // lifecycle/fence/stop guard. Production uses the guarded method.
-                session.writer.lock().unwrap().write_all(b"\n").unwrap();
+                session.input.guard.lock().unwrap().write(b"\n").unwrap();
             }
             wait_for_fixture_exit(&session);
             if action == "stop" {

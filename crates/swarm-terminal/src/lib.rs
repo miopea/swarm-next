@@ -37,6 +37,7 @@ pub const TASK_READS_SETTING_KEY: &str = "swarmTaskReads";
 /// the terminal host loads it with `--plugin-dir` when it holds a plugin.
 pub const SKILLS_PLUGIN_EXTENSION: &str = "skills";
 mod resources;
+mod session_input;
 mod startup_failure;
 mod state;
 mod turn_ledger;
