@@ -1029,6 +1029,33 @@ test("leaving the task board cancels an unfinished history read", async () => {
   await act(async () => finish({ events: [], truncated: false }));
 });
 
+test("a worker, source or project filter turns reordering off, though every card still shows", () => {
+  // Both cards match every filter below, so each card is on screen and the
+  // only thing a filter changes is whether the queue may be reordered.
+  const first = { ...task, assigned_worker_id: worker.id };
+  const second = { ...first, id: "task-2", title: "Second task", position: 1 };
+  const links = [jiraTaskLink, { ...jiraTaskLink, issue_id: "20002", issue_key: "WEB-43", task_id: second.id }];
+  const unfiltered = renderBoard({ tasks: [first, second], jiraTaskLinks: links });
+  expect(screen.getByRole("article", { name: first.title })).toHaveAttribute("draggable", "true");
+  unfiltered.unmount();
+  for (const filter of [{ worker: worker.id }, { source: "jira" as const }, { project: "WEB" }]) {
+    const { unmount } = renderBoard({ tasks: [first, second], jiraTaskLinks: links, ...filter });
+    const card = screen.getByRole("article", { name: first.title });
+    expect(screen.getByRole("article", { name: second.title })).toBeInTheDocument();
+    expect(card).toHaveAttribute("draggable", "false");
+    fireEvent.contextMenu(card);
+    expect(screen.getByRole("menuitem", { name: "Move later" })).toBeDisabled();
+    unmount();
+  }
+});
+
+test("the search box promises only what search matches", () => {
+  // The matcher checks title, description, Jira key and project name; it
+  // never matched an email address, so the box no longer offers one.
+  renderBoard();
+  expect(screen.getByLabelText("Find work")).toHaveAttribute("placeholder", "Title, description, Jira key, or project");
+});
+
 test("moves open tasks with keyboard-accessible ordering controls", () => {
   const second = { ...task, id: "task-2", title: "Second task", position: 1 };
   const onReorder = vi.fn().mockResolvedValue(undefined);
@@ -1048,6 +1075,39 @@ test("moves open tasks with keyboard-accessible ordering controls", () => {
   expect(screen.getByRole("article", { name: task.title })).toHaveClass("drop-target-before");
   fireEvent.drop(screen.getByRole("article", { name: task.title }), { dataTransfer });
   expect(onReorder).toHaveBeenCalledWith([second.id, task.id]);
+});
+
+test("blocked work sits in a Blocked lane and a Scheduled lane, and a move in Active work keeps their places (ADR 0210)", () => {
+  const first = { ...task, id: "first", title: "First", state: "ready" as const, position: 0 };
+  const waits = { ...task, id: "waits", title: "Needs the operator", state: "blocked" as const, lane: "blocked" as const, next_move_owner: "operator" as const, position: 1,
+    wait: { kind: "operator_action" as const, needs: "sign in to the portal", party: null, resume_at: null, done_at: null, cleared: false } };
+  const review = { ...task, id: "review", title: "Store review", state: "blocked" as const, lane: "scheduled" as const, next_move_owner: "blocked" as const, position: 2,
+    wait: { kind: "outside" as const, needs: "the build approved", party: "App Review", resume_at: 1_800_000_000, done_at: null, cleared: false } };
+  const last = { ...task, id: "last", title: "Last", state: "ready" as const, position: 3 };
+  const onReorder = vi.fn().mockResolvedValue(undefined);
+  const onOpenNeedsYou = vi.fn();
+  renderBoard({ tasks: [first, waits, review, last], onReorder, onOpenNeedsYou });
+  const lane = (name: string) => within(screen.getByRole("region", { name }));
+
+  expect(lane("Active work").getAllByRole("article").map((card) => card.getAttribute("aria-label"))).toEqual(["First", "Last"]);
+  const blocked = lane("Blocked").getByRole("article", { name: waits.title });
+  expect(within(blocked).getByText("Blocked")).toHaveClass("task-state");
+  expect(within(blocked).getByText("You: sign in to the portal")).toBeVisible();
+  fireEvent.click(within(blocked).getByRole("button", { name: "Waiting on you" }));
+  expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
+  const scheduled = lane("Scheduled").getByRole("article", { name: review.title });
+  expect(within(scheduled).getByText("Scheduled")).toHaveClass("task-state", "scheduled");
+  expect(scheduled).toHaveClass("lane-scheduled");
+  expect(within(scheduled).getByText(/^App Review: the build approved, back /)).toBeVisible();
+  expect(within(scheduled).queryByRole("button", { name: "Waiting on you" })).not.toBeInTheDocument();
+
+  // Active work reorders among itself; the lanes keep their queue places.
+  fireEvent.contextMenu(screen.getByRole("article", { name: "First" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Move later" }));
+  expect(onReorder).toHaveBeenCalledWith(["last", "waits", "review", "first"]);
+  fireEvent.contextMenu(scheduled);
+  expect(screen.getByRole("menuitem", { name: "Move earlier" })).toBeDisabled();
+  expect(screen.getByRole("menuitem", { name: "Move later" })).toBeDisabled();
 });
 test.each([
   ["queued", "Briefing queued · delivery has not started"],

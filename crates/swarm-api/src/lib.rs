@@ -11,6 +11,7 @@ mod coordination_attention_compact;
 mod coordination_attention_evidence;
 mod coordination_deadline;
 mod coordination_delivery;
+mod coordination_passes;
 mod ops_mcp;
 #[cfg(test)]
 use coordination_delivery::task_dispatch_message;
@@ -23,6 +24,7 @@ mod decision_clarification;
 mod decision_images;
 mod decisions;
 pub use coordination_deadline::CoordinationDeadline;
+pub use coordination_passes::PassKind;
 pub use database_integrity::monitor_database_integrity;
 mod apiary_enrollment;
 mod apiary_policy_routes;
@@ -63,6 +65,7 @@ mod message_delivery_tests;
 mod microsoft_oauth;
 mod migration;
 mod native_operator_sources;
+mod notices;
 mod notifications;
 mod orchestration;
 mod outlook;
@@ -73,6 +76,7 @@ mod private_store;
 mod provider_activity;
 mod provider_updates;
 mod provider_usage;
+mod queen_compaction;
 mod queen_run_history;
 mod release;
 mod released_tasks;
@@ -398,6 +402,10 @@ pub struct AppState {
     database_probe_limit: Arc<Semaphore>,
     development_reload: Arc<Mutex<()>>,
     coordination_delivery: Arc<Mutex<()>>,
+    /// Which delivery passes a later one already covered, how long recent
+    /// passes took, and the reason each held delivery was last logged with
+    /// (ADR 0204).
+    coordination_passes: Arc<coordination_passes::CoordinationPasses>,
     coordination_wakeup: Arc<Notify>,
     /// When the next pacing cooldown ends, so the supervisor can run the pass
     /// that delivers whatever it held back (ADR 0140). Set by every pass.
@@ -466,6 +474,9 @@ pub struct AppState {
     provider_updates: Arc<provider_updates::ProviderUpdates>,
     /// The `/mcp reconnect all` asks Swarm has typed (ADR 0123).
     tool_reconnects: Arc<tool_reconnects::ToolReconnects>,
+    /// What Queen's conversation file last said about her context size, and
+    /// the one pass that may type `/compact` (ADR 0208).
+    queen_compactions: Arc<queen_compaction::QueenCompactions>,
     /// Whether each provider session's tools relay was running at the last
     /// host listing (ADR 0123). Sessions the host could not say about are
     /// absent, which is not the same as a relay that is gone.
@@ -634,6 +645,8 @@ fn bundled_outlook_oauth(state: &AppState) -> Option<microsoft_oauth::MicrosoftO
 
 impl AppState {
     #[must_use]
+    // One line per field: nothing here is worth splitting out.
+    #[allow(clippy::too_many_lines)]
     pub fn new(terminal_limits: JournalLimits) -> Self {
         Self {
             terminal_limits,
@@ -660,6 +673,7 @@ impl AppState {
             database_probe_limit: Arc::new(Semaphore::new(1)),
             development_reload: Arc::new(Mutex::new(())),
             coordination_delivery: Arc::new(Mutex::new(())),
+            coordination_passes: Arc::default(),
             coordination_wakeup: Arc::new(Notify::new()),
             coordination_deadline: Arc::default(),
             jira_delivery: Arc::new(Mutex::new(())),
@@ -676,6 +690,7 @@ impl AppState {
             provider_screens: Arc::default(),
             provider_updates: Arc::default(),
             tool_reconnects: Arc::default(),
+            queen_compactions: Arc::default(),
             tools_relays: Arc::default(),
             github_feedback: None,
             central_support: None,
@@ -2002,8 +2017,33 @@ impl AppState {
             self.revive_workers_owed_a_return().await;
         }
         tool_reconnects::advance(self, &observed).await;
-        self.deliver_coordination().await;
+        // Before ordinary deliveries: a run's end goes to compaction first (ADR 0208).
+        queen_compaction::advance(self, &observed).await;
+        // Timed as part of this supervisor pass, not as a pass of its own.
+        self.coordinate(None).await;
         self.deliver_notifications().await;
+    }
+
+    /// One supervisor pass, timed under why it ran (ADR 0204).
+    pub async fn supervise(&self, kind: PassKind) {
+        let began = std::time::Instant::now();
+        self.supervise_workers().await;
+        self.coordination_passes
+            .record(kind, began.elapsed(), unix_timestamp());
+    }
+
+    /// Whether a held delivery is worth a log line: it has just started being
+    /// held, or is now held for another reason. A delivery re-evaluated on
+    /// every pass for the same reason is logged once (ADR 0204).
+    fn hold_is_news(&self, subject: &str, reason: coordination_delivery::DeferralReason) -> bool {
+        self.coordination_passes
+            .hold_changed(subject, &format!("{reason:?}"))
+    }
+
+    /// How recent coordination passes ran, for the dogfood panel (ADR 0204).
+    #[must_use]
+    pub fn coordination_pass_summary(&self) -> coordination_passes::PassSummary {
+        self.coordination_passes.summary(unix_timestamp())
     }
 
     /// Starts the workers a worker-engine replacement unloaded and has not yet
@@ -2308,11 +2348,54 @@ impl AppState {
         self.coordination_deadline.clone()
     }
 
-    /// Delivers durable coordination only to running workers without a live operator lease.
+    /// Delivers durable coordination only to running workers without a live
+    /// operator lease, after a call that may have changed something.
     pub async fn deliver_coordination(&self) {
+        self.coordinate(Some(PassKind::AfterChange)).await;
+    }
+
+    /// Runs a delivery pass unless one that began after this was asked for
+    /// has already finished (ADR 0204). That pass read the store after the
+    /// caller's change, so another would attempt nothing new; under load,
+    /// callers queued behind one pass share the next. `timed` records the
+    /// pass under that kind; the supervisor times its own pass as a whole.
+    async fn coordinate(&self, timed: Option<PassKind>) {
+        self.coordinate_with(timed, || self.deliver_coordination_locked())
+            .await;
+    }
+
+    /// `coordinate` around any pass. `pass` runs with the delivery lock held
+    /// and says whether it attempted every queue.
+    async fn coordinate_with<Pass: std::future::Future<Output = bool>>(
+        &self,
+        timed: Option<PassKind>,
+        pass: impl FnOnce() -> Pass,
+    ) {
+        let ticket = self.coordination_passes.ticket();
         let _guard = self.coordination_delivery.lock().await;
-        let (Some(store), Some(client)) = (&self.task_store, &self.terminal_host) else {
+        if self.coordination_passes.covered(ticket) {
+            if let Some(kind) = timed {
+                self.coordination_passes
+                    .record_coalesced(kind, unix_timestamp());
+            }
             return;
+        }
+        let this_pass = self.coordination_passes.begin();
+        let began = std::time::Instant::now();
+        if pass().await {
+            self.coordination_passes.complete(this_pass);
+        }
+        if let Some(kind) = timed {
+            self.coordination_passes
+                .record(kind, began.elapsed(), unix_timestamp());
+        }
+    }
+
+    /// The pass itself, with the delivery lock held. False when it stopped
+    /// before attempting every queue, so it covers no caller.
+    async fn deliver_coordination_locked(&self) -> bool {
+        let (Some(store), Some(client)) = (&self.task_store, &self.terminal_host) else {
+            return true;
         };
         // Holding the sole delivery-owner lock proves no prior pass is still
         // submitting. Any remaining message claim has an unknown outcome; do
@@ -2323,7 +2406,7 @@ impl AppState {
             Ok(_) => self.control_room_notify.notify_waiters(),
             Err(error) => {
                 tracing::warn!(message = %error, "abandoned message claims could not be recovered");
-                return;
+                return false;
             }
         }
         match store.recover_inflight_clarification_deliveries() {
@@ -2331,7 +2414,7 @@ impl AppState {
             Ok(_) => self.control_room_notify.notify_waiters(),
             Err(error) => {
                 tracing::warn!(message = %error, "abandoned clarification claims could not be recovered");
-                return;
+                return false;
             }
         }
         // A message write whose arrival was never confirmed may be sitting
@@ -2416,6 +2499,7 @@ impl AppState {
                 tracing::warn!(message = %error, "the next pacing cooldown could not be read");
             }
         }
+        true
     }
 
     async fn run_deterministic_coordinator(&self, store: &TaskStore) {
@@ -3262,21 +3346,22 @@ impl AppState {
                 )
                 .await;
             }
+            let subject = format!("decision:{}", delivery.decision_id);
             let outcome = match submission {
                 Ok(TerminalSubmission::Acknowledged) => {
-                    clear_held_delivery_refusals(
-                        store,
-                        &format!("decision:{}", delivery.decision_id),
-                    );
+                    clear_held_delivery_refusals(store, &subject);
+                    self.coordination_passes.hold_ended(&subject);
                     store.complete_decision_delivery(delivery.decision_id, unix_timestamp())
                 }
                 Ok(TerminalSubmission::Deferred(reason)) => {
-                    tracing::info!(decision_id = %delivery.decision_id, worker_id = %delivery.worker_id, ?reason, "decision delivery is held at this worker's prompt");
+                    if self.hold_is_news(&subject, reason) {
+                        tracing::info!(decision_id = %delivery.decision_id, worker_id = %delivery.worker_id, ?reason, "decision delivery is held at this worker's prompt");
+                    }
                     // A cooldown is not a refusal anybody must act on, so it does not
                     // become coordinator attention. See DeferralReason::refusal_kind.
                     record_delivery_hold(
                         store,
-                        &format!("decision:{}", delivery.decision_id),
+                        &subject,
                         delivery.worker_id,
                         delivery.session_id,
                         reason,
@@ -3390,15 +3475,14 @@ impl AppState {
             };
         let settled = coordination_delivery::submit_task_briefs(store, client, deliveries).await;
         for (delivery, submission) in settled {
+            let subject = format!(
+                "task-dispatch:{}:{}",
+                delivery.assignment_id, delivery.generation
+            );
             let outcome = match submission {
                 Ok(TerminalSubmission::Acknowledged) => {
-                    clear_held_delivery_refusals(
-                        store,
-                        &format!(
-                            "task-dispatch:{}:{}",
-                            delivery.assignment_id, delivery.generation
-                        ),
-                    );
+                    clear_held_delivery_refusals(store, &subject);
+                    self.coordination_passes.hold_ended(&subject);
                     store.complete_task_dispatch(
                         &delivery.assignment_id,
                         delivery.generation,
@@ -3406,15 +3490,14 @@ impl AppState {
                     )
                 }
                 Ok(TerminalSubmission::Deferred(reason)) => {
-                    tracing::info!(task_id = %delivery.task_id, worker_id = %delivery.worker_id, ?reason, "task briefing is held at this worker's prompt");
+                    if self.hold_is_news(&subject, reason) {
+                        tracing::info!(task_id = %delivery.task_id, worker_id = %delivery.worker_id, ?reason, "task briefing is held at this worker's prompt");
+                    }
                     // A cooldown is not a refusal anybody must act on, so it does not
                     // become coordinator attention. See DeferralReason::refusal_kind.
                     record_delivery_hold(
                         store,
-                        &format!(
-                            "task-dispatch:{}:{}",
-                            delivery.assignment_id, delivery.generation
-                        ),
+                        &subject,
                         delivery.worker_id,
                         delivery.session_id,
                         reason,
@@ -3512,6 +3595,10 @@ impl AppState {
             match submission {
                 Ok(TerminalSubmission::Acknowledged) => {
                     for dispatch in group {
+                        self.coordination_passes.hold_ended(&format!(
+                            "broadcast:{}:{}",
+                            dispatch.broadcast_id, dispatch.worker_id
+                        ));
                         if let Err(error) = store.mark_operator_broadcast_delivered(
                             &dispatch.broadcast_id,
                             &dispatch.worker_id,
@@ -3525,11 +3612,26 @@ impl AppState {
                 // the worker's thread, which is the whole point of choosing a
                 // message over a stop.
                 Ok(TerminalSubmission::Deferred(reason)) => {
-                    tracing::info!(
-                        ?reason,
-                        count = group.len(),
-                        "a broadcast is held at this worker's prompt"
-                    );
+                    // Every one is asked, so each records its reason.
+                    let news = group
+                        .iter()
+                        .filter(|dispatch| {
+                            self.hold_is_news(
+                                &format!(
+                                    "broadcast:{}:{}",
+                                    dispatch.broadcast_id, dispatch.worker_id
+                                ),
+                                reason,
+                            )
+                        })
+                        .count();
+                    if news > 0 {
+                        tracing::info!(
+                            ?reason,
+                            count = group.len(),
+                            "a broadcast is held at this worker's prompt"
+                        );
+                    }
                 }
                 Ok(TerminalSubmission::Rejected { code, message }) => {
                     tracing::warn!(%code, %message, count = group.len(), "a broadcast was rejected by terminal host");
@@ -3642,21 +3744,22 @@ impl AppState {
             })
         });
         for (outcome, submission) in settled {
+            let subject = format!("outcome-delivery:{}", outcome.id);
             let result = match submission {
                 Ok(TerminalSubmission::Acknowledged) => {
-                    clear_held_delivery_refusals(
-                        store,
-                        &format!("outcome-delivery:{}", outcome.id),
-                    );
+                    clear_held_delivery_refusals(store, &subject);
+                    self.coordination_passes.hold_ended(&subject);
                     store.complete_task_outcome(&outcome.id, unix_timestamp())
                 }
                 Ok(TerminalSubmission::Deferred(reason)) => {
-                    tracing::info!(task_id = %outcome.task_id, reporter_id = %outcome.reporting_worker_id, recipient_id = %outcome.recipient_worker_id, ?reason, "task outcome is held at this worker's prompt");
+                    if self.hold_is_news(&subject, reason) {
+                        tracing::info!(task_id = %outcome.task_id, reporter_id = %outcome.reporting_worker_id, recipient_id = %outcome.recipient_worker_id, ?reason, "task outcome is held at this worker's prompt");
+                    }
                     // A cooldown is not a refusal anybody must act on, so it does not
                     // become coordinator attention. See DeferralReason::refusal_kind.
                     record_delivery_hold(
                         store,
-                        &format!("outcome-delivery:{}", outcome.id),
+                        &subject,
                         outcome.recipient_worker_id,
                         outcome.session_id,
                         reason,
@@ -3707,17 +3810,21 @@ impl AppState {
         delivery: &swarm_persistence::QueenAutomationDelivery,
         activity: ProviderActivity,
     ) {
-        tracing::info!(run_id = %delivery.run_id, "Queen automation is waiting for a fresh resting prompt");
+        let subject = format!("queen-run:{}", delivery.run_id);
+        let reason = coordination_delivery::activity_deferral(
+            activity,
+            coordination_delivery::BusyPolicy::Wait,
+        )
+        .unwrap_or(coordination_delivery::DeferralReason::ProviderStateUnknown);
+        if self.hold_is_news(&subject, reason) {
+            tracing::info!(run_id = %delivery.run_id, ?reason, "Queen automation is waiting for a fresh resting prompt");
+        }
         record_delivery_hold(
             store,
-            &format!("queen-run:{}", delivery.run_id),
+            &subject,
             delivery.worker_id,
             delivery.session_id,
-            coordination_delivery::activity_deferral(
-                activity,
-                coordination_delivery::BusyPolicy::Wait,
-            )
-            .unwrap_or(coordination_delivery::DeferralReason::ProviderStateUnknown),
+            reason,
             "Queen's review",
         );
         match store.defer_queen_automation_delivery(&delivery.run_id, unix_timestamp()) {
@@ -3771,20 +3878,24 @@ impl AppState {
                 return;
             }
         };
+        let subject = format!("queen-run:{}", delivery.run_id);
         let result = match submit_coordination_message(store, client, delivery.session_id, message)
             .await
         {
             Ok(TerminalSubmission::Acknowledged) => {
-                clear_held_delivery_refusals(store, &format!("queen-run:{}", delivery.run_id));
+                clear_held_delivery_refusals(store, &subject);
+                self.coordination_passes.hold_ended(&subject);
                 store.complete_queen_automation_delivery(&delivery.run_id, unix_timestamp())
             }
             Ok(TerminalSubmission::Deferred(reason)) => {
-                tracing::info!(run_id = %delivery.run_id, ?reason, "Queen automation is held at Queen's prompt");
+                if self.hold_is_news(&subject, reason) {
+                    tracing::info!(run_id = %delivery.run_id, ?reason, "Queen automation is held at Queen's prompt");
+                }
                 // A cooldown is not a refusal anybody must act on, so it does not
                 // become coordinator attention. See DeferralReason::refusal_kind.
                 record_delivery_hold(
                     store,
-                    &format!("queen-run:{}", delivery.run_id),
+                    &subject,
                     delivery.worker_id,
                     delivery.session_id,
                     reason,
@@ -4133,6 +4244,10 @@ struct WorkerView {
     /// untouched work routed to it is Shared (ADR 0198).
     #[serde(skip_serializing_if = "Option::is_none")]
     shared_repository: Option<swarm_persistence::SharedRepository>,
+    /// Stopped at a permission dialog, with its tool when the engine named
+    /// one and when Swarm first saw it (ADR 0206). The rows Needs you counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission_prompt: Option<swarm_persistence::PermissionPrompt>,
     /// Wall-clock second this worker's terminal last produced output, so the
     /// roster can show how long it has been silent without opening it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4517,6 +4632,7 @@ fn worker_view(profile: WorkerProfile, facts: WorkerViewFacts) -> WorkerView {
         rest_reason,
         system_role,
         shared_repository: None,
+        permission_prompt: None,
         last_output_at,
         held_for_answer_since: held_for_answer.map(|held| held.since),
         answer_overdue: held_for_answer.is_some_and(|held| held.overdue),
@@ -5452,6 +5568,12 @@ fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/runtime/queen-history",
             get(queen_run_history::list),
+        )
+        .route("/api/v1/notices", get(notices::list))
+        .route("/api/v1/notices/{id}/read", post(notices::mark_read))
+        .route(
+            "/api/v1/runtime/coordination-passes",
+            get(coordination_passes::read),
         )
         .route(
             "/api/v1/feedback/reports",
@@ -21124,6 +21246,7 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             },
         );
 
@@ -21187,6 +21310,7 @@ mod tests {
                     background_work: swarm_terminal::BackgroundWork::default(),
                     turn_failure: None,
                     denial: None,
+                    permission_prompt: None,
                 },
             );
         }
@@ -21216,6 +21340,7 @@ mod tests {
                 },
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             })),
             BackgroundWorkReading::Running
         );
@@ -21225,6 +21350,7 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             })),
             BackgroundWorkReading::NoneVisible
         );
@@ -21543,6 +21669,7 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             },
         );
 
@@ -21611,6 +21738,7 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             },
         );
         state.observe_assigned_ready_work_not_started(&store).await;

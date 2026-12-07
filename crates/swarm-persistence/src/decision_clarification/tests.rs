@@ -736,18 +736,40 @@ fn clarification_reply_retry_after_restart_preserves_original_source_and_new_rou
     assert_eq!(pending.delivery_state, ClarificationDeliveryState::Queued);
 }
 
+/// ADR 0204: claiming a question and handing it back after a hold publish
+/// nothing, since every page shows both as waiting; so with event writes
+/// failing they still succeed. Its delivery publishes, and rolls back with
+/// that event.
 #[test]
-fn clarification_claims_roll_back_if_the_event_cannot_commit() {
+fn clarification_claims_and_holds_publish_nothing_and_a_delivery_rolls_back_with_its_event() {
     let (store, decision, _, _) = setup();
     let id = DecisionClarificationId::new();
     store
         .ask_decision_clarification(id, decision, "Explain?", 100)
         .unwrap();
     store.connection().unwrap().execute_batch("CREATE TRIGGER clarification_claim_failure BEFORE INSERT ON control_room_events BEGIN SELECT RAISE(ABORT,'fixture event failure'); END;").unwrap();
-    assert!(store.claim_clarification_deliveries(101).is_err());
+    let held = store.claim_clarification_deliveries(101).unwrap();
+    assert_eq!(held.len(), 1, "a claim writes no event");
+    assert!(
+        store
+            .finish_clarification_delivery(&held[0], Outcome::DeferredBeforeWrite)
+            .unwrap(),
+        "nor does handing it back after a hold"
+    );
     assert_eq!(
         store.get_decision_clarification(id).unwrap().delivery_state,
         ClarificationDeliveryState::Queued
+    );
+    let claim = store.claim_clarification_deliveries(102).unwrap();
+    assert!(
+        store
+            .finish_clarification_delivery(&claim[0], Outcome::Delivered)
+            .is_err()
+    );
+    assert_eq!(
+        store.get_decision_clarification(id).unwrap().delivery_state,
+        ClarificationDeliveryState::Dispatching,
+        "a delivery whose event cannot commit is not recorded"
     );
 }
 

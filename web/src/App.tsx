@@ -146,6 +146,7 @@ import JiraReplyAttentionCard, { type JiraReplyResult } from "./tasks/JiraReplyA
 import GithubReviewAttentionCard, { type GithubReviewResult } from "./tasks/GithubReviewAttentionCard";
 import OperatorWaitCard from "./decisions/OperatorWaitCard";
 import HeldDeliveryAttentionCard from "./orchestration/HeldDeliveryAttentionCard";
+import PermissionPromptCard, { type PermissionPromptWorker } from "./workers/PermissionPromptCard";
 import WorkerCannotRunCard from "./workers/WorkerCannotRunCard";
 import WorkerReturnAttentionCard from "./workers/WorkerReturnAttentionCard";
 import { isQueuedDeliveryObservation, isRuntimeStartHold } from "./orchestration/deliveryAttention";
@@ -177,6 +178,8 @@ import { readSeenVersion, storeSeenVersion, whatsNewFor } from "./runtime/whatsN
 import type { RuntimeUpdateSummary } from "./runtime/runtimeUpdates";
 import HiveContextIndicator from "./controlRoom/HiveContextIndicator";
 import { useControlRoomModel } from "./controlRoom/useControlRoomModel";
+import { fetchNotices, markNoticeRead, type NoticeList } from "./api/notices";
+import NoticesPage from "./notices/NoticesPage";
 import { visibleSettingsSections, clearSettingsSection, navigateToSettingsSection, readSettingsSection, type SettingsSection } from "./settings/settingsNavigation";
 import { useSettingsDeepLinks } from "./settings/useSettingsDeepLinks";
 import { isSurface, readSavedSurface, saveSurface, surfaceWasRequested, type Surface } from "./navigation/startSurface";
@@ -619,6 +622,25 @@ export function App() {
     if (!signal.aborted) setPublicAddress(status);
   }, [operatorToken]);
   useVisiblePolling(refreshPublicAddress, Boolean(operatorToken) && !detached, 15_000);
+
+  // Read-later notices (ADR 0209). Polled for the same reason as the tunnel: a
+  // local read is cheaper than a new feed event kind, and a notice is never
+  // urgent, so a half-minute late costs nothing.
+  const [notices, setNotices] = useState<NoticeList>();
+  const [noticesUnavailable, setNoticesUnavailable] = useState(false);
+  const refreshNoticeList = useCallback(async (signal: AbortSignal) => {
+    if (!operatorToken) return;
+    try {
+      const list = await fetchNotices(operatorToken, signal);
+      if (signal.aborted) return;
+      setNotices(list);
+      setNoticesUnavailable(false);
+    } catch {
+      if (!signal.aborted) setNoticesUnavailable(true);
+    }
+  }, [operatorToken]);
+  const refreshNotices = useVisiblePolling(refreshNoticeList, Boolean(operatorToken) && !detached, 30_000);
+  const unreadNoticeCount = notices?.unread_count ?? 0;
 
   // ⚠️ READ APP-WIDE FOR THE SAME REASON THE TUNNEL IS, and with more at stake.
   // Watching a Hive is a full live window into it, allowed only on the promise
@@ -1326,7 +1348,8 @@ export function App() {
    * second one.
    */
   function showSurface(next: Surface) {
-    if (next !== "settings" && focusDetachedSurface(next)) return;
+    // Notices never detaches, like Settings: there is no window to bring forward.
+    if (next !== "settings" && next !== "notices" && focusDetachedSurface(next)) return;
     setSurface(next);
     // TUCKS ITSELF AGAIN ONCE IT HAS BEEN USED. Leaving it open would cost the
     // terminal its row on the way back, which is the thing being fixed.
@@ -1930,6 +1953,9 @@ export function App() {
   const heldDeliveryAttentionCount = actionableHeldDeliveries.length > 0 ? 1 : 0;
   // One per task, because each is a separate thing only the operator can do.
   const operatorWaitAttentionCount = operatorWaits.length;
+  // One each, from the same record the server counts and pushes (ADR 0206).
+  const permissionPromptWorkers: PermissionPromptWorker[] = workers.flatMap((worker) =>
+    worker.permission_prompt ? [{ id: worker.id, name: worker.name, permission_prompt: worker.permission_prompt }] : []);
   const workerReturnAttentionCount = workers.some((worker) => worker.return_attention) ? 1 : 0;
   const workerEngineAttentionCount = engineAttention ? 1 : 0;
   // A worker whose automatic recovery gave up is stopped until a person acts,
@@ -1984,6 +2010,7 @@ export function App() {
   const attentionCount = Number(databaseRecoveryRequired) + pendingDecisionCount + pendingAssistCount + queenAutomationAttentionCount
     + heldDeliveryAttentionCount
     + operatorWaitAttentionCount
+    + permissionPromptWorkers.length
     + workerReturnAttentionCount
     + workerEngineAttentionCount
     + workerCannotRunCount
@@ -2116,6 +2143,7 @@ export function App() {
   const commandChoices = useMemo<CommandChoice[]>(() => [
     { id: "decisions", label: "Needs you", detail: `${attentionCount} pending`, group: "Go to", run: () => setSurface("decisions") },
     { id: "queues", label: "Queues", detail: `${queuedTaskCount} waiting · who has the next move`, group: "Go to", run: () => setSurface("queues") },
+    { id: "notices", label: "Notices", detail: `${unreadNoticeCount} unread · nothing waits on them`, group: "Go to", run: () => setSurface("notices") },
     { id: "tasks", label: "Tasks", detail: `${openTaskCount} open`, group: "Go to", run: () => setSurface("tasks") },
     { id: "new-task", label: "Create task", detail: "Plan work for a worker", group: "Go to", run: () => { setTaskComposeRequest((current) => current + 1); setSurface("tasks"); } },
     { id: "workers", label: "Workers", detail: `${workers.filter((worker) => worker.running).length} running`, group: "Go to", run: () => setSurface("workers") },
@@ -2256,6 +2284,12 @@ export function App() {
               <span className="surface-nav-item"><button className={surface === "tasks" ? "selected" : ""} aria-current={surface === "tasks" ? "page" : undefined} data-detached={surfaceIsDetached("tasks") || undefined} onClick={() => showSurface("tasks")}>
                 <span><TaskIcon /> Tasks</span><small>{openTaskCount}</small>
               </button>{operatorToken && !detached ? <button type="button" className="surface-nav-popout" aria-label={`Open ${surfaceLabel("tasks")} in a new window`} title={`Open ${surfaceLabel("tasks")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("tasks", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button> : null}</span>
+              {/* Not a wait: the count is plain, with none of Needs you's
+                  waiting styling, because nothing here asks anything of the
+                  operator (ADR 0209). */}
+              <span className="surface-nav-item"><button className={surface === "notices" ? "selected" : ""} aria-current={surface === "notices" ? "page" : undefined} aria-label={`Notices, ${unreadNoticeCount} unread`} onClick={() => showSurface("notices")}>
+                <span><NoticeIcon /> Notices</span><small>{unreadNoticeCount}</small>
+              </button></span>
               {/* On Queues or Apiary, that screen's entry in the Settings list is
                   the current page; Settings is only the group it sits in, so a
                   screen reader hears one current page, not two. */}
@@ -2543,12 +2577,12 @@ export function App() {
       <section className="workspace" key={surface}>
         <header className="workspace-header">
           <div>
-            <p className="eyebrow">{surface === "decisions" ? "Attention without interruption" : surface === "queues" ? "Who has the next move" : surface === "tasks" ? "Plan and dispatch" : surface === "apiary" ? "Organization without noise" : surface === "settings" ? "Preferences and diagnostics" : "Persistent terminal"}</p>
+            <p className="eyebrow">{surface === "decisions" ? "Attention without interruption" : surface === "queues" ? "Who has the next move" : surface === "tasks" ? "Plan and dispatch" : surface === "apiary" ? "Organization without noise" : surface === "notices" ? "Read when it suits you" : surface === "settings" ? "Preferences and diagnostics" : "Persistent terminal"}</p>
             {/* Detaching lives in the rail beside each surface's own entry, on
                 the operator's ruling. The heading names one surface; the rail
                 lists them all, which is where a per-surface action belongs. */}
             <div className="workspace-heading">
-              <h2>{surface === "decisions" ? "Needs you" : surface === "queues" ? "Queues" : surface === "tasks" ? "Task board" : surface === "apiary" ? keeper ? "Keeper" : "Member Hive" : surface === "settings" ? "Settings" : activeSession ? activeWorker?.name ?? workerName(activeSession.session_id) : "Worker terminal"}</h2>
+              <h2>{surface === "decisions" ? "Needs you" : surface === "queues" ? "Queues" : surface === "tasks" ? "Task board" : surface === "apiary" ? keeper ? "Keeper" : "Member Hive" : surface === "notices" ? "Notices" : surface === "settings" ? "Settings" : activeSession ? activeWorker?.name ?? workerName(activeSession.session_id) : "Worker terminal"}</h2>
 
             </div>
             <HiveContextIndicator identity={hiveIdentity} compact />
@@ -2886,7 +2920,7 @@ export function App() {
               busy={busy || databaseRecoveryRequired}
               focusDecisionId={decisionFocus?.id}
               focusRequest={decisionFocus?.request}
-              additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + githubReviewsOwed.length}
+              additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + permissionPromptWorkers.length + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + githubReviewsOwed.length}
               attentionCards={<>
                 {databaseRecoveryRequired && <DatabaseRecoveryCard />}
                 <WorkerCannotRunCard workers={workers} onOpen={openWorker} />
@@ -2898,6 +2932,7 @@ export function App() {
                 <JiraResolutionAttentionCard held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <GithubReviewAttentionCard owed={githubReviewsOwed} results={githubReviewResults} busy={busy} onSubmit={(item, verdict, comment) => void submitOwedReview(item, verdict, comment)} onDismissResult={(taskId) => setGithubReviewResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <QueenAutomationAttentionCard status={queenAutomation} queenRequestPending={pendingQueenDecisionCount > 0} coveredBySpecificDecision={pendingQueenDecisionCount > 0} onOpenQueen={openQueenForAttention} onReviewSettings={() => openSettings("settings-workers")} onRetry={resumeQueenReview} />
+                <PermissionPromptCard workers={permissionPromptWorkers} onOpenWorker={openWorkerProfile} />
                 <ConversationDriftCard workers={actionableConversationChecks} onOpenWorker={openWorkerProfile} />
                 <ApiaryAttentionCard pendingAssistance={pendingAssistCount} onReview={() => setSurface("apiary")} />
                 <HeldDeliveryAttentionCard
@@ -2939,6 +2974,14 @@ export function App() {
               onReconcileClarification={request => reconcileDecisionClarification(operatorToken, request)}
             />
           </div>
+        ) : surface === "notices" ? (
+          <NoticesPage
+            list={notices}
+            unavailable={noticesUnavailable}
+            onMarkRead={async (id) => { await markNoticeRead(operatorToken, id); await refreshNotices(); }}
+            onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }}
+            onRefresh={() => void refreshNotices()}
+          />
         ) : surface === "queues" ? (
           <Suspense fallback={<WorkspaceLoading label="queues" />}>
             <QueuesView
@@ -2978,7 +3021,7 @@ export function App() {
           </Suspense>
         ) : surface === "tasks" ? (
           <Suspense fallback={<WorkspaceLoading label="task board" />}>
-            <TaskBoard tasks={boardTasks} sharedWorkRefreshKey={`${heldDeliveryRefresh}:${recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0}`} heldBriefings={heldBriefings} onPrerequisiteChanged={replaceTask} onCompletedPanelOpen={() => { if (operatorToken) loadSettledTasks(operatorToken); }} jiraTaskLinks={jiraTaskLinks} operatorToken={operatorToken} hiveIdentity={hiveIdentity} focusTaskId={taskFocus?.id} focusRequest={taskFocus?.request} composeRequest={taskComposeRequest} sessions={sessions} workers={workers} busy={busy} query={taskQuery} filter={taskFilter} source={taskSource} sort={taskSort} project={taskProject} worker={taskWorker} projects={taskProjects} onQueryChange={setTaskQuery} onFilterChange={setTaskFilter} onSourceChange={(value) => { setTaskSource(value); if (value === "email" || value === "local") setTaskProject("all"); }} onSortChange={setTaskSort} onProjectChange={setTaskProject} onWorkerChange={setTaskWorkerFilter} onJiraSync={() => void syncJiraBoard()} onCreate={addTask} onUpdate={editTask} onRemove={removeTaskFromHive} onRestore={restoreTaskToHive} onTransition={moveTask} onAssign={setTaskWorker} onStartWorker={startWorkerForTask} onOpenWorker={openWorker} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); void refreshControlRoom(); }} onFetchActivity={readTaskActivity} onFetchJiraComments={(taskId) => fetchJiraComments(operatorToken, taskId)} onAddJiraComment={(taskId, body) => addJiraComment(operatorToken, taskId, body)} onRetryJira={retryTaskJira} onJiraImported={refreshControlRoom} onEmailImported={refreshControlRoom} onReorder={reorderOpenTasks} />
+            <TaskBoard tasks={boardTasks} sharedWorkRefreshKey={`${heldDeliveryRefresh}:${recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0}`} heldBriefings={heldBriefings} onPrerequisiteChanged={replaceTask} onCompletedPanelOpen={() => { if (operatorToken) loadSettledTasks(operatorToken); }} jiraTaskLinks={jiraTaskLinks} operatorToken={operatorToken} hiveIdentity={hiveIdentity} focusTaskId={taskFocus?.id} focusRequest={taskFocus?.request} composeRequest={taskComposeRequest} sessions={sessions} workers={workers} busy={busy} query={taskQuery} filter={taskFilter} source={taskSource} sort={taskSort} project={taskProject} worker={taskWorker} projects={taskProjects} onQueryChange={setTaskQuery} onFilterChange={setTaskFilter} onSourceChange={(value) => { setTaskSource(value); if (value === "email" || value === "local") setTaskProject("all"); }} onSortChange={setTaskSort} onProjectChange={setTaskProject} onWorkerChange={setTaskWorkerFilter} onJiraSync={() => void syncJiraBoard()} onCreate={addTask} onUpdate={editTask} onRemove={removeTaskFromHive} onRestore={restoreTaskToHive} onTransition={moveTask} onAssign={setTaskWorker} onStartWorker={startWorkerForTask} onOpenWorker={openWorker} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); void refreshControlRoom(); }} onOpenNeedsYou={() => showSurface("decisions")} onFetchActivity={readTaskActivity} onFetchJiraComments={(taskId) => fetchJiraComments(operatorToken, taskId)} onAddJiraComment={(taskId, body) => addJiraComment(operatorToken, taskId, body)} onRetryJira={retryTaskJira} onJiraImported={refreshControlRoom} onEmailImported={refreshControlRoom} onReorder={reorderOpenTasks} />
           </Suspense>
         ) : surface === "apiary" && hiveIdentity ? (
           <Suspense fallback={<WorkspaceLoading label="Apiary" />}>
@@ -3156,8 +3199,10 @@ function surfaceLabel(surface: Surface): string {
     : surface === "tasks" ? "Tasks"
     : surface === "workers" ? "Workers"
     : surface === "apiary" ? "Apiary"
+    : surface === "notices" ? "Notices"
     : "Settings";
 }
+function NoticeIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16l-7-4-7 4Z"/></svg>; }
 function PopoutIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>; }
 function DiagnosticsIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg>; }
 function RefreshIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M6.1 9a7 7 0 0 1 11.4-2.4L20 9M4 15l2.5 2.4A7 7 0 0 0 17.9 15" /></svg>; }

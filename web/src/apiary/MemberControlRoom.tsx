@@ -366,6 +366,7 @@ export default function MemberControlRoom({ identity, operatorToken, onManage, o
                   <div><dt>Ready</dt><dd>{observation.ready_swarm_task_count}</dd></div>
                   <div><dt>Active</dt><dd>{observation.active_swarm_task_count}</dd></div>
                   <div><dt>Blocked</dt><dd>{observation.blocked_swarm_task_count}</dd></div>
+                  <div><dt>Scheduled</dt><dd>{observation.scheduled_swarm_task_count ?? 0}</dd></div>
                   <div><dt>Review</dt><dd>{observation.review_swarm_task_count}</dd></div>
                   <div><dt>Jira owned</dt><dd>{observation.active_jira_claim_count}</dd></div>
                 </dl>

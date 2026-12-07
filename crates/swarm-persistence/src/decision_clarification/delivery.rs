@@ -3,8 +3,9 @@ use super::{DecisionClarification, get};
 use crate::{TaskStore, TaskStoreError};
 use rusqlite::params;
 use swarm_domain::{
-    ClarificationDeliveryOutcome, ControlRoomEventKind, DecisionClarificationError as Refusal,
-    WorkerId, WorkerSessionId, clarification_delivery_result,
+    ClarificationDeliveryOutcome, ClarificationDeliveryState, ControlRoomEventKind,
+    DecisionClarificationError as Refusal, WorkerId, WorkerSessionId,
+    clarification_delivery_result,
 };
 
 /// Exact claim/session fencing; private question text is intentionally not Debug.
@@ -65,9 +66,8 @@ impl TaskStore {
                 claim_id,
             });
         }
-        if !claims.is_empty() {
-            crate::insert_control_room_event(&tx, ControlRoomEventKind::DecisionsChanged)?;
-        }
+        // Internal ownership for one write, which every page shows as waiting
+        // either way (ADR 0016, ADR 0204); the outcome publishes.
         tx.commit()?;
         Ok(claims)
     }
@@ -119,7 +119,9 @@ impl TaskStore {
                WHERE d.id=decision_clarifications.decision_id AND d.requesting_worker_id=?5)",
             params![claim.clarification.id.to_string(),claim.claim_id.to_string(),claim.session_id.to_string(),state.to_string(),claim.worker_id.to_string()],
         )? == 1;
-        if changed {
+        // A question held behind a busy worker goes back to queued, which is
+        // what every page already shows; only a real outcome publishes.
+        if changed && state != ClarificationDeliveryState::Queued {
             crate::insert_control_room_event(&tx, ControlRoomEventKind::DecisionsChanged)?;
         }
         tx.commit()?;

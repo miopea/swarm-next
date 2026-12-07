@@ -84,7 +84,35 @@ pub(crate) fn needs_you_subjects(
     subjects.extend(held_jira_resolutions(transaction)?);
     subjects.extend(jira_replies_awaiting(transaction)?);
     subjects.extend(github_reviews_owed(transaction)?);
+    subjects.extend(permission_prompts(transaction)?);
     Ok(subjects)
+}
+
+/// Workers stopped at a permission prompt (ADR 0206).
+///
+/// One item each, keyed by when the wait was first seen, so a new dialog is
+/// news again and the same one is not. The roster reads the same rows, so the
+/// badge and the page agree.
+fn permission_prompts(
+    transaction: &Transaction<'_>,
+) -> Result<Vec<NeedsYouSubject>, TaskStoreError> {
+    let mut statement = transaction.prepare(
+        "SELECT prompt.worker_id, prompt.opened_at
+             FROM permission_prompts prompt
+             JOIN worker_profiles worker
+               ON worker.id = prompt.worker_id AND worker.archived_at IS NULL",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let worker: String = row.get(0)?;
+        let opened_at: i64 = row.get(1)?;
+        Ok(NeedsYouSubject {
+            kind: "permission_prompt",
+            subject_key: format!("permission:{worker}:{opened_at}"),
+            created_at: opened_at,
+            urgency: "normal".to_owned(),
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// Reviews GitHub still asks of the operator, whose notes are written

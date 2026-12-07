@@ -1,5 +1,6 @@
 import type { JiraTaskLink, Task, TaskPriority, TaskState, Worker } from "../api";
 import { isClosedTaskState, isOpenTaskState } from "../api/tasks";
+import { laneOf, returnsAt } from "./taskWait";
 
 export type TaskBoardFilter = "all" | "unassigned" | "assigned" | "active" | "attention";
 export type TaskBoardSource = "all" | "jira" | "email" | "local";
@@ -15,7 +16,19 @@ export type TaskBoardQuery = {
 };
 
 export type TaskBoardView = {
+  /** Open work that is not blocked: Active work. */
   open: Task[];
+  /**
+   * The two lanes of blocked work (ADR 0210). Blocked waits on the board: a
+   * task, Queen, the operator, or nothing named. Scheduled waits on a date or
+   * a party off the board, soonest back first, whatever the sort.
+   */
+  blocked: Task[];
+  scheduled: Task[];
+  /** Every open task's id in queue order, for a reorder, which names them all. */
+  queueOrder: string[];
+  /** How many of each there are before the filters, beside `allOpenCount`. */
+  allCounts: { open: number; blocked: number; scheduled: number };
   /**
    * Finished, with nothing showing it to be live.
    *
@@ -90,14 +103,22 @@ export function buildTaskBoardView(
     if (query.filter === "unassigned") return !task.assigned_worker_id;
     if (query.filter === "assigned") return Boolean(task.assigned_worker_id);
     if (query.filter === "active") return task.state === "active";
-    if (query.filter === "attention") return task.state === "blocked" || task.state === "review";
+    // Scheduled work needs nobody until it is back, so it is not attention.
+    if (query.filter === "attention") return laneOf(task) === "blocked" || task.state === "review";
     return true;
   });
 
   const comparator = taskComparator(query.sort, workerNames, jiraProjects);
   open.sort(comparator);
+  const blocked = open.filter((task) => laneOf(task) === "blocked");
+  const scheduled = open
+    .filter((task) => laneOf(task) === "scheduled")
+    .sort((left, right) => (returnsAt(left) ?? Infinity) - (returnsAt(right) ?? Infinity) || left.position - right.position);
   const closed = completed.filter(matches);
-  closed.sort(comparator);
+  // Queue order is a place in the queue, and finished work has left it. In
+  // that order the closed list reads most recently closed first, as the
+  // server sends it; every other sort applies to both lists alike.
+  closed.sort(query.sort === "queue" ? (left, right) => right.updated_at - left.updated_at : comparator);
   // Evidence, not deployment. A task closed on a no-deployment claim Queen
   // approved is properly finished — somebody looked and agreed there was
   // nothing to ship — and keying this off deployment_recorded alone called 30
@@ -131,7 +152,15 @@ export function buildTaskBoardView(
       !ownedElsewhere(task),
   );
   return {
-    open,
+    open: open.filter((task) => task.state !== "blocked"),
+    blocked,
+    scheduled,
+    queueOrder: [...allOpen].sort((left, right) => left.position - right.position).map((task) => task.id),
+    allCounts: {
+      open: allOpen.filter((task) => task.state !== "blocked").length,
+      blocked: allOpen.filter((task) => laneOf(task) === "blocked").length,
+      scheduled: allOpen.filter((task) => laneOf(task) === "scheduled").length,
+    },
     unverified,
     // ABANDONED WORK BELONGS HERE, and the alternative was invisibility. It
     // is excluded from `unverified` because it owes no evidence, so unless
@@ -147,4 +176,15 @@ export function buildTaskBoardView(
     allOpenCount: allOpen.length,
     jiraByTask,
   };
+}
+
+/**
+ * The whole queue, with `reordered` in the places Active work holds, so a move
+ * there leaves blocked and scheduled work where it stood in the queue (ADR
+ * 0210). The server takes only a complete order.
+ */
+export function withLanesInPlace(queueOrder: readonly string[], reordered: readonly string[]): string[] {
+  const moved = new Set(reordered);
+  const next = [...reordered];
+  return queueOrder.map((id) => (moved.has(id) ? next.shift() ?? id : id));
 }

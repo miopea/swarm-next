@@ -269,6 +269,9 @@ const TURN_HOOKS: &[(&str, Option<&str>)] = &[
         ),
     ),
     ("PermissionDenied", None),
+    // The dialog's tool, by name only (ADR 0206). Prints nothing, so it never
+    // answers the dialog.
+    ("PermissionRequest", None),
 ];
 
 fn add_turn_hooks(hooks: &mut Value, executable: &str) -> Result<(), String> {
@@ -801,6 +804,7 @@ console.log(JSON.stringify(results))
             "StopFailure",
             "Notification",
             "PermissionDenied",
+            "PermissionRequest",
         ] {
             let ours = document["hooks"][event]
                 .as_array()

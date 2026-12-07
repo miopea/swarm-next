@@ -12,6 +12,16 @@ export type QueenRunEvidence = {
   initial_actionable_count: number;
   requested_outcome: QueenRunOutcome;
   accepted_outcome: QueenRunOutcome;
+  // The /compact Swarm sent after the run. Absent when none was sent, and on
+  // an older API; the last three stay null until Claude's own account is seen.
+  compaction?: QueenCompaction;
+};
+export type QueenCompaction = {
+  sent_at: number;
+  before_tokens: number;
+  compacted_at: number | null;
+  after_tokens: number | null;
+  duration_ms: number | null;
 };
 export type QueenRunHistory = {
   retention_days: number;

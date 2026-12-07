@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// How many fixed duration buckets an hourly timing keeps (ADR 0207): one per
+/// upper edge the browser assigns samples by, and one for longer samples.
+pub const TIMING_BUCKETS: usize = 17;
+
 /// Hourly counts only; no individual event times or free-form metadata.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -8,6 +12,17 @@ pub struct TimingAggregate {
     pub count: u32,
     pub total_ms: u64,
     pub max_ms: u32,
+    /// Samples per fixed duration bucket, so a reader can tell a percentile.
+    /// All zero for an aggregate kept before buckets existed (ADR 0207): its
+    /// samples have no histogram, which is not the same as having none.
+    #[serde(default, skip_serializing_if = "no_buckets")]
+    pub buckets: [u32; TIMING_BUCKETS],
+}
+
+// serde's skip_serializing_if hands the field over by reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn no_buckets(buckets: &[u32; TIMING_BUCKETS]) -> bool {
+    buckets.iter().all(|&samples| samples == 0)
 }
 
 impl TimingAggregate {
@@ -19,6 +34,19 @@ impl TimingAggregate {
             || self.count < previous.count
             || self.total_ms < previous.total_ms
             || self.max_ms < previous.max_ms
+        {
+            return false;
+        }
+        // An aggregate either has a histogram or predates them, for good:
+        // buckets added to samples counted without them would misplace those.
+        if previous.count > 0 && no_buckets(&previous.buckets) != no_buckets(&self.buckets) {
+            return false;
+        }
+        if self
+            .buckets
+            .iter()
+            .zip(previous.buckets)
+            .any(|(&now, before)| now < before)
         {
             return false;
         }
@@ -34,12 +62,19 @@ impl TimingAggregate {
     #[must_use]
     pub fn valid(self) -> bool {
         if self.count == 0 {
-            return self.total_ms == 0 && self.max_ms == 0;
+            return self.total_ms == 0 && self.max_ms == 0 && no_buckets(&self.buckets);
         }
         self.count <= 1_000_000
             && self.max_ms <= 86_400_000
             && self.total_ms >= u64::from(self.max_ms)
             && self.total_ms <= u64::from(self.count) * u64::from(self.max_ms)
+            && (no_buckets(&self.buckets)
+                || self
+                    .buckets
+                    .iter()
+                    .map(|&samples| u64::from(samples))
+                    .sum::<u64>()
+                    == u64::from(self.count))
     }
 }
 
@@ -161,12 +196,81 @@ mod tests {
                 count: 1,
                 total_ms: 20,
                 max_ms: 20,
+                ..TimingAggregate::default()
             };
             assert!(next.extends(&old));
             let mut regression = old.clone();
             regression.revision = next.revision + 1;
             assert!(!regression.extends(&next));
         }
+    }
+
+    fn bucketed(
+        count: u32,
+        total_ms: u64,
+        max_ms: u32,
+        buckets: &[(usize, u32)],
+    ) -> TimingAggregate {
+        let mut aggregate = TimingAggregate {
+            count,
+            total_ms,
+            max_ms,
+            ..TimingAggregate::default()
+        };
+        for &(bucket, samples) in buckets {
+            aggregate.buckets[bucket] = samples;
+        }
+        aggregate
+    }
+
+    #[test]
+    fn a_histogram_accounts_for_every_sample() {
+        assert!(bucketed(3, 60, 30, &[(2, 1), (4, 2)]).valid());
+        assert!(
+            !bucketed(3, 60, 30, &[(2, 1), (4, 1)]).valid(),
+            "a sample missing from the buckets"
+        );
+        assert!(
+            !bucketed(3, 60, 30, &[(2, 2), (4, 2)]).valid(),
+            "a bucket sample with no count"
+        );
+        assert!(
+            !bucketed(0, 0, 0, &[(0, 1)]).valid(),
+            "buckets with no samples"
+        );
+    }
+
+    #[test]
+    fn a_histogram_only_grows_and_never_appears_or_vanishes_mid_hour() {
+        let before = bucketed(2, 30, 20, &[(1, 1), (3, 1)]);
+        assert!(bucketed(3, 70, 40, &[(1, 1), (3, 1), (5, 1)]).extends(before));
+        assert!(
+            !bucketed(3, 70, 40, &[(3, 2), (5, 1)]).extends(before),
+            "a sample moved out of its bucket"
+        );
+        let unbucketed = bucketed(2, 30, 20, &[]);
+        assert!(!bucketed(3, 70, 40, &[(1, 1), (3, 1), (5, 1)]).extends(unbucketed));
+        assert!(!bucketed(3, 70, 40, &[]).extends(before));
+        assert!(
+            bucketed(1, 10, 10, &[(1, 1)]).extends(TimingAggregate::default()),
+            "an hour with no samples yet can start a histogram"
+        );
+    }
+
+    #[test]
+    fn aggregates_kept_before_buckets_still_read_and_write_as_they_did() {
+        let old: TimingAggregate =
+            serde_json::from_str(r#"{"count":2,"total_ms":15,"max_ms":10}"#).unwrap();
+        assert_eq!(old.buckets, [0; TIMING_BUCKETS]);
+        assert!(old.valid());
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"count":2,"total_ms":15,"max_ms":10}"#
+        );
+        let new = bucketed(2, 15, 10, &[(0, 1), (2, 1)]);
+        let wire = serde_json::to_string(&new).unwrap();
+        assert!(wire.contains(r#""buckets":[1,0,1,"#), "{wire}");
+        assert_eq!(serde_json::from_str::<TimingAggregate>(&wire).unwrap(), new);
     }
 
     #[test]
@@ -193,6 +297,7 @@ mod tests {
             count: 1,
             total_ms: 10,
             max_ms: 10,
+            ..TimingAggregate::default()
         };
         assert!(after.extends(&before));
         assert!(!before.extends(&after));
@@ -219,13 +324,15 @@ mod tests {
             count: 2,
             total_ms: 15,
             max_ms: 10,
+            ..TimingAggregate::default()
         };
         assert!(before.extends(before));
         assert!(
             TimingAggregate {
                 count: 3,
                 total_ms: 35,
-                max_ms: 20
+                max_ms: 20,
+                ..TimingAggregate::default()
             }
             .extends(before)
         );
@@ -233,7 +340,8 @@ mod tests {
             !TimingAggregate {
                 count: 3,
                 total_ms: 20,
-                max_ms: 20
+                max_ms: 20,
+                ..TimingAggregate::default()
             }
             .extends(before)
         );
@@ -241,7 +349,8 @@ mod tests {
             !TimingAggregate {
                 count: 3,
                 total_ms: 40,
-                max_ms: 20
+                max_ms: 20,
+                ..TimingAggregate::default()
             }
             .extends(before)
         );
@@ -249,7 +358,8 @@ mod tests {
             !TimingAggregate {
                 count: 2,
                 total_ms: 16,
-                max_ms: 10
+                max_ms: 10,
+                ..TimingAggregate::default()
             }
             .extends(before)
         );
@@ -262,7 +372,8 @@ mod tests {
             TimingAggregate {
                 count: 2,
                 total_ms: 15,
-                max_ms: 10
+                max_ms: 10,
+                ..TimingAggregate::default()
             }
             .valid()
         );
@@ -271,21 +382,25 @@ mod tests {
                 count: 0,
                 total_ms: 1,
                 max_ms: 1,
+                ..TimingAggregate::default()
             },
             TimingAggregate {
                 count: 1,
                 total_ms: 20,
                 max_ms: 10,
+                ..TimingAggregate::default()
             },
             TimingAggregate {
                 count: 2,
                 total_ms: 5,
                 max_ms: 10,
+                ..TimingAggregate::default()
             },
             TimingAggregate {
                 count: 1_000_001,
                 total_ms: 1,
                 max_ms: 1,
+                ..TimingAggregate::default()
             },
         ] {
             assert!(!aggregate.valid());

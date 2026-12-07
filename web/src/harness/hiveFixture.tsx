@@ -1,5 +1,6 @@
 import { demoDecision, demoTasks, demoWorkers } from "./productFixtures";
 import type { TaskActivityPage } from "../api";
+import type { CoordinationPassSummary } from "../api/coordinationPasses";
 import { fixtureSettingsRestart } from "./SettingsRestartFixture";
 import { nextMinor } from "./workspaceVersion";
 
@@ -77,19 +78,48 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
       first_observed_at: now, observations: 1 }],
   };
   const cpuOnlyPressure = new URLSearchParams(window.location.search).get("machinePressure") === "cpu-only";
+  // Read-later notices (ADR 0209): one unread digest on a task, one read heads-up.
+  if (path === "/api/v1/notices") return {
+    retention_days: 90, max_retained: 1000, retained_count: 2, unread_count: 1, notices: [
+      { id: "00000000-0000-7000-8000-00000000a001", title: "Translation proofing digest: 2 values flagged",
+        body: "Two values need a second look before they ship:\n- de: library.issues.pdf reads \"Problem\" where an issue is meant\n- es: help.title is in English\n\nEverything else ships as written.",
+        task_id: null, task_title: null, posted_by: "fixture-worker", posted_by_name: "Fictional platform worker",
+        posted_at: now - 300, read_at: null },
+      { id: "00000000-0000-7000-8000-00000000a002", title: "Heads-up: nightly import ran long",
+        body: "It finished, 12 minutes later than usual. Nothing to do.", task_id: null, task_title: null,
+        posted_by: "fixture-worker", posted_by_name: "Fictional platform worker", posted_at: now - 7200, read_at: now - 3600 },
+    ],
+  };
   if (path === "/api/v1/runtime/queen-history") return {
-    retention_days: 30, max_retained: 4096, retained_count: 0, records: [],
+    retention_days: 30, max_retained: 4096, retained_count: 2, records: [
+      { run_id: "fixture-run-b", finished_on_build: "1.6.0-dev-fictional-run", trigger: "actionable_work", requested_at: now-400, delivered_at: now-396,
+        finished_at: now-120, attempts: 1, initial_actionable_count: 1, requested_outcome: "completed", accepted_outcome: "completed",
+        compaction: { sent_at: now-110, before_tokens: 312004, compacted_at: null, after_tokens: null, duration_ms: null } },
+      { run_id: "fixture-run-a", finished_on_build: "1.6.0-dev-fictional-run", trigger: "actionable_work", requested_at: now-900, delivered_at: now-895,
+        finished_at: now-600, attempts: 1, initial_actionable_count: 3, requested_outcome: "completed", accepted_outcome: "completed",
+        compaction: { sent_at: now-590, before_tokens: 331502, compacted_at: now-520, after_tokens: 41230, duration_ms: 70400 } },
+    ],
     review_returns: { retention_days: 30, max_retained: 4096, retained_count: 200, records: [
       { request_id: "fixture-return-a", returned_on_build: "1.6.0-dev-fictional-review", returned_at: now-120, answered_at: now-60 },
       { request_id: "fixture-return-b", returned_on_build: "1.6.0-dev-fictional-review", returned_at: now-90, answered_at: null },
     ] },
   };
+  // Coordination pass timing (ADR 0204); synthetic, and kept in memory on a real Hive.
+  if (path === "/api/v1/runtime/coordination-passes") return {
+    window_seconds: 3600, capacity: 2048, oldest_at: now - 3000,
+    kinds: [
+      { kind: "tick", passes: 120, coalesced: 0, p50_ms: 12, p90_ms: 40, max_ms: 180, total_ms: 2400 },
+      { kind: "after_change", passes: 30, coalesced: 12, p50_ms: 15, p90_ms: 55, max_ms: 90, total_ms: 600 },
+    ],
+  } satisfies CoordinationPassSummary;
   if (path === "/api/v1/diagnostics/browser-evidence") {
     const empty = { count: 0, total_ms: 0, max_ms: 0 };
     return ["1.4.1-dev-synthetic-a", "1.4.1-dev-synthetic-b"].map((build, index) => ({
       capture_id: `00000000-0000-0000-0000-00000000000${index + 1}`, build,
       hour: Math.floor(now / 3600) * 3600 - index * 3600, revision: 1,
-      route: { count: 10, total_ms: 200 + index * 100, max_ms: 70 },
+      // The newer build has a histogram (ADR 0207); the older one predates them.
+      route: { count: 10, total_ms: 200 + index * 100, max_ms: 70,
+        ...(index === 0 ? { buckets: [0, 2, 5, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } : {}) },
       long_task: empty, interaction: empty, terminal_render: empty, terminal_reconnect: empty,
       terminal_grant: empty, terminal_socket: empty, terminal_restore: empty,
     }));

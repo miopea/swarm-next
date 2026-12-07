@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import type { JiraTaskLink, Task, Worker } from "../api";
-import { buildTaskBoardView, type TaskBoardQuery } from "./taskBoardModel";
+import { buildTaskBoardView, withLanesInPlace, type TaskBoardQuery } from "./taskBoardModel";
 
 const worker: Worker = {
   id: "worker-a", hive_id: "hive", name: "Daisy", role: "worker", provider: "claude_code",
@@ -24,9 +24,26 @@ const jiraLink: JiraTaskLink = {
 
 const baseQuery: TaskBoardQuery = { text: "", filter: "all", source: "all", sort: "queue", project: "all", worker: "all" };
 
+test("in queue order, completed work reads most recently closed first", () => {
+  const older = { ...tasks[3], id: "older", title: "Closed earlier", position: 0, updated_at: 10 };
+  const newer = { ...tasks[3], id: "newer", title: "Closed later", position: 9, updated_at: 20 };
+  const view = buildTaskBoardView([older, newer], [], [worker], baseQuery);
+  expect(view.completed.map((task) => task.id)).toEqual(["newer", "older"]);
+  const byCreated = buildTaskBoardView([older, newer], [], [worker], { ...baseQuery, sort: "created" });
+  expect(byCreated.completed.map((task) => task.id)).toEqual(["older", "newer"]);
+});
+
+test("search finds what its box promises: title, description, Jira key and project", () => {
+  for (const text of ["repair", "cart fails", "wwd-42", "website development"]) {
+    const view = buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, text });
+    expect(view.open.map((task) => task.id), text).toEqual(["jira"]);
+  }
+});
+
 test("separates completed work and retains the total open count while filtering", () => {
   const view = buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, filter: "attention" });
-  expect(view.open.map((task) => task.id)).toEqual(["blocked"]);
+  expect(view.open.map((task) => task.id)).toEqual([]);
+  expect(view.blocked.map((task) => task.id)).toEqual(["blocked"]);
   expect(view.completed.map((task) => task.id)).toEqual(["done"]);
   expect(view.allOpenCount).toBe(3);
 });
@@ -124,17 +141,16 @@ test("searches Jira identity and combines project, worker, and assignment filter
 });
 
 test("sorts by product meaning while preserving queue position as the tie breaker", () => {
-  expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, sort: "priority" }).open.map((task) => task.id))
-    .toEqual(["jira", "blocked", "local"]);
-  expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, sort: "updated" }).open.map((task) => task.id))
-    .toEqual(["jira", "blocked", "local"]);
-  expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, sort: "project" }).open.map((task) => task.id))
-    .toEqual(["local", "blocked", "jira"]);
+  // Blocked work has its own lane (ADR 0210), sorted the same way within it.
+  const sorted = (sort: TaskBoardQuery["sort"]) => buildTaskBoardView([...tasks, { ...tasks[1], id: "review", state: "review", priority: "high", updated_at: 3 }], [jiraLink], [worker], { ...baseQuery, sort }).open.map((task) => task.id);
+  expect(sorted("priority")).toEqual(["jira", "review", "local"]);
+  expect(sorted("updated")).toEqual(["jira", "review", "local"]);
+  expect(sorted("project")).toEqual(["local", "review", "jira"]);
 });
 
 test("separates Jira, email, and Swarm-created sources without losing Jira projects", () => {
   expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, source: "jira", project: "WWD" }, new Set(["blocked"])).open.map((task) => task.id)).toEqual(["jira"]);
-  expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, source: "email" }, new Set(["blocked"])).open.map((task) => task.id)).toEqual(["blocked"]);
+  expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, source: "email" }, new Set(["blocked"])).blocked.map((task) => task.id)).toEqual(["blocked"]);
   expect(buildTaskBoardView(tasks, [jiraLink], [worker], { ...baseQuery, source: "local" }, new Set(["blocked"])).open.map((task) => task.id)).toEqual(["local"]);
 });
 
@@ -220,4 +236,34 @@ test("abandoned work is excluded from the open count", () => {
   const before = buildTaskBoardView(tasks, [jiraLink], [worker], baseQuery).allOpenCount;
   const after = buildTaskBoardView([...tasks, abandoned], [jiraLink], [worker], baseQuery).allOpenCount;
   expect(after).toBe(before);
+});
+
+test("blocked work splits into a Blocked lane and a Scheduled lane, soonest back first (ADR 0210)", () => {
+  const blocked = tasks[2];
+  const wait = (kind: "task" | "outside" | "date", resume_at: number | null) => ({ kind, needs: "x", party: kind === "outside" ? "App Review" : null, resume_at, done_at: null, cleared: false });
+  const onTask = { ...blocked, id: "on-task", lane: "blocked", wait: wait("task", null), position: 4 } as Task;
+  const later = { ...blocked, id: "later", lane: "scheduled", wait: wait("date", 900), position: 5 } as Task;
+  const sooner = { ...blocked, id: "sooner", lane: "scheduled", wait: wait("outside", 500), position: 6 } as Task;
+  const held = { ...blocked, id: "held", lane: "scheduled", wait: null, blocked_until: 700, position: 7 } as Task;
+  const all = [...tasks, onTask, later, sooner, held];
+  const view = buildTaskBoardView(all, [jiraLink], [worker], baseQuery);
+  expect(view.open.map((task) => task.id)).toEqual(["local", "jira"]);
+  // A blocked task from a server that sent no lane is in Blocked, as before.
+  expect(view.blocked.map((task) => task.id)).toEqual(["blocked", "on-task"]);
+  expect(view.scheduled.map((task) => task.id)).toEqual(["sooner", "held", "later"]);
+  expect(view.allCounts).toEqual({ open: 2, blocked: 2, scheduled: 3 });
+  expect(view.allOpenCount).toBe(7);
+  // Scheduled work needs nobody until it is back, so it is not attention.
+  const attention = buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, filter: "attention" });
+  expect(attention.blocked.map((task) => task.id)).toEqual(["blocked", "on-task"]);
+  expect(attention.scheduled).toEqual([]);
+  expect(attention.allCounts.scheduled).toBe(3);
+});
+
+test("reordering Active work leaves blocked and scheduled work where it stood in the queue", () => {
+  const queue = ["a", "blocked", "b", "scheduled", "c"];
+  expect(withLanesInPlace(queue, ["c", "a", "b"])).toEqual(["c", "blocked", "a", "scheduled", "b"]);
+  expect(withLanesInPlace(queue, ["a", "b", "c"])).toEqual(queue);
+  const view = buildTaskBoardView([tasks[2], tasks[0], tasks[1]], [], [worker], baseQuery);
+  expect(view.queueOrder).toEqual(["local", "jira", "blocked"]);
 });

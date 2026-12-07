@@ -87,6 +87,8 @@ export type Worker = {
   auto_mode_denial?: { tool: string; reason: string };
   /** Claude dropped Swarm's tools for this worker; Swarm reconnects them when it rests. */
   tools_disconnected?: boolean;
+  /** Stopped at a permission dialog: its tool when the engine named one, and when Swarm first saw it (ADR 0206). */
+  permission_prompt?: { tool: string | null; since: number };
   /** A wake is queued or in flight for this worker, since this unix time. */
   waking_since?: number;
   /** Wall-clock second this worker's terminal last produced output. */

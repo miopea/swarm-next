@@ -1,4 +1,5 @@
 import { useId, useMemo } from "react";
+import { laneOf, returnsAt } from "../tasks/taskWait";
 import HeldBriefingList, { BlockingTaskLink, holdReason, waitedFor, briefingWait } from "../orchestration/HeldBriefingList";
 import type { BlockedEscalation, DecisionRequest, HeldBriefing, HeldDelivery, QueenAutomationStatus, RecoveryQueueItem, RecoveryQueueSnapshot, QueenReviewQueueSnapshot } from "../api";
 import { projectReviewQueue } from "./reviewQueueProjection";
@@ -80,14 +81,18 @@ const GROUP_MEANINGS: Record<Group["owner"], string> = {
   blocked: "Blocked work. Queen coordinates dependencies and recovery; task context explains the recorded block.",
   release: "Finished and accepted. These close themselves when the work ships.",
   nobody: "Closed.",
-  scheduled: "A future hold or authenticated operator deferral is recorded. Queen reassesses when its conditions change; other prerequisites may still apply.",
+  scheduled: "Waiting on a date or on someone off the board, or an authenticated operator deferral. It comes back by itself when its time arrives; other prerequisites may still apply.",
 };
 
 /** Presentation of a recorded hold, never an instruction to resume a task. */
 function displayOwner(task: Task, now: number): Group["owner"] {
-  if (task.next_move_owner === "blocked" && task.state === "blocked"
-    && task.blocked_until != null && Number.isFinite(new Date(task.blocked_until * 1000).getTime())
-    && task.blocked_until * 1000 > now) return "scheduled";
+  // The board's Scheduled lane (ADR 0210): a date or a party off the board,
+  // read from the wait, so an outside wait's Recheck counts as well as a
+  // "Blocked until:" line. A hold whose time has passed stays in Blocked,
+  // where it is seen to be overdue.
+  const back = returnsAt(task);
+  if (task.next_move_owner === "blocked" && laneOf(task) === "scheduled"
+    && (back === null || (Number.isFinite(new Date(back * 1000).getTime()) && back * 1000 > now))) return "scheduled";
   return task.next_move_owner && GROUP_ORDER.includes(task.next_move_owner)
     ? task.next_move_owner : "unknown";
 }

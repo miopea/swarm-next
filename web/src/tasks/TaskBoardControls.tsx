@@ -29,7 +29,7 @@ export default function TaskBoardControls({ query, filter, source, sort, project
 
   return (
     <div className="task-board-controls">
-      <label><span>Find work</span><input value={query} type="search" placeholder="Title, Jira key, or email" onChange={(event) => onQueryChange(event.target.value)} /></label>
+      <label><span>Find work</span><input value={query} type="search" placeholder="Title, description, Jira key, or project" onChange={(event) => onQueryChange(event.target.value)} /></label>
       <label><span>Show</span><select value={filter} onChange={(event) => onFilterChange(event.target.value as TaskBoardFilter)}><option value="all">All open tasks</option><option value="unassigned">Unassigned</option><option value="assigned">Assigned</option><option value="active">In progress</option><option value="attention">Blocked or review</option></select></label>
       <label><span>Source</span><select value={source} onChange={(event) => onSourceChange(event.target.value as TaskBoardSource)}><option value="all">All sources</option><option value="jira">Jira</option><option value="email">Email</option><option value="local">Created in Swarm</option></select></label>
       <label><span>Worker</span><select value={worker} onChange={(event) => onWorkerChange(event.target.value)}><option value="all">All workers</option><option value="unassigned">Unassigned</option>{assignableWorkers.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></label>

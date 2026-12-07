@@ -71,6 +71,8 @@
   --muted: #5f6a5e;
   --text-muted: var(--muted);
   --quiet: #7d8377;
+  /* Text in a state's colour, dark enough for small type on every panel. */
+  --quiet-strong: #666b61;
   --accent: #d69c28;
   --accent-strong: #b77d12;
   --accent-soft: #f3dfad;
@@ -105,6 +107,7 @@
   --ink: var(--text);
   --link: var(--accent-strong);
   --good: #748766;
+  --good-strong: #5f6e53;
   /* Work actually happening. Distinct from --good, which is a soft success
      tone that sits 14 dE from the resting grey — technically different and
      indistinguishable at badge size. */
@@ -129,6 +132,7 @@
   --bad-strong: #7d4340;
   --bad-soft: #eed8d4;
   --blocked: #84739c;
+  --blocked-strong: #73638b;
   --blocked-soft: #e5deec;
   --focus: #687d5d;
   --terminal-frame: #111a19;
@@ -159,6 +163,7 @@
   --text: #f2ead8;
   --muted: #b3bbad;
   --quiet: #869387;
+  --quiet-strong: #869387;
   --accent: #dfaa40;
   --accent-strong: #e9b74f;
   --accent-soft: #443b24;
@@ -168,6 +173,7 @@
   --attention-badge: #e9b74f;
   --attention-badge-ring: #e9b74f;
   --good: #9aaa89;
+  --good-strong: #9aaa89;
   --busy: #7fd070;
   --with-operator: #b79bf0;
   --good-soft: #314333;
@@ -179,6 +185,7 @@
   /* 4.60:1 on --bad-soft; the dark hue is already strong enough. */
   --bad-strong: #d58e89;
   --blocked: #b4a1c8;
+  --blocked-strong: #b4a1c8;
   --blocked-soft: #373044;
   --focus: #c6d6b6;
   --terminal-frame: #0a0f0f;
@@ -341,7 +348,7 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .stale-bundle-notice small { color: var(--text-muted); font-size: .74rem; line-height: 1.35; }
 .stale-bundle-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stale-bundle-actions button { min-height: 44px; }
-/* SPAN THE WHOLE NAV. Below 680px `.surface-nav` becomes a 4- or 5-column grid
+/* SPAN THE WHOLE NAV. Below 680px `.surface-nav` becomes a six-column grid
    for the tab strip, and these two panels are grid children like every tab — so
    each was laid out in ONE column, a fifth of the screen. The version notice
    wrapped to "This page is / running an older / version", broke the build string
@@ -463,12 +470,14 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .outside-workspace-warning span { display: grid; gap: 3px; }
 .outside-workspace-warning small { color: var(--muted); font-weight: 400; line-height: 1.4; }
 .state-dot, .presence { display: block; width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--quiet); }
-.state-ready { --state: var(--good); }
-.state-active { --state: var(--warn); }
-.state-blocked { --state: var(--blocked); }
-.state-review { --state: var(--bad); }
-.state-draft { --state: var(--quiet); }
-.state-completed { --state: var(--good); }
+.state-ready { --state: var(--good); --state-ink: var(--good-strong); }
+.state-active { --state: var(--warn); --state-ink: var(--warn-strong); }
+.state-blocked { --state: var(--blocked); --state-ink: var(--blocked-strong); }
+.state-review { --state: var(--bad); --state-ink: var(--bad-strong); }
+.state-draft { --state: var(--quiet); --state-ink: var(--quiet-strong); }
+.state-completed { --state: var(--good); --state-ink: var(--good-strong); }
+.state-awaiting_release { --state: var(--busy); --state-ink: var(--busy); }
+.state-abandoned { --state: var(--muted); --state-ink: var(--muted); }
 .state-dot { background: var(--state); }
 
 .worker-list { display: grid; gap: 4px; }
@@ -967,7 +976,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .steward-observation-title { display: grid; min-width: 0; gap: 3px; }
 .steward-observation-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steward-observation-title small { color: var(--muted); font-size: .64rem; line-height: 1.35; }
-.steward-observations dl { display: grid; grid-template-columns: repeat(5, minmax(42px, 1fr)); gap: 4px; margin: 0; }
+/* Two rows of three: Ready, Active, Blocked over Scheduled, Review, Jira owned.
+   Scheduled made it six (ADR 0210), which no longer fits one row beside the
+   Hive's name. */
+.steward-observations dl { display: grid; grid-template-columns: repeat(3, minmax(42px, 1fr)); gap: 4px; margin: 0; }
 .steward-observations dl > div { display: grid; justify-items: center; gap: 2px; min-width: 0; padding: 5px 3px; border-radius: 7px; background: var(--surface-soft); }
 .steward-observations dt { overflow: hidden; max-width: 100%; color: var(--quiet); font-size: .58rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .steward-observations dd { margin: 0; color: var(--text); font-size: .78rem; font-weight: 750; }
@@ -1290,7 +1302,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .task-meta-label { color: var(--quiet); font-size: .58rem; font-weight: 700; letter-spacing: .065em; line-height: 1.2; text-transform: uppercase; }
 .task-owner-link { width: auto; padding: 2px 0; border: 0; border-radius: 0; color: var(--muted); background: transparent; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
 .task-owner-link:hover, .task-owner-link:focus-visible { color: var(--text); background: transparent; text-decoration-color: currentColor; }
-.task-state { display: inline-flex; align-items: center; gap: 6px; color: var(--state); font-size: .69rem; font-weight: 500; letter-spacing: .055em; text-transform: uppercase; }
+.task-state { display: inline-flex; align-items: center; gap: 6px; color: var(--state-ink, var(--state)); font-size: .69rem; font-weight: 500; letter-spacing: .055em; text-transform: uppercase; }
 .task-state::before { width: 7px; height: 7px; border-radius: 50%; background: currentColor; content: ""; }
 .task-card h4 { grid-area: title; align-self: end; margin: 0; color: var(--text); font-size: .96rem; line-height: 1.36; }
 .task-jira-origin strong { padding: 3px 7px; border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line)); border-radius: 999px; background: color-mix(in srgb, var(--accent-soft) 70%, var(--panel)); color: var(--text); letter-spacing: .03em; }
@@ -1318,6 +1330,17 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 /* The commit an independent check covers, quieter than its verdict (ADR 0171). */
 .task-ci-at { color: var(--muted); font-weight: 400; }
 .task-description { grid-area: description; display: -webkit-box; align-self: start; margin: 0; overflow: hidden; color: var(--muted); font-size: .75rem; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* What a blocked card waits on (ADR 0210). A row of its own under the title,
+   so it never takes the description's place in the card's grid. */
+.task-wait { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; color: var(--muted); font-size: .78rem; line-height: 1.4; }
+.task-wait > span { min-width: 0; overflow-wrap: anywhere; }
+/* The operator owes the move, so the card says so in Needs you's own colours. */
+.task-waiting-on-you { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 10px; border: 1px solid var(--attention-badge-ring); border-radius: 999px; color: var(--on-accent); background: var(--attention-badge); font-size: .72rem; font-weight: 700; white-space: nowrap; }
+button.task-waiting-on-you { cursor: pointer; }
+button.task-waiting-on-you:hover { filter: brightness(.95); }
+/* Scheduled work comes back by itself, so it is drawn quieter than a block. */
+.task-state.scheduled, .task-card.lane-scheduled { --state: var(--muted); }
+.task-lane-empty { margin: 8px 0 0; }
 .protected-worker { display: inline-flex; align-items: center; min-height: 30px; padding: 0 10px; border: 1px solid var(--good); border-radius: 999px; color: var(--good); background: var(--good-soft); font-size: .72rem; }
 .task-assignment-cell { grid-area: assignment; display: grid; align-content: center; gap: 7px; min-width: 0; }
 .task-assignment-cell > button { width: 100%; min-height: 30px; padding: 5px 9px; font-size: .73rem; }
@@ -1428,6 +1451,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   .task-description { align-self: start; }
   .task-assignment-cell, .task-actions { align-self: end; }
   .task-actions { justify-content: flex-start; }
+  .task-wait { grid-column: 1 / -1; }
 }
 
 @container task-board (max-width: 760px) {
@@ -2147,7 +2171,7 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 /* A draft Queen routed behind unfinished work (ADR 0135). It keeps the draft's
    card, and its status takes the colour of work held by something else, so it
    stands apart from a draft nobody has looked at yet. */
-.task-state.waiting { --state: var(--blocked); }
+.task-state.waiting { --state: var(--blocked); --state-ink: var(--blocked-strong); }
 /* The status and priority values wrap inside their own cells.
    "Finished · unverified" is 151px of unbreakable text — white-space: nowrap is
    inherited here — in a 59px cell, so it ran straight across the Priority label
@@ -2541,6 +2565,7 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .task-card h4 { align-self: auto; margin: 14px 0 15px; font-size: 1rem; }
   .task-metadata-section dl > div { grid-template-columns: 78px minmax(0, 1fr); gap: 10px; }
   .task-description { align-self: auto; margin: -6px 0 15px; font-size: .78rem; }
+  .task-wait { margin: -6px 0 15px; }
   .task-assignment-cell { width: 100%; margin-top: auto; }
   .assignment-row { width: 100%; }
   .task-dispatch { align-self: auto; margin: 8px 0 0; }
@@ -2569,13 +2594,15 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .brand-mark .bee-mascot { width: 30px; height: 30px; }
   .brand-lockup .eyebrow { margin-bottom: 1px; font-size: .59rem; }
   .brand-lockup h1 { font-size: .9rem; }
-  /* ONE ROW OF FIVE: Needs you, Workers, Tasks, Settings and System. Queues
-     and Apiary moved into Settings (2026-12-03) so the navigation stops
-     wrapping to a second row above the worker. Five across a phone leaves no
-     room for a badge beside its label, so the count sits on the corner, and
-     none for an icon beside it either: side by side, "Needs you" squeezed its
-     bell to a dot. The icon sits above its label instead, inside the same 44px. */
-  .surface-nav { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; padding-bottom: 7px; }
+  /* ONE ROW OF SIX: Needs you, Workers, Tasks, Notices, Settings and System.
+     Queues and Apiary moved into Settings (2026-12-03) so the navigation stops
+     wrapping to a second row above the worker; Notices made it six, which
+     still fits one row at 320px with no label clipped. Six across a phone
+     leaves no room for a badge beside its label, so the count sits on the
+     corner, and none for an icon beside it either: side by side, "Needs you"
+     squeezed its bell to a dot. The icon sits above its label instead, inside
+     the same 44px. */
+  .surface-nav { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; padding-bottom: 7px; }
   .surface-nav button { min-width: 0; min-height: 44px; position: relative; justify-content: center; padding-inline: 5px; font-size: .68rem; }
   .surface-nav button > span { min-width: 0; flex-direction: column; gap: 1px; line-height: 1.1; white-space: nowrap; }
   .surface-nav button svg { width: 15px; height: 15px; flex: 0 0 auto; }
@@ -2789,7 +2816,7 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .steward-observations > header small { max-width: none; text-align: left; }
   .steward-observations > ul { grid-template-columns: minmax(0, 1fr); }
   .steward-observations > ul > li { grid-template-columns: minmax(0, 1fr); }
-  .steward-observations dl { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .steward-observations dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .keeper-hive-list li { grid-template-columns: 38px minmax(0, 1fr); }
   .keeper-hive-list .keeper-role-badge { grid-column: 2; justify-self: start; }
   .keeper-work-list li, .keeper-steward-list li { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -3764,6 +3791,12 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
    into a wall the operator could not scan. */
 .parked-gist { margin: 0.35rem 0 0; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .parked-blurb { margin: 0 0 0.75rem; }
+/* Read-later notices (ADR 0209). An unread one has the accent edge AND the
+   word "Unread", never colour alone. The body keeps a digest's line breaks. */
+.notice-list > li[data-unread] { border-left-color: var(--accent); }
+.notice-title { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.notice-read { flex: 0 0 auto; font-size: 0.9em; }
+.notice-body { margin: 0.5rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A button that reads as a link. Keeps the control a real button for keyboard
    and assistive technology while looking like the text it opens. */
 .linklike { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
