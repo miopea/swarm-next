@@ -1029,6 +1029,33 @@ test("leaving the task board cancels an unfinished history read", async () => {
   await act(async () => finish({ events: [], truncated: false }));
 });
 
+test("a worker, source or project filter turns reordering off, though every card still shows", () => {
+  // Both cards match every filter below, so each card is on screen and the
+  // only thing a filter changes is whether the queue may be reordered.
+  const first = { ...task, assigned_worker_id: worker.id };
+  const second = { ...first, id: "task-2", title: "Second task", position: 1 };
+  const links = [jiraTaskLink, { ...jiraTaskLink, issue_id: "20002", issue_key: "WEB-43", task_id: second.id }];
+  const unfiltered = renderBoard({ tasks: [first, second], jiraTaskLinks: links });
+  expect(screen.getByRole("article", { name: first.title })).toHaveAttribute("draggable", "true");
+  unfiltered.unmount();
+  for (const filter of [{ worker: worker.id }, { source: "jira" as const }, { project: "WEB" }]) {
+    const { unmount } = renderBoard({ tasks: [first, second], jiraTaskLinks: links, ...filter });
+    const card = screen.getByRole("article", { name: first.title });
+    expect(screen.getByRole("article", { name: second.title })).toBeInTheDocument();
+    expect(card).toHaveAttribute("draggable", "false");
+    fireEvent.contextMenu(card);
+    expect(screen.getByRole("menuitem", { name: "Move later" })).toBeDisabled();
+    unmount();
+  }
+});
+
+test("the search box promises only what search matches", () => {
+  // The matcher checks title, description, Jira key and project name; it
+  // never matched an email address, so the box no longer offers one.
+  renderBoard();
+  expect(screen.getByLabelText("Find work")).toHaveAttribute("placeholder", "Title, description, Jira key, or project");
+});
+
 test("moves open tasks with keyboard-accessible ordering controls", () => {
   const second = { ...task, id: "task-2", title: "Second task", position: 1 };
   const onReorder = vi.fn().mockResolvedValue(undefined);

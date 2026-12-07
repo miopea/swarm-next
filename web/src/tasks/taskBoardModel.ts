@@ -97,7 +97,10 @@ export function buildTaskBoardView(
   const comparator = taskComparator(query.sort, workerNames, jiraProjects);
   open.sort(comparator);
   const closed = completed.filter(matches);
-  closed.sort(comparator);
+  // Queue order is a place in the queue, and finished work has left it. In
+  // that order the closed list reads most recently closed first, as the
+  // server sends it; every other sort applies to both lists alike.
+  closed.sort(query.sort === "queue" ? (left, right) => right.updated_at - left.updated_at : comparator);
   // Evidence, not deployment. A task closed on a no-deployment claim Queen
   // approved is properly finished — somebody looked and agreed there was
   // nothing to ship — and keying this off deployment_recorded alone called 30
