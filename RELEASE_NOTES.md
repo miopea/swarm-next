@@ -12,6 +12,30 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+## 1.30.0
+
+Merged work that nobody released now reaches you as a card, a worker stuck at a permission dialog shows in Needs you, and the Tasks page has a tab for each state. Queen's context compacts itself, and her terminal no longer stalls after a compaction.
+
+This release carries seven database updates (239 to 245). They add tables and columns. One of them also turns relayed waits that are already parked into actions for you. Your Hive backs up its database by itself before applying them. It also brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update. Engine protocol 19, unchanged: install with `swarm-package update`.
+
+### New features
+- When merged work has waited an hour past its release threshold and nobody has released it, you get one card per checkout in Needs you. It names each waiting task, how long it has waited and what holds it. Its one button, Release it, is your go for that release.
+- A worker stopped at a permission dialog appears in Needs you within about 40 seconds, naming the tool it asks about, with Open to go to its terminal. Swarm never reads what the tool would do. (after the worker engine update)
+- The Tasks page has a tab for each open state with its count, over one compact list. A row shows the repository, how long the task has been in its state, who holds it and what it waits on. Each tab has its own order: newest drafts first, longest-blocked first, oldest review first. New filters cover repository, priority, created in the last day, Shared and waiting on you. The tab, order, filters and open card stay in the address, so a reload or a shared link keeps them.
+- Blocked is split in two. Blocked holds work waiting on the board: another task, a decision, Queen or you. Scheduled holds work waiting on a date or an outside party, which comes back by itself. "Waiting on someone, through the operator" is refused with the form that reaches you. Waits already parked that way become actions in Needs you.
+- A new Notices page holds things to read when it suits you, such as a digest or a heads-up, so they no longer inflate Needs you. Its count is the number unread.
+- At the end of a run, Queen's context is compacted once it passes 300,000 tokens. Each compaction is kept in her run history, with her size before and after.
+- Queen answers command cards that name none of your reasons, including a release with no migration. You keep credentials, a person's access, deletes that cannot be restored, spending over $25, anything that messages people, and migrations that alter or drop. Her go can name one exact merge or workflow command, which the worker runs once without a card. Settings lists what still comes to you.
+- Developer Dogfood shows p50 and p90 for each browser timing, and how coordination passes are timed and why each ran.
+
+### Fixes
+- After Queen's context was compacted, her terminal could draw nothing for a minute or two while it looked ready. Messages written into it piled up unread until someone pressed Enter. One hold lasted 48 minutes. Now the first message waits there, is sent once the terminal draws again, and the rest follow.
+- Work waiting on Queen reaches her at her next pause, not up to five minutes after the last delivery. Workers wait one minute between deliveries instead of five.
+- Coordination runs fewer, quieter passes. Open pages reload far less often, and a held delivery is logged once rather than on every pass.
+- Four Tasks page fixes: completed work lists the most recently closed first; the search box says what it searches; Awaiting release and Abandoned cards have a state colour; and any filter turns reordering off, so a move cannot land among hidden tasks.
+- Task state labels are readable in the light theme, meeting WCAG AA contrast.
+- A browser timing that spans time the page was hidden or asleep is dropped, so it no longer counts as slow work.
+
 ## 1.29.3
 
 Work no longer waits on Queen to be routed, and Queen hears her workers again under load. No database update and no new worker engine, so installing it keeps your workers running. Engine protocol 19, unchanged: install with `swarm-package update`.
