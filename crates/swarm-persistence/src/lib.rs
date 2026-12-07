@@ -65,6 +65,11 @@ pub use independent_checks::{IndependentCheckRecording, IndependentCheckResult};
 pub use must_not_touch::MustNotTouchChange;
 mod queen_grants;
 mod queen_releases;
+mod release_cards;
+pub use release_cards::{
+    RELEASE_CARD_ACTION, RELEASE_CARD_GRACE_SECONDS, RELEASE_CARD_WITHDRAWAL, ReleaseCardDue,
+    ReleaseCardFiling, ReleaseCardTask,
+};
 mod release_waits;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
@@ -558,7 +563,9 @@ const OPERATOR_WAIT_ANSWERS_SCHEMA_MARKER: i64 = 237;
 const SHARED_TASKS_SCHEMA_MARKER: i64 = 238;
 /// Queen's GO lets one exact merge or deploy command run once (ADR 0203).
 const QUEEN_GO_COMMANDS_SCHEMA_MARKER: i64 = 239;
-const CURRENT_SCHEMA_VERSION: i64 = QUEEN_GO_COMMANDS_SCHEMA_MARKER;
+/// Merged work nobody released raises one card for the operator (ADR 0205).
+const RELEASE_CARDS_SCHEMA_MARKER: i64 = 240;
+const CURRENT_SCHEMA_VERSION: i64 = RELEASE_CARDS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -822,6 +829,12 @@ pub enum TaskStoreError {
     InvalidDecisionResolution,
     #[error("this Hive already has the maximum number of pending decisions")]
     DecisionInboxFull,
+    /// A worker or Queen tried to take down the card Swarm filed for merged
+    /// work nobody released (ADR 0205).
+    #[error(
+        "Swarm filed this release card for the operator, and only Swarm takes it down: it goes when its work leaves Awaiting release (ADR 0205)"
+    )]
+    ReleaseCardIsSwarms,
     /// Queen asked to grant, or hand on, a command card that is not hers
     /// (ADR 0158). The text names what would make it hers.
     #[error("{0}")]
@@ -5255,6 +5268,9 @@ fn migrate_worker_skill_schema_steps(
             transaction,
             QUEEN_GO_COMMANDS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < RELEASE_CARDS_SCHEMA_MARKER {
+        crate::release_cards::migrate_release_cards(transaction, RELEASE_CARDS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12002,6 +12018,14 @@ mod tests {
                  DROP TABLE queen_go_commands;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'queen_go_commands')",
+        },
+        SchemaStep {
+            table: "release_wait_cards",
+            artifact: "release_wait_cards",
+            undo_sql: "DROP INDEX IF EXISTS release_wait_cards_by_workspace;
+                 DROP TABLE release_wait_cards;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'release_wait_cards')",
         },
     ];
 

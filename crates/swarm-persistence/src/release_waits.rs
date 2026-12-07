@@ -100,7 +100,7 @@ const MAX_BACKFILL_READS: i64 = 32;
 const MAX_COMMITS_PER_READ: i64 = 64;
 
 /// The most tasks one row names as waiting on the release, or merged beside it.
-const MAX_NAMED_TASKS: usize = 5;
+pub(crate) const MAX_NAMED_TASKS: usize = 5;
 
 /// Every stay in Awaiting Release: the activity row that parked it, and when
 /// it ended, which is the next state change and NULL while it lasts.
@@ -554,10 +554,16 @@ impl TaskStore {
         let connection = self.connection()?;
         let tails = slow_tails(&connection, now)?;
         let rows = waiting_rows(&connection)?;
+        // The operator holds a release line whose release card is pending, as
+        // they hold a task whose own card is (ADR 0205).
+        let carded = crate::release_cards::workspaces_with_a_release_card(&connection)?;
         let mut by_workspace: HashMap<String, Vec<(WaitingRow, ReleaseWaitTrigger, i64)>> =
             HashMap::new();
         let mut held_for_operator: HashMap<String, Vec<TaskId>> = HashMap::new();
         for row in rows {
+            if carded.contains(&row.workspace) {
+                continue;
+            }
             // The operator already has its card in Needs you: neither Queen
             // nor the releaser is told while it is pending (ADR 0181).
             if row.card == "operator" {
@@ -737,28 +743,28 @@ impl TaskStore {
     }
 }
 
-struct WaitingRow {
-    task_id: String,
-    task_title: String,
-    parked_sequence: i64,
-    task_revision: i64,
-    workspace: String,
-    releaser: String,
-    releaser_name: String,
-    releaser_named: bool,
+pub(crate) struct WaitingRow {
+    pub(crate) task_id: String,
+    pub(crate) task_title: String,
+    pub(crate) parked_sequence: i64,
+    pub(crate) task_revision: i64,
+    pub(crate) workspace: String,
+    pub(crate) releaser: String,
+    pub(crate) releaser_name: String,
+    pub(crate) releaser_named: bool,
     session_id: Option<String>,
-    merge_commit: String,
-    merged_at: i64,
-    parked_at: i64,
-    others_waiting: bool,
+    pub(crate) merge_commit: String,
+    pub(crate) merged_at: i64,
+    pub(crate) parked_at: i64,
+    pub(crate) others_waiting: bool,
     reminded: bool,
     workspace_held_by: Option<String>,
-    card: String,
-    card_answered_at: Option<i64>,
+    pub(crate) card: String,
+    pub(crate) card_answered_at: Option<i64>,
 }
 
 /// Each workspace's slow-tail threshold and whether it was measured there.
-fn slow_tails(
+pub(crate) fn slow_tails(
     connection: &rusqlite::Connection,
     now: i64,
 ) -> Result<HashMap<String, (i64, bool)>, TaskStoreError> {
@@ -818,12 +824,12 @@ fn tasks_waiting_on(
     Ok(rows)
 }
 
-fn short(commit: &str) -> &str {
+pub(crate) fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
 /// Every live stay whose work has merged, with what deciding on it needs.
-fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<WaitingRow>> {
+pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<WaitingRow>> {
     let mut statement = connection.prepare(concat!(
         "SELECT task.id, task.title, wait.parked_sequence, task.updated_at, wait.workspace,
                 releaser.id, releaser.name, named_worker.id IS NOT NULL,
