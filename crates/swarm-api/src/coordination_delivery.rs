@@ -2445,6 +2445,8 @@ pub(super) async fn settle_uncertain_queen_review(state: &AppState) {
     };
     let Ok(Some(HostResponse::Output {
         resume: swarm_terminal::Resume::Snapshot { snapshot },
+        provider_turn,
+        last_output_at,
         ..
     })) = coordination_request(
         client,
@@ -2457,10 +2459,39 @@ pub(super) async fn settle_uncertain_queen_review(state: &AppState) {
     else {
         return;
     };
-    let marker = format!("[Swarm automation {run_id}]");
     let visible = snapshot_plain_text(&snapshot.bytes, snapshot.rows, snapshot.columns);
-    if visible_marker_position(visible.as_bytes(), marker.as_bytes()).is_none() {
-        return;
+    let provider = store.provider_for_active_session(session_id).ok();
+    let open_input = provider
+        .is_some_and(|provider| provider_activity::has_open_provider_input(provider, &snapshot));
+    match uncertain_review_verdict(open_input, visible.as_bytes(), &run_id) {
+        UncertainReviewVerdict::Undetermined => return,
+        UncertainReviewVerdict::Landed => {}
+        UncertainReviewVerdict::UnsentInPrompt => {
+            let Some(provider) = provider else {
+                return;
+            };
+            let activity = provider_activity::observed_signals(
+                provider,
+                &snapshot,
+                provider_turn.as_ref(),
+                last_output_at,
+                unix_timestamp(),
+            )
+            .activity;
+            if !submit_stranded_review(
+                store,
+                client,
+                session_id,
+                provider,
+                activity,
+                &run_id,
+                snapshot.sequence,
+            )
+            .await
+            {
+                return;
+            }
+        }
     }
     match store.confirm_queen_automation_delivered(&run_id, session_id, unix_timestamp()) {
         Ok(true) => {
@@ -2472,6 +2503,97 @@ pub(super) async fn settle_uncertain_queen_review(state: &AppState) {
             tracing::warn!(run_id = %run_id, message = %error, "uncertain Queen review could not be settled");
         }
     }
+}
+
+/// What one read of Queen's terminal establishes about a review whose
+/// delivery is uncertain.
+#[derive(Debug, Eq, PartialEq)]
+enum UncertainReviewVerdict {
+    /// Its marked paste waits, whole and unsent, at the end of her prompt.
+    UnsentInPrompt,
+    /// Its text is on screen and not waiting in her prompt: she has it.
+    Landed,
+    /// Nothing this read can settle.
+    Undetermined,
+}
+
+/// ⚠️ A REVIEW IS A MARKED PASTE, SO ITS OWN TEXT IS NOT ON SCREEN. A review is
+/// longer than Claude types, so it is written as `[Swarm delivery <run id>]`
+/// followed by a paste, and Claude draws the paste as a chip. Reading only for
+/// `[Swarm automation <run id>]`, which sits inside the chip, could never find
+/// a review that landed late. Measured 2026-12-07: twice in one evening a
+/// review's write timed out while Queen's terminal was not reading after a
+/// compaction, landed about forty seconds later, and sat unsent in her prompt
+/// with the run still uncertain.
+///
+/// Only the measured shape earns an Enter: the lead, the run id, Claude's chip,
+/// and nothing typed after it on its row, which `unsent_write_is_whole`
+/// decides. Anything else waiting there may be somebody's, and is left alone.
+fn uncertain_review_verdict(
+    open_input: bool,
+    visible: &[u8],
+    run_id: &str,
+) -> UncertainReviewVerdict {
+    let id = run_id.as_bytes();
+    let marked_paste = visible_marker_position(visible, id).is_some_and(|position| {
+        visible[..position]
+            .trim_ascii_end()
+            .ends_with(MARKED_PASTE_LEAD.trim_ascii_end())
+    });
+    if open_input && marked_paste && unsent_write_is_whole(visible, id) {
+        return UncertainReviewVerdict::UnsentInPrompt;
+    }
+    let text = format!("[Swarm automation {run_id}]");
+    if visible_marker_position(visible, text.as_bytes()).is_some() {
+        UncertainReviewVerdict::Landed
+    } else {
+        UncertainReviewVerdict::Undetermined
+    }
+}
+
+/// Presses Enter on an uncertain review found unsent in Queen's prompt.
+///
+/// The same gates as a stranded message write: the operator's presence must
+/// allow automation, Queen must be at rest, and her terminal's cooldown must be
+/// over. Any of them failing leaves the review where it is for the next pass.
+async fn submit_stranded_review(
+    store: &TaskStore,
+    client: &HostClient,
+    session_id: WorkerSessionId,
+    provider: ProviderKind,
+    activity: ProviderActivity,
+    run_id: &str,
+    sequence: u64,
+) -> bool {
+    if !store
+        .operator_presence(unix_timestamp())
+        .is_ok_and(|presence| provider.permits_automation_in(presence.mode))
+        || activity_deferral(activity, BusyPolicy::Wait).is_some()
+        || store
+            .coordination_is_cooling_down(session_id, unix_timestamp())
+            .unwrap_or(true)
+    {
+        return false;
+    }
+    tracing::info!(%session_id, %run_id, "an uncertain Queen review is unsent in her prompt; submitting it");
+    let submitted = submit_rendered_message(
+        client,
+        session_id,
+        provider,
+        run_id.as_bytes(),
+        sequence,
+        None,
+    )
+    .await;
+    if !matches!(submitted, Ok(TerminalSubmission::Acknowledged)) {
+        return false;
+    }
+    if let Err(error) = store.record_coordination_delivery(session_id, unix_timestamp()) {
+        tracing::warn!(message = %error, %session_id, "a recovered review landed but its cooldown could not be recorded");
+    }
+    // The prompt no longer holds the text the terminal's hold describes.
+    crate::clear_held_delivery_refusals(store, &crate::message_delivery_hold_subject(session_id));
+    true
 }
 
 pub(super) fn queen_automation_message(delivery: &QueenAutomationDelivery) -> CoordinationMessage {
@@ -3091,6 +3213,141 @@ mod tests {
             ),
             UndrawnStep::Wait(TerminalSubmission::Rejected { .. })
         ));
+    }
+
+    /// A review is a marked paste, so the run is found by the lead that
+    /// carries its id, not by the review's own text inside the chip.
+    #[test]
+    fn an_uncertain_review_is_found_unsent_by_its_marked_paste() {
+        let unsent =
+            "● Done.\r\n\r\n❯ [Swarm delivery run-7] [Pasted text #1 +40 lines]\r\n  auto mode on";
+        assert_eq!(
+            uncertain_review_verdict(true, unsent.as_bytes(), "run-7"),
+            UncertainReviewVerdict::UnsentInPrompt
+        );
+        // A review she has, typed whole, is still found by its own text.
+        assert_eq!(
+            uncertain_review_verdict(
+                false,
+                "> [Swarm automation run-7] Review 3 records.\r\n\r\n● Reading the board."
+                    .as_bytes(),
+                "run-7"
+            ),
+            UncertainReviewVerdict::Landed
+        );
+        for (open_input, screen) in [
+            // The prompt is not read as holding open input.
+            (false, unsent),
+            // Somebody typed after it, and Enter would send their words too.
+            (
+                true,
+                "❯ [Swarm delivery run-7] [Pasted text #1 +40 lines] and also this\r\n  auto mode on",
+            ),
+            // The lead without its chip: the paste has not been drawn.
+            (true, "❯ [Swarm delivery run-7] \r\n  auto mode on"),
+            // Another run's paste.
+            (
+                true,
+                "❯ [Swarm delivery run-8] [Pasted text #1 +40 lines]\r\n  auto mode on",
+            ),
+            // The id typed by somebody, beside their own paste.
+            (
+                true,
+                "❯ what happened to run-7 [Pasted text #1 +40 lines]\r\n  auto mode on",
+            ),
+        ] {
+            assert_eq!(
+                uncertain_review_verdict(open_input, screen.as_bytes(), "run-7"),
+                UncertainReviewVerdict::Undetermined,
+                "{screen}"
+            );
+        }
+        // Sent already: a resting prompt follows it, so no Enter is owed.
+        assert_ne!(
+            uncertain_review_verdict(
+                true,
+                "> [Swarm delivery run-7] [Pasted text #1 +40 lines]\r\n● Done.\r\n\r\n❯ \r\n  auto mode on"
+                    .as_bytes(),
+                "run-7"
+            ),
+            UncertainReviewVerdict::UnsentInPrompt
+        );
+    }
+
+    /// The run that prompted this: a review written while Queen's terminal
+    /// was not reading went uncertain, then drew late as a marked paste and
+    /// sat in her prompt. One pass presses Enter once and confirms the run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_uncertain_review_unsent_in_queens_prompt_is_submitted_and_confirmed() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("host.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(queen.id, session).unwrap();
+        let now = unix_timestamp();
+        store.request_queen_automation_run(now - 3).unwrap();
+        let run = store.claim_queen_automation(now - 2).unwrap().unwrap();
+        store
+            .fail_queen_automation_delivery(
+                &run.run_id,
+                now - 1,
+                swarm_persistence::QueenAutomationFailure::Uncertain,
+            )
+            .unwrap();
+        let unsent = format!(
+            "● Done.\r\n\r\n❯ [Swarm delivery {}] [Pasted text #1 +40 lines]\r\n  auto mode on",
+            run.run_id
+        );
+        let working = format!(
+            "> [Swarm delivery {}] [Pasted text #1 +40 lines]\r\n\r\n✽ Baking… (4s · ↓ 1.2k tokens)\r\n\r\n────────────\r\n❯ \r\n────────────\r\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc …",
+            run.run_id
+        );
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let written = Arc::clone(&writes);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.is_err() {
+                    return;
+                }
+                let request = serde_json::from_str::<HostRequest>(&line).unwrap();
+                let response = if let HostRequest::Write { bytes, .. } = request {
+                    written.lock().unwrap().push(bytes);
+                    HostResponse::Acknowledged
+                } else if written.lock().unwrap().is_empty() {
+                    prompt_observation(session, &unsent, true)
+                } else {
+                    prompt_observation(session, &working, true)
+                };
+                let mut bytes = serde_json::to_vec(&response).unwrap();
+                bytes.push(b'\n');
+                let _ = reader.get_mut().write_all(&bytes).await;
+            }
+        });
+        let mut state = AppState::default().with_task_store(store.clone());
+        state.terminal_host = Some(HostClient::new(socket));
+
+        settle_uncertain_queen_review(&state).await;
+        server.abort();
+
+        assert_eq!(*writes.lock().unwrap(), vec![b"\r".to_vec()]);
+        assert_eq!(store.uncertain_queen_delivery().unwrap(), None);
+        assert_eq!(
+            store
+                .queen_automation_status(unix_timestamp())
+                .unwrap()
+                .state,
+            swarm_domain::QueenAutomationState::Running
+        );
     }
 
     #[cfg(unix)]
