@@ -21,6 +21,7 @@ use swarm_domain::{DecisionRequestId, ProviderKind, WorkerSessionId};
 use swarm_persistence::{
     CommandGrantOutcome, DecisionDispatch, OperatorBroadcastDispatch, QueenAutomationDelivery,
     TaskDispatch, TaskMessageDispatch, TaskOutcomeDispatch, TaskStore, UnconfirmedTaskMessageWrite,
+    UndrawnWrite,
 };
 use swarm_terminal::{
     HostRequest, HostResponse, ProviderActivity, snapshot_bracketed_paste, snapshot_plain_text,
@@ -46,6 +47,11 @@ pub(super) enum DeferralReason {
     /// The provider is resting, but its prompt already holds text nobody sent.
     /// Appending to it would merge two unrelated instructions into one Enter.
     PromptHoldsUnsentText,
+    /// Swarm's last write to this terminal was never drawn, and the terminal
+    /// has drawn nothing since. A frozen frame still looks like a resting
+    /// prompt, and another write would only queue unread behind the first
+    /// (ADR 0212).
+    TerminalHasNotDrawnSinceWrite,
     /// Coordination wrote to this terminal recently and is leaving it alone.
     ///
     /// NOT A FAILURE, and it is the only deferral that is a deliberate pause
@@ -83,7 +89,8 @@ impl DeferralReason {
             | Self::TaskMessageHold
             | Self::TaskBriefingHold
             | Self::ProviderBusy
-            | Self::ProviderStateUnknown => None,
+            | Self::ProviderStateUnknown
+            | Self::TerminalHasNotDrawnSinceWrite => None,
         }
     }
 
@@ -110,6 +117,9 @@ impl DeferralReason {
             ),
             Self::PromptHoldsUnsentText => format!(
                 "{subject} is waiting because this terminal's prompt holds unsent text that Swarm cannot match to one of its deliveries — send it or clear it to release it"
+            ),
+            Self::TerminalHasNotDrawnSinceWrite => format!(
+                "{subject} is waiting because this terminal has not drawn since Swarm's last write to it; it goes once the terminal draws again"
             ),
             Self::ProviderPolicy => format!(
                 "{subject} is queued until this provider is eligible for automation; experimental providers wait until Night Watch ends"
@@ -915,7 +925,36 @@ pub(super) async fn submit_coordination_message(
     {
         return Ok(TerminalSubmission::Deferred(DeferralReason::ProviderPolicy));
     }
-    let submission = submit_terminal_message(
+    // A WRITE THE TERMINAL NEVER DREW COMES FIRST (ADR 0212). A store error
+    // reads as none, as the cooldown's does: it is not evidence of a write.
+    if let Some(undrawn) = store.undrawn_write(session_id).ok().flatten() {
+        match settle_undrawn_write(store, client, session_id, provider, &undrawn, message.busy)
+            .await?
+        {
+            UndrawnSettlement::Unread(outcome) => return Ok(outcome),
+            UndrawnSettlement::Submitted(TerminalSubmission::Acknowledged) => {
+                forget_undrawn_write(store, session_id, &undrawn);
+                if let Err(error) = store.record_coordination_delivery(session_id, unix_timestamp())
+                {
+                    tracing::warn!(message = %error, %session_id, "an undrawn write was sent but its cooldown could not be recorded");
+                }
+                settle_task_message_sent_late(store, session_id, &undrawn.marker);
+                // This message was not written: the Enter just started a turn,
+                // and the message waits for the rest that follows it.
+                return Ok(TerminalSubmission::Deferred(DeferralReason::ProviderBusy));
+            }
+            // The Enter was not confirmed, and this message was not written.
+            // The write stays kept: the next delivery reads the prompt again,
+            // and sends it or lets it go.
+            UndrawnSettlement::Submitted(_) => {
+                return Ok(TerminalSubmission::Deferred(
+                    DeferralReason::ProviderStateUnknown,
+                ));
+            }
+            UndrawnSettlement::NotInPrompt => forget_undrawn_write(store, session_id, &undrawn),
+        }
+    }
+    let (submission, unread) = submit_terminal_message_observed(
         client,
         session_id,
         provider,
@@ -924,6 +963,19 @@ pub(super) async fn submit_coordination_message(
         message.busy,
     )
     .await?;
+    if let Some(write) = unread.and_then(|sequence| UndrawnWrite::new(&message.marker, sequence)) {
+        match store.record_undrawn_write(session_id, &write) {
+            Ok(true) => tracing::info!(
+                %session_id,
+                baseline_sequence = write.sequence,
+                "this terminal never drew a write; nothing more goes to it until it draws"
+            ),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(message = %error, %session_id, "a write this terminal never drew could not be kept");
+            }
+        }
+    }
     // ONLY AN ACKNOWLEDGED WRITE STARTS A COOLDOWN. A deferred or uncertain
     // delivery interrupted nobody, and starting one for it would delay the
     // retry of a message that never arrived.
@@ -936,6 +988,163 @@ pub(super) async fn submit_coordination_message(
         tracing::warn!(message = %error, %session_id, "a delivery landed but its cooldown could not be recorded");
     }
     Ok(submission)
+}
+
+/// What a write the terminal never drew needs before anything else is written
+/// there (ADR 0212).
+#[derive(Debug, PartialEq, Eq)]
+enum UndrawnSettlement {
+    /// Nothing may be written now, and the write stays kept. This is the
+    /// outcome for the message that asked.
+    Unread(TerminalSubmission),
+    /// The write was whole and unsent in the prompt, and Enter was pressed.
+    Submitted(TerminalSubmission),
+    /// The terminal has drawn, and the write is not waiting whole in its
+    /// prompt. It went, or somebody changed it; either way it is let go.
+    NotInPrompt,
+}
+
+/// One read of the terminal decides it, on the evidence the write's own marker
+/// gives: a terminal that has not drawn has read nothing, and one whose prompt
+/// holds the write whole has read it and not sent it.
+async fn settle_undrawn_write(
+    store: &TaskStore,
+    client: &HostClient,
+    session_id: WorkerSessionId,
+    provider: ProviderKind,
+    undrawn: &UndrawnWrite,
+    busy: BusyPolicy,
+) -> Result<UndrawnSettlement, swarm_terminal::IpcError> {
+    let Some(response) = coordination_request(
+        client,
+        &HostRequest::Read {
+            session_id,
+            after_sequence: None,
+        },
+    )
+    .await?
+    else {
+        return Ok(UndrawnSettlement::Unread(TerminalSubmission::Deferred(
+            DeferralReason::ProviderStateUnknown,
+        )));
+    };
+    Ok(
+        match undrawn_step(session_id, provider, undrawn, busy, response) {
+            UndrawnStep::Wait(outcome) => UndrawnSettlement::Unread(outcome),
+            // The Enter delivers the write, so it waits out the terminal's
+            // cooldown as ADR 0173's does, whatever this message's own cadence.
+            UndrawnStep::Enter { .. }
+                if store
+                    .coordination_is_cooling_down(session_id, unix_timestamp())
+                    .unwrap_or(false) =>
+            {
+                UndrawnSettlement::Unread(TerminalSubmission::Deferred(
+                    DeferralReason::RecentDelivery,
+                ))
+            }
+            UndrawnStep::Enter { sequence } => {
+                tracing::info!(
+                    %session_id,
+                    "a write this terminal drew late is unsent in its prompt; sending it"
+                );
+                UndrawnSettlement::Submitted(
+                    submit_rendered_message(
+                        client,
+                        session_id,
+                        provider,
+                        undrawn.marker.as_bytes(),
+                        sequence,
+                        None,
+                    )
+                    .await?,
+                )
+            }
+            UndrawnStep::NotInPrompt => UndrawnSettlement::NotInPrompt,
+        },
+    )
+}
+
+/// The decision `settle_undrawn_write` acts on.
+#[derive(Debug, PartialEq, Eq)]
+enum UndrawnStep {
+    Wait(TerminalSubmission),
+    Enter { sequence: u64 },
+    NotInPrompt,
+}
+
+fn undrawn_step(
+    session_id: WorkerSessionId,
+    provider: ProviderKind,
+    undrawn: &UndrawnWrite,
+    busy: BusyPolicy,
+    response: HostResponse,
+) -> UndrawnStep {
+    let sequence = match &response {
+        HostResponse::Output {
+            resume: swarm_terminal::Resume::Snapshot { snapshot },
+            ..
+        } => Some(snapshot.sequence),
+        _ => None,
+    };
+    match baseline_from_response(
+        session_id,
+        provider,
+        undrawn.marker.as_bytes(),
+        busy,
+        response,
+    ) {
+        // Everything but a running snapshot of this session is refused here,
+        // as it is for any write.
+        Baseline::Refused(rejected @ TerminalSubmission::Rejected { .. }) => {
+            UndrawnStep::Wait(rejected)
+        }
+        // ⚠️ THE FROZEN FRAME. It reads as a resting prompt, because the last
+        // thing drawn was one, and that is how three writes queued unread in
+        // Queen's terminal after a compaction (ADR 0212).
+        _ if sequence.is_none_or(|sequence| sequence <= undrawn.sequence) => UndrawnStep::Wait(
+            TerminalSubmission::Deferred(DeferralReason::TerminalHasNotDrawnSinceWrite),
+        ),
+        Baseline::HoldsOurUnsentMessage { sequence } => UndrawnStep::Enter { sequence },
+        Baseline::Ready { .. }
+        | Baseline::Refused(TerminalSubmission::Deferred(DeferralReason::PromptHoldsUnsentText)) => {
+            UndrawnStep::NotInPrompt
+        }
+        // Drawn, and working or asking: the write may yet be in the prompt
+        // when it rests, so it is kept until then.
+        Baseline::Refused(other) => UndrawnStep::Wait(other),
+    }
+}
+
+/// Enter sent a write this terminal drew late. A task message's write is also
+/// held unconfirmed by ADR 0173, whose recovery would find the prompt empty and
+/// send the message again. It was delivered, so it is settled that way.
+fn settle_task_message_sent_late(store: &TaskStore, session_id: WorkerSessionId, marker: &str) {
+    let writes = match store.unconfirmed_task_message_writes(unix_timestamp()) {
+        Ok(writes) => writes,
+        Err(error) => {
+            tracing::warn!(message = %error, %session_id, "unconfirmed task-message writes could not be read");
+            return;
+        }
+    };
+    for write in writes.iter().filter(|write| {
+        write.session_id == session_id && write.message_ids.first().is_some_and(|id| id == marker)
+    }) {
+        crate::clear_held_delivery_refusals(
+            store,
+            &crate::message_delivery_hold_subject(session_id),
+        );
+        settle_unconfirmed_write(
+            store,
+            write,
+            swarm_persistence::UnconfirmedWriteSettlement::Delivered,
+        );
+    }
+}
+
+fn forget_undrawn_write(store: &TaskStore, session_id: WorkerSessionId, undrawn: &UndrawnWrite) {
+    if let Err(error) = store.clear_undrawn_write(session_id, undrawn) {
+        tracing::warn!(message = %error, %session_id, "a settled undrawn write could not be let go");
+    }
 }
 
 /// What a read of the terminal says about writing to it now.
@@ -1096,14 +1305,64 @@ fn baseline_from_response(
     }
 }
 
+/// The submission alone, for tests that drive one write.
+#[cfg(test)]
 async fn submit_terminal_message(
+    client: &HostClient,
+    session_id: WorkerSessionId,
+    provider: ProviderKind,
+    bytes: Vec<u8>,
+    marker: &[u8],
+    busy: BusyPolicy,
+) -> Result<TerminalSubmission, swarm_terminal::IpcError> {
+    Ok(
+        submit_terminal_message_observed(client, session_id, provider, bytes, marker, busy)
+            .await?
+            .0,
+    )
+}
+
+/// The host's answer to a payload write, when that answer ends the delivery.
+/// None when the write was acknowledged and Enter is still to come.
+fn payload_write_ended(response: Option<HostResponse>, submit: bool) -> Option<TerminalSubmission> {
+    match response {
+        Some(HostResponse::Acknowledged) if submit => None,
+        Some(HostResponse::Acknowledged) => Some(TerminalSubmission::Acknowledged),
+        Some(HostResponse::Error { code, .. }) if code == "coordination_control_held" => {
+            // Only the first payload write is safely deferred. If ownership
+            // changes after a paste, submit_rendered_message keeps uncertainty:
+            // replaying that payload could duplicate or merge instructions.
+            Some(TerminalSubmission::Deferred(
+                DeferralReason::InteractiveControl,
+            ))
+        }
+        Some(HostResponse::Error { code, message }) => {
+            Some(TerminalSubmission::Rejected { code, message })
+        }
+        // Timed out, or answered with something else. The host never said it
+        // wrote the bytes, so an idle terminal might never draw past them, and
+        // nothing is kept for them (ADR 0212).
+        None | Some(_) => Some(TerminalSubmission::Uncertain),
+    }
+}
+
+/// Submits, and says whether the terminal was left holding a write it never
+/// drew: the output sequence before the write when it was (ADR 0212).
+///
+/// Only a payload the host acknowledged writing, and that the terminal never
+/// drew, counts: its bytes are in the terminal's input, so the terminal draws
+/// them or ends. A write the host never acknowledged may not be there at all,
+/// and an idle terminal would never draw past it. A write whose render was
+/// seen and whose Enter went unconfirmed is in the prompt for anyone to read,
+/// and is not this either.
+async fn submit_terminal_message_observed(
     client: &HostClient,
     session_id: WorkerSessionId,
     provider: ProviderKind,
     mut bytes: Vec<u8>,
     marker: &[u8],
     busy: BusyPolicy,
-) -> Result<TerminalSubmission, swarm_terminal::IpcError> {
+) -> Result<(TerminalSubmission, Option<u64>), swarm_terminal::IpcError> {
     let submit = bytes.last() == Some(&b'\r');
     if submit {
         bytes.pop();
@@ -1131,7 +1390,7 @@ async fn submit_terminal_message(
             // text is on screen and only the submit is missing.
             Baseline::HoldsOurUnsentMessage { sequence } => {
                 if !submit {
-                    return Ok(TerminalSubmission::Acknowledged);
+                    return Ok((TerminalSubmission::Acknowledged, None));
                 }
                 // NAMES THE DELIVERY, NOT A COUNT. If the marker search never
                 // matches a real prompt this recovery does nothing and reports
@@ -1146,14 +1405,15 @@ async fn submit_terminal_message(
                     "a previous delivery left this message unsent in the prompt; submitting it \
                      rather than writing it again"
                 );
-                return submit_rendered_message(
-                    client, session_id, provider, marker, sequence, None,
-                )
-                .await;
+                return Ok((
+                    submit_rendered_message(client, session_id, provider, marker, sequence, None)
+                        .await?,
+                    None,
+                ));
             }
-            Baseline::Refused(outcome) => return Ok(outcome),
+            Baseline::Refused(outcome) => return Ok((outcome, None)),
         };
-    let Some(response) = coordination_request(
+    let response = coordination_request(
         client,
         &HostRequest::Write {
             session_id,
@@ -1161,25 +1421,9 @@ async fn submit_terminal_message(
             provenance: TerminalWriteProvenance::coordination(),
         },
     )
-    .await?
-    else {
-        return Ok(TerminalSubmission::Uncertain);
-    };
-    match response {
-        HostResponse::Acknowledged if submit => {}
-        HostResponse::Acknowledged => return Ok(TerminalSubmission::Acknowledged),
-        HostResponse::Error { code, .. } if code == "coordination_control_held" => {
-            // Only the first payload write is safely deferred. If ownership
-            // changes after a paste, submit_rendered_message keeps uncertainty:
-            // replaying that payload could duplicate or merge instructions.
-            return Ok(TerminalSubmission::Deferred(
-                DeferralReason::InteractiveControl,
-            ));
-        }
-        HostResponse::Error { code, message } => {
-            return Ok(TerminalSubmission::Rejected { code, message });
-        }
-        _ => return Ok(TerminalSubmission::Uncertain),
+    .await?;
+    if let Some(outcome) = payload_write_ended(response, submit) {
+        return Ok((outcome, None));
     }
     // Claude can redraw a long paste dozens of times before the bounded marker
     // reaches the canonical screen. Observe elapsed time rather than frame
@@ -1212,24 +1456,29 @@ async fn submit_terminal_message(
             (sequence, paste_placeholder)
         }
         MarkerObservation::Rejected { code, message } => {
-            return Ok(TerminalSubmission::Rejected { code, message });
+            return Ok((TerminalSubmission::Rejected { code, message }, None));
         }
-        MarkerObservation::Uncertain => return Ok(TerminalSubmission::Uncertain),
+        // ⚠️ NEVER DRAWN. Written into a terminal that showed nothing of it, so
+        // it is kept, and nothing more goes there until the terminal draws.
+        MarkerObservation::Uncertain => return Ok((TerminalSubmission::Uncertain, Some(baseline))),
     };
     // Claude may acknowledge Enter while it is still finalizing a long
     // bracketed-paste placeholder. Wait for an actually unchanged resting
     // render before retrying; a host acknowledgement alone is not proof that
     // the provider accepted the prompt. Three bounded Enter attempts cover the
     // observed placeholder behavior without creating an unowned retry loop.
-    submit_rendered_message(
-        client,
-        session_id,
-        provider,
-        marker,
-        rendered_sequence,
-        rendered_paste_placeholder.as_deref(),
-    )
-    .await
+    Ok((
+        submit_rendered_message(
+            client,
+            session_id,
+            provider,
+            marker,
+            rendered_sequence,
+            rendered_paste_placeholder.as_deref(),
+        )
+        .await?,
+        None,
+    ))
 }
 
 /// Claude types an unframed stdin read of up to this many characters and takes
@@ -2546,6 +2795,156 @@ mod tests {
             provider_turn: None,
             last_output_at: None,
         }
+    }
+
+    /// A screen as the terminal drew it at output sequence `sequence`.
+    fn drawn_at(session_id: WorkerSessionId, text: &str, sequence: u64) -> HostResponse {
+        let mut response = prompt_observation(session_id, text, true);
+        if let HostResponse::Output {
+            resume: swarm_terminal::Resume::Snapshot { snapshot },
+            ..
+        } = &mut response
+        {
+            snapshot.sequence = sequence;
+        }
+        response
+    }
+
+    fn step(undrawn: &UndrawnWrite, response: HostResponse) -> UndrawnStep {
+        let session_id = match &response {
+            HostResponse::Output { session_id, .. } => *session_id,
+            _ => WorkerSessionId::new(),
+        };
+        undrawn_step(
+            session_id,
+            ProviderKind::ClaudeCode,
+            undrawn,
+            BusyPolicy::Wait,
+            response,
+        )
+    }
+
+    /// ⚠️ THE FROZEN FRAME (ADR 0212). After a compaction Queen's terminal drew
+    /// nothing for over a minute while its last frame was an empty resting
+    /// prompt. The ordinary check reads that frame as ready, which is how three
+    /// writes went into it unread. A kept write the terminal has not drawn
+    /// past holds everything else back.
+    #[test]
+    fn a_terminal_that_has_not_drawn_since_a_write_takes_nothing() {
+        let session = WorkerSessionId::new();
+        let undrawn = UndrawnWrite::new(b"[Swarm automation run-7]", 16_822).unwrap();
+        let frozen = drawn_at(session, "❯ \r\nauto mode on", 16_822);
+        assert!(
+            matches!(
+                baseline_from_response(
+                    session,
+                    ProviderKind::ClaudeCode,
+                    b"[Swarm delivery next]",
+                    BusyPolicy::Wait,
+                    frozen.clone(),
+                ),
+                Baseline::Ready { .. }
+            ),
+            "the frozen frame is an empty resting prompt to the ordinary check"
+        );
+        assert_eq!(
+            step(&undrawn, frozen),
+            UndrawnStep::Wait(TerminalSubmission::Deferred(
+                DeferralReason::TerminalHasNotDrawnSinceWrite
+            ))
+        );
+        // Not even a broadcast, which may write to a working terminal.
+        assert_eq!(
+            undrawn_step(
+                session,
+                ProviderKind::ClaudeCode,
+                &undrawn,
+                BusyPolicy::WriteThrough,
+                drawn_at(session, "❯ \r\nauto mode on", 16_822),
+            ),
+            UndrawnStep::Wait(TerminalSubmission::Deferred(
+                DeferralReason::TerminalHasNotDrawnSinceWrite
+            ))
+        );
+    }
+
+    #[test]
+    fn a_write_drawn_late_whole_and_unsent_is_sent() {
+        let session = WorkerSessionId::new();
+        let typed = UndrawnWrite::new(b"[Swarm automation run-7]", 16_822).unwrap();
+        assert_eq!(
+            step(
+                &typed,
+                drawn_at(
+                    session,
+                    "● Done.\r\n\r\n❯ [Swarm automation run-7] Review 3 records.\r\nauto mode on",
+                    16_900,
+                ),
+            ),
+            UndrawnStep::Enter { sequence: 16_900 }
+        );
+        let pasted = UndrawnWrite::new(b"outcome-1", 16_822).unwrap();
+        assert_eq!(
+            step(
+                &pasted,
+                drawn_at(
+                    session,
+                    "● Done.\r\n\r\n❯ [Swarm delivery outcome-1] [Pasted text #1 +40 lines]\r\n  auto mode on",
+                    16_901,
+                ),
+            ),
+            UndrawnStep::Enter { sequence: 16_901 }
+        );
+    }
+
+    /// Two writes stacked in one prompt cannot be told apart: Enter would send
+    /// both as one. That is what the hold above prevents, and what is left
+    /// when it was not there is not Swarm's to send.
+    #[test]
+    fn a_write_drawn_late_but_not_whole_in_the_prompt_is_let_go() {
+        let session = WorkerSessionId::new();
+        let undrawn = UndrawnWrite::new(b"outcome-1", 16_822).unwrap();
+        for screen in [
+            "❯ [Swarm delivery outcome-1] [Pasted text #1 +40 lines] [Swarm delivery message-2] [Pasted text #2 +3 lines]\r\n  auto mode on",
+            "❯ [Swarm delivery outcome-1] [Pasted text #1 +40 lines] and also this\r\n  auto mode on",
+            "❯ somebody's draft\r\n  auto mode on",
+            "● Done.\r\n\r\n❯ \r\n  auto mode on",
+        ] {
+            assert_eq!(
+                step(&undrawn, drawn_at(session, screen, 16_823)),
+                UndrawnStep::NotInPrompt,
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_undrawn_write_waits_out_a_turn_and_an_ended_terminal_refuses() {
+        let session = WorkerSessionId::new();
+        let undrawn = UndrawnWrite::new(b"outcome-1", 16_822).unwrap();
+        assert_eq!(
+            step(
+                &undrawn,
+                drawn_at(session, "✻ Thinking… (esc to interrupt)\r\n❯ ", 16_830),
+            ),
+            UndrawnStep::Wait(TerminalSubmission::Deferred(DeferralReason::ProviderBusy))
+        );
+        assert!(matches!(
+            step(
+                &undrawn,
+                prompt_observation(session, "❯ \r\nauto mode on", false)
+            ),
+            UndrawnStep::Wait(TerminalSubmission::Rejected { .. })
+        ));
+        assert!(matches!(
+            step(
+                &undrawn,
+                HostResponse::Pong {
+                    protocol_version: 1
+                }
+            ),
+            UndrawnStep::Wait(TerminalSubmission::Rejected { .. })
+        ));
     }
 
     #[cfg(unix)]
