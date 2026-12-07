@@ -3721,13 +3721,17 @@ impl AgentMcp {
                 crate::unix_timestamp(),
             )?
         };
+        let completes =
+            swarm_domain::deployment_completes_task(&input.environment, input.delivers_whole_task);
         structured(json!({
             "task_id": task_id,
             "environment": record.environment,
             "reference": record.reference,
-            "delivers_whole_task": input.delivers_whole_task,
-            "next": if input.delivers_whole_task {
+            "delivers_whole_task": completes,
+            "next": if completes {
                 "Recorded as delivering the whole task, so work in Review or Awaiting Release closes on it with nobody in the loop."
+            } else if input.delivers_whole_task {
+                "Recorded as PARTIAL because it names staging, and a staging record never completes a task (ADR 0213). The task completes on a record of production: once the work reaches production, read the served build and record that."
             } else {
                 "Recorded as PARTIAL, so this does not close the task. It stays where it is and the remaining work is still owed — say what is left in your handoff, and file the rest if it is a separate piece."
             },
@@ -7380,7 +7384,7 @@ fn record_deployment_tool() -> Tool {
             "type": "object",
             "properties": {
                 "task_id": { "type": "string", "format": "uuid" },
-                "environment": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Where it is running, such as production or staging." },
+                "environment": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Where it is running, such as production or staging. A record naming staging (of production, prod and staging, the first one it names) never completes a task: record production once the work reaches it." },
                 "reference": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Anything a third party could use to confirm this is running. Nothing about the shape is required — a bare commit or a bare URL is accepted — but the more checkable the better. Example: \"budgetbug e99140c (PR #66 squash-merge), deploy run 32667983788 — /api/health returns sha e99140c matching origin/main, read 2026-08-23T21:49Z\"." },
                 "delivers_whole_task": { "type": "boolean", "description": "Whether this shipped the WHOLE task. Defaults to true. Set it FALSE when part of the work shipped and the rest has not — a real and common state that had no way to be said, so a true deployment for one half closed the whole ticket. False records the deployment as evidence and leaves the task where it is; the acceptance lines you have not met stay owed, and you should name them in your handoff." }
             },
@@ -15694,6 +15698,54 @@ mod tests {
             drafted["result"]["structuredContent"]["awaiting"],
             "operator review and send"
         );
+    }
+
+    /// A staging record never completes a task, and the reply says so rather
+    /// than echoing back the scope the worker asked for (ADR 0213).
+    #[tokio::test]
+    async fn a_staging_record_is_kept_as_partial_and_the_reply_says_why() {
+        let (bridge, store, _, worker_id, _) = setup();
+        let worker_token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task_id = store
+            .create_task("Ships by a swap", "/workspace")
+            .unwrap()
+            .id;
+        store.transition_task(task_id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task_id, worker_id).unwrap();
+        store.transition_task(task_id, TaskState::Active).unwrap();
+        store.transition_task(task_id, TaskState::Review).unwrap();
+
+        let deployed = response_json(
+            handle(
+                bridge.clone(),
+                plain_state(),
+                mcp_request(
+                    Some(&worker_token),
+                    "tools/call",
+                    &json!({
+                        "name": "swarm_record_deployment",
+                        "arguments": {
+                            "task_id": task_id.to_string(),
+                            "environment": "staging (staging.example.org)",
+                            "reference": "e2f5a496",
+                        },
+                    }),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(deployed["result"]["isError"], false, "{deployed}");
+        let content = &deployed["result"]["structuredContent"];
+        assert_eq!(content["delivers_whole_task"], false, "{content}");
+        assert!(
+            content["next"].as_str().unwrap().contains("names staging"),
+            "{content}"
+        );
+        assert_eq!(store.get_task(task_id).unwrap().state, TaskState::Review);
     }
 
     /// A restart must not cost the person on the thread their reply.

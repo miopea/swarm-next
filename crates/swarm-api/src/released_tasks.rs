@@ -308,6 +308,31 @@ mod tests {
         );
     }
 
+    /// What `git tag --contains` lists is not all releases: a package publish
+    /// tags the same commits (ADR 0213).
+    #[test]
+    fn a_pushed_package_tag_is_not_a_release() {
+        let repository = repository();
+        let only = repository.commit("only");
+        repository.git(&["tag", "ui-v0.92.0"]);
+        repository.git(&["push", "--quiet", "origin", "main", "--tags"]);
+        repository.git(&["fetch", "--quiet", "origin"]);
+
+        assert_eq!(
+            release_carrying(&report(&repository.checkout, &[&only])),
+            None,
+            "a package tag must not close app work"
+        );
+
+        repository.git(&["tag", "v6.3.0"]);
+        repository.git(&["push", "--quiet", "origin", "main", "--tags"]);
+        repository.git(&["fetch", "--quiet", "origin"]);
+        assert_eq!(
+            release_carrying(&report(&repository.checkout, &[&only])).as_deref(),
+            Some("v6.3.0")
+        );
+    }
+
     #[test]
     fn a_task_that_built_nothing_is_never_carried_by_a_release() {
         let repository = repository();
