@@ -1,5 +1,6 @@
-import type { BrowserEvidenceHour } from "../api";
+import type { BrowserEvidenceHour, EvidenceTiming } from "../api";
 import { BROWSER_METRICS, type BrowserMetric } from "./browserPerformance";
+import { emptyTimingBuckets, TIMING_BUCKETS, timingBucket } from "./timingBuckets";
 
 const HOUR_MS = 3_600_000;
 const MAX_PENDING = 24;
@@ -33,21 +34,24 @@ export class HourlyBrowserEvidence {
       try { captureId = this.uuid(); } catch { this.#lost++; return; }
       capture = {
         capture_id: captureId, build: this.build, hour, revision: 1,
-        long_task: { count: 0, total_ms: 0, max_ms: 0 },
-        interaction: { count: 0, total_ms: 0, max_ms: 0 },
-        route: { count: 0, total_ms: 0, max_ms: 0 },
-        terminal_render: { count: 0, total_ms: 0, max_ms: 0 },
-        terminal_reconnect: { count: 0, total_ms: 0, max_ms: 0 },
-        terminal_grant: { count: 0, total_ms: 0, max_ms: 0 },
-        terminal_socket: { count: 0, total_ms: 0, max_ms: 0 },
-        terminal_restore: { count: 0, total_ms: 0, max_ms: 0 },
+        long_task: emptyTiming(),
+        interaction: emptyTiming(),
+        route: emptyTiming(),
+        terminal_render: emptyTiming(),
+        terminal_reconnect: emptyTiming(),
+        terminal_grant: emptyTiming(),
+        terminal_socket: emptyTiming(),
+        terminal_restore: emptyTiming(),
       };
       this.#pending.push(capture);
       this.#current = capture;
       this.#prune(at);
     }
     const timing = capture[metric];
-    if (timing.count >= MAX_SAMPLES) { this.#lost++; return; }
+    // Only a restored capture lacks buckets, and restored captures take no
+    // new samples; a sample with nowhere to go is lost, never misplaced.
+    if (timing.count >= MAX_SAMPLES || !timing.buckets) { this.#lost++; return; }
+    timing.buckets[timingBucket(duration)]++;
     timing.count++;
     timing.total_ms += duration;
     timing.max_ms = Math.max(timing.max_ms, duration);
@@ -114,6 +118,10 @@ export class HourlyBrowserEvidence {
   }
 }
 
+function emptyTiming(): EvidenceTiming {
+  return { count: 0, total_ms: 0, max_ms: 0, buckets: emptyTimingBuckets() };
+}
+
 function sampleCount(capture: BrowserEvidenceHour): number {
   return BROWSER_METRICS.reduce((sum, metric) => sum + capture[metric].count, 0);
 }
@@ -139,7 +147,15 @@ function validateCapture(input: unknown, now: number): BrowserEvidenceHour | und
       || !Number.isSafeInteger(timing.max_ms) || timing.max_ms < 0 || timing.max_ms > MAX_AGE_MS
       || timing.total_ms < timing.max_ms || timing.total_ms > timing.count * timing.max_ms
       || (timing.count === 0 && timing.max_ms !== 0)) return undefined;
-    result[metric] = { count: timing.count, total_ms: timing.total_ms, max_ms: timing.max_ms };
+    // A capture saved before histograms has none; it is retried as it was.
+    if (timing.buckets === undefined) {
+      result[metric] = { count: timing.count, total_ms: timing.total_ms, max_ms: timing.max_ms };
+      continue;
+    }
+    if (!Array.isArray(timing.buckets) || timing.buckets.length !== TIMING_BUCKETS
+      || !timing.buckets.every((samples) => Number.isSafeInteger(samples) && samples >= 0)
+      || timing.buckets.reduce((sum, samples) => sum + samples, 0) !== timing.count) return undefined;
+    result[metric] = { count: timing.count, total_ms: timing.total_ms, max_ms: timing.max_ms, buckets: [...timing.buckets] };
   }
   return result;
 }

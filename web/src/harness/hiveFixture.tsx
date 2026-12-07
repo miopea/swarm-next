@@ -98,7 +98,9 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
     return ["1.4.1-dev-synthetic-a", "1.4.1-dev-synthetic-b"].map((build, index) => ({
       capture_id: `00000000-0000-0000-0000-00000000000${index + 1}`, build,
       hour: Math.floor(now / 3600) * 3600 - index * 3600, revision: 1,
-      route: { count: 10, total_ms: 200 + index * 100, max_ms: 70 },
+      // The newer build has a histogram (ADR 0207); the older one predates them.
+      route: { count: 10, total_ms: 200 + index * 100, max_ms: 70,
+        ...(index === 0 ? { buckets: [0, 2, 5, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } : {}) },
       long_task: empty, interaction: empty, terminal_render: empty, terminal_reconnect: empty,
       terminal_grant: empty, terminal_socket: empty, terminal_restore: empty,
     }));

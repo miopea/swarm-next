@@ -2732,7 +2732,8 @@ export async function fetchDogfoodReports(
   return response.json() as Promise<DogfoodReport[]>;
 }
 
-export type EvidenceTiming = { count: number; total_ms: number; max_ms: number };
+/** buckets: samples per fixed duration bucket (ADR 0207); absent for captures kept before histograms. */
+export type EvidenceTiming = { count: number; total_ms: number; max_ms: number; buckets?: number[] };
 export type BrowserEvidenceHour = {
   capture_id: string;
   build: string;

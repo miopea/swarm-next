@@ -5,6 +5,10 @@ Status: Accepted implementation design within the approved maturity program.
 Amended by ADR 0204: server timing of coordination passes, kept in memory,
 joins the browser timings in the dogfood panel.
 
+Amended by ADR 0207: each hourly timing also keeps 17 fixed duration buckets,
+so the panel shows p50 and p90 as bucket bounds, and a sample that spans
+hidden, frozen, cached or sleeping time is dropped before any evidence sees it.
+
 Developer Dogfood needs cross-session evidence; the local one-hour recorder is
 not a durable history. Start with browser timing aggregates, not terminal content
 or a second event log. Ordinary server aggregates remain a separate 30-day scope.
