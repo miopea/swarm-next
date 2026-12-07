@@ -12,6 +12,18 @@ Format: `## <version>`, then `### New features` and `### Fixes`, then `- ` bulle
 End a bullet with `(after the worker engine update)` when it is installed but
 not in effect until the worker engine swaps.
 
+A note written before the next version is numbered goes under `## Next release`.
+Notes are matched to a version by name, so that section reaches nobody until the
+release is cut and the releaser renames it to the version and adds whatever
+else the release carries.
+
+## Next release
+
+This release brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update.
+
+### Fixes
+- A terminal that stops reading what is typed into it, as Claude's does while it compacts, no longer holds up typing into every other terminal, or the reports their hooks send. Text sent to the busy terminal still lands. A second message sent while it is still busy is turned away whole instead of piling up behind the first. (after the worker engine update)
+
 ## 1.30.0
 
 Merged work that nobody released now reaches you as a card, a worker stuck at a permission dialog shows in Needs you, and the Tasks page has a tab for each state. Queen's context compacts itself, and her terminal no longer stalls after a compaction.
