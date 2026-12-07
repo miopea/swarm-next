@@ -91,6 +91,7 @@ mod queen_recovery;
 mod queen_review;
 mod queen_review_focus;
 mod queen_run_history;
+pub use queen_run_history::LatestQueenRun;
 mod review_return_history;
 mod worker_engine_auto_update;
 mod worker_engine_returns;
@@ -569,7 +570,9 @@ const QUEEN_GO_COMMANDS_SCHEMA_MARKER: i64 = 239;
 const RELEASE_CARDS_SCHEMA_MARKER: i64 = 240;
 /// Workers stopped at a permission prompt are Needs you items (ADR 0206).
 const PERMISSION_PROMPTS_SCHEMA_MARKER: i64 = 241;
-const CURRENT_SCHEMA_VERSION: i64 = PERMISSION_PROMPTS_SCHEMA_MARKER;
+/// Each `/compact` Swarm sends Queen after a run is kept with the run (ADR 0208).
+const QUEEN_COMPACTIONS_SCHEMA_MARKER: i64 = 242;
+const CURRENT_SCHEMA_VERSION: i64 = QUEEN_COMPACTIONS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5280,6 +5283,12 @@ fn migrate_worker_skill_schema_steps(
         crate::permission_prompts::migrate_permission_prompts(
             transaction,
             PERMISSION_PROMPTS_SCHEMA_MARKER,
+        )?;
+    }
+    if schema_version < QUEEN_COMPACTIONS_SCHEMA_MARKER {
+        crate::queen_run_history::migrate_queen_compactions(
+            transaction,
+            QUEEN_COMPACTIONS_SCHEMA_MARKER,
         )?;
     }
     Ok(())
@@ -12043,6 +12052,13 @@ mod tests {
             undo_sql: "DROP TABLE permission_prompts;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'permission_prompts')",
+        },
+        SchemaStep {
+            table: "queen_compactions",
+            artifact: "queen_compactions",
+            undo_sql: "DROP TABLE queen_compactions;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'queen_compactions')",
         },
     ];
 

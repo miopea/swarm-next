@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { fetchQueenRunHistory, type QueenRunHistory as History } from "../api/queenHistory";
 import QueenRunHistory from "./QueenRunHistory";
@@ -26,6 +26,29 @@ test("review follow-ups retain build and sample boundaries without claiming pend
   expect(screen.getByText("return-build · 3 follow-ups · 2 exact answers")).toBeInTheDocument();
   expect(screen.getByText("Mean return-to-answer: 10 seconds (1 sample).")).toBeInTheDocument();
   expect(screen.getByText(/Without a recorded exact answer: 1/)).toHaveTextContent("not the current waiting queue");
+});
+
+test("compactions show Claude's before and after, or that its result was not seen", async () => {
+  const data = history();
+  const run = data.records[0];
+  data.records = [
+    { ...run, run_id: "done", compaction: { sent_at: 200, before_tokens: 330000, compacted_at: 270, after_tokens: 41000, duration_ms: 70400 } },
+    { ...run, run_id: "unseen", compaction: { sent_at: 300, before_tokens: 310000, compacted_at: null, after_tokens: null, duration_ms: null } },
+    run,
+  ];
+  vi.mocked(fetchQueenRunHistory).mockResolvedValue(data);
+  render(<QueenRunHistory operatorToken="token" />);
+  const list = within(await screen.findByRole("region", { name: "Context compactions" })).getAllByRole("listitem");
+  expect(list.map(item => item.textContent)).toEqual([
+    expect.stringMatching(/ · 330,000 → 41,000 tokens in 70 seconds$/),
+    expect.stringMatching(/ · 310,000 tokens · sent; Claude's result not seen$/),
+  ]);
+});
+
+test("runs without a compaction say none was recorded", async () => {
+  vi.mocked(fetchQueenRunHistory).mockResolvedValue(history());
+  render(<QueenRunHistory operatorToken="token" />);
+  expect(await screen.findByText("No compaction recorded after these runs.")).toBeInTheDocument();
 });
 
 test("an older API does not imply that no reviews were returned", async () => {

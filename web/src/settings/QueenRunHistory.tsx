@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { fetchQueenRunHistory, type QueenRunHistory as History, type QueenRunOutcome } from "../api/queenHistory";
+import { fetchQueenRunHistory, type QueenRunEvidence, type QueenRunHistory as History, type QueenRunOutcome } from "../api/queenHistory";
 import { useVisiblePolling } from "../runtime/useVisiblePolling";
 
 const outcomes: Record<QueenRunOutcome,string> = {
@@ -55,8 +55,26 @@ export default function QueenRunHistory({ operatorToken }: { operatorToken: stri
     })}
     <p>Explicit run finishes, not task completions or a productivity score. Unfinished, abandoned and pre-feature runs are not included.</p>
     <small>Build is recorded at finish; runs may span updates. Timing includes interruptions and continuations, not model CPU time. Means are not p95; compare equivalent workloads. Missing timing stays unavailable. Private Hive history; no terminal or message content.</small>
+    {history && <Compactions runs={history.records} />}
     <ReviewReturns history={history} />
     <button type="button" onClick={() => void refresh()}>Refresh Queen history</button>
+  </section>;
+}
+
+function Compactions({ runs }: { runs: QueenRunEvidence[] }) {
+  const compacted = runs.flatMap(run => run.compaction ? [{ run_id: run.run_id, compaction: run.compaction }] : []);
+  return <section aria-labelledby="queen-compactions-heading">
+    <h4 id="queen-compactions-heading">Context compactions</h4>
+    {compacted.length === 0
+      ? <p>No compaction recorded after these runs.</p>
+      : <ul>{compacted.map(({ run_id, compaction }) => {
+        const sent = new Date(compaction.sent_at * 1000).toLocaleString();
+        const before = compaction.before_tokens.toLocaleString();
+        return <li key={run_id}>{compaction.after_tokens === null || compaction.duration_ms === null
+          ? `${sent} · ${before} tokens · sent; Claude's result not seen`
+          : `${sent} · ${before} → ${compaction.after_tokens.toLocaleString()} tokens in ${Math.round(compaction.duration_ms / 1000)} seconds`}</li>;
+      })}</ul>}
+    <small>Swarm sends /compact once after a run that leaves Queen's context large, only while she rests. Token counts are Claude's own.</small>
   </section>;
 }
 

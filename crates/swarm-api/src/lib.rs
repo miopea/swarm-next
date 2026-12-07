@@ -75,6 +75,7 @@ mod private_store;
 mod provider_activity;
 mod provider_updates;
 mod provider_usage;
+mod queen_compaction;
 mod queen_run_history;
 mod release;
 mod released_tasks;
@@ -472,6 +473,9 @@ pub struct AppState {
     provider_updates: Arc<provider_updates::ProviderUpdates>,
     /// The `/mcp reconnect all` asks Swarm has typed (ADR 0123).
     tool_reconnects: Arc<tool_reconnects::ToolReconnects>,
+    /// What Queen's conversation file last said about her context size, and
+    /// the one pass that may type `/compact` (ADR 0208).
+    queen_compactions: Arc<queen_compaction::QueenCompactions>,
     /// Whether each provider session's tools relay was running at the last
     /// host listing (ADR 0123). Sessions the host could not say about are
     /// absent, which is not the same as a relay that is gone.
@@ -640,6 +644,8 @@ fn bundled_outlook_oauth(state: &AppState) -> Option<microsoft_oauth::MicrosoftO
 
 impl AppState {
     #[must_use]
+    // One line per field: nothing here is worth splitting out.
+    #[allow(clippy::too_many_lines)]
     pub fn new(terminal_limits: JournalLimits) -> Self {
         Self {
             terminal_limits,
@@ -683,6 +689,7 @@ impl AppState {
             provider_screens: Arc::default(),
             provider_updates: Arc::default(),
             tool_reconnects: Arc::default(),
+            queen_compactions: Arc::default(),
             tools_relays: Arc::default(),
             github_feedback: None,
             central_support: None,
@@ -2009,6 +2016,8 @@ impl AppState {
             self.revive_workers_owed_a_return().await;
         }
         tool_reconnects::advance(self, &observed).await;
+        // Before ordinary deliveries: a run's end goes to compaction first (ADR 0208).
+        queen_compaction::advance(self, &observed).await;
         // Timed as part of this supervisor pass, not as a pass of its own.
         self.coordinate(None).await;
         self.deliver_notifications().await;

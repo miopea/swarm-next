@@ -1,5 +1,5 @@
-use rusqlite::{Transaction, params};
-use swarm_domain::{QueenAutomationOutcome, QueenRunEvidence, QueenRunHistory};
+use rusqlite::{OptionalExtension, Transaction, params};
+use swarm_domain::{QueenAutomationOutcome, QueenCompaction, QueenRunEvidence, QueenRunHistory};
 
 use crate::{TaskStore, TaskStoreError};
 
@@ -27,6 +27,27 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     )
 }
 
+/// The `/compact` Swarm sent after each run (ADR 0208), one row per run at
+/// most, kept exactly as long as the run it follows.
+pub(super) fn migrate_queen_compactions(
+    tx: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS queen_compactions (
+            run_id TEXT PRIMARY KEY CHECK(length(run_id) BETWEEN 1 AND 128),
+            sent_at INTEGER NOT NULL CHECK(sent_at >= 0),
+            before_tokens INTEGER NOT NULL CHECK(before_tokens BETWEEN 0 AND 100000000),
+            compacted_at INTEGER CHECK(compacted_at IS NULL OR compacted_at >= 0),
+            after_tokens INTEGER CHECK(after_tokens IS NULL OR after_tokens BETWEEN 0 AND 100000000),
+            duration_ms INTEGER CHECK(duration_ms IS NULL OR duration_ms BETWEEN 0 AND 86400000),
+            CHECK((compacted_at IS NULL) = (after_tokens IS NULL)
+                AND (compacted_at IS NULL) = (duration_ms IS NULL))
+        ) WITHOUT ROWID;",
+    )?;
+    tx.pragma_update(None, "user_version", version)
+}
+
 fn prune(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM queen_run_history WHERE finished_at < ?1",
@@ -34,7 +55,43 @@ fn prune(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
     )?;
     tx.execute("DELETE FROM queen_run_history WHERE run_id IN (
         SELECT run_id FROM queen_run_history ORDER BY finished_at DESC,run_id DESC LIMIT -1 OFFSET ?1)", [MAX_RETAINED])?;
+    tx.execute(
+        "DELETE FROM queen_compactions WHERE run_id NOT IN (SELECT run_id FROM queen_run_history)",
+        [],
+    )?;
     Ok(())
+}
+
+/// The newest finished run, and the compaction Swarm sent after it, if any.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LatestQueenRun {
+    pub run_id: String,
+    pub finished_at: i64,
+    pub compaction: Option<QueenCompaction>,
+}
+
+fn tokens(value: u64) -> rusqlite::Result<i64> {
+    i64::try_from(value).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+/// Reads the compaction columns at `first`, as the LEFT JOIN leaves them.
+fn compaction(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<QueenCompaction>> {
+    let Some(sent_at) = row.get::<_, Option<i64>>(first)? else {
+        return Ok(None);
+    };
+    let unsigned = |value: Option<i64>| {
+        value
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)
+    };
+    Ok(Some(QueenCompaction {
+        sent_at,
+        before_tokens: unsigned(row.get(first + 1)?)?.ok_or(rusqlite::Error::InvalidQuery)?,
+        compacted_at: row.get(first + 2)?,
+        after_tokens: unsigned(row.get(first + 3)?)?,
+        duration_ms: unsigned(row.get(first + 4)?)?,
+    }))
 }
 
 /// Only called after the exact live-run finish transition succeeded, in its transaction.
@@ -82,9 +139,13 @@ impl TaskStore {
             })?;
         let records = {
             let mut query = tx.prepare(
-                "SELECT run_id,finished_on_build,trigger,requested_at,delivered_at,
-                finished_at,attempts,initial_actionable_count,requested_outcome,accepted_outcome
-                FROM queen_run_history ORDER BY finished_at DESC,run_id DESC LIMIT ?1",
+                "SELECT run.run_id,finished_on_build,trigger,requested_at,delivered_at,
+                finished_at,attempts,initial_actionable_count,requested_outcome,accepted_outcome,
+                compaction.sent_at,compaction.before_tokens,compaction.compacted_at,
+                compaction.after_tokens,compaction.duration_ms
+                FROM queen_run_history run
+                LEFT JOIN queen_compactions compaction ON compaction.run_id = run.run_id
+                ORDER BY finished_at DESC,run.run_id DESC LIMIT ?1",
             )?;
             query
                 .query_map([limit.clamp(1, 100)], |row| {
@@ -106,6 +167,7 @@ impl TaskStore {
                         accepted_outcome: crate::queen_conductor::parse_outcome(
                             &row.get::<_, String>(9)?,
                         )?,
+                        compaction: compaction(row, 10)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?
@@ -119,6 +181,80 @@ impl TaskStore {
             records,
             review_returns,
         })
+    }
+
+    /// The newest run in Queen's history, and whether Swarm sent `/compact`
+    /// after it (ADR 0208). `None` when no run has finished yet.
+    ///
+    /// # Errors
+    /// Returns persistence failures, or an integrity failure for a stored
+    /// count that is out of range.
+    pub fn latest_queen_run(&self) -> Result<Option<LatestQueenRun>, TaskStoreError> {
+        let connection = self.connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT run.run_id,run.finished_at,compaction.sent_at,compaction.before_tokens,
+                    compaction.compacted_at,compaction.after_tokens,compaction.duration_ms
+                 FROM queen_run_history run
+                 LEFT JOIN queen_compactions compaction ON compaction.run_id = run.run_id
+                 ORDER BY run.finished_at DESC,run.run_id DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok(LatestQueenRun {
+                        run_id: row.get(0)?,
+                        finished_at: row.get(1)?,
+                        compaction: compaction(row, 2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Records that `/compact` went to Queen after `run_id`. Once per run:
+    /// false when one was already recorded, or the run is not in her history.
+    ///
+    /// # Errors
+    /// Returns persistence failures, or a count out of range.
+    pub fn record_queen_compaction_sent(
+        &self,
+        run_id: &str,
+        before_tokens: u64,
+        now: i64,
+    ) -> Result<bool, TaskStoreError> {
+        let connection = self.connection()?;
+        Ok(connection.execute(
+            // Only the duplicate is ignored: OR IGNORE would also swallow a
+            // CHECK failure and report it as already recorded.
+            "INSERT INTO queen_compactions(run_id,sent_at,before_tokens)
+             SELECT run_id,?2,?3 FROM queen_run_history WHERE run_id = ?1
+             ON CONFLICT(run_id) DO NOTHING",
+            params![run_id, now, tokens(before_tokens)?],
+        )? == 1)
+    }
+
+    /// Records Claude's own account of the compaction sent after `run_id`.
+    /// Once: false when it already has one, or none was sent.
+    ///
+    /// # Errors
+    /// Returns persistence failures, or a value out of range.
+    pub fn record_queen_compaction_result(
+        &self,
+        run_id: &str,
+        compacted_at: i64,
+        after_tokens: u64,
+        duration_ms: u64,
+    ) -> Result<bool, TaskStoreError> {
+        let connection = self.connection()?;
+        Ok(connection.execute(
+            "UPDATE queen_compactions SET compacted_at = ?2, after_tokens = ?3, duration_ms = ?4
+             WHERE run_id = ?1 AND compacted_at IS NULL",
+            params![
+                run_id,
+                compacted_at,
+                tokens(after_tokens)?,
+                tokens(duration_ms)?
+            ],
+        )? == 1)
     }
 }
 
@@ -178,6 +314,108 @@ mod tests {
             .finish_queen_automation_run("stale", QueenAutomationOutcome::Completed, 113)
             .unwrap();
         assert_eq!(store.queen_run_history(114, 100).unwrap(), history);
+    }
+
+    #[test]
+    fn a_compaction_is_recorded_once_per_run_and_read_with_the_run() {
+        let store = TaskStore::in_memory().unwrap();
+        assert_eq!(store.latest_queen_run().unwrap(), None);
+        let run = start(&store);
+        assert!(
+            !store
+                .record_queen_compaction_sent(&run, 310_000, 111)
+                .unwrap(),
+            "a run is not in her history until it finishes"
+        );
+        store
+            .finish_queen_automation_run(&run, QueenAutomationOutcome::Completed, 110)
+            .unwrap();
+        let latest = store.latest_queen_run().unwrap().unwrap();
+        assert_eq!(
+            (
+                latest.run_id.as_str(),
+                latest.finished_at,
+                latest.compaction
+            ),
+            (run.as_str(), 110, None)
+        );
+        assert!(
+            store
+                .record_queen_compaction_sent(&run, 310_000, 111)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .record_queen_compaction_sent(&run, 320_000, 112)
+                .unwrap(),
+            "once per run"
+        );
+        assert!(
+            !store
+                .record_queen_compaction_result("another", 130, 40_000, 70_000)
+                .unwrap()
+        );
+        assert!(
+            store
+                .record_queen_compaction_result(&run, 130, 40_000, 70_000)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .record_queen_compaction_result(&run, 140, 1, 1)
+                .unwrap(),
+            "Claude's account is kept as first seen"
+        );
+        let expected = QueenCompaction {
+            sent_at: 111,
+            before_tokens: 310_000,
+            compacted_at: Some(130),
+            after_tokens: Some(40_000),
+            duration_ms: Some(70_000),
+        };
+        assert_eq!(
+            store.latest_queen_run().unwrap().unwrap().compaction,
+            Some(expected)
+        );
+        assert_eq!(
+            store.queen_run_history(131, 100).unwrap().records[0].compaction,
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn a_compaction_is_bounded_and_goes_with_its_run() {
+        let store = TaskStore::in_memory().unwrap();
+        let run = start(&store);
+        store
+            .finish_queen_automation_run(&run, QueenAutomationOutcome::Completed, 110)
+            .unwrap();
+        assert!(
+            store
+                .record_queen_compaction_sent(&run, 100_000_001, 111)
+                .is_err()
+        );
+        assert!(
+            store
+                .record_queen_compaction_sent(&run, 310_000, 111)
+                .unwrap()
+        );
+        assert!(
+            store
+                .record_queen_compaction_result(&run, 130, 40_000, 86_400_001)
+                .is_err()
+        );
+        store
+            .queen_run_history(110 + RETENTION_SECONDS + 1, 100)
+            .unwrap();
+        let kept: i64 = store
+            .connection()
+            .unwrap()
+            .query_row("SELECT count(*) FROM queen_compactions", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(kept, 0);
     }
 
     #[test]
