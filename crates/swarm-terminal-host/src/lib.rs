@@ -942,6 +942,11 @@ fn dispatch_blocking(
                     "Interactive terminal ownership holds coordination; no input was written",
                 ))
             }
+            // Its own code, because nothing of it was written: unlike a failed
+            // write, sending it again later cannot duplicate it (ADR 0215).
+            Err(error @ swarm_terminal::SessionRegistryError::InputPending) => {
+                Ok(error_response("terminal_input_pending", &error.to_string()))
+            }
             Err(error) => Err(error.to_string()),
         },
         HostRequest::WriteAudit { limit } => registry

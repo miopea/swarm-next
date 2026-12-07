@@ -31,7 +31,7 @@ hkdf = "0.12"
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
 rmcp = { version = "3.9.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 getrandom = "0.3"
-nix = { version = "0.28", features = ["user", "fs"] }
+nix = { version = "0.28", features = ["user", "fs", "term"] }
 portable-pty = "0.9.0"
 sha2 = "0.10"
 rusqlite = { version = "0.41", features = ["backup", "bundled", "fallible_uint", "hooks"] }
