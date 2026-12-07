@@ -63,8 +63,10 @@ pub use github_reviews::{
 };
 pub use independent_checks::{IndependentCheckRecording, IndependentCheckResult};
 pub use must_not_touch::MustNotTouchChange;
+mod permission_prompts;
 mod queen_grants;
 mod queen_releases;
+pub use permission_prompts::PermissionPrompt;
 mod release_cards;
 pub use release_cards::{
     RELEASE_CARD_ACTION, RELEASE_CARD_GRACE_SECONDS, RELEASE_CARD_WITHDRAWAL, ReleaseCardDue,
@@ -565,7 +567,9 @@ const SHARED_TASKS_SCHEMA_MARKER: i64 = 238;
 const QUEEN_GO_COMMANDS_SCHEMA_MARKER: i64 = 239;
 /// Merged work nobody released raises one card for the operator (ADR 0205).
 const RELEASE_CARDS_SCHEMA_MARKER: i64 = 240;
-const CURRENT_SCHEMA_VERSION: i64 = RELEASE_CARDS_SCHEMA_MARKER;
+/// Workers stopped at a permission prompt are Needs you items (ADR 0206).
+const PERMISSION_PROMPTS_SCHEMA_MARKER: i64 = 241;
+const CURRENT_SCHEMA_VERSION: i64 = PERMISSION_PROMPTS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5271,6 +5275,12 @@ fn migrate_worker_skill_schema_steps(
     }
     if schema_version < RELEASE_CARDS_SCHEMA_MARKER {
         crate::release_cards::migrate_release_cards(transaction, RELEASE_CARDS_SCHEMA_MARKER)?;
+    }
+    if schema_version < PERMISSION_PROMPTS_SCHEMA_MARKER {
+        crate::permission_prompts::migrate_permission_prompts(
+            transaction,
+            PERMISSION_PROMPTS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -12026,6 +12036,13 @@ mod tests {
                  DROP TABLE release_wait_cards;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'release_wait_cards')",
+        },
+        SchemaStep {
+            table: "permission_prompts",
+            artifact: "permission_prompts",
+            undo_sql: "DROP TABLE permission_prompts;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'permission_prompts')",
         },
     ];
 

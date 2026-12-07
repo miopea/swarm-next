@@ -351,6 +351,15 @@ pub(super) struct ProviderSignals {
     /// The latest tool call auto mode refused, until Claude runs another tool
     /// or the next turn starts.
     pub(super) denial: Option<swarm_terminal::ProviderDenial>,
+    /// Waiting at a permission dialog, with the tool it asks about when the
+    /// engine named one (ADR 0206).
+    pub(super) permission_prompt: Option<PermissionPromptSeen>,
+}
+
+/// A permission dialog this look found a worker waiting at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PermissionPromptSeen {
+    pub(super) tool: Option<String>,
 }
 
 impl ProviderSignals {
@@ -364,6 +373,7 @@ impl ProviderSignals {
             background_work,
             turn_failure: None,
             denial: None,
+            permission_prompt: None,
         }
     }
 }
@@ -460,8 +470,9 @@ fn combined_signals(
         return ProviderSignals::from_screen(screen, screen_background);
     };
     let quiet = last_output_at.is_some_and(|at| now.saturating_sub(at) >= QUIET_TURN_SECONDS);
+    let activity = turn_activity(screen, turn, ended_on_screen, quiet);
     ProviderSignals {
-        activity: turn_activity(screen, turn, ended_on_screen, quiet),
+        activity,
         // Claude's list is exact and typed, and every task that finishes
         // starts a short turn of its own whose Stop lists the rest. It is
         // read only from a turn that ENDED: a failed one never refreshed it,
@@ -474,6 +485,13 @@ fn combined_signals(
             .failure
             .filter(|_| turn.phase == ProviderTurnPhase::Failed),
         denial: turn.denial.clone(),
+        // Only Claude's own report of a permission wait, never the screen's
+        // guess at one, and only while the worker reads as waiting on it.
+        permission_prompt: (activity == ProviderActivity::AwaitingOperator
+            && turn.waiting == Some(ProviderTurnWait::Permission))
+        .then(|| PermissionPromptSeen {
+            tool: turn.permission_tool.clone(),
+        }),
     }
 }
 
@@ -750,6 +768,7 @@ pub(super) async fn refresh(
     live: &HashSet<WorkerSessionId>,
 ) -> HashMap<WorkerSessionId, ProviderSignals> {
     let observed = observe(state, profiles, live).await;
+    record_permission_prompts(state, profiles, live, &observed);
     let (changed, busy) = {
         let mut previous = state.provider_activity.write().await;
         // The time since the last look goes to whoever was busy AT that look.
@@ -781,6 +800,57 @@ pub(super) async fn refresh(
         state.control_room_notify.notify_waiters();
     }
     observed
+}
+
+/// Writes what this look saw at permission dialogs, for Needs you (ADR 0206).
+///
+/// Every look, not only a changed one, so a write that failed is retried by
+/// the next. A worker whose live session this look could not read is in
+/// neither list and keeps its row.
+fn record_permission_prompts(
+    state: &AppState,
+    profiles: &[WorkerProfile],
+    live: &HashSet<WorkerSessionId>,
+    observed: &HashMap<WorkerSessionId, ProviderSignals>,
+) {
+    let Some(store) = &state.task_store else {
+        return;
+    };
+    let (waiting, cleared) = permission_prompt_rows(profiles, live, observed);
+    if let Err(error) = store.sync_permission_prompts(&waiting, &cleared, crate::unix_timestamp()) {
+        tracing::warn!(%error, "workers at permission prompts could not be recorded");
+    }
+}
+
+/// Who this look saw at a permission dialog, and who it saw not waiting or
+/// with no live session. A worker whose live session it could not read is in
+/// neither.
+fn permission_prompt_rows(
+    profiles: &[WorkerProfile],
+    live: &HashSet<WorkerSessionId>,
+    observed: &HashMap<WorkerSessionId, ProviderSignals>,
+) -> (
+    Vec<(swarm_domain::WorkerId, Option<String>)>,
+    Vec<swarm_domain::WorkerId>,
+) {
+    let mut waiting = Vec::new();
+    let mut cleared = Vec::new();
+    for profile in profiles {
+        match profile
+            .active_session_id
+            .filter(|session| live.contains(session))
+        {
+            None => cleared.push(profile.id),
+            Some(session) => match observed.get(&session) {
+                None => {}
+                Some(signals) => match &signals.permission_prompt {
+                    Some(prompt) => waiting.push((profile.id, prompt.tool.clone())),
+                    None => cleared.push(profile.id),
+                },
+            },
+        }
+    }
+    (waiting, cleared)
 }
 
 pub(super) async fn capabilities(
@@ -1082,6 +1152,87 @@ mod tests {
             read(&interrupted, Some(&asking), 1).activity,
             ProviderActivity::Resting
         );
+    }
+
+    /// ADR 0206: a permission wait Claude reported carries its tool, and only
+    /// while the worker reads as waiting on it.
+    #[test]
+    fn a_permission_wait_names_its_tool_only_while_the_worker_waits_on_it() {
+        let mut asking = turn(ProviderTurnPhase::Working);
+        asking.waiting = Some(ProviderTurnWait::Permission);
+        asking.permission_tool = Some("Artifact".into());
+        let unknown = snapshot("something this build cannot read\r\n");
+        let seen = read(&unknown, Some(&asking), 1);
+        assert_eq!(seen.activity, ProviderActivity::AwaitingOperator);
+        assert_eq!(
+            seen.permission_prompt,
+            Some(PermissionPromptSeen {
+                tool: Some("Artifact".into())
+            })
+        );
+        let busy = snapshot("✻ Brewing… (12s · esc to interrupt)\r\n");
+        assert_eq!(read(&busy, Some(&asking), 1).permission_prompt, None);
+
+        asking.waiting = Some(ProviderTurnWait::Question);
+        assert_eq!(
+            read(&unknown, Some(&asking), 1).permission_prompt,
+            None,
+            "a question is not a permission dialog"
+        );
+        asking.waiting = Some(ProviderTurnWait::Permission);
+        asking.permission_tool = None;
+        assert_eq!(
+            read(&unknown, Some(&asking), 1).permission_prompt,
+            Some(PermissionPromptSeen { tool: None }),
+            "an engine that predates the hook still reports the wait"
+        );
+    }
+
+    /// ADR 0206: a worker whose session this look could not read keeps its
+    /// row; one seen not waiting, or with no live session, loses it.
+    #[test]
+    fn a_look_clears_only_the_workers_it_saw() {
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let worker = |name: &str, position| {
+            let mut profile = store
+                .create_worker(
+                    name,
+                    ProviderKind::ClaudeCode,
+                    "/workspace/w",
+                    false,
+                    position,
+                )
+                .unwrap();
+            profile.active_session_id = Some(WorkerSessionId::new());
+            profile
+        };
+        let (waiting, settled, unread, gone) = (
+            worker("A", 1),
+            worker("B", 2),
+            worker("C", 3),
+            worker("D", 4),
+        );
+        let session = |profile: &WorkerProfile| profile.active_session_id.unwrap();
+        let live = [&waiting, &settled, &unread]
+            .into_iter()
+            .map(session)
+            .collect::<HashSet<_>>();
+        let quiet = ProviderSignals::from_screen(
+            ProviderActivity::Resting,
+            swarm_terminal::BackgroundWork::default(),
+        );
+        let mut asking = quiet.clone();
+        asking.activity = ProviderActivity::AwaitingOperator;
+        asking.permission_prompt = Some(PermissionPromptSeen {
+            tool: Some("Bash".into()),
+        });
+        let observed = HashMap::from([(session(&waiting), asking), (session(&settled), quiet)]);
+        let profiles = [waiting.clone(), settled.clone(), unread, gone.clone()];
+
+        let (rows, cleared) = permission_prompt_rows(&profiles, &live, &observed);
+
+        assert_eq!(rows, vec![(waiting.id, Some("Bash".to_owned()))]);
+        assert_eq!(cleared, vec![settled.id, gone.id]);
     }
 
     /// An ended turn adds nothing to the screen: a queued message starts its

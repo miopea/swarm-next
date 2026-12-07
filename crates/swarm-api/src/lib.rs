@@ -4133,6 +4133,10 @@ struct WorkerView {
     /// untouched work routed to it is Shared (ADR 0198).
     #[serde(skip_serializing_if = "Option::is_none")]
     shared_repository: Option<swarm_persistence::SharedRepository>,
+    /// Stopped at a permission dialog, with its tool when the engine named
+    /// one and when Swarm first saw it (ADR 0206). The rows Needs you counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission_prompt: Option<swarm_persistence::PermissionPrompt>,
     /// Wall-clock second this worker's terminal last produced output, so the
     /// roster can show how long it has been silent without opening it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4517,6 +4521,7 @@ fn worker_view(profile: WorkerProfile, facts: WorkerViewFacts) -> WorkerView {
         rest_reason,
         system_role,
         shared_repository: None,
+        permission_prompt: None,
         last_output_at,
         held_for_answer_since: held_for_answer.map(|held| held.since),
         answer_overdue: held_for_answer.is_some_and(|held| held.overdue),
@@ -21124,6 +21129,7 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             },
         );
 
@@ -21187,6 +21193,7 @@ mod tests {
                     background_work: swarm_terminal::BackgroundWork::default(),
                     turn_failure: None,
                     denial: None,
+                    permission_prompt: None,
                 },
             );
         }
@@ -21216,6 +21223,7 @@ mod tests {
                 },
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             })),
             BackgroundWorkReading::Running
         );
@@ -21225,6 +21233,7 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             })),
             BackgroundWorkReading::NoneVisible
         );
@@ -21543,6 +21552,7 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             },
         );
 
@@ -21611,6 +21621,7 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             },
         );
         state.observe_assigned_ready_work_not_started(&store).await;

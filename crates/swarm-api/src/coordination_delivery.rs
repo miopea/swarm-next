@@ -2610,6 +2610,7 @@ mod tests {
                     background_work: swarm_terminal::BackgroundWork::default(),
                     turn_failure: None,
                     denial: None,
+                    permission_prompt: None,
                 },
             );
             let concurrent_store = store.clone();

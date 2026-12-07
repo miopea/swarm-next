@@ -143,7 +143,8 @@ impl TurnLedger {
             ProviderTurnEvent::Waiting(_)
             | ProviderTurnEvent::Resolved
             | ProviderTurnEvent::BatchResolved { .. }
-            | ProviderTurnEvent::Denied(_) => {}
+            | ProviderTurnEvent::Denied(_)
+            | ProviderTurnEvent::PermissionAsked { .. } => {}
         }
         None
     }
