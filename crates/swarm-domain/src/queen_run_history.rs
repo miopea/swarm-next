@@ -16,6 +16,23 @@ pub struct QueenRunEvidence {
     pub initial_actionable_count: u32,
     pub requested_outcome: QueenAutomationOutcome,
     pub accepted_outcome: QueenAutomationOutcome,
+    /// The `/compact` Swarm sent once this run ended (ADR 0208), if it sent one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<QueenCompaction>,
+}
+
+/// One `/compact` Swarm typed at Queen's resting prompt after a run (ADR 0208).
+///
+/// Before is Swarm's own reading of her context when it sent the command.
+/// After and the duration are Claude's, from the boundary it writes when the
+/// compaction completes, and stay `None` until Swarm has seen that boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QueenCompaction {
+    pub sent_at: i64,
+    pub before_tokens: u64,
+    pub compacted_at: Option<i64>,
+    pub after_tokens: Option<u64>,
+    pub duration_ms: Option<u64>,
 }
 
 impl QueenRunEvidence {
@@ -82,6 +99,7 @@ mod tests {
             initial_actionable_count: 3,
             requested_outcome: QueenAutomationOutcome::Completed,
             accepted_outcome: QueenAutomationOutcome::Incomplete,
+            compaction: None,
         }
     }
 

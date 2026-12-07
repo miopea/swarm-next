@@ -78,7 +78,14 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
   };
   const cpuOnlyPressure = new URLSearchParams(window.location.search).get("machinePressure") === "cpu-only";
   if (path === "/api/v1/runtime/queen-history") return {
-    retention_days: 30, max_retained: 4096, retained_count: 0, records: [],
+    retention_days: 30, max_retained: 4096, retained_count: 2, records: [
+      { run_id: "fixture-run-b", finished_on_build: "1.6.0-dev-fictional-run", trigger: "actionable_work", requested_at: now-400, delivered_at: now-396,
+        finished_at: now-120, attempts: 1, initial_actionable_count: 1, requested_outcome: "completed", accepted_outcome: "completed",
+        compaction: { sent_at: now-110, before_tokens: 312004, compacted_at: null, after_tokens: null, duration_ms: null } },
+      { run_id: "fixture-run-a", finished_on_build: "1.6.0-dev-fictional-run", trigger: "actionable_work", requested_at: now-900, delivered_at: now-895,
+        finished_at: now-600, attempts: 1, initial_actionable_count: 3, requested_outcome: "completed", accepted_outcome: "completed",
+        compaction: { sent_at: now-590, before_tokens: 331502, compacted_at: now-520, after_tokens: 41230, duration_ms: 70400 } },
+    ],
     review_returns: { retention_days: 30, max_retained: 4096, retained_count: 200, records: [
       { request_id: "fixture-return-a", returned_on_build: "1.6.0-dev-fictional-review", returned_at: now-120, answered_at: now-60 },
       { request_id: "fixture-return-b", returned_on_build: "1.6.0-dev-fictional-review", returned_at: now-90, answered_at: null },

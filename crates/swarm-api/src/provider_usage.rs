@@ -575,7 +575,7 @@ fn start_scan(
     true
 }
 
-fn claude_projects_root() -> Option<PathBuf> {
+pub(super) fn claude_projects_root() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     Some(
         std::env::var_os("CLAUDE_CONFIG_DIR")
