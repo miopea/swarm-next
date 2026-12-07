@@ -207,6 +207,83 @@ pub fn needs_the_operator_s_move(needs: &str) -> bool {
     lower.contains("operator's") || lower.contains("operator\u{2019}s")
 }
 
+/// The words that make the operator the carrier of someone else's answer.
+const OPERATOR_CARRIES: &[&str] = &[
+    "through the operator",
+    "via the operator",
+    "relayed by the operator",
+];
+
+/// Whether "Waiting on:" names the operator as the one who acts or carries
+/// the wait: "a tester, through the operator", "operator: complete the
+/// sign-in", "the operator's next reload". The move is theirs, and as an
+/// outside party nobody would ask them: it rested until its Recheck in
+/// Scheduled, out of Needs you (ADR 0210).
+///
+/// Deliberately narrow, like the "Needs:" check: the operator leading the
+/// party, or carrying it. "the 2027 window (operator estimate)" and "support,
+/// via the operator's ticket" pass, because there the operator's part is
+/// incidental or already done. A miss records the wait as before.
+#[must_use]
+pub fn party_is_the_operator(party: &str) -> bool {
+    let lower = party.trim().to_lowercase().replace('\u{2019}', "'");
+    let ends_a_word = |rest: &str, possessive_counts: bool| {
+        rest.chars()
+            .next()
+            .is_none_or(|next| !next.is_alphanumeric() && (possessive_counts || next != '\''))
+    };
+    let led = ["the operator", "operator"].iter().any(|lead| {
+        lower
+            .strip_prefix(lead)
+            .is_some_and(|rest| ends_a_word(rest, true))
+    });
+    led || OPERATOR_CARRIES.iter().any(|phrase| {
+        lower
+            .match_indices(phrase)
+            .any(|(at, _)| ends_a_word(&lower[at + phrase.len()..], false))
+    })
+}
+
+/// The lane a blocked task sits in on the board (ADR 0210). One Blocked state
+/// in the model; the lane is read from what the block waits on, so nothing is
+/// stored and nothing has to move when a wait changes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedLane {
+    /// Waits on another task, on Queen, on the operator, or names nothing:
+    /// someone on the board owes the next move.
+    Blocked,
+    /// Waits on a date or on a party off the board, and comes back by itself
+    /// when the time arrives.
+    Scheduled,
+}
+
+impl BlockedLane {
+    /// The lane of a task in `state`, or none when it is not blocked.
+    ///
+    /// A block with no typed wait and a `blocked_until` is a date hold
+    /// recorded before typed waits, or one past their 30-day range, so it is
+    /// Scheduled too.
+    #[must_use]
+    pub fn of(
+        state: crate::TaskState,
+        wait: Option<&TaskWaitView>,
+        blocked_until: Option<i64>,
+    ) -> Option<Self> {
+        if state != crate::TaskState::Blocked {
+            return None;
+        }
+        let scheduled = wait.map_or(blocked_until.is_some(), |wait| {
+            matches!(wait.kind, TaskWaitKind::Date | TaskWaitKind::Outside)
+        });
+        Some(if scheduled {
+            Self::Scheduled
+        } else {
+            Self::Blocked
+        })
+    }
+}
+
 /// Why an agent's operator action that asks for a decision is refused.
 pub const DECISION_NAMED_AS_AN_ACTION: &str = "\"Needs:\" asks the operator to decide: to \
      approve, choose, rule or give a go. An operator action has only a Done button, which \
@@ -284,6 +361,7 @@ pub enum TaskWaitError {
     RecheckWithoutParty,
     QueenHasNoRecheck,
     NeedsTheOperator,
+    PartyIsTheOperator,
 }
 
 impl std::fmt::Display for TaskWaitError {
@@ -299,6 +377,7 @@ impl std::fmt::Display for TaskWaitError {
             Self::RecheckWithoutParty => "\"Recheck:\" belongs with \"Waiting on:\" an outside party. For a date alone, use \"Blocked until:\".".to_owned(),
             Self::QueenHasNoRecheck => "Queen is on the board, so a wait on her has no \"Recheck:\". The task is in her queue, and her answer to you on it brings it back. Drop the Recheck line and keep \"Waiting on: Queen\" with \"Needs:\".".to_owned(),
             Self::NeedsTheOperator => "\"Needs:\" names the operator's move under someone else's name, so nobody would ask them. If they must do something, name them: \"Waiting on: operator\". If they must decide or approve, ask with swarm_request_decision on this task, or send the command as a command request. If Queen must get it from them, name her: \"Waiting on: Queen\".".to_owned(),
+            Self::PartyIsTheOperator => "\"Waiting on:\" names the operator as the one who acts or carries it, so the move is theirs, and as an outside party nobody would ask them: it would rest in Scheduled until its Recheck. Name them: \"Waiting on: operator\", with \"Needs:\" saying what they must do, such as getting someone's answer to you. It goes to Needs you, and comes back when they press Done. If they must decide or approve, ask with swarm_request_decision on this task.".to_owned(),
         };
         write!(formatter, "{problem}\n\n{TASK_WAIT_FORMAT}")
     }
@@ -381,6 +460,11 @@ pub fn parse_block_wait(note: &str, now: i64) -> Result<Option<TaskWait>, TaskWa
             party: None,
             resume_at: None,
         }));
+    }
+    // Checked before "Needs:", whose refusal says to name the operator: this
+    // one already did, under another party's name (ADR 0210).
+    if party_is_the_operator(party) {
+        return Err(TaskWaitError::PartyIsTheOperator);
     }
     if needs_the_operator_s_move(needs) {
         return Err(TaskWaitError::NeedsTheOperator);
@@ -658,6 +742,107 @@ mod tests {
     /// operator. Under an outside party, a need that is the operator's is
     /// refused: they are named as the party, or asked. A need that only
     /// mentions the operator is left alone.
+    #[test]
+    fn an_outside_party_the_operator_carries_or_leads_is_refused() {
+        // Shapes from the parties workers wrote on the Keeper, names changed.
+        for party in [
+            "A tester, through the operator",
+            "a reviewer via the operator",
+            "the board's answer, relayed by the operator",
+            "operator: complete the device-code sign-in",
+            "operator (reader B for the flip test), then Queen's release order.",
+            "Operator sends the check-in email, then relays the replies",
+            "the operator's next reload, then a week of log lines",
+            "the operator\u{2019}s worker engine update",
+            "The Operator bringing the window to the front.",
+        ] {
+            let refused = parse_block_wait(
+                &format!("Waiting on: {party}\nNeeds: an answer\nRecheck: 2026-10-20T13:00:00Z"),
+                NOW,
+            )
+            .expect_err(party);
+            assert_eq!(refused, TaskWaitError::PartyIsTheOperator, "{party}");
+            assert!(
+                refused.to_string().contains("Waiting on: operator"),
+                "{refused}"
+            );
+        }
+        for party in [
+            "the 2027 window (operator estimate 2027-07-01)",
+            "support tech, via the operator's ticket to support",
+            "a speaker, found by the operator",
+            "operators of the partner site",
+            "Queen's read of the design, then the operator's re-confirmation",
+        ] {
+            let wait = parse_block_wait(
+                &format!("Waiting on: {party}\nNeeds: an answer\nRecheck: 2026-10-20T13:00:00Z"),
+                NOW,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(wait.kind, TaskWaitKind::Outside, "{party}");
+        }
+        // Naming them is still the way to do it.
+        let named = parse_block_wait(
+            "Waiting on: operator\nNeeds: get the tester's answer to me",
+            NOW,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(named.kind, TaskWaitKind::OperatorAction);
+    }
+
+    #[test]
+    fn a_blocked_task_s_lane_is_read_from_what_it_waits_on() {
+        let wait = |kind| TaskWaitView {
+            kind,
+            needs: "x".into(),
+            party: None,
+            resume_at: None,
+            done_at: None,
+            cleared: false,
+            entered_from_draft: false,
+        };
+        let blocked = crate::TaskState::Blocked;
+        for (kind, lane) in [
+            (TaskWaitKind::Task, BlockedLane::Blocked),
+            (TaskWaitKind::Decision, BlockedLane::Blocked),
+            (TaskWaitKind::OperatorAction, BlockedLane::Blocked),
+            (TaskWaitKind::Queen, BlockedLane::Blocked),
+            (TaskWaitKind::Outside, BlockedLane::Scheduled),
+            (TaskWaitKind::Date, BlockedLane::Scheduled),
+        ] {
+            assert_eq!(
+                BlockedLane::of(blocked, Some(&wait(kind)), None),
+                Some(lane),
+                "{kind:?}"
+            );
+            // The typed wait decides, not a date left beside it.
+            assert_eq!(
+                BlockedLane::of(blocked, Some(&wait(kind)), Some(NOW)),
+                Some(lane),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            BlockedLane::of(blocked, None, None),
+            Some(BlockedLane::Blocked)
+        );
+        assert_eq!(
+            BlockedLane::of(blocked, None, Some(NOW)),
+            Some(BlockedLane::Scheduled),
+            "a date hold with no typed wait"
+        );
+        assert_eq!(
+            BlockedLane::of(
+                crate::TaskState::Ready,
+                Some(&wait(TaskWaitKind::Date)),
+                Some(NOW)
+            ),
+            None
+        );
+    }
+
     #[test]
     fn an_outside_wait_that_needs_the_operator_s_move_is_refused() {
         for needs in [

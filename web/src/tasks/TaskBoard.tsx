@@ -40,7 +40,7 @@ import JiraTaskIntake from "./JiraTaskIntake";
 import EmailTaskIntake from "./EmailTaskIntake";
 import TaskBoardControls, { type TaskBoardFilter, type TaskBoardSort, type TaskBoardSource, type TaskProjectChoice } from "./TaskBoardControls";
 import TaskCard from "./TaskCard";
-import { buildTaskBoardView } from "./taskBoardModel";
+import { buildTaskBoardView, withLanesInPlace } from "./taskBoardModel";
 import { projectTaskQueues } from "../queues/taskQueueProjection";
 
 import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
@@ -68,6 +68,8 @@ type Props = {
   onStartWorker: (task: Task) => Promise<void>;
   onOpenWorker: (sessionId: string) => void;
   onOpenTask?: (taskId: string) => void;
+  /** Opens Needs you, from a card whose wait is the operator's (ADR 0210). */
+  onOpenNeedsYou?: () => void;
   onPrerequisiteChanged?: (updated: Task) => void;
   onFetchActivity: (taskId: string, signal?: AbortSignal, before?: number) => Promise<TaskActivityPage>;
   onFetchJiraComments: (taskId: string) => Promise<JiraComment[]>;
@@ -150,6 +152,7 @@ export default function TaskBoard({
   onStartWorker,
   onOpenWorker,
   onOpenTask,
+  onOpenNeedsYou,
   onPrerequisiteChanged,
   onFetchActivity,
   onFetchJiraComments,
@@ -369,7 +372,7 @@ export default function TaskBoard({
   useEffect(() => {
     if (!canCreateApiaryWork && workScope === "apiary") setWorkScope("hive");
   }, [canCreateApiaryWork, workScope]);
-  const { open: openTasks, unverified: unverifiedTasks, completed: completedTasks, jiraByTask } = taskView;
+  const { open: openTasks, blocked: blockedTasks, scheduled: scheduledTasks, unverified: unverifiedTasks, completed: completedTasks, jiraByTask } = taskView;
   const focusedTaskCompleted = Boolean(focusTaskId && completedTasks.some((task) => task.id === focusTaskId));
   // Any filter hides tasks, and a move among hidden ones lands somewhere the
   // operator cannot see. Only the whole queue, in queue order, reorders.
@@ -386,7 +389,9 @@ export default function TaskBoard({
     setUnverifiableNote("");
   };
 
-  const taskReorder = useReorderDrag(openTasks.map((task) => task.id), (taskIds) => void onReorder(taskIds));
+  // Active work reorders among itself; blocked and scheduled work keep their
+  // places in the queue, which the server takes only whole (ADR 0210).
+  const taskReorder = useReorderDrag(openTasks.map((task) => task.id), (taskIds) => void onReorder(withLanesInPlace(taskView.queueOrder, taskIds)));
   const draggedTask = tasks.find((task) => task.id === taskReorder.draggedId);
 
   useLayoutEffect(() => {
@@ -422,7 +427,50 @@ export default function TaskBoard({
     if (target < 0 || target >= openTasks.length) return;
     const taskIds = openTasks.map((task) => task.id);
     [taskIds[index], taskIds[target]] = [taskIds[target], taskIds[index]];
-    void onReorder(taskIds);
+    void onReorder(withLanesInPlace(taskView.queueOrder, taskIds));
+  }
+
+  const shownOf = (shown: number, all: number) => (shown === all ? shown : `${shown}/${all}`);
+
+  /** One card. Only Active work, passed with its index, reorders. */
+  function renderTaskCard(task: Task, index?: number) {
+    const reorderable = canReorder && index !== undefined;
+    return (
+      <TaskCard
+        key={task.id}
+        task={task}
+        heldBriefing={currentBriefings.get(task.id)}
+        jiraLink={jiraTaskLinks.find((link) => link.task_id === task.id)}
+        emailSources={emailTaskSources.filter((source) => source.task_id === task.id)}
+        operatorToken={operatorToken}
+        workers={workers}
+        busy={busy}
+        onUpdate={onUpdate}
+        onRemove={onRemove}
+        onTransition={onTransition}
+        onAssign={onAssign}
+        onStartWorker={onStartWorker}
+        onOpenWorker={onOpenWorker}
+        onOpenTask={onOpenTask}
+        onOpenNeedsYou={onOpenNeedsYou}
+        prerequisiteCandidates={tasks}
+        onPrerequisiteChanged={onPrerequisiteChanged}
+        onFetchActivity={onFetchActivity}
+        onFetchJiraComments={onFetchJiraComments}
+        onAddJiraComment={onAddJiraComment}
+        onRetryJira={onRetryJira}
+        canMoveEarlier={reorderable && index > 0}
+        canMoveLater={reorderable && index < openTasks.length - 1}
+        onMoveEarlier={() => { if (index !== undefined) moveTaskAt(index, -1); }}
+        onMoveLater={() => { if (index !== undefined) moveTaskAt(index, 1); }}
+        onDropBefore={() => { if (reorderable) taskReorder.dropBefore(task.id); }}
+        dropTarget={reorderable && taskReorder.dropTargetId === task.id && taskReorder.draggedId !== task.id}
+        onDragTarget={() => { if (reorderable) taskReorder.target(task.id); }}
+        onDragLeave={() => { if (reorderable) taskReorder.leave(task.id); }}
+        onDragStart={reorderable ? taskReorder.start : () => undefined}
+        onDragEnd={taskReorder.end}
+      />
+    );
   }
 
   function clearTaskView() {
@@ -555,7 +603,7 @@ export default function TaskBoard({
       </section>
 
       <details className="task-mobile-controls">
-        <summary>Find, filter, and sort <span>{openTasks.length}/{taskView.allOpenCount}</span></summary>
+        <summary>Find, filter, and sort <span>{openTasks.length + blockedTasks.length + scheduledTasks.length}/{taskView.allOpenCount}</span></summary>
         <TaskBoardControls query={query} filter={filter} source={source} sort={sort} project={project} worker={worker} workers={workers} projects={projects} openCount={taskView.allOpenCount} busy={busy} onQueryChange={(value) => onQueryChange?.(value)} onFilterChange={(value) => onFilterChange?.(value)} onSourceChange={(value) => onSourceChange?.(value)} onSortChange={(value) => onSortChange?.(value)} onProjectChange={(value) => onProjectChange?.(value)} onWorkerChange={(value) => onWorkerChange?.(value)} onSync={onJiraSync} />
       </details>
 
@@ -576,47 +624,13 @@ export default function TaskBoard({
       <section className="task-section" aria-labelledby="active-work-heading">
         <div className="section-heading">
           <div><p className="eyebrow">Queue</p><h3 id="active-work-heading">Active work</h3></div>
-          <span className="count-badge">{openTasks.length === taskView.allOpenCount ? openTasks.length : `${openTasks.length}/${taskView.allOpenCount}`}</span>
+          <span className="count-badge">{shownOf(openTasks.length, taskView.allCounts.open)}</span>
         </div>
         {openTasks.length === 0 ? (
-          <div className="empty-card"><BeeMascot className="empty-bee" expression="available" /><div><strong>{taskView.allOpenCount ? "No work matches this view" : "No work queued"}</strong><span>{taskView.allOpenCount ? "One or more board filters are hiding open work." : "Create a focused task when you are ready."}</span>{taskView.allOpenCount ? <button type="button" className="secondary-button" onClick={clearTaskView}>Show all open work</button> : null}</div></div>
+          <div className="empty-card"><BeeMascot className="empty-bee" expression="available" /><div><strong>{taskView.allCounts.open ? "No work matches this view" : "No work queued"}</strong><span>{taskView.allCounts.open ? "One or more board filters are hiding open work." : "Create a focused task when you are ready."}</span>{taskView.allCounts.open ? <button type="button" className="secondary-button" onClick={clearTaskView}>Show all open work</button> : null}</div></div>
         ) : (
           <div className="task-grid">
-            {openTasks.map((task, index) => (
-              <TaskCard
-                key={task.id}
-                task={task}
-                heldBriefing={currentBriefings.get(task.id)}
-                jiraLink={jiraTaskLinks.find((link) => link.task_id === task.id)}
-                emailSources={emailTaskSources.filter((source) => source.task_id === task.id)}
-                operatorToken={operatorToken}
-                workers={workers}
-                busy={busy}
-                onUpdate={onUpdate}
-                onRemove={onRemove}
-                onTransition={onTransition}
-                onAssign={onAssign}
-                onStartWorker={onStartWorker}
-                onOpenWorker={onOpenWorker}
-                onOpenTask={onOpenTask}
-                prerequisiteCandidates={tasks}
-                onPrerequisiteChanged={onPrerequisiteChanged}
-                onFetchActivity={onFetchActivity}
-                onFetchJiraComments={onFetchJiraComments}
-                onAddJiraComment={onAddJiraComment}
-                onRetryJira={onRetryJira}
-                canMoveEarlier={canReorder && index > 0}
-                canMoveLater={canReorder && index < openTasks.length - 1}
-                onMoveEarlier={() => moveTaskAt(index, -1)}
-                onMoveLater={() => moveTaskAt(index, 1)}
-                onDropBefore={() => taskReorder.dropBefore(task.id)}
-                dropTarget={taskReorder.dropTargetId === task.id && taskReorder.draggedId !== task.id}
-                onDragTarget={() => taskReorder.target(task.id)}
-                onDragLeave={() => taskReorder.leave(task.id)}
-                onDragStart={canReorder ? taskReorder.start : () => undefined}
-                onDragEnd={taskReorder.end}
-              />
-            ))}
+            {openTasks.map((task, index) => renderTaskCard(task, index))}
           </div>
         )}
         {draggedTask && (
@@ -641,6 +655,32 @@ export default function TaskBoard({
         )}
 
       </section>
+
+      {/* The two lanes of blocked work (ADR 0210). Blocked waits on the board,
+          so somebody here owes the next move. Scheduled waits on a date or on
+          someone off the board and comes back by itself, so it reads apart. */}
+      {taskView.allCounts.blocked > 0 && (
+        <section className="task-section task-lane" aria-labelledby="blocked-work-heading">
+          <div className="section-heading">
+            <div><p className="eyebrow">Waiting on the board</p><h3 id="blocked-work-heading">Blocked</h3><small>Another task, Queen or you owes the next move.</small></div>
+            <span className="count-badge">{shownOf(blockedTasks.length, taskView.allCounts.blocked)}</span>
+          </div>
+          {blockedTasks.length === 0
+            ? <p className="muted task-lane-empty">None match this view.</p>
+            : <div className="task-grid">{blockedTasks.map((task) => renderTaskCard(task))}</div>}
+        </section>
+      )}
+      {taskView.allCounts.scheduled > 0 && (
+        <section className="task-section task-lane" aria-labelledby="scheduled-work-heading">
+          <div className="section-heading">
+            <div><p className="eyebrow">Comes back by itself</p><h3 id="scheduled-work-heading">Scheduled</h3><small>Waiting on a date or someone off the board, soonest back first.</small></div>
+            <span className="count-badge">{shownOf(scheduledTasks.length, taskView.allCounts.scheduled)}</span>
+          </div>
+          {scheduledTasks.length === 0
+            ? <p className="muted task-lane-empty">None match this view.</p>
+            : <div className="task-grid">{scheduledTasks.map((task) => renderTaskCard(task))}</div>}
+        </section>
+      )}
 
       {inApiary && apiaryTasks.length > 0 ? <section className="task-section apiary-task-section" aria-labelledby="apiary-work-heading">
         <div className="section-heading"><div><p className="eyebrow">Shared across Hives</p><h3 id="apiary-work-heading">Apiary work</h3><small>Managed here; summarized in Apiary.</small></div><span className="count-badge" aria-label="Open shared tasks">{apiaryTasks.filter((task) => !isClosedSharedTask(task)).length}</span></div>

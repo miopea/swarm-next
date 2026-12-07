@@ -208,7 +208,8 @@ export const demoTasks: Task[] = [
     "/home/you/projects/orchard-api",
     null,
     2,
-  ), blocked_note: "Waiting for the API contract task before choosing the stale-response format." },
+  ), blocked_note: "Waiting for the API contract task before choosing the stale-response format.", lane: "blocked",
+  wait: { kind: "task", needs: "The API contract task finishes.", party: null, resume_at: null, done_at: null, cleared: false } },
   { ...task(
     "0199bbbb-0000-7000-8000-000000000004",
     "Field notes lose their attachment when the upload is retried",
@@ -229,6 +230,28 @@ export const demoTasks: Task[] = [
     4,
     "low",
   ),
+  // The two lanes of blocked work (ADR 0210): one the operator owes, one that
+  // comes back by itself. Appended, so tasks named by index keep their place.
+  { ...task(
+    "0199bbbb-0000-7000-8000-000000000006",
+    "Turn on the field-notes sync for the second region",
+    "The region's storage account exists; its access key has to be added by hand in the portal before the sync can run.",
+    "blocked",
+    "/home/you/projects/field-notes",
+    "0199aaaa-0000-7000-8000-000000000004",
+    5,
+  ), next_move_owner: "operator", lane: "blocked", blocked_note: "Waiting on: operator\nNeeds: add the second region's access key in the portal",
+  wait: { kind: "operator_action", needs: "Add the second region's access key in the portal.", party: null, resume_at: null, done_at: null, cleared: false } },
+  { ...task(
+    "0199bbbb-0000-7000-8000-000000000007",
+    "Ship the field-notes 3.1 build to phones",
+    "Submitted for store review with the retry fix. Nothing to do until the review answers.",
+    "blocked",
+    "/home/you/projects/field-notes",
+    "0199aaaa-0000-7000-8000-000000000004",
+    6,
+  ), lane: "scheduled", blocked_note: "Waiting on: App store review\nNeeds: the 3.1 build approved\nRecheck: tomorrow",
+  wait: { kind: "outside", needs: "The 3.1 build approved.", party: "App store review", resume_at: now + 86_400, done_at: null, cleared: false } },
 ];
 
 export const demoDecision: DecisionRequest = {

@@ -183,6 +183,7 @@ fn validate_snapshot_shape(
                     || observation.ready_swarm_task_count > MAX_OBSERVED_ITEMS
                     || observation.active_swarm_task_count > MAX_OBSERVED_ITEMS
                     || observation.blocked_swarm_task_count > MAX_OBSERVED_ITEMS
+                    || observation.scheduled_swarm_task_count > MAX_OBSERVED_ITEMS
                     || observation.review_swarm_task_count > MAX_OBSERVED_ITEMS
                     || observation.active_jira_claim_count > MAX_OBSERVED_ITEMS
                     || observation
@@ -201,26 +202,41 @@ fn steward_hive_observation(
     hive_id: HiveId,
     now: i64,
 ) -> Result<FederationStewardHiveObservation, TaskStoreError> {
-    let (ready, active, blocked, review, task_activity): (i64, i64, i64, i64, Option<i64>) =
-        connection.query_row(
-            "SELECT
-                 COALESCE(SUM(CASE WHEN state = 'ready' THEN 1 ELSE 0 END), 0),
-                 COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0),
-                 COALESCE(SUM(CASE WHEN state = 'blocked' THEN 1 ELSE 0 END), 0),
-                 COALESCE(SUM(CASE WHEN state = 'review' THEN 1 ELSE 0 END), 0),
-                 MAX(updated_at)
-             FROM apiary_tasks WHERE apiary_id = ?1 AND home_hive_id = ?2",
-            params![apiary_id.to_string(), hive_id.to_string()],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
-        )?;
+    // The lanes of BlockedLane::of (ADR 0210), read from the wait a member
+    // reported. Shared work carries no date hold of its own, so a block with
+    // no wait, or one from a member before 1.17.5, is in the Blocked lane.
+    let (ready, active, blocked, scheduled, review, task_activity): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+    ) = connection.query_row(
+        "SELECT
+             COALESCE(SUM(CASE WHEN state = 'ready' THEN 1 ELSE 0 END), 0),
+             COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0),
+             COALESCE(SUM(CASE WHEN state = 'blocked' AND NOT scheduled THEN 1 ELSE 0 END), 0),
+             COALESCE(SUM(CASE WHEN state = 'blocked' AND scheduled THEN 1 ELSE 0 END), 0),
+             COALESCE(SUM(CASE WHEN state = 'review' THEN 1 ELSE 0 END), 0),
+             MAX(updated_at)
+         FROM (SELECT state, updated_at,
+                      COALESCE((CASE WHEN json_valid(wait_json)
+                                     THEN json_extract(wait_json, '$.kind') END)
+                               IN ('date', 'outside'), 0) AS scheduled
+               FROM apiary_tasks WHERE apiary_id = ?1 AND home_hive_id = ?2)",
+        params![apiary_id.to_string(), hive_id.to_string()],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        },
+    )?;
     let (jira_claims, claim_activity): (i64, Option<i64>) = connection.query_row(
         "SELECT COUNT(*), MAX(updated_at)
          FROM apiary_federation_claims
@@ -234,6 +250,7 @@ fn steward_hive_observation(
         ready_swarm_task_count: observed_count(ready)?,
         active_swarm_task_count: observed_count(active)?,
         blocked_swarm_task_count: observed_count(blocked)?,
+        scheduled_swarm_task_count: observed_count(scheduled)?,
         review_swarm_task_count: observed_count(review)?,
         active_jira_claim_count: observed_count(jira_claims)?,
         last_shared_activity_at: task_activity.into_iter().chain(claim_activity).max(),
@@ -266,14 +283,17 @@ pub(super) fn migrate_federation_stewardship_projection(
 
 #[cfg(test)]
 mod tests {
-    use rusqlite::Connection;
+    use rusqlite::{Connection, params};
     use swarm_domain::{
         ApiaryId, FederationNodeId, FederationStewardHiveObservation,
         FederationStewardshipSnapshot, HiveId, OperatorId, StewardCapability, Stewardship,
         StewardshipId,
     };
 
-    use super::{migrate_federation_stewardship_projection, validate_snapshot_shape};
+    use super::{
+        TaskStore, migrate_federation_stewardship_projection, steward_hive_observation,
+        validate_snapshot_shape,
+    };
 
     #[test]
     fn migration_creates_one_bounded_local_projection() {
@@ -340,6 +360,7 @@ mod tests {
             ready_swarm_task_count: 1,
             active_swarm_task_count: 2,
             blocked_swarm_task_count: 3,
+            scheduled_swarm_task_count: 6,
             review_swarm_task_count: 4,
             active_jira_claim_count: 5,
             last_shared_activity_at: Some(99),
@@ -351,5 +372,82 @@ mod tests {
         snapshot.observations.truncate(1);
         snapshot.stewardship = None;
         assert!(validate_snapshot_shape(&snapshot, 100).is_err());
+    }
+
+    /// The pulse counts the Blocked lane as blocked and the Scheduled lane on
+    /// its own, from the wait each member reported (ADR 0210).
+    #[test]
+    fn the_pulse_counts_blocked_and_scheduled_shared_work_apart() {
+        let store = TaskStore::in_memory().unwrap();
+        let connection = store.connection().unwrap();
+        // The rows stand alone: no Apiary or Hive behind them is read.
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        let (apiary_id, hive_id) = (ApiaryId::new(), HiveId::new());
+        for (index, (state, wait)) in [
+            ("blocked", Some(r#"{"kind":"task","needs":"x"}"#)),
+            ("blocked", Some(r#"{"kind":"queen","needs":"x"}"#)),
+            ("blocked", Some(r#"{"kind":"operator_action","needs":"x"}"#)),
+            ("blocked", None),
+            ("blocked", Some("not a wait")),
+            (
+                "blocked",
+                Some(r#"{"kind":"date","needs":"x","resume_at":5}"#),
+            ),
+            (
+                "blocked",
+                Some(r#"{"kind":"outside","needs":"x","party":"App Review","resume_at":5}"#),
+            ),
+            (
+                "ready",
+                Some(r#"{"kind":"date","needs":"x","resume_at":5}"#),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            connection
+                .execute(
+                    "INSERT INTO apiary_tasks (id, apiary_id, source, title, priority, state,
+                         home_node_id, home_hive_id, revision, created_at, updated_at, wait_json)
+                     VALUES (?1, ?2, 'swarm', 't', 'normal', ?3, 'node', ?4, 1, 1, 1, ?5)",
+                    params![
+                        format!("task-{index}"),
+                        apiary_id.to_string(),
+                        state,
+                        hive_id.to_string(),
+                        wait
+                    ],
+                )
+                .unwrap();
+        }
+        let observation = steward_hive_observation(&connection, apiary_id, hive_id, 10).unwrap();
+        assert_eq!(
+            (
+                observation.ready_swarm_task_count,
+                observation.blocked_swarm_task_count,
+                observation.scheduled_swarm_task_count
+            ),
+            (1, 5, 2)
+        );
+        // A Keeper before this sent no Scheduled count.
+        let older: FederationStewardHiveObservation = serde_json::from_value(serde_json::json!({
+            "hive_id": hive_id,
+            "ready_swarm_task_count": 0,
+            "active_swarm_task_count": 0,
+            "blocked_swarm_task_count": 7,
+            "review_swarm_task_count": 0,
+            "active_jira_claim_count": 0,
+            "last_shared_activity_at": null,
+        }))
+        .unwrap();
+        assert_eq!(
+            (
+                older.blocked_swarm_task_count,
+                older.scheduled_swarm_task_count
+            ),
+            (7, 0)
+        );
     }
 }
