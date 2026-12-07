@@ -23,6 +23,7 @@ This release brings a new worker engine build, which applies by itself once ever
 
 ### Fixes
 - A terminal that stops reading what is typed into it, as Claude's does while it compacts, no longer holds up typing into every other terminal, or the reports their hooks send. Text sent to the busy terminal still lands. A second message sent while it is still busy is turned away whole instead of piling up behind the first. (after the worker engine update)
+- When Queen's review lands in her prompt late, which happens when she has just compacted, Swarm now presses Enter on it once she is at rest. Before, it sat there unsent until somebody pressed Enter in her terminal.
 
 ## 1.30.0
 
