@@ -96,6 +96,9 @@ pub(super) struct ReorderWorkersRequest {
     worker_ids: Vec<WorkerId>,
 }
 
+// One store read per roster fact, then the one place a roster row is put
+// together. Splitting it would scatter that assembly across helpers.
+#[allow(clippy::too_many_lines)]
 pub(super) async fn list_workers(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -132,6 +135,9 @@ pub(super) async fn list_workers(
         .map_err(|error| task_store_error(&error))?;
     let mut shared = task_store(&state)?
         .shared_repositories()
+        .map_err(|error| task_store_error(&error))?;
+    let mut permission_prompts = task_store(&state)?
+        .permission_prompts()
         .map_err(|error| task_store_error(&error))?;
     let workers = profiles
         .into_iter()
@@ -199,6 +205,7 @@ pub(super) async fn list_workers(
             );
             view.return_attention = return_status;
             view.shared_repository = shared.remove(&profile_id);
+            view.permission_prompt = permission_prompts.remove(&profile_id);
             view
         })
         .collect::<Vec<_>>();

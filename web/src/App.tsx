@@ -146,6 +146,7 @@ import JiraReplyAttentionCard, { type JiraReplyResult } from "./tasks/JiraReplyA
 import GithubReviewAttentionCard, { type GithubReviewResult } from "./tasks/GithubReviewAttentionCard";
 import OperatorWaitCard from "./decisions/OperatorWaitCard";
 import HeldDeliveryAttentionCard from "./orchestration/HeldDeliveryAttentionCard";
+import PermissionPromptCard, { type PermissionPromptWorker } from "./workers/PermissionPromptCard";
 import WorkerCannotRunCard from "./workers/WorkerCannotRunCard";
 import WorkerReturnAttentionCard from "./workers/WorkerReturnAttentionCard";
 import { isQueuedDeliveryObservation, isRuntimeStartHold } from "./orchestration/deliveryAttention";
@@ -1930,6 +1931,9 @@ export function App() {
   const heldDeliveryAttentionCount = actionableHeldDeliveries.length > 0 ? 1 : 0;
   // One per task, because each is a separate thing only the operator can do.
   const operatorWaitAttentionCount = operatorWaits.length;
+  // One each, from the same record the server counts and pushes (ADR 0206).
+  const permissionPromptWorkers: PermissionPromptWorker[] = workers.flatMap((worker) =>
+    worker.permission_prompt ? [{ id: worker.id, name: worker.name, permission_prompt: worker.permission_prompt }] : []);
   const workerReturnAttentionCount = workers.some((worker) => worker.return_attention) ? 1 : 0;
   const workerEngineAttentionCount = engineAttention ? 1 : 0;
   // A worker whose automatic recovery gave up is stopped until a person acts,
@@ -1984,6 +1988,7 @@ export function App() {
   const attentionCount = Number(databaseRecoveryRequired) + pendingDecisionCount + pendingAssistCount + queenAutomationAttentionCount
     + heldDeliveryAttentionCount
     + operatorWaitAttentionCount
+    + permissionPromptWorkers.length
     + workerReturnAttentionCount
     + workerEngineAttentionCount
     + workerCannotRunCount
@@ -2886,7 +2891,7 @@ export function App() {
               busy={busy || databaseRecoveryRequired}
               focusDecisionId={decisionFocus?.id}
               focusRequest={decisionFocus?.request}
-              additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + githubReviewsOwed.length}
+              additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + permissionPromptWorkers.length + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + githubReviewsOwed.length}
               attentionCards={<>
                 {databaseRecoveryRequired && <DatabaseRecoveryCard />}
                 <WorkerCannotRunCard workers={workers} onOpen={openWorker} />
@@ -2898,6 +2903,7 @@ export function App() {
                 <JiraResolutionAttentionCard held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <GithubReviewAttentionCard owed={githubReviewsOwed} results={githubReviewResults} busy={busy} onSubmit={(item, verdict, comment) => void submitOwedReview(item, verdict, comment)} onDismissResult={(taskId) => setGithubReviewResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <QueenAutomationAttentionCard status={queenAutomation} queenRequestPending={pendingQueenDecisionCount > 0} coveredBySpecificDecision={pendingQueenDecisionCount > 0} onOpenQueen={openQueenForAttention} onReviewSettings={() => openSettings("settings-workers")} onRetry={resumeQueenReview} />
+                <PermissionPromptCard workers={permissionPromptWorkers} onOpenWorker={openWorkerProfile} />
                 <ConversationDriftCard workers={actionableConversationChecks} onOpenWorker={openWorkerProfile} />
                 <ApiaryAttentionCard pendingAssistance={pendingAssistCount} onReview={() => setSurface("apiary")} />
                 <HeldDeliveryAttentionCard

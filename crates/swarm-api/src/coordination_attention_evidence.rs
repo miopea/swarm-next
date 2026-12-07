@@ -711,6 +711,7 @@ mod tests {
             background_work: swarm_terminal::BackgroundWork::default(),
             turn_failure: None,
             denial: None,
+            permission_prompt: None,
         };
         let mut snapshot = swarm_terminal::TerminalSnapshot {
             sequence: 1,
@@ -835,6 +836,7 @@ mod tests {
                             },
                             turn_failure: None,
                             denial: None,
+                            permission_prompt: None,
                         }),
                         42,
                     ),
@@ -866,6 +868,7 @@ mod tests {
                     background_work: swarm_terminal::BackgroundWork::default(),
                     turn_failure: None,
                     denial: None,
+                    permission_prompt: None,
                 }),
                 42,
             ),
@@ -901,6 +904,7 @@ mod tests {
                     background_work: swarm_terminal::BackgroundWork::default(),
                     turn_failure: None,
                     denial: None,
+                    permission_prompt: None,
                 }),
                 42,
             );
@@ -928,18 +932,21 @@ mod tests {
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             }),
             Some(ProviderSignals {
                 activity: ProviderActivity::Active,
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             }),
             Some(ProviderSignals {
                 activity: ProviderActivity::AwaitingOperator,
                 background_work: swarm_terminal::BackgroundWork::default(),
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             }),
             Some(ProviderSignals {
                 activity: ProviderActivity::Resting,
@@ -949,6 +956,7 @@ mod tests {
                 },
                 turn_failure: None,
                 denial: None,
+                permission_prompt: None,
             }),
         ] {
             let observations =
@@ -970,6 +978,7 @@ mod tests {
                     background_work: swarm_terminal::BackgroundWork::default(),
                     turn_failure: None,
                     denial: None,
+                    permission_prompt: None,
                 }),
                 42,
             ),
@@ -1185,6 +1194,7 @@ mod tests {
                     },
                     turn_failure: None,
                     denial: None,
+                    permission_prompt: None,
                 }),
                 42,
             );

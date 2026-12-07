@@ -1051,6 +1051,7 @@ mod tests {
             },
             turn_failure: None,
             denial: None,
+            permission_prompt: None,
         }
     }
 

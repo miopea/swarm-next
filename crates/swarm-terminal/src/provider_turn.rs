@@ -19,6 +19,8 @@ use swarm_domain::ProviderConversationId;
 pub const MAX_PROVIDER_TURN_INPUT_BYTES: usize = 8 * 1024 * 1024;
 
 const MAX_DENIED_TOOL_CHARS: usize = 64;
+/// The longest permission-prompt tool name kept; the rest is cut (ADR 0206).
+const MAX_PERMISSION_TOOL_CHARS: usize = 64;
 const MAX_DENIAL_REASON_CHARS: usize = 160;
 const MAX_TOOL_CALL_ID_CHARS: usize = 64;
 const MAX_PROMPT_ID_CHARS: usize = 64;
@@ -122,6 +124,11 @@ pub struct ProviderTurn {
     /// tool after it or the next turn starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denial: Option<ProviderDenial>,
+    /// The tool the latest permission dialog asks about, by name only, until
+    /// that dialog's call resolves or the turn ends (ADR 0206). Its input is
+    /// never read. Absent from an engine that predates the hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_tool: Option<String>,
 }
 
 impl Default for ProviderTurn {
@@ -133,6 +140,7 @@ impl Default for ProviderTurn {
             waiting: None,
             background: None,
             denial: None,
+            permission_tool: None,
         }
     }
 }
@@ -157,6 +165,11 @@ pub enum ProviderTurnEvent {
     },
     /// `PermissionDenied`.
     Denied(ProviderDenial),
+    /// `PermissionRequest`: a permission dialog opened for this tool. It is
+    /// not yet a wait; Claude's notification about six seconds later is.
+    PermissionAsked {
+        tool: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -186,6 +199,7 @@ impl ProviderTurn {
                     self.failure = None;
                     self.waiting = None;
                     self.denial = None;
+                    self.permission_tool = None;
                 }
                 self.phase = ProviderTurnPhase::Working;
             }
@@ -193,12 +207,14 @@ impl ProviderTurn {
                 self.phase = ProviderTurnPhase::Ended;
                 self.failure = None;
                 self.waiting = None;
+                self.permission_tool = None;
                 self.background = *background;
             }
             ProviderTurnEvent::Failed(failure) => {
                 self.phase = ProviderTurnPhase::Failed;
                 self.failure = Some(*failure);
                 self.waiting = None;
+                self.permission_tool = None;
             }
             ProviderTurnEvent::Waiting(wait) => self.waiting = Some(*wait),
             ProviderTurnEvent::Resolved => self.resolve_wait(),
@@ -218,10 +234,15 @@ impl ProviderTurn {
                 }
             }
             ProviderTurnEvent::Denied(denial) => self.denial = Some(denial.clone()),
+            ProviderTurnEvent::PermissionAsked { tool } => {
+                self.permission_tool = Some(tool.clone());
+            }
         }
     }
 
     fn resolve_wait(&mut self) {
+        // The dialog's call resolved, allowed or not, so it asks nothing now.
+        self.permission_tool = None;
         if matches!(
             self.waiting,
             Some(ProviderTurnWait::Question | ProviderTurnWait::Permission)
@@ -331,6 +352,12 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
             }),
             false,
         ),
+        "PermissionRequest" => (
+            ProviderTurnEvent::PermissionAsked {
+                tool: bounded(tool?, MAX_PERMISSION_TOOL_CHARS),
+            },
+            false,
+        ),
         "PreToolUse" if tool == Some("AskUserQuestion") => {
             (ProviderTurnEvent::Waiting(ProviderTurnWait::Question), true)
         }
@@ -421,6 +448,11 @@ pub fn compact_turn_payload(observation: &ProviderTurnObservation) -> Option<Str
             "tool_name": denial.tool,
             "tool_use_id": denial.call,
             "reason": denial.reason,
+        }),
+        ProviderTurnEvent::PermissionAsked { tool } => serde_json::json!({
+            "hook_event_name": "PermissionRequest",
+            "session_id": session_id,
+            "tool_name": tool,
         }),
         // These reach the host through the interview hook, unchanged.
         ProviderTurnEvent::Resolved | ProviderTurnEvent::BatchResolved { .. } => return None,
@@ -649,6 +681,71 @@ mod tests {
         assert_eq!(bounded.tool.chars().count(), MAX_DENIED_TOOL_CHARS);
         assert_eq!(bounded.reason.chars().count(), MAX_DENIAL_REASON_CHARS);
         assert!(!bounded.reason.contains('\n'));
+    }
+
+    #[test]
+    fn a_permission_dialog_names_its_tool_and_never_its_input() {
+        let mut asked = hook("PermissionRequest");
+        asked["tool_name"] = "Artifact".into();
+        asked["tool_input"] = serde_json::json!({"url": "https://private.example/secret"});
+        asked["permission_suggestions"] = serde_json::json!([{"type": "addRules"}]);
+        let observation = read(&asked).unwrap();
+        assert_eq!(
+            observation.event,
+            ProviderTurnEvent::PermissionAsked {
+                tool: "Artifact".into()
+            }
+        );
+        assert!(!observation.interview);
+        assert!(!format!("{observation:?}").contains("secret"));
+        let compact = compact_turn_payload(&observation).unwrap();
+        assert!(!compact.contains("secret") && !compact.contains("addRules"));
+        assert_eq!(
+            read_claude_turn_event(compact.as_bytes()).unwrap().event,
+            observation.event
+        );
+
+        asked["tool_name"] = "x".repeat(500).into();
+        let Some(ProviderTurnEvent::PermissionAsked { tool }) = event(&asked) else {
+            panic!("expected a permission dialog");
+        };
+        assert_eq!(tool.chars().count(), MAX_PERMISSION_TOOL_CHARS);
+        let mut nameless = hook("PermissionRequest");
+        nameless["tool_input"] = serde_json::json!({});
+        assert_eq!(event(&nameless), None, "a dialog with no tool says nothing");
+    }
+
+    #[test]
+    fn a_permission_dialogs_tool_lasts_until_its_call_resolves_or_the_turn_ends() {
+        let asked = ProviderTurnEvent::PermissionAsked {
+            tool: "Artifact".into(),
+        };
+        let mut turn = ProviderTurn::default();
+        turn.apply(&ProviderTurnEvent::Submitted);
+        turn.apply(&asked);
+        assert_eq!(
+            turn.waiting, None,
+            "a dialog is not a wait until Claude says so"
+        );
+        assert_eq!(turn.permission_tool.as_deref(), Some("Artifact"));
+        turn.apply(&ProviderTurnEvent::Waiting(ProviderTurnWait::Permission));
+        assert_eq!(turn.waiting, Some(ProviderTurnWait::Permission));
+        assert_eq!(turn.permission_tool.as_deref(), Some("Artifact"));
+        turn.apply(&ProviderTurnEvent::BatchResolved {
+            calls: vec!["toolu_1".into()],
+        });
+        assert_eq!(turn.waiting, None);
+        assert_eq!(turn.permission_tool, None, "answered, so it asks nothing");
+
+        for end in [
+            ProviderTurnEvent::Ended { background: None },
+            ProviderTurnEvent::Failed(ProviderTurnFailure::Other),
+        ] {
+            turn.apply(&ProviderTurnEvent::Submitted);
+            turn.apply(&asked);
+            turn.apply(&end);
+            assert_eq!(turn.permission_tool, None, "{end:?} ends the dialog");
+        }
     }
 
     #[test]
