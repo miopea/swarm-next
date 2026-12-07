@@ -345,7 +345,13 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                    OR (action.kind = 'merged_work_waiting_attention'
                        AND task.state = 'awaiting_release' AND task.removed_at IS NULL
                        AND NOT ", crate::release_waits::operator_holds_release!("task"), "
-                       AND NOT ", crate::release_cards::release_card_holds_workspace!("task"), ")
+                       AND NOT ", crate::release_cards::release_card_holds_workspace!("task"), "
+                       -- Nor once production is found carrying its merge
+                       -- (ADR 0216): nothing is left to release.
+                       AND NOT EXISTS(SELECT 1 FROM release_waits served
+                                      WHERE served.task_id = task.id
+                                        AND served.left_at IS NULL
+                                        AND served.served_by IS NOT NULL))
                    OR (action.kind = 'assigned_ready_work_not_started_attention'
                        AND task.assigned_worker_id = action.worker_id
                        AND task.state = 'ready' AND session.ended_at IS NULL

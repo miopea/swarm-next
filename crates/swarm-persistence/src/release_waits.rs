@@ -99,6 +99,9 @@ const MAX_BACKFILL_READS: i64 = 32;
 /// The most recorded commits read for one stay.
 const MAX_COMMITS_PER_READ: i64 = 64;
 
+/// The most production deployment records read for one stay, newest first.
+const MAX_DEPLOYMENTS_PER_READ: i64 = 8;
+
 /// The most tasks one row names as waiting on the release, or merged beside it.
 pub(crate) const MAX_NAMED_TASKS: usize = 5;
 
@@ -123,6 +126,16 @@ pub struct ReleaseWaitRead {
     pub left_at: Option<i64>,
     pub workspace: String,
     pub commits: Vec<String>,
+    /// The task's deployment records that name production, newest first.
+    /// Git decides whether one carries the stay's merge (ADR 0216).
+    pub deployments: Vec<ReleaseWaitDeployment>,
+}
+
+/// A production deployment record of a stay's task, as its recorder wrote it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReleaseWaitDeployment {
+    pub id: String,
+    pub reference: String,
 }
 
 /// What a workspace's own refs said about a stay's commits.
@@ -133,6 +146,10 @@ pub enum ReleaseWaitMerge {
     Merged {
         merged_at: i64,
         merge_commit: String,
+        /// The production deployment record that names a commit carrying the
+        /// merge. Merged work already serving waits for no release, so it
+        /// raises no row, reminder or card (ADR 0216).
+        served_by: Option<String>,
     },
     /// At least one recorded commit is not on the default branch.
     NotMerged,
@@ -465,6 +482,28 @@ impl TaskStore {
                     row.get::<_, String>(0)
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
+            let mut deployments = connection.prepare(
+                "SELECT id, environment, reference FROM task_deployments
+                 WHERE task_id = ?1 ORDER BY deployed_at DESC, id LIMIT ?2",
+            )?;
+            let deployments = deployments
+                .query_map(
+                    params![task_id.to_string(), MAX_DEPLOYMENTS_PER_READ],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|(_, environment, _)| {
+                    swarm_domain::deployment_names_production(environment)
+                })
+                .map(|(id, _, reference)| ReleaseWaitDeployment { id, reference })
+                .collect();
             reads.push(ReleaseWaitRead {
                 task_id,
                 parked_sequence,
@@ -472,6 +511,7 @@ impl TaskStore {
                 left_at,
                 workspace,
                 commits,
+                deployments,
             });
         }
         Ok(reads)
@@ -500,21 +540,27 @@ impl TaskStore {
                 AND exit.kind = 'state_changed'
               ORDER BY exit.sequence LIMIT 1)";
         for (read, merge) in observed {
-            let (merged_at, merge_commit) = match merge {
+            let (merged_at, merge_commit, served_by) = match merge {
                 ReleaseWaitMerge::Merged {
                     merged_at,
                     merge_commit,
-                } => (Some(*merged_at), Some(merge_commit.as_str())),
-                ReleaseWaitMerge::NotMerged => (None, None),
+                    served_by,
+                } => (
+                    Some(*merged_at),
+                    Some(merge_commit.as_str()),
+                    served_by.as_deref(),
+                ),
+                ReleaseWaitMerge::NotMerged => (None, None, None),
             };
             transaction.execute(
                 "INSERT INTO release_waits
                      (task_id, parked_sequence, parked_at, workspace, merged_at, merge_commit,
-                      read_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                      served_by, read_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (task_id, parked_sequence) DO UPDATE SET
                      workspace = excluded.workspace, merged_at = excluded.merged_at,
-                     merge_commit = excluded.merge_commit, read_at = excluded.read_at",
+                     merge_commit = excluded.merge_commit, served_by = excluded.served_by,
+                     read_at = excluded.read_at",
                 params![
                     read.task_id.to_string(),
                     read.parked_sequence,
@@ -522,6 +568,7 @@ impl TaskStore {
                     read.workspace,
                     merged_at,
                     merge_commit,
+                    served_by,
                     now,
                 ],
             )?;
@@ -673,7 +720,8 @@ impl TaskStore {
              JOIN release_waits wait ON wait.task_id = task.id
              WHERE task.id = ?1 AND task.state = 'awaiting_release' AND task.removed_at IS NULL
                AND task.updated_at = ?2 AND wait.parked_sequence = ?3
-               AND wait.left_at IS NULL AND wait.merge_commit = ?4)",
+               AND wait.left_at IS NULL AND wait.merge_commit = ?4
+               AND wait.served_by IS NULL)",
             params![
                 candidate.task_id.to_string(),
                 candidate.task_revision,
@@ -878,6 +926,9 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
          JOIN worker_profiles releaser
            ON releaser.id = COALESCE(named_worker.id, task.assigned_worker_id)
          WHERE wait.left_at IS NULL AND wait.merged_at IS NOT NULL
+           -- Merged work already serving in production waits for no release
+           -- (ADR 0216).
+           AND wait.served_by IS NULL
            AND task.state = 'awaiting_release' AND task.removed_at IS NULL
            AND wait.parked_sequence = (
                SELECT MAX(latest.sequence) FROM task_activity latest
@@ -1156,6 +1207,7 @@ mod tests {
                     ReleaseWaitMerge::Merged {
                         merged_at,
                         merge_commit: MERGE_COMMIT.to_owned(),
+                        served_by: None,
                     },
                 )],
                 now,
@@ -1330,6 +1382,7 @@ mod tests {
                     ReleaseWaitMerge::Merged {
                         merged_at: MERGED,
                         merge_commit: MERGE_COMMIT.to_owned(),
+                        served_by: None,
                     },
                 )],
                 PARKED + 60,
@@ -1512,6 +1565,99 @@ mod tests {
             1,
             "an answered card no longer holds the row it held"
         );
+    }
+
+    /// Partial records of the task in three places, read back through the
+    /// next sweep's read, then git's answer that the production one carries
+    /// the merge. Only production is read.
+    fn serve(hive: &Hive, task: TaskId, deployed_at: i64, now: i64) {
+        for (environment, reference) in [
+            ("dev (this Hive, development build)", "main 1111aaaa"),
+            ("staging slot", "main 2222bbbb"),
+            ("production", "main 3333cccc"),
+        ] {
+            hive.store
+                .record_partial_task_deployment(task, environment, reference, deployed_at)
+                .unwrap();
+        }
+        let read = hive
+            .store
+            .release_wait_reads(now)
+            .unwrap()
+            .into_iter()
+            .find(|read| read.task_id == task)
+            .expect("the stay is read");
+        assert_eq!(
+            read.deployments
+                .iter()
+                .map(|deployment| deployment.reference.as_str())
+                .collect::<Vec<_>>(),
+            ["main 3333cccc"],
+            "only a record naming production is offered to git"
+        );
+        let served_by = Some(read.deployments[0].id.clone());
+        hive.store
+            .record_release_waits(
+                &[(
+                    read,
+                    ReleaseWaitMerge::Merged {
+                        merged_at: MERGED,
+                        merge_commit: MERGE_COMMIT.to_owned(),
+                        served_by,
+                    },
+                )],
+                now,
+            )
+            .unwrap();
+    }
+
+    /// Merged work a production deployment already carries waits for no
+    /// release, even when its record is partial: no row and no reminder, and
+    /// a row raised before production was found carrying it clears
+    /// (ADR 0216).
+    #[test]
+    fn merged_work_production_already_carries_raises_nothing() {
+        let hive = hive();
+        let task = park(&hive, "Migrate production", PARKED);
+        let waiting = hive.store.create_task("Builds on it", WORKSPACE).unwrap();
+        waits_on(&hive, waiting.id, task);
+        record_merge(&hive, task, MERGED, MERGED + 60);
+        let now = MERGED + 31 * 60;
+        raise_all(&hive, now);
+        assert_eq!(waiting_rows(&hive, now).len(), 1);
+
+        serve(&hive, task, MERGED + 120, now);
+        put_back_row_revision(&hive, task);
+        assert!(
+            waiting_rows(&hive, now).is_empty(),
+            "the row clears once production carries the merge"
+        );
+        assert!(
+            hive.store
+                .merged_work_waiting_candidates(now + 60)
+                .unwrap()
+                .is_empty(),
+            "and nothing is raised or reminded again"
+        );
+    }
+
+    /// The same stay read again without a serving record waits again: what
+    /// git says on each sweep is what holds.
+    #[test]
+    fn merged_work_production_does_not_carry_still_raises_its_row() {
+        let hive = hive();
+        let task = park(&hive, "Migrate production", PARKED);
+        let waiting = hive.store.create_task("Builds on it", WORKSPACE).unwrap();
+        waits_on(&hive, waiting.id, task);
+        serve(&hive, task, MERGED + 120, MERGED + 120);
+        let now = MERGED + 31 * 60;
+        assert!(raise_all(&hive, now).is_empty());
+
+        // The next read finds no record carrying the merge.
+        record_merge(&hive, task, MERGED, now);
+        let raised = raise_all(&hive, now + 60);
+        assert_eq!(raised.len(), 1);
+        assert!(raised[0].raised);
     }
 
     #[test]

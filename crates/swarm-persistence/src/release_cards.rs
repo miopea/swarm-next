@@ -36,6 +36,13 @@ pub const RELEASE_CARD_ACTION: &str = "Release it";
 pub const RELEASE_CARD_WITHDRAWAL: &str = "Swarm took this card down: the work it named \
      left Awaiting release, so there is nothing left to release.";
 
+/// Why Swarm took its own card down when production already carries the work
+/// it hangs off (ADR 0216). Other merged work in its repository may still
+/// wait, and raises its own card if it does.
+pub const RELEASE_CARD_SERVED_WITHDRAWAL: &str = "Swarm took this card down: a production \
+     deployment recorded for the work it was filed for already carries that work's merge, \
+     so it needs no release. Any other merged work here that still waits raises its own card.";
+
 /// How much of a park note the card quotes for each task.
 const MAX_PARK_NOTE_CHARS: usize = 280;
 
@@ -300,7 +307,8 @@ impl TaskStore {
              JOIN release_waits wait ON wait.task_id = task.id
              WHERE task.id = ?1 AND task.state = 'awaiting_release' AND task.removed_at IS NULL
                AND task.updated_at = ?2 AND wait.parked_sequence = ?3
-               AND wait.left_at IS NULL AND wait.merged_at IS NOT NULL)
+               AND wait.left_at IS NULL AND wait.merged_at IS NOT NULL
+               AND wait.served_by IS NULL)
              AND NOT EXISTS(SELECT 1 FROM release_wait_cards card
                  JOIN decision_requests d ON d.id = card.decision_id
                  WHERE d.state = 'pending' AND card.workspace = ?4)
@@ -361,6 +369,8 @@ impl TaskStore {
 
     /// Takes down every pending release card whose work has left Awaiting
     /// release: released, moved on, removed, or parked again as a new stay.
+    /// Also one whose work a production deployment already carries
+    /// (ADR 0216).
     ///
     /// Only Swarm takes these down, and only here, so the card stays exactly
     /// as long as the wait it reports.
@@ -372,24 +382,38 @@ impl TaskStore {
         let transaction = connection.transaction()?;
         let ended = {
             let mut statement = transaction.prepare(
-                "SELECT card.decision_id FROM release_wait_cards card
-                 JOIN decision_requests d ON d.id = card.decision_id
-                 LEFT JOIN tasks task ON task.id = card.task_id
-                 WHERE d.state = 'pending'
-                   AND (task.id IS NULL OR task.removed_at IS NOT NULL
-                        OR task.state <> 'awaiting_release'
-                        OR card.parked_sequence <> (
-                            SELECT MAX(latest.sequence) FROM task_activity latest
-                            WHERE latest.task_id = card.task_id
-                              AND latest.kind = 'state_changed'))
+                "SELECT card.decision_id, ended FROM (
+                     SELECT card.decision_id,
+                            task.id IS NULL OR task.removed_at IS NOT NULL
+                            OR task.state <> 'awaiting_release'
+                            OR card.parked_sequence <> (
+                                SELECT MAX(latest.sequence) FROM task_activity latest
+                                WHERE latest.task_id = card.task_id
+                                  AND latest.kind = 'state_changed') AS ended,
+                            EXISTS(SELECT 1 FROM release_waits served
+                                   WHERE served.task_id = card.task_id
+                                     AND served.parked_sequence = card.parked_sequence
+                                     AND served.served_by IS NOT NULL) AS served
+                     FROM release_wait_cards card
+                     JOIN decision_requests d ON d.id = card.decision_id
+                     LEFT JOIN tasks task ON task.id = card.task_id
+                     WHERE d.state = 'pending') card
+                 WHERE ended OR served
                  ORDER BY card.decision_id",
             )?;
             statement
-                .query_map([], |row| row.get::<_, String>(0))?
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                })?
                 .collect::<Result<Vec<_>, _>>()?
         };
         let mut withdrawn = 0;
-        for decision in &ended {
+        for (decision, left_awaiting_release) in &ended {
+            let reason = if *left_awaiting_release {
+                RELEASE_CARD_WITHDRAWAL
+            } else {
+                RELEASE_CARD_SERVED_WITHDRAWAL
+            };
             let id = DecisionRequestId::from_str(decision).map_err(|_| {
                 TaskStoreError::IntegrityFailure("invalid decision id in a release card".into())
             })?;
@@ -397,7 +421,7 @@ impl TaskStore {
                 "UPDATE decision_requests SET state = 'withdrawn', withdrawn_at = ?2,
                      withdrawn_by_worker_id = NULL, withdrawal_reason = ?3, updated_at = ?2
                  WHERE id = ?1 AND state = 'pending'",
-                params![decision, now, RELEASE_CARD_WITHDRAWAL],
+                params![decision, now, reason],
             )?;
             crate::decision_clarification::cancel_queued(&transaction, id)?;
         }
@@ -690,6 +714,7 @@ mod tests {
                     ReleaseWaitMerge::Merged {
                         merged_at,
                         merge_commit: MERGE_COMMIT.to_owned(),
+                        served_by: None,
                     },
                 )],
                 merged_at,
@@ -914,6 +939,60 @@ mod tests {
                 .unwrap(),
             0,
             "once"
+        );
+    }
+
+    /// The card goes when production is found carrying the merge of the work
+    /// it hangs off, with a reason that says so, and no card is filed for that
+    /// work again (ADR 0216).
+    #[test]
+    fn the_card_goes_when_production_already_carries_its_work() {
+        let hive = hive();
+        let task = park_merged(&hive, "Ship the fix", "", None, MERGED);
+        let now = MERGED + DAY + HOUR + 60;
+        let [card] = file_due(&hive, now)[..] else {
+            panic!("one card is filed");
+        };
+        let deployment = hive
+            .store
+            .record_partial_task_deployment(task, "production", "main 3333cccc", now)
+            .unwrap();
+        let read = hive
+            .store
+            .release_wait_reads(now)
+            .unwrap()
+            .into_iter()
+            .find(|read| read.task_id == task)
+            .expect("the stay is read");
+        hive.store
+            .record_release_waits(
+                &[(
+                    read,
+                    ReleaseWaitMerge::Merged {
+                        merged_at: MERGED,
+                        merge_commit: MERGE_COMMIT.to_owned(),
+                        served_by: Some(deployment.id.clone()),
+                    },
+                )],
+                now,
+            )
+            .unwrap();
+
+        assert_eq!(
+            hive.store
+                .withdraw_released_release_cards(now + 60)
+                .unwrap(),
+            1
+        );
+        let card = hive.store.get_decision_request(card).unwrap();
+        assert_eq!(card.state, DecisionRequestState::Withdrawn);
+        assert_eq!(
+            card.withdrawal_reason.as_deref(),
+            Some(RELEASE_CARD_SERVED_WITHDRAWAL)
+        );
+        assert!(
+            due(&hive, now + 2 * DAY).is_empty(),
+            "nothing is due for it again"
         );
     }
 
