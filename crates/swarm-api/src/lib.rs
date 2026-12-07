@@ -99,6 +99,8 @@ mod terminal_socket;
 mod test_executable;
 mod tool_reconnects;
 mod tunnel;
+#[cfg(test)]
+mod undrawn_write_tests;
 mod unprompted_engine_updates;
 mod web_push;
 mod worker_description_ai;

@@ -238,6 +238,8 @@ pub use worker_engine_updates::{
 };
 mod notices;
 pub use notices::NoticeRead;
+mod undrawn_writes;
+pub use undrawn_writes::UndrawnWrite;
 mod notifications;
 mod terminal_control_projection;
 pub use notifications::{
@@ -578,7 +580,9 @@ const QUEEN_COMPACTIONS_SCHEMA_MARKER: i64 = 242;
 const NOTICES_SCHEMA_MARKER: i64 = 243;
 /// A wait the operator carries under another party's name is theirs (ADR 0210).
 const RELAYED_WAITS_SCHEMA_MARKER: i64 = 244;
-const CURRENT_SCHEMA_VERSION: i64 = RELAYED_WAITS_SCHEMA_MARKER;
+/// The write Swarm made to a terminal and never saw it draw (ADR 0212).
+const UNDRAWN_WRITES_SCHEMA_MARKER: i64 = 245;
+const CURRENT_SCHEMA_VERSION: i64 = UNDRAWN_WRITES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5305,6 +5309,9 @@ fn migrate_worker_skill_schema_steps(
             transaction,
             RELAYED_WAITS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < UNDRAWN_WRITES_SCHEMA_MARKER {
+        crate::undrawn_writes::migrate(transaction, UNDRAWN_WRITES_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12097,6 +12104,15 @@ mod tests {
             undo_sql: include_str!("fixtures/undo-relayed-operator-waits.sql"),
             probe_sql: "SELECT NOT EXISTS(SELECT 1 FROM task_waits
                         WHERE kind = 'outside' AND party LIKE '%, through the operator')",
+        },
+        // The write a terminal never drew (ADR 0212). TWO columns, so the undo
+        // names both, the one whose check reads the other first.
+        SchemaStep {
+            table: "worker_sessions",
+            artifact: "undrawn_write_marker",
+            undo_sql: "ALTER TABLE worker_sessions DROP COLUMN undrawn_write_sequence;
+                       ALTER TABLE worker_sessions DROP COLUMN undrawn_write_marker",
+            probe_sql: "",
         },
     ];
 
