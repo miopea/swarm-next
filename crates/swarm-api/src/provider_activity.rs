@@ -585,16 +585,70 @@ pub(super) fn classify_observed_activity(
     snapshot: &TerminalSnapshot,
 ) -> ProviderActivity {
     let activity = classify_provider_activity(provider, snapshot);
-    if activity != ProviderActivity::Unknown {
+    if matches!(
+        activity,
+        ProviderActivity::Active | ProviderActivity::AwaitingOperator
+    ) {
         return activity;
     }
     let mut parser = vt100::Parser::new(snapshot.rows, snapshot.columns, 0);
     parser.process(&snapshot.bytes);
-    if input_palette_is_resting(provider, &parser.screen().contents()) {
+    let visible = parser.screen().contents();
+    if provider == ProviderKind::ClaudeCode && claude_phrase_spinner_on_screen(&visible) {
+        return ProviderActivity::Active;
+    }
+    if activity == ProviderActivity::Unknown && input_palette_is_resting(provider, &visible) {
         ProviderActivity::Resting
     } else {
         activity
     }
+}
+
+/// Whether Claude's working line names what it is doing in several words, as
+/// a compaction does: "✶ Compacting conversation… (3s · ↓ 293 tokens)".
+///
+/// The engine reads a one-word verb only ("✽ Baking… (8m 38s)"), so during a
+/// compaction its one busy signal is the footer's "esc to interrupt". A
+/// delivery typed into the box replaces that footer, and the screen then read
+/// at rest for the rest of the compaction (measured on Claude Code 2.1.337).
+/// Swarm's own `/compact` runs for 40–60 s after a run (ADR 0208), so deliveries
+/// were written into it, sat unsent in Queen's prompt, and were sent again once
+/// the operator pressed Enter.
+///
+/// Required, to tell the live line from text that only resembles it: a
+/// spinner frame at the very start of the row (a reply is indented), a phrase
+/// of plain words, the ellipsis, and the elapsed time. A finished compaction
+/// clears the screen, so the line is gone once it ends.
+fn claude_phrase_spinner_on_screen(visible: &str) -> bool {
+    visible
+        .lines()
+        .rev()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .take(24)
+        .any(claude_phrase_spinner_is_running)
+}
+
+fn claude_phrase_spinner_is_running(line: &str) -> bool {
+    // The engine's spinner frames, in its own order.
+    const SPINNER_FRAMES: [char; 7] = ['·', '✢', '✳', '✶', '✻', '✽', '*'];
+    let mut characters = line.chars();
+    if !characters
+        .next()
+        .is_some_and(|first| SPINNER_FRAMES.contains(&first))
+    {
+        return false;
+    }
+    let Some((phrase, after)) = characters.as_str().trim_start().split_once('…') else {
+        return false;
+    };
+    phrase
+        .split(' ')
+        .all(|word| !word.is_empty() && word.chars().all(char::is_alphabetic))
+        && after
+            .trim_start()
+            .strip_prefix('(')
+            .is_some_and(|elapsed| elapsed.starts_with(|glyph: char| glyph.is_ascii_digit()))
 }
 
 /// Returns true when the provider is idle but its current prompt already owns
@@ -1803,6 +1857,74 @@ mod tests {
                 .events
                 .is_empty(),
             "nothing changed, nothing recorded"
+        );
+    }
+
+    /// A Claude screen in the middle of a compaction, as Claude Code 2.1.337
+    /// drew it: the working line, a tip, then the input box and its footer.
+    fn compacting(composer: &str, footer: &str) -> TerminalSnapshot {
+        snapshot(&format!(
+            "❯ /compact\r\n✶ Compacting conversation… (3s · ↓ 293 tokens)\r\n  ⎿  Tip: Use /permissions to pre-approve tools\r\n{RULE}\r\n❯ {composer}\r\n{RULE}\r\n  {footer}"
+        ))
+    }
+
+    /// Measured on a throwaway Claude: once a delivery sits in the box the
+    /// footer reads "paste again to expand", the interrupt hint is gone, and
+    /// the compaction read as a resting prompt. `/compact` opens no turn, so
+    /// the turn report says the last turn ended and adds nothing.
+    #[test]
+    fn a_compaction_is_work_whatever_its_footer_says() {
+        let with_a_delivery = compacting(
+            "[Swarm delivery run-7] [Pasted text #2 +7 lines]",
+            "paste again to expand",
+        );
+        // What the engine alone reads. If it learns the line, the check here
+        // has nothing left to add and goes.
+        assert_eq!(
+            classify_provider_activity(ProviderKind::ClaudeCode, &with_a_delivery),
+            ProviderActivity::Resting
+        );
+        for screen in [
+            with_a_delivery,
+            compacting("", "? for shortcuts"),
+            compacting(
+                "",
+                "⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+            ),
+        ] {
+            assert_eq!(
+                classify_observed_activity(ProviderKind::ClaudeCode, &screen),
+                ProviderActivity::Active
+            );
+            assert_eq!(
+                read(&screen, Some(&turn(ProviderTurnPhase::Ended)), 0).activity,
+                ProviderActivity::Active
+            );
+        }
+    }
+
+    /// Only the live working line is work. A finished compaction clears it, a
+    /// finished turn leaves a past tense, and a line merely shaped like it, in
+    /// a reply or without an elapsed time, is not Claude's own.
+    #[test]
+    fn what_only_resembles_the_working_line_is_not_work() {
+        for above in [
+            "❯ /compact\r\n  ⎿  Compacted (ctrl+o to see full summary)",
+            "✻ Crunched for 4s · done 1:27 PM",
+            "  ✶ Compacting conversation… (3s · ↓ 293 tokens)",
+            "* Reading the notes… (see above)",
+            "✶ Compacting conversation, again… (3s)",
+        ] {
+            assert_eq!(
+                classify_observed_activity(ProviderKind::ClaudeCode, &claude_at_rest(above)),
+                ProviderActivity::Resting,
+                "{above}"
+            );
+        }
+        assert_ne!(
+            classify_observed_activity(ProviderKind::Codex, &compacting("", "? for shortcuts")),
+            ProviderActivity::Active,
+            "Claude's line, read only for Claude"
         );
     }
 }
