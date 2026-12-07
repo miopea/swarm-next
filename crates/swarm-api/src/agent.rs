@@ -929,7 +929,7 @@ struct AgentMcp {
 /// what one of them accepts. So the pin would not have fired, and this bump is
 /// by judgement rather than by the test catching it. Worth knowing before
 /// trusting the pin as complete.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 50;
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 51;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -939,7 +939,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 50;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 49. Update this and the revision together.
+/// The served surface as of revision 51. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -948,7 +948,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 50;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "14d3948582514ef5770084cb8005216b127760dc4e1e5dc5e8961bf218bd8572";
+    "8f843bc8f19316b9798313aac32c7c4962a4af17f04dfbb03b95ca2d6854bb56";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1266,6 +1266,7 @@ impl ServerHandler for AgentMcp {
             correct_task_record_tool(),
             amend_task_facts_tool(),
             record_task_note_tool(),
+            post_notice_tool(),
             propose_github_review_tool(),
             retitle_task_tool(),
             record_no_deployment_tool(),
@@ -1445,6 +1446,7 @@ impl AgentMcp {
             "swarm_correct_task_record" => self.correct_task_record(arguments),
             "swarm_amend_task_facts" => self.amend_task_facts(arguments),
             "swarm_record_task_note" => self.record_task_note(arguments),
+            "swarm_post_notice" => self.post_notice(arguments),
             "swarm_propose_github_review" => self.propose_github_review(arguments),
             "swarm_retitle_task" => self.retitle_task(arguments),
             "swarm_list_jira_comments" => self.list_jira_comments(arguments).await,
@@ -4901,6 +4903,35 @@ swarm_read_task_history before acting on it."
         }))
     }
 
+    /// Posts a read-later notice for the operator (ADR 0209). Nothing waits
+    /// on it, and the linked task, when given, must be one this agent reaches.
+    fn post_notice(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<PostNoticeInput>(arguments)?;
+        let task_id = input
+            .task_id
+            .as_deref()
+            .map(|task| self.task_evidence_may_reach(task))
+            .transpose()?;
+        let id = self
+            .tasks
+            .store()
+            .post_notice(
+                self.principal.worker_id,
+                &input.title,
+                &input.body,
+                task_id,
+                crate::unix_timestamp(),
+            )?
+            .map_err(|refusal| ApplicationError::Refused(refusal.describe().to_owned()))?;
+        structured(json!({
+            "notice_id": id,
+            "task_id": task_id,
+            "posted": "On the operator's Notices page, unread. Nothing waits on it: it is not in \
+                       Needs you and asks the operator for nothing. Old notices age out after 90 \
+                       days, or once 1,000 newer ones exist.",
+        }))
+    }
+
     /// Records the review this worker suggests the operator submit (ADR 0176).
     /// Posts nothing: only the operator's press on the card does.
     fn propose_github_review(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
@@ -5759,6 +5790,13 @@ struct AmendTaskFactsInput {
 struct RecordTaskNoteInput {
     task_id: String,
     note: String,
+}
+
+#[derive(Deserialize)]
+struct PostNoticeInput {
+    title: String,
+    body: String,
+    task_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -7067,6 +7105,33 @@ fn record_task_note_tool() -> Tool {
                 }
             },
             "required": ["task_id", "note"],
+            "additionalProperties": false
+        }),
+        false,
+    )
+}
+
+fn post_notice_tool() -> Tool {
+    tool(
+        "swarm_post_notice",
+        "Post a notice for the operator to READ, not to act on: a digest, a heads-up, a summary of something that already happened. It lands on the operator's Notices page, outside Needs you, and nothing waits on it; the operator only marks it read. Anything that needs the operator to do, answer or choose something is not a notice: block the task on the operator, or ask with swarm_request_decision. Post once per thing worth reading, not as a status update; notices age out after 90 days.",
+        &json!({
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "One line, at most 120 characters, that says what the notice is about."
+                },
+                "body": {
+                    "type": "string",
+                    "description": "Plain text, at most 16384 bytes. Line breaks are kept. Write it for someone reading later, without your context."
+                },
+                "task_id": {
+                    "type": "string",
+                    "description": "Optional: a task you hold or finished that the notice is about. The page links to it."
+                }
+            },
+            "required": ["title", "body"],
             "additionalProperties": false
         }),
         false,
@@ -12958,6 +13023,97 @@ mod tests {
         );
     }
 
+    /// A notice is for reading, not acting on (ADR 0209): a worker posts one
+    /// about its own task, it reaches the operator's notices unread, and it
+    /// leaves the task and Needs you exactly as they were.
+    #[tokio::test]
+    async fn a_worker_posts_a_notice_the_operator_reads_later() {
+        let (bridge, store, _queen_id, worker_id, _) = setup();
+        let worker_token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Proof the German strings", "/workspace/swarm-next")
+            .unwrap();
+        store
+            .transition_task(task.id, swarm_domain::TaskState::Ready)
+            .unwrap();
+        store
+            .assign_task_to_worker_as(
+                task.id,
+                worker_id,
+                &swarm_domain::TaskActivityActor::operator(),
+            )
+            .unwrap();
+        store
+            .transition_task(task.id, swarm_domain::TaskState::Active)
+            .unwrap();
+        let other = store
+            .create_task("Someone else's work", "/workspace/swarm-next")
+            .unwrap();
+        let before = store.get_task(task.id).unwrap();
+        let post = |arguments: Value| {
+            let bridge = bridge.clone();
+            let token = worker_token.clone();
+            async move {
+                response_json(
+                    handle(
+                        bridge,
+                        plain_state(),
+                        mcp_request(
+                            Some(&token),
+                            "tools/call",
+                            &json!({ "name": "swarm_post_notice", "arguments": arguments }),
+                        ),
+                    )
+                    .await,
+                )
+                .await
+            }
+        };
+
+        let posted = post(json!({
+            "title": "Proofing digest",
+            "body": "Two values flagged.\nEverything else ships as written.",
+            "task_id": task.id.to_string(),
+        }))
+        .await;
+        assert_ne!(posted["result"]["isError"], true, "{posted}");
+        let refused = post(json!({
+            "title": "Not mine",
+            "body": "b",
+            "task_id": other.id.to_string(),
+        }))
+        .await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let too_long = post(json!({ "title": "t", "body": "b".repeat(16_385) })).await;
+        assert_eq!(too_long["result"]["isError"], true, "{too_long}");
+
+        let notices = store.notices(crate::unix_timestamp(), 10).unwrap();
+        assert_eq!(notices.retained_count, 1, "refused posts stored nothing");
+        let notice = &notices.notices[0];
+        assert_eq!(
+            (
+                notice.title.as_str(),
+                notice.task_id,
+                notice.posted_by,
+                notice.read_at
+            ),
+            ("Proofing digest", Some(task.id), worker_id, None)
+        );
+        assert!(
+            notice.body.contains("\nEverything else"),
+            "line breaks are kept"
+        );
+        let after = store.get_task(task.id).unwrap();
+        assert_eq!(
+            (before.state, before.updated_at),
+            (after.state, after.updated_at),
+            "posting a notice does not touch the task"
+        );
+    }
+
     /// Assigning to a worker with no session reached nobody and said nothing.
     ///
     /// It returns a normal-looking task, so a coordinator has no reason to look
@@ -13412,6 +13568,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One line per pinned tool.
     async fn discovery_is_role_scoped_and_credentials_survive_bridge_recreation() {
         let (bridge, store, queen_id, worker_id, directory) = setup();
         let queen_path = bridge.ensure_worker_config(queen_id).unwrap();
@@ -13488,6 +13645,8 @@ mod tests {
                 // worker work by definition: the worker is the one whose
                 // prediction is worth timestamping before the outcome exists.
                 "swarm_record_task_note",
+                // ADR 0209: a notice for the operator to read, with nothing waiting on it.
+                "swarm_post_notice",
                 // ADR 0176: the worker that read the pull request proposes the
                 // review; only the operator's press posts it.
                 "swarm_propose_github_review",

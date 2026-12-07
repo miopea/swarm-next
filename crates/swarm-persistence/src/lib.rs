@@ -236,6 +236,8 @@ pub use worker_engine_auto_update::WorkerEngineAutoUpdate;
 pub use worker_engine_updates::{
     WorkerEngineUpdateAttempt, WorkerEngineUpdateInitiator, WorkerEngineUpdateOutcome,
 };
+mod notices;
+pub use notices::NoticeRead;
 mod notifications;
 mod terminal_control_projection;
 pub use notifications::{
@@ -572,7 +574,9 @@ const RELEASE_CARDS_SCHEMA_MARKER: i64 = 240;
 const PERMISSION_PROMPTS_SCHEMA_MARKER: i64 = 241;
 /// Each `/compact` Swarm sends Queen after a run is kept with the run (ADR 0208).
 const QUEEN_COMPACTIONS_SCHEMA_MARKER: i64 = 242;
-const CURRENT_SCHEMA_VERSION: i64 = QUEEN_COMPACTIONS_SCHEMA_MARKER;
+/// Read-later notices workers post for the operator (ADR 0209).
+const NOTICES_SCHEMA_MARKER: i64 = 243;
+const CURRENT_SCHEMA_VERSION: i64 = NOTICES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5290,6 +5294,9 @@ fn migrate_worker_skill_schema_steps(
             transaction,
             QUEEN_COMPACTIONS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < NOTICES_SCHEMA_MARKER {
+        crate::notices::migrate(transaction, NOTICES_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12059,6 +12066,13 @@ mod tests {
             undo_sql: "DROP TABLE queen_compactions;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'queen_compactions')",
+        },
+        SchemaStep {
+            table: "notices",
+            artifact: "notices",
+            undo_sql: "DROP TABLE notices;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'notices')",
         },
     ];
 

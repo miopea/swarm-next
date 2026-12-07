@@ -28,6 +28,7 @@ mod independent_check;
 mod membership_renewal;
 mod must_not_touch;
 mod night_watch;
+mod notices;
 mod operator_answers;
 mod operator_interviews;
 mod ops_tickets;
@@ -82,6 +83,7 @@ pub use independent_check::*;
 pub use membership_renewal::*;
 pub use must_not_touch::*;
 pub use night_watch::*;
+pub use notices::*;
 pub use operator_answers::*;
 pub use operator_interviews::*;
 pub use ops_tickets::*;
@@ -169,6 +171,7 @@ domain_id!(StewardshipId);
 domain_id!(ProviderConversationId);
 domain_id!(ConversationRecoveryId);
 domain_id!(WorkerRevivalAttemptId);
+domain_id!(NoticeId);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

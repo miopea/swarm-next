@@ -77,6 +77,18 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
       first_observed_at: now, observations: 1 }],
   };
   const cpuOnlyPressure = new URLSearchParams(window.location.search).get("machinePressure") === "cpu-only";
+  // Read-later notices (ADR 0209): one unread digest on a task, one read heads-up.
+  if (path === "/api/v1/notices") return {
+    retention_days: 90, max_retained: 1000, retained_count: 2, unread_count: 1, notices: [
+      { id: "00000000-0000-7000-8000-00000000a001", title: "Translation proofing digest: 2 values flagged",
+        body: "Two values need a second look before they ship:\n- de: library.issues.pdf reads \"Problem\" where an issue is meant\n- es: help.title is in English\n\nEverything else ships as written.",
+        task_id: null, task_title: null, posted_by: "fixture-worker", posted_by_name: "Fictional platform worker",
+        posted_at: now - 300, read_at: null },
+      { id: "00000000-0000-7000-8000-00000000a002", title: "Heads-up: nightly import ran long",
+        body: "It finished, 12 minutes later than usual. Nothing to do.", task_id: null, task_title: null,
+        posted_by: "fixture-worker", posted_by_name: "Fictional platform worker", posted_at: now - 7200, read_at: now - 3600 },
+    ],
+  };
   if (path === "/api/v1/runtime/queen-history") return {
     retention_days: 30, max_retained: 4096, retained_count: 2, records: [
       { run_id: "fixture-run-b", finished_on_build: "1.6.0-dev-fictional-run", trigger: "actionable_work", requested_at: now-400, delivered_at: now-396,
