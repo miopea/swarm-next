@@ -1,4 +1,5 @@
 import type { Task } from "../api";
+import { laneOf } from "../tasks/taskWait";
 
 /**
  * How a worker's open work is summarised: the natural progression, so a chip
@@ -84,12 +85,18 @@ export function workerWork(tasks: Task[]): WorkerWork {
     return stateOrder || left.position - right.position || left.created_at - right.created_at;
   })[0];
 
-  const counts = new Map<Task["state"], number>();
-  open.forEach((task) => counts.set(task.state, (counts.get(task.state) ?? 0) + 1));
+  // Blocked counts the Blocked lane only; work waiting on a date or someone
+  // off the board reads as scheduled, right after it (ADR 0210).
+  const counts = new Map<string, number>();
+  open.forEach((task) => {
+    const key = laneOf(task) === "scheduled" ? "scheduled" : task.state;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  });
   const summary = WORK_ORDER
-    .map((state) => {
-      const count = counts.get(state) ?? 0;
-      const label = state === "awaiting_release" ? "awaiting release" : state;
+    .flatMap((state): string[] => (state === "blocked" ? ["blocked", "scheduled"] : [state]))
+    .map((key) => {
+      const count = counts.get(key) ?? 0;
+      const label = key === "awaiting_release" ? "awaiting release" : key;
       return count ? `${count} ${label}` : undefined;
     })
     .filter(Boolean)

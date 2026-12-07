@@ -835,7 +835,10 @@ export type FederationStewardHiveObservation = {
   hive_id: string;
   ready_swarm_task_count: number;
   active_swarm_task_count: number;
+  /** The Blocked lane only (ADR 0210). */
   blocked_swarm_task_count: number;
+  /** Waiting on a date or someone off the board. Absent from a Keeper before ADR 0210. */
+  scheduled_swarm_task_count?: number;
   review_swarm_task_count: number;
   active_jira_claim_count: number;
   last_shared_activity_at: number | null;

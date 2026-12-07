@@ -158,6 +158,54 @@ pub(crate) fn migrate_queen_waits(
     transaction.pragma_update(None, "user_version", version)
 }
 
+/// Moves each open outside wait whose party is the operator under another
+/// name, "a tester, through the operator", to Needs you as an operator action
+/// (ADR 0210). It rested in Scheduled until its Recheck, where nobody asked
+/// the operator. The same rule refuses that form at block time from now on.
+///
+/// Data only, and only the current block of open blocked tasks: a closed
+/// block is history, left as it was written.
+pub(crate) fn migrate_relayed_operator_waits(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    let open: Vec<(String, i64, String)> = transaction
+        .prepare(&format!(
+            "SELECT task_id, block_sequence, party FROM task_waits
+             WHERE kind = 'outside'
+               AND block_sequence = (SELECT {BLOCK_ENTRY} FROM tasks t
+                   WHERE t.id = task_waits.task_id AND t.state = 'blocked'
+                     AND t.removed_at IS NULL)"
+        ))?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (task_id, block_sequence, party) in open {
+        if !swarm_domain::party_is_the_operator(&party) {
+            continue;
+        }
+        // Said in the task's history, so a reader can tell why a task that
+        // was due back at its Recheck is in Needs you instead.
+        transaction.execute(
+            "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+             VALUES (?1, 'noted', ?2, 'system', NULL)",
+            params![
+                task_id,
+                format!(
+                    "Swarm read this block's wait on \"{party}\" as the operator's to move: \
+                     it is in Needs you until they press Done, and no longer comes back at \
+                     its Recheck. Its words are unchanged."
+                )
+            ],
+        )?;
+        transaction.execute(
+            "UPDATE task_waits SET kind = 'operator_action', party = NULL, resume_at = NULL
+             WHERE task_id = ?1 AND block_sequence = ?2",
+            params![task_id, block_sequence],
+        )?;
+    }
+    transaction.pragma_update(None, "user_version", version)
+}
+
 /// What a task parked on Queen by an earlier release says when it moves.
 const QUEEN_WAIT_MIGRATED: &str = "Swarm read this block as waiting on Queen, who is on the \
      board: it is in her queue until she answers on it, and no longer comes back at its \
@@ -1609,6 +1657,136 @@ mod tests {
                 .resumed
                 .iter()
                 .all(|resumed| *resumed != parked),
+            "it no longer comes back at its old Recheck"
+        );
+    }
+    fn recheck(store: &TaskStore) -> String {
+        swarm_domain::format_rfc3339_seconds(now(store) + 2 * 86_400)
+    }
+
+    /// Blocks a task on "a tester, through the operator" as releases before
+    /// ADR 0210 recorded it: an outside wait, then its party. The form is
+    /// refused at block time now.
+    fn block_as_older_releases_did(store: &TaskStore, task: TaskId) {
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on: Tester\nNeeds: the tester's answer on the build\nRecheck: {}",
+                    recheck(store)
+                ),
+            )
+            .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_waits SET party = 'A tester, through the operator'
+                 WHERE task_id = ?1",
+                [task.to_string()],
+            )
+            .unwrap();
+    }
+
+    /// A wait an earlier release took as an outside party although it named
+    /// the operator moves to Needs you with its words unchanged. A true
+    /// outside party keeps its wait in Scheduled, and a block the task has
+    /// since left stays as history (ADR 0210).
+    #[test]
+    fn the_migration_brings_waits_the_operator_carries_into_needs_you() {
+        let (store, relayed) = active_task("Check the build on a phone");
+        block_as_older_releases_did(&store, relayed);
+        let before = store.get_task(relayed).unwrap();
+        assert_eq!(before.lane, Some(swarm_domain::BlockedLane::Scheduled));
+        assert!(
+            store.operator_waits().unwrap().is_empty(),
+            "nobody asked them"
+        );
+        let worker = before.assigned_worker_id.unwrap();
+        let start = |title: &str| {
+            let task = store.create_task(title, "/workspace").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            store.assign_task_to_worker(task.id, worker).unwrap();
+            store.transition_task(task.id, TaskState::Active).unwrap();
+            task.id
+        };
+        let vendor = start("Store review");
+        store
+            .transition_task_with_note(
+                vendor,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on: App Review\nNeeds: the build approved\nRecheck: {}",
+                    recheck(&store)
+                ),
+            )
+            .unwrap();
+        let left = start("Already back");
+        block_as_older_releases_did(&store, left);
+        store.transition_task(left, TaskState::Ready).unwrap();
+        let history = |store: &TaskStore| -> String {
+            store
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT kind FROM task_waits WHERE task_id = ?1",
+                    [left.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(history(&store), "outside");
+
+        let mut connection = store.connection().unwrap();
+        let transaction = connection.transaction().unwrap();
+        migrate_relayed_operator_waits(&transaction, crate::RELAYED_WAITS_SCHEMA_MARKER).unwrap();
+        transaction.commit().unwrap();
+        drop(connection);
+
+        let moved = store.get_task(relayed).unwrap();
+        let wait = moved.wait.clone().expect("the wait is kept");
+        assert_eq!(wait.kind, TaskWaitKind::OperatorAction);
+        assert_eq!(wait.needs, "the tester's answer on the build");
+        assert_eq!((wait.party, wait.resume_at), (None, None));
+        assert_eq!(moved.next_move_owner, NextMoveOwner::Operator);
+        assert_eq!(moved.lane, Some(swarm_domain::BlockedLane::Blocked));
+        assert_eq!(
+            moved.blocked_note, before.blocked_note,
+            "its words are unchanged"
+        );
+        let asked: Vec<TaskId> = store
+            .operator_waits()
+            .unwrap()
+            .iter()
+            .map(|wait| wait.task_id)
+            .collect();
+        assert_eq!(asked, vec![relayed], "it is in Needs you");
+        let said: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1 AND kind = 'noted'
+                 ORDER BY sequence DESC LIMIT 1",
+                [relayed.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            said.contains("\"A tester, through the operator\"") && said.contains("Needs you"),
+            "{said}"
+        );
+        let outside = store.get_task(vendor).unwrap();
+        assert_eq!(outside.wait.unwrap().kind, TaskWaitKind::Outside);
+        assert_eq!(outside.lane, Some(swarm_domain::BlockedLane::Scheduled));
+        assert_eq!(history(&store), "outside", "a closed block is history");
+        assert!(
+            store
+                .resume_cleared_waits(i64::MAX / 2)
+                .unwrap()
+                .resumed
+                .iter()
+                .all(|resumed| *resumed != relayed),
             "it no longer comes back at its old Recheck"
         );
     }

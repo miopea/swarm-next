@@ -1,5 +1,6 @@
 import type { JiraTaskLink, Task, TaskPriority, TaskState } from "../api";
 import { prerequisiteOutstanding } from "../api/tasks";
+import { laneOf } from "./taskWait";
 import TaskCiStatus from "./TaskCiStatus";
 import { taskAgeTitle, taskCreatedOn } from "./taskAge";
 
@@ -45,6 +46,9 @@ export function taskStateLabel(task: Task): string {
     if (task.dispatch_state === "uncertain") return "Delivery unconfirmed";
   }
   if (task.state === "ready" && task.assigned_worker_id) return "Assigned";
+  // Blocked means waiting on the board (ADR 0210). Work waiting on a date or a
+  // party off the board comes back by itself, and says so.
+  if (laneOf(task) === "scheduled") return "Scheduled";
   // Finished is not the same as shown to be live. Calling it completed claims
   // more than anyone has established, which is the distinction between
   // committed and deployed drawn everywhere else here.
@@ -78,7 +82,7 @@ export default function TaskMetadata({ task, jiraLink, busy, onRetryJira, operat
           section below keeps its label, because there it distinguishes. */}
       <section className="task-metadata-section" aria-label="Swarm details">
         <dl>
-          <div><dt>Status</dt><dd><span className={`task-state state-${task.state}${task.state === "completed" && task.closed_unverifiable ? " unverifiable" : task.state === "completed" && !task.closed_on_evidence ? " unverified" : draftWaitingOn(task) > 0 ? " waiting" : ""}`} title={task.state === "completed" && task.closed_unverifiable ? "Finished, and recorded as impossible to verify now. Nobody established where this went; this is a record of that, not evidence that it shipped." : task.state === "completed" && !task.closed_on_evidence ? "The work is finished. Nothing has recorded where it is running, and no nothing-to-deploy claim has been approved, so nothing has shown it to be live." : draftWaitingOn(task) > 0 ? "This draft waits for the unfinished tasks listed on it. It comes back to Queen when they finish; nothing is needed from you until then." : undefined}>{taskStateLabel(task)}</span></dd></div>
+          <div><dt>Status</dt><dd><span className={`task-state state-${task.state}${task.state === "completed" && task.closed_unverifiable ? " unverifiable" : task.state === "completed" && !task.closed_on_evidence ? " unverified" : draftWaitingOn(task) > 0 ? " waiting" : laneOf(task) === "scheduled" ? " scheduled" : ""}`} title={task.state === "completed" && task.closed_unverifiable ? "Finished, and recorded as impossible to verify now. Nobody established where this went; this is a record of that, not evidence that it shipped." : task.state === "completed" && !task.closed_on_evidence ? "The work is finished. Nothing has recorded where it is running, and no nothing-to-deploy claim has been approved, so nothing has shown it to be live." : draftWaitingOn(task) > 0 ? "This draft waits for the unfinished tasks listed on it. It comes back to Queen when they finish; nothing is needed from you until then." : undefined}>{taskStateLabel(task)}</span></dd></div>
           <div><dt>Priority</dt><dd><span className={`task-priority priority-${task.priority}`}>{priorityLabels[task.priority]}</span></dd></div>
           {operatorToken && (task.state === "review" || task.state === "awaiting_release") && <TaskCiStatus task={task} operatorToken={operatorToken} />}
           {/* The date, with the elapsed time in the tooltip. It was the other

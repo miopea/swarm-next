@@ -969,7 +969,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .steward-observation-title { display: grid; min-width: 0; gap: 3px; }
 .steward-observation-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steward-observation-title small { color: var(--muted); font-size: .64rem; line-height: 1.35; }
-.steward-observations dl { display: grid; grid-template-columns: repeat(5, minmax(42px, 1fr)); gap: 4px; margin: 0; }
+/* Two rows of three: Ready, Active, Blocked over Scheduled, Review, Jira owned.
+   Scheduled made it six (ADR 0210), which no longer fits one row beside the
+   Hive's name. */
+.steward-observations dl { display: grid; grid-template-columns: repeat(3, minmax(42px, 1fr)); gap: 4px; margin: 0; }
 .steward-observations dl > div { display: grid; justify-items: center; gap: 2px; min-width: 0; padding: 5px 3px; border-radius: 7px; background: var(--surface-soft); }
 .steward-observations dt { overflow: hidden; max-width: 100%; color: var(--quiet); font-size: .58rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .steward-observations dd { margin: 0; color: var(--text); font-size: .78rem; font-weight: 750; }
@@ -1320,6 +1323,17 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 /* The commit an independent check covers, quieter than its verdict (ADR 0171). */
 .task-ci-at { color: var(--muted); font-weight: 400; }
 .task-description { grid-area: description; display: -webkit-box; align-self: start; margin: 0; overflow: hidden; color: var(--muted); font-size: .75rem; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* What a blocked card waits on (ADR 0210). A row of its own under the title,
+   so it never takes the description's place in the card's grid. */
+.task-wait { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; color: var(--muted); font-size: .78rem; line-height: 1.4; }
+.task-wait > span { min-width: 0; overflow-wrap: anywhere; }
+/* The operator owes the move, so the card says so in Needs you's own colours. */
+.task-waiting-on-you { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 10px; border: 1px solid var(--attention-badge-ring); border-radius: 999px; color: var(--on-accent); background: var(--attention-badge); font-size: .72rem; font-weight: 700; white-space: nowrap; }
+button.task-waiting-on-you { cursor: pointer; }
+button.task-waiting-on-you:hover { filter: brightness(.95); }
+/* Scheduled work comes back by itself, so it is drawn quieter than a block. */
+.task-state.scheduled, .task-card.lane-scheduled { --state: var(--muted); }
+.task-lane-empty { margin: 8px 0 0; }
 .protected-worker { display: inline-flex; align-items: center; min-height: 30px; padding: 0 10px; border: 1px solid var(--good); border-radius: 999px; color: var(--good); background: var(--good-soft); font-size: .72rem; }
 .task-assignment-cell { grid-area: assignment; display: grid; align-content: center; gap: 7px; min-width: 0; }
 .task-assignment-cell > button { width: 100%; min-height: 30px; padding: 5px 9px; font-size: .73rem; }
@@ -1430,6 +1444,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   .task-description { align-self: start; }
   .task-assignment-cell, .task-actions { align-self: end; }
   .task-actions { justify-content: flex-start; }
+  .task-wait { grid-column: 1 / -1; }
 }
 
 @container task-board (max-width: 760px) {
@@ -2543,6 +2558,7 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .task-card h4 { align-self: auto; margin: 14px 0 15px; font-size: 1rem; }
   .task-metadata-section dl > div { grid-template-columns: 78px minmax(0, 1fr); gap: 10px; }
   .task-description { align-self: auto; margin: -6px 0 15px; font-size: .78rem; }
+  .task-wait { margin: -6px 0 15px; }
   .task-assignment-cell { width: 100%; margin-top: auto; }
   .assignment-row { width: 100%; }
   .task-dispatch { align-self: auto; margin: 8px 0 0; }
@@ -2793,7 +2809,7 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .steward-observations > header small { max-width: none; text-align: left; }
   .steward-observations > ul { grid-template-columns: minmax(0, 1fr); }
   .steward-observations > ul > li { grid-template-columns: minmax(0, 1fr); }
-  .steward-observations dl { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .steward-observations dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .keeper-hive-list li { grid-template-columns: 38px minmax(0, 1fr); }
   .keeper-hive-list .keeper-role-badge { grid-column: 2; justify-self: start; }
   .keeper-work-list li, .keeper-steward-list li { grid-template-columns: minmax(0, 1fr); gap: 6px; }

@@ -140,3 +140,16 @@ test("abandoned work is closed and does not swell the open count", () => {
   expect(work.openCount).toBe(1);
   expect(work.summary).toBe("1 active");
 });
+
+test("work waiting on a date or someone off the board reads as scheduled, not blocked (ADR 0210)", () => {
+  const work = workerWork([
+    task("active", "active", 1),
+    { ...task("on-task", "blocked", 2), lane: "blocked" },
+    { ...task("store", "blocked", 3), lane: "scheduled" },
+    { ...task("date", "blocked", 4), lane: "scheduled" },
+    task("ready", "ready", 5),
+  ]);
+
+  expect(work.summary).toBe("1 active · 1 blocked · 2 scheduled · 1 ready");
+  expect(work.openCount).toBe(5);
+});

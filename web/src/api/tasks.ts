@@ -158,6 +158,12 @@ export type Task = {
    * moves. `cleared` is as of when it was read.
    */
   wait?: TaskWait | null;
+  /**
+   * The board lane of a blocked task, read by the server from its wait (ADR
+   * 0210): "scheduled" waits on a date or a party off the board and comes back
+   * by itself; "blocked" waits on the board. Absent when not blocked.
+   */
+  lane?: "blocked" | "scheduled";
   prerequisites?: TaskPrerequisite[];
   assigned_worker_id: string | null;
   assigned_session_id: string | null;

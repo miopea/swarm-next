@@ -576,7 +576,9 @@ const PERMISSION_PROMPTS_SCHEMA_MARKER: i64 = 241;
 const QUEEN_COMPACTIONS_SCHEMA_MARKER: i64 = 242;
 /// Read-later notices workers post for the operator (ADR 0209).
 const NOTICES_SCHEMA_MARKER: i64 = 243;
-const CURRENT_SCHEMA_VERSION: i64 = NOTICES_SCHEMA_MARKER;
+/// A wait the operator carries under another party's name is theirs (ADR 0210).
+const RELAYED_WAITS_SCHEMA_MARKER: i64 = 244;
+const CURRENT_SCHEMA_VERSION: i64 = RELAYED_WAITS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5298,6 +5300,12 @@ fn migrate_worker_skill_schema_steps(
     if schema_version < NOTICES_SCHEMA_MARKER {
         crate::notices::migrate(transaction, NOTICES_SCHEMA_MARKER)?;
     }
+    if schema_version < RELAYED_WAITS_SCHEMA_MARKER {
+        crate::task_waits::migrate_relayed_operator_waits(
+            transaction,
+            RELAYED_WAITS_SCHEMA_MARKER,
+        )?;
+    }
     Ok(())
 }
 
@@ -7718,6 +7726,12 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
             Some("external_condition") => Some(swarm_domain::TaskPark::ExternalCondition),
             _ => None,
         },
+        // Before `wait`, which moves into the task below (ADR 0210).
+        lane: swarm_domain::BlockedLane::of(
+            TaskState::from_str(&state).unwrap_or(TaskState::Draft),
+            wait.as_ref(),
+            row.get(25)?,
+        ),
         wait,
         outcome_delivery_state: outcome_delivery_state
             .map(|value| TaskOutcomeDeliveryState::from_str(&value))
@@ -12073,6 +12087,16 @@ mod tests {
             undo_sql: "DROP TABLE notices;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'notices')",
+        },
+        // A wait the operator carries under another name is theirs (ADR 0210).
+        // Data only, so the undo plants one in the old form and the probe says
+        // no open block still has it.
+        SchemaStep {
+            table: "task_waits",
+            artifact: "relayed_operator_waits",
+            undo_sql: include_str!("fixtures/undo-relayed-operator-waits.sql"),
+            probe_sql: "SELECT NOT EXISTS(SELECT 1 FROM task_waits
+                        WHERE kind = 'outside' AND party LIKE '%, through the operator')",
         },
     ];
 

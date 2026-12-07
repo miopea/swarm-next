@@ -2374,7 +2374,14 @@ pub struct FederationStewardHiveObservation {
     pub hive_id: HiveId,
     pub ready_swarm_task_count: usize,
     pub active_swarm_task_count: usize,
+    /// Blocked work in the Blocked lane only: waiting on another task, on
+    /// Queen or the operator, or naming nothing (ADR 0210). A Keeper before
+    /// that counted every blocked task here.
     pub blocked_swarm_task_count: usize,
+    /// Blocked work waiting on a date or a party off the board (ADR 0210).
+    /// Zero from a Keeper before that, which counted it as blocked.
+    #[serde(default)]
+    pub scheduled_swarm_task_count: usize,
     pub review_swarm_task_count: usize,
     pub active_jira_claim_count: usize,
     pub last_shared_activity_at: Option<i64>,

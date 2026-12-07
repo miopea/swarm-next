@@ -220,11 +220,11 @@ describe("QueuesView", () => {
     expect(screen.getByText("Waiting on 1 prerequisite")).toBeVisible();
     rerender(<QueuesView {...props} tasks={[{ ...blocked, prerequisites: [{ ...prerequisite, state: "completed" }] }]} />);
     expect(screen.getByText("Blocked · Queen reassessment needed")).toBeVisible();
-    rerender(<QueuesView {...props} tasks={[{ ...blocked, blocked_until: 200 }]} />);
+    rerender(<QueuesView {...props} tasks={[{ ...blocked, blocked_until: 200, lane: "scheduled" }]} />);
     expect(screen.getByText("Scheduled hold")).not.toBeVisible();
     fireEvent.click(screen.getByText("Show 1 scheduled task"));
     expect(screen.getByText("Scheduled hold")).toBeVisible();
-    rerender(<QueuesView {...props} tasks={[{ ...blocked, blocked_until: 100 }]} />);
+    rerender(<QueuesView {...props} tasks={[{ ...blocked, blocked_until: 100, lane: "scheduled" }]} />);
     expect(screen.getByText("Blocked · Queen reassessment needed")).toBeVisible();
     rerender(<QueuesView {...props} tasks={[{ ...blocked, next_move_owner: "operator", prerequisites: [prerequisite], blocked_until: 200 }]} />);
     expect(screen.getByText("Waiting for your decision")).toBeVisible();
@@ -232,7 +232,7 @@ describe("QueuesView", () => {
     expect(props.onOpenTask).not.toHaveBeenCalled();
   });
   test("shows recorded holds, due reassessment and clears stale deadlines outside Blocked", () => {
-    const blocked = task({ state: "blocked", next_move_owner: "blocked", blocked_until: 200 });
+    const blocked = task({ state: "blocked", next_move_owner: "blocked", blocked_until: 200, lane: "scheduled" });
     const props = { workers: [], onOpenTask: vi.fn() };
     const { rerender } = render(<QueuesView {...props} tasks={[blocked]} now={100_000} />);
     fireEvent.click(screen.getByText("Show 1 scheduled task"));
@@ -241,7 +241,7 @@ describe("QueuesView", () => {
     expect(screen.getByText("Recorded hold ended · Queen reassesses remaining blockers")).toBeVisible();
     rerender(<QueuesView {...props} tasks={[{ ...blocked, state: "ready", next_move_owner: "worker" }]} now={200_000} />);
     expect(screen.queryByText(/Recorded hold|Scheduled hold/)).not.toBeInTheDocument();
-    rerender(<QueuesView {...props} tasks={[{ ...blocked, blocked_until: null, blocked_note: "Maybe tomorrow" }]} now={200_000} />);
+    rerender(<QueuesView {...props} tasks={[{ ...blocked, blocked_until: null, lane: "blocked", blocked_note: "Maybe tomorrow" }]} now={200_000} />);
     expect(screen.queryByText(/Recorded hold|Scheduled hold/)).not.toBeInTheDocument();
     rerender(<QueuesView {...props} tasks={[{ ...blocked, blocked_until: Number.NaN }]} now={200_000} />);
     expect(screen.getByText("Recorded hold deadline unavailable")).toBeVisible();
@@ -249,7 +249,7 @@ describe("QueuesView", () => {
 
   test("only recorded future holds are parked, while operator decisions and missing evidence remain visible", () => {
     const onOpenTask = vi.fn();
-    const scheduled = task({ id: "later", title: "Wait for the approved window", state: "blocked", next_move_owner: "blocked", blocked_until: 200 });
+    const scheduled = task({ id: "later", title: "Wait for the approved window", state: "blocked", next_move_owner: "blocked", blocked_until: 200, lane: "scheduled" });
     const decision = task({ id: "you", title: "Operator choice", state: "blocked", next_move_owner: "operator", blocked_until: 200 });
     const unknown = task({ id: "unknown", title: "No recorded owner", state: "blocked", next_move_owner: undefined, blocked_until: 200 });
     const noteOnly = task({ id: "note", title: "Prose is not a clock", state: "blocked", next_move_owner: "blocked", blocked_note: "Park until next year" });
@@ -265,6 +265,16 @@ describe("QueuesView", () => {
     expect(screen.getByText(scheduled.title)).toBeVisible();
     expect(onOpenTask).not.toHaveBeenCalled();
     expect(scheduled.state).toBe("blocked");
+  });
+  test("an outside wait is scheduled by its Recheck, and a wait on the board stays blocked (ADR 0210)", () => {
+    const outside = task({ id: "store", title: "Store review", state: "blocked", next_move_owner: "blocked", lane: "scheduled",
+      wait: { kind: "outside", needs: "the build approved", party: "App Review", resume_at: 200, done_at: null, cleared: false } });
+    const onBoard = task({ id: "upstream", title: "After the contract", state: "blocked", next_move_owner: "blocked", lane: "blocked",
+      wait: { kind: "task", needs: "the contract finishes", party: null, resume_at: null, done_at: null, cleared: false } });
+    render(<QueuesView tasks={[outside, onBoard]} workers={[]} onOpenTask={vi.fn()} now={100_000} />);
+    expect(screen.getByRole("link", { name: "Scheduled 1" })).toBeVisible();
+    expect(screen.getByText(outside.title)).not.toBeVisible();
+    expect(screen.getByText(onBoard.title)).toBeVisible();
   });
   test("shows Queen's recorded pacing without inventing a task or retaining it after progress", () => {
     const status: QueenAutomationStatus = { enabled: true, state: "queued", run_id: "run", trigger: "actionable_work", actionable_count: 1, attempts: 0, requested_at: 1, delivered_at: null, finished_at: null, outcome: null, waiting_reason: "Pacing Queen's next review after a recent delivery" };
