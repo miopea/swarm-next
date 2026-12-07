@@ -3,6 +3,7 @@ import { terminalApplicationEvidence } from "../terminal/TerminalApplicationEvid
 import { terminalFitEvidence } from "../terminal/TerminalFitEvidence";
 import { terminalGrantEvidence } from "../terminal/TerminalGrantEvidence";
 import { currentPageActivity, PageActivityEvidence } from "./pageActivityEvidence";
+import { TimeAway } from "./timeAway";
 
 /** Browser-owned, content-free evidence. Never pass input or terminal bytes here. */
 export const BROWSER_METRICS = ["long_task", "interaction", "route", "terminal_render", "terminal_reconnect", "terminal_grant", "terminal_socket", "terminal_restore"] as const;
@@ -28,7 +29,8 @@ export class BrowserPerformanceRecorder {
   #buckets: Bucket[] = [];
   #incidents: Incident[] = [];
   #hourlySink: ((metric: BrowserMetric, duration: number, at: number) => void) | undefined;
-  constructor(private readonly now: () => number = Date.now) {}
+  #droppedAway = 0;
+  constructor(private readonly now: () => number = Date.now, readonly away: TimeAway = new TimeAway()) {}
 
   /** One optional Dogfood owner; it receives only validated numeric samples. */
   attachHourlySink(sink: (metric: BrowserMetric, duration: number, at: number) => void): () => void {
@@ -39,6 +41,12 @@ export class BrowserPerformanceRecorder {
 
   record(metric: BrowserMetric, durationMs: number): void {
     if (!validMetric(metric) || !Number.isFinite(durationMs) || durationMs < 0 || durationMs > EXPIRY_MS) return;
+    // A duration across hidden, frozen, cached or sleeping time measures the
+    // absence, not the work (ADR 0207): it enters no evidence at all.
+    if (this.away.overlaps(durationMs)) {
+      this.#droppedAway = Math.min(this.#droppedAway + 1, Number.MAX_SAFE_INTEGER);
+      return;
+    }
     const now = this.now();
     this.#hourlySink?.(metric, Math.round(durationMs), now);
     const at = Math.floor(now / BUCKET_MS) * BUCKET_MS;
@@ -69,6 +77,9 @@ export class BrowserPerformanceRecorder {
       incident.buckets = incident.buckets.slice(-20);
     }
   }
+
+  /** Samples dropped since load because they spanned time away. */
+  get droppedAway(): number { return this.#droppedAway; }
 
   snapshot() {
     this.#prune(this.now());
@@ -146,6 +157,17 @@ export function installBrowserPerformanceCapture(): () => void {
   window.addEventListener("focus", observeActivity);
   window.addEventListener("blur", observeActivity);
   document.addEventListener("visibilitychange", observeActivity);
+  const away = browserPerformance.away;
+  const syncAway = () => away.sync();
+  const frozen = () => away.leave("frozen");
+  const resumed = () => away.back("frozen");
+  const cached = () => away.leave("cached");
+  const restored = () => away.back("cached");
+  document.addEventListener("visibilitychange", syncAway);
+  document.addEventListener("freeze", frozen);
+  document.addEventListener("resume", resumed);
+  window.addEventListener("pagehide", cached);
+  window.addEventListener("pageshow", restored);
   observed = [];
   if (typeof PerformanceObserver !== "undefined") {
     for (const type of ["longtask", "event"]) {
@@ -178,6 +200,11 @@ export function installBrowserPerformanceCapture(): () => void {
     window.removeEventListener("focus", observeActivity);
     window.removeEventListener("blur", observeActivity);
     document.removeEventListener("visibilitychange", observeActivity);
+    document.removeEventListener("visibilitychange", syncAway);
+    document.removeEventListener("freeze", frozen);
+    document.removeEventListener("resume", resumed);
+    window.removeEventListener("pagehide", cached);
+    window.removeEventListener("pageshow", restored);
     persist();
     installed = false;
     observed = [];
@@ -187,6 +214,7 @@ export function installBrowserPerformanceCapture(): () => void {
 export function readBrowserPerformance() {
   if (previous && Date.now() - previous.captured_at > EXPIRY_MS) previous = undefined;
   return { collection: installed ? "active" : "not_installed", supported_observers: [...observed], current: browserPerformance.snapshot(), before_reload: previous,
+    time_away: { dropped_samples: browserPerformance.droppedAway, retained_periods: browserPerformance.away.retained },
     recent_interactions: recentInteractions.snapshot(), terminal_application: terminalApplicationEvidence.snapshot(),
     terminal_fit: terminalFitEvidence.snapshot(), terminal_grant_request: terminalGrantEvidence.snapshot() };
 }

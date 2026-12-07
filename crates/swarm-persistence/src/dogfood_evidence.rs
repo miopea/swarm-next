@@ -197,6 +197,7 @@ mod tests {
             count: 1,
             total_ms: 10,
             max_ms: 10,
+            ..TimingAggregate::default()
         };
         assert!(
             store
@@ -222,6 +223,44 @@ mod tests {
             Err(EvidenceError::Conflict)
         ));
         assert_eq!(store.browser_evidence(next.hour, 100).unwrap(), vec![next]);
+    }
+
+    #[test]
+    fn the_largest_bucketed_capture_fits_the_payload_cap_and_reads_back() {
+        // Nine six-digit buckets and eight five-digit ones is the longest
+        // histogram whose samples still sum to the largest valid count.
+        let mut buckets = [10_000; swarm_domain::TIMING_BUCKETS];
+        buckets[..9].fill(100_000);
+        buckets[16] += 1_000_000 - buckets.iter().sum::<u32>();
+        let widest = TimingAggregate {
+            count: 1_000_000,
+            total_ms: 86_400_000_000_000,
+            max_ms: 86_400_000,
+            buckets,
+        };
+        let mut largest = evidence(u128::MAX);
+        largest.build = "9".repeat(128);
+        largest.revision = u32::MAX;
+        largest.long_task = widest;
+        largest.interaction = widest;
+        largest.route = widest;
+        largest.terminal_render = widest;
+        largest.terminal_reconnect = widest;
+        largest.terminal_grant = widest;
+        largest.terminal_socket = widest;
+        largest.terminal_restore = widest;
+        assert!(serde_json::to_string(&largest).unwrap().len() <= 4_096);
+        let store = TaskStore::in_memory().unwrap();
+        assert!(
+            store
+                .record_browser_evidence(&largest, largest.hour)
+                .unwrap()
+                .updated
+        );
+        assert_eq!(
+            store.browser_evidence(largest.hour, 100).unwrap(),
+            vec![largest]
+        );
     }
 
     #[test]
