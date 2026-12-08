@@ -14,6 +14,7 @@ mod claude_transcripts;
 mod control_room;
 mod conversation_recovery;
 mod conversation_selection;
+mod date_sources;
 mod decision_clarification;
 mod decisions;
 mod deployment_completion;
@@ -71,6 +72,7 @@ pub use claude_transcripts::{
 pub use control_room::*;
 pub use conversation_recovery::*;
 pub use conversation_selection::*;
+pub use date_sources::*;
 pub use decision_clarification::*;
 pub use decisions::*;
 pub use deployment_completion::*;
