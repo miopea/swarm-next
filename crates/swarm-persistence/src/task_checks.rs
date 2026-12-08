@@ -1,0 +1,899 @@
+//! Check tasks' storage (ADR 0222): one filed from a handoff's Check line, its
+//! clock started by the deployment it names, and how it came out.
+//!
+//! A Check task is an ordinary task for the worker who finished the work. It
+//! waits Blocked with no date until the deployment is recorded, then on a
+//! date wait for the deployment plus its After, so the return-at-a-date path
+//! hands it back. Its own handoff closes it: Swarm records the result and an
+//! empty commit report, and the sweep that settles work which built nothing
+//! completes it. A failed check also files a follow-up for the same worker.
+
+use rusqlite::{OptionalExtension as _, Transaction, params};
+use swarm_domain::{
+    CheckEnvironment, CheckRequest, CheckResult, HiveId, TaskActivityActor, TaskId, TaskPriority,
+    WorkerId,
+};
+
+use crate::{
+    ControlRoomEventKind, MAX_TASK_TITLE_BYTES, TaskStoreError, assign_task_within,
+    insert_control_room_event, insert_draft, task_waits::wait_block_entry,
+};
+
+/// The longest a wait's needs may be.
+const MAX_WAIT_NEEDS_CHARS: usize = 1000;
+
+pub(crate) fn migrate_task_checks(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_checks (
+             task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+             checks_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+             what TEXT NOT NULL CHECK (length(what) BETWEEN 1 AND 600),
+             after_seconds INTEGER NOT NULL CHECK (after_seconds BETWEEN 3600 AND 2592000),
+             environment TEXT NOT NULL CHECK (environment IN ('development','production')),
+             pass_when TEXT NOT NULL CHECK (length(pass_when) BETWEEN 1 AND 600),
+             filed_at INTEGER NOT NULL,
+             started_at INTEGER,
+             due_at INTEGER,
+             result TEXT CHECK (result IS NULL OR result IN ('pass','fail')),
+             follow_up_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+             CHECK ((started_at IS NULL) = (due_at IS NULL)),
+             CHECK (follow_up_task_id IS NULL OR result = 'fail'),
+             CHECK (checks_task_id != task_id)
+         );
+         CREATE INDEX IF NOT EXISTS task_checks_by_checked ON task_checks(checks_task_id);",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
+/// The check a Check task carries.
+pub(crate) struct CarriedCheck {
+    pub(crate) pass_when: String,
+    pub(crate) environment: CheckEnvironment,
+    pub(crate) due_at: Option<i64>,
+    /// Whether its result is recorded.
+    pub(crate) closed: bool,
+}
+
+/// The check `task_id` carries, if it is a Check task.
+pub(crate) fn carried_check(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+) -> Result<Option<CarriedCheck>, TaskStoreError> {
+    let row: Option<(String, String, Option<i64>, bool)> = transaction
+        .query_row(
+            "SELECT pass_when, environment, due_at, result IS NOT NULL FROM task_checks
+             WHERE task_id = ?1",
+            [task_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    row.map(|(pass_when, environment, due_at, closed)| {
+        Ok(CarriedCheck {
+            pass_when,
+            environment: CheckEnvironment::parse(&environment)
+                .ok_or_else(|| TaskStoreError::IntegrityFailure("check environment".into()))?,
+            due_at,
+            closed,
+        })
+    })
+    .transpose()
+}
+
+/// Reads what a move to Review or Awaiting release says about checks
+/// (ADR 0222): the Check line a finished task's handoff carries, or the
+/// result a Check task's own handoff gives.
+///
+/// A Check task hands in its result by moving to Review, and not before it
+/// is due, since a fix is not checked before it has run. One already closed
+/// is not read again: its handoff quotes its own Pass when line, which is not
+/// a new Check.
+pub(crate) fn read_handoff(
+    target: swarm_domain::TaskState,
+    note: &str,
+    carried: Option<&CarriedCheck>,
+    now: i64,
+) -> Result<(Option<CheckRequest>, Option<CheckResult>), TaskStoreError> {
+    use swarm_domain::TaskState;
+    if !matches!(target, TaskState::Review | TaskState::AwaitingRelease) {
+        return Ok((None, None));
+    }
+    let Some(check) = carried else {
+        let request = swarm_domain::parse_check_line(note)
+            .map_err(|error| TaskStoreError::InvalidCheck(error.message()))?;
+        return Ok((request, None));
+    };
+    if check.closed {
+        return Ok((None, None));
+    }
+    if target != TaskState::Review {
+        return Err(TaskStoreError::InvalidCheck(format!(
+            "A Check task closes on its result, by moving to Review with:\n{}",
+            swarm_domain::CHECK_RESULT_FORM
+        )));
+    }
+    match check.due_at {
+        None => Err(TaskStoreError::InvalidCheck(format!(
+            "This check has not started: it waits for the {} deployment of the work it checks, \
+             and comes back to you when it is due.",
+            check.environment.as_str()
+        ))),
+        Some(due) if due > now => Err(TaskStoreError::InvalidCheck(format!(
+            "This check is not due for another {}: a fix is read once it has run as long as \
+             the check says. It comes back to you then.",
+            duration_words(((due - now + 3599) / 3600).max(1) * 3600)
+        ))),
+        Some(_) => swarm_domain::parse_check_result(note, &check.pass_when)
+            .map(|result| (None, Some(result)))
+            .map_err(|error| TaskStoreError::InvalidCheck(error.message(&check.pass_when))),
+    }
+}
+
+/// Cuts `text` to at most `bytes`, on a character boundary.
+fn clip(text: &str, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let mut end = bytes.saturating_sub(3);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+fn duration_words(seconds: i64) -> String {
+    let plural = |count: i64, unit: &str| {
+        if count == 1 {
+            format!("1 {unit}")
+        } else {
+            format!("{count} {unit}s")
+        }
+    };
+    if seconds % (7 * 86_400) == 0 {
+        plural(seconds / (7 * 86_400), "week")
+    } else if seconds % 86_400 == 0 {
+        plural(seconds / 86_400, "day")
+    } else if seconds % 3600 == 0 {
+        plural(seconds / 3600, "hour")
+    } else {
+        plural(seconds / 60, "minute")
+    }
+}
+
+/// Writes a state change the way a transition records one, for a task this
+/// module has just made.
+fn record_state(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+    from: &str,
+    to: &str,
+    note: &str,
+) -> Result<(), TaskStoreError> {
+    transaction.execute(
+        "UPDATE tasks SET state = ?2, updated_at = unixepoch() WHERE id = ?1",
+        params![task_id.to_string(), to],
+    )?;
+    transaction.execute(
+        "INSERT INTO task_activity (task_id, kind, from_state, to_state, note, actor_kind, actor_id)
+         VALUES (?1, 'state_changed', ?2, ?3, ?4, 'system', NULL)",
+        params![task_id.to_string(), from, to, note],
+    )?;
+    Ok(())
+}
+
+fn note_on(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+    note: &str,
+) -> Result<(), TaskStoreError> {
+    transaction.execute(
+        "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+         VALUES (?1, 'noted', ?2, 'system', NULL)",
+        params![task_id.to_string(), note],
+    )?;
+    Ok(())
+}
+
+/// What a filed task needs from the task it comes from.
+struct Origin {
+    hive_id: HiveId,
+    title: String,
+    workspace: String,
+    priority: TaskPriority,
+    worker: Option<WorkerId>,
+}
+
+fn origin(transaction: &Transaction<'_>, task_id: TaskId) -> Result<Origin, TaskStoreError> {
+    let (hive_id, title, workspace, priority, worker): (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = transaction.query_row(
+        // Filed on this Hive, for the worker who holds the task. Queen does
+        // not take a task's work, so a task she holds files its check
+        // unassigned, for her to route.
+        "SELECT (SELECT hive_id FROM local_hive_identity WHERE singleton = 1),
+                t.title, t.workspace, t.priority,
+                (SELECT p.id FROM worker_profiles p
+                 WHERE p.id = t.assigned_worker_id AND p.role != 'queen')
+         FROM tasks t WHERE t.id = ?1",
+        [task_id.to_string()],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
+    )?;
+    let integrity = |what: &str| TaskStoreError::IntegrityFailure(what.to_owned());
+    Ok(Origin {
+        hive_id: hive_id.parse().map_err(|_| integrity("hive id"))?,
+        title,
+        workspace,
+        priority: priority.parse().map_err(|_| integrity("task priority"))?,
+        worker: worker
+            .map(|worker| worker.parse().map_err(|_| integrity("worker id")))
+            .transpose()?,
+    })
+}
+
+/// Files the Check task a handoff's Check line asks for (ADR 0222), assigned
+/// to the worker who finished `checked`. Returns none when an open Check task
+/// already reads the same thing, as after a handoff is sent back and made
+/// again.
+pub(crate) fn file(
+    transaction: &Transaction<'_>,
+    checked: TaskId,
+    request: &CheckRequest,
+) -> Result<Option<TaskId>, TaskStoreError> {
+    let already: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_checks
+             WHERE checks_task_id = ?1 AND what = ?2 AND result IS NULL)",
+        params![checked.to_string(), request.what],
+        |row| row.get(0),
+    )?;
+    if already {
+        return Ok(None);
+    }
+    let origin = origin(transaction, checked)?;
+    let after = duration_words(request.after_seconds);
+    let environment = request.environment.as_str();
+    let id = insert_draft(
+        transaction,
+        origin.hive_id,
+        // Named for the work it checks, which is what the board needs to
+        // tell; what it reads is in its description.
+        &clip(&format!("Check: {}", origin.title), MAX_TASK_TITLE_BYTES),
+        &describe(&origin.title, checked, request),
+        TaskPriority::Normal,
+        &origin.workspace,
+        &TaskActivityActor::system(),
+    )?;
+    record_state(
+        transaction,
+        id,
+        "draft",
+        "ready",
+        &format!(
+            "Filed from the handoff of task {checked}, which carried a Check line (ADR 0222)."
+        ),
+    )?;
+    record_state(
+        transaction,
+        id,
+        "ready",
+        "blocked",
+        &format!("Waits for the {environment} deployment of task {checked}, then {after}."),
+    )?;
+    transaction.execute(
+        "INSERT INTO task_checks
+             (task_id, checks_task_id, what, after_seconds, environment, pass_when, filed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch())",
+        params![
+            id.to_string(),
+            checked.to_string(),
+            request.what,
+            request.after_seconds,
+            environment,
+            request.pass_when,
+        ],
+    )?;
+    if let Some(worker) = origin.worker {
+        assign_task_within(
+            transaction,
+            id,
+            worker,
+            &TaskActivityActor::system(),
+            "The worker that finished the work it checks.",
+        )?;
+    }
+    note_on(
+        transaction,
+        checked,
+        &format!(
+            "Filed Check task {id}: {what}, {after} after the {environment} deployment. \
+             Passes when: {pass_when}",
+            what = request.what,
+            pass_when = request.pass_when,
+        ),
+    )?;
+    start_if_already_deployed(transaction, id, checked, request)?;
+    insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
+    Ok(Some(id))
+}
+
+/// What a Check task's description tells its worker.
+fn describe(title: &str, checked: TaskId, request: &CheckRequest) -> String {
+    let after = duration_words(request.after_seconds);
+    let environment = request.environment.as_str();
+    format!(
+        "Check what \"{title}\" (task {checked}) shipped, once it has run.\n\n\
+         Check: {what}\n\
+         After: {after} from the {environment} deployment\n\
+         Pass when: {pass_when}\n\n\
+         It comes back to you {after} after the {environment} deployment is recorded on that \
+         task. Read what it names, then move this task to Review with:\n\n\
+         Read: <what you read, with its numbers>\n\
+         Pass when: {pass_when}\n\
+         Result: pass or fail\n\n\
+         A pass closes it. A fail closes it too, and files a follow-up for you linked to that task.",
+        what = request.what,
+        pass_when = request.pass_when,
+    )
+}
+
+/// Starts a just-filed check's clock at the latest deployment already
+/// recorded on `checked` that it names, when the handoff came after it.
+fn start_if_already_deployed(
+    transaction: &Transaction<'_>,
+    check: TaskId,
+    checked: TaskId,
+    request: &CheckRequest,
+) -> Result<(), TaskStoreError> {
+    let recorded: Vec<(String, i64, bool)> = {
+        let mut statement = transaction.prepare(
+            "SELECT environment, deployed_at, delivers_whole_task FROM task_deployments
+             WHERE task_id = ?1 ORDER BY deployed_at DESC LIMIT 64",
+        )?;
+        statement
+            .query_map([checked.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?
+    };
+    let named = recorded.into_iter().find(|(environment, _, whole)| {
+        request.environment.started_by(
+            environment,
+            swarm_domain::deployment_completes_task(environment, *whole),
+        )
+    });
+    if let Some((_, deployed_at, _)) = named {
+        start(
+            transaction,
+            check,
+            request.after_seconds,
+            &request.what,
+            deployed_at,
+        )?;
+    }
+    Ok(())
+}
+
+/// Starts the clock of every open check on `checked` that a deployment just
+/// recorded on it names (ADR 0222).
+pub(crate) fn start_clocks(
+    transaction: &Transaction<'_>,
+    checked: TaskId,
+    environment: &str,
+    completes_task: bool,
+    deployed_at: i64,
+) -> Result<(), TaskStoreError> {
+    let waiting: Vec<(String, String, i64, String)> = {
+        let mut statement = transaction.prepare(
+            "SELECT task_id, environment, after_seconds, what FROM task_checks
+             WHERE checks_task_id = ?1 AND started_at IS NULL AND result IS NULL",
+        )?;
+        statement
+            .query_map([checked.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?
+    };
+    for (check, named, after_seconds, what) in waiting {
+        let named = CheckEnvironment::parse(&named)
+            .ok_or_else(|| TaskStoreError::IntegrityFailure("check environment".into()))?;
+        if named.started_by(environment, completes_task) {
+            let check = check
+                .parse()
+                .map_err(|_| TaskStoreError::IntegrityFailure("check task id".into()))?;
+            start(transaction, check, after_seconds, &what, deployed_at)?;
+        }
+    }
+    Ok(())
+}
+
+/// Starts one check's clock: due After from the deployment, on a date wait
+/// that the return-at-a-date path hands back.
+fn start(
+    transaction: &Transaction<'_>,
+    check: TaskId,
+    after_seconds: i64,
+    what: &str,
+    deployed_at: i64,
+) -> Result<(), TaskStoreError> {
+    let due = deployed_at.saturating_add(after_seconds);
+    transaction.execute(
+        "UPDATE task_checks SET started_at = ?2, due_at = ?3
+         WHERE task_id = ?1 AND started_at IS NULL",
+        params![check.to_string(), deployed_at, due],
+    )?;
+    let needs: String = format!("The check is due: {what}")
+        .chars()
+        .take(MAX_WAIT_NEEDS_CHARS)
+        .collect();
+    // Only a Check task still waiting gets the date. One its worker moved on
+    // keeps what it has.
+    let changed = transaction.execute(
+        &format!(
+            "INSERT INTO task_waits
+                 (task_id, block_sequence, kind, needs, resume_at, created_at, actor_kind)
+             SELECT t.id, {entry}, 'date', ?2, ?3, unixepoch(), 'system'
+             FROM tasks t WHERE t.id = ?1 AND t.state = 'blocked'
+             ON CONFLICT(task_id, block_sequence) DO NOTHING",
+            entry = wait_block_entry!(),
+        ),
+        params![check.to_string(), needs, due],
+    )?;
+    if changed > 0 {
+        transaction.execute(
+            "UPDATE tasks SET blocked_until = ?2, updated_at = unixepoch() WHERE id = ?1",
+            params![check.to_string(), due],
+        )?;
+    }
+    insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
+    Ok(())
+}
+
+/// Records how a Check task came out, from its own handoff (ADR 0222), and
+/// an empty commit report, so the sweep that settles work which built
+/// nothing completes it. A fail files a follow-up for the same worker, once.
+pub(crate) fn record_result(
+    transaction: &Transaction<'_>,
+    check: TaskId,
+    result: CheckResult,
+    handoff: &str,
+) -> Result<(), TaskStoreError> {
+    let (checked, what, pass_when, follow_up): (String, String, String, Option<String>) =
+        transaction.query_row(
+            "SELECT checks_task_id, what, pass_when, follow_up_task_id FROM task_checks
+             WHERE task_id = ?1",
+            [check.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+    let checked: TaskId = checked
+        .parse()
+        .map_err(|_| TaskStoreError::IntegrityFailure("checked task id".into()))?;
+    transaction.execute(
+        "UPDATE task_checks SET result = ?2 WHERE task_id = ?1",
+        params![check.to_string(), result.as_str()],
+    )?;
+    transaction.execute(
+        "INSERT INTO task_commit_reports (task_id, workspace, repository_state, reported_at)
+         SELECT id, workspace, 'read', unixepoch() FROM tasks WHERE id = ?1
+         ON CONFLICT(task_id) DO NOTHING",
+        [check.to_string()],
+    )?;
+    match result {
+        CheckResult::Pass => note_on(
+            transaction,
+            checked,
+            &format!("Check task {check} passed: {what}. Its bar: {pass_when}"),
+        )?,
+        CheckResult::Fail if follow_up.is_none() => {
+            let follow_up =
+                file_follow_up(transaction, check, checked, &what, &pass_when, handoff)?;
+            note_on(
+                transaction,
+                checked,
+                &format!(
+                    "Check task {check} failed: {what}. Its bar: {pass_when}. Filed follow-up {follow_up}."
+                ),
+            )?;
+        }
+        CheckResult::Fail => {}
+    }
+    insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
+    Ok(())
+}
+
+fn file_follow_up(
+    transaction: &Transaction<'_>,
+    check: TaskId,
+    checked: TaskId,
+    what: &str,
+    pass_when: &str,
+    handoff: &str,
+) -> Result<TaskId, TaskStoreError> {
+    let origin = origin(transaction, check)?;
+    let checked_title: String = transaction.query_row(
+        "SELECT title FROM tasks WHERE id = ?1",
+        [checked.to_string()],
+        |row| row.get(0),
+    )?;
+    let description = format!(
+        "The check on \"{checked_title}\" (task {checked}) failed, so that work did not do \
+         what it was for. Find out why and fix it.\n\n\
+         Check: {what}\n\
+         Pass when: {pass_when}\n\n\
+         What Check task {check} read:\n{handoff}"
+    );
+    let id = insert_draft(
+        transaction,
+        origin.hive_id,
+        &clip(
+            &format!("Follow-up: {checked_title} failed its check"),
+            MAX_TASK_TITLE_BYTES,
+        ),
+        &clip(&description, crate::MAX_TASK_DESCRIPTION_BYTES),
+        origin.priority,
+        &origin.workspace,
+        &TaskActivityActor::system(),
+    )?;
+    record_state(
+        transaction,
+        id,
+        "draft",
+        "ready",
+        &format!("Filed because Check task {check} failed (ADR 0222)."),
+    )?;
+    if let Some(worker) = origin.worker {
+        assign_task_within(
+            transaction,
+            id,
+            worker,
+            &TaskActivityActor::system(),
+            "The worker whose check failed.",
+        )?;
+    }
+    transaction.execute(
+        "UPDATE task_checks SET follow_up_task_id = ?2 WHERE task_id = ?1",
+        params![check.to_string(), id.to_string()],
+    )?;
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use swarm_domain::{
+        BlockedLane, NextMoveOwner, ProviderKind, TaskId, TaskState, WorkerId, WorkerSessionId,
+    };
+
+    use crate::{TaskStore, TaskStoreError};
+
+    const BAR: &str = "fewer than 5 refusals an hour across the day";
+
+    fn handoff(environment: &str) -> String {
+        format!(
+            "Merged and reloaded.\n\
+             Check: the refusal count in the API log\n\
+             After: 24 hours from the {environment} deployment\n\
+             Pass when: {BAR}"
+        )
+    }
+
+    fn pass_note() -> String {
+        format!("Read: 3 refusals an hour at most, 41 in 24 hours\nPass when: {BAR}\nResult: pass")
+    }
+
+    fn now(store: &TaskStore) -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// A store with a running worker holding one Active task.
+    fn working(title: &str) -> (TaskStore, WorkerId, TaskId) {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker("Builder", ProviderKind::ClaudeCode, "/workspace", false, 1)
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let task = store.create_task(title, "/workspace").unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        (store, worker.id, task.id)
+    }
+
+    fn checks_on(store: &TaskStore, checked: TaskId) -> Vec<TaskId> {
+        let connection = store.connection().unwrap();
+        let mut statement = connection
+            .prepare("SELECT task_id FROM task_checks WHERE checks_task_id = ?1 ORDER BY filed_at")
+            .unwrap();
+        statement
+            .query_map([checked.to_string()], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|id| id.unwrap().parse().unwrap())
+            .collect()
+    }
+
+    fn queued_briefings(store: &TaskStore, task: TaskId) -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM task_dispatches WHERE task_id = ?1 AND state = 'queued'",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Files a check on a finished task and starts its clock `ago` seconds
+    /// before now, so it is due when `ago` is a day or more.
+    fn started_check(ago: i64) -> (TaskStore, WorkerId, TaskId, TaskId) {
+        let (store, worker, task) = working("Stop the refusal storm");
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("production"))
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        let at = now(&store) - ago;
+        store
+            .record_task_deployment(task, "production", "v1.2.3", at)
+            .unwrap();
+        (store, worker, task, check)
+    }
+
+    #[test]
+    fn a_check_line_files_a_check_task_that_waits_for_its_deployment() {
+        let (store, worker, task) = working("Stop the refusal storm");
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("production"))
+            .unwrap();
+        let [check] = checks_on(&store, task)[..] else {
+            panic!("one Check task");
+        };
+        let filed = store.get_task(check).unwrap();
+        assert_eq!(filed.title, "Check: Stop the refusal storm");
+        assert_eq!(filed.state, TaskState::Blocked);
+        assert_eq!(
+            filed.assigned_worker_id,
+            Some(worker),
+            "the worker who did the work"
+        );
+        assert_eq!(filed.lane, Some(BlockedLane::Scheduled));
+        assert_eq!(
+            filed.next_move_owner,
+            NextMoveOwner::Blocked,
+            "nobody owes a move before the deployment, Queen least of all"
+        );
+        assert!(filed.description.contains(BAR));
+        let carried = filed.check.unwrap();
+        assert_eq!(carried.checks_task_id, task);
+        assert_eq!(carried.checks_task_title, "Stop the refusal storm");
+        assert_eq!((carried.due_at, carried.result), (None, None));
+        assert_eq!(queued_briefings(&store, check), 0, "nothing to start yet");
+
+        // Handed back and handed off again with the same line: still one.
+        store.transition_task(task, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("production"))
+            .unwrap();
+        assert_eq!(checks_on(&store, task), vec![check]);
+
+        // Staging and this Hive's development build do not start a
+        // production clock.
+        let at = now(&store);
+        store
+            .record_partial_task_deployment(task, "staging slot", "abc", at)
+            .unwrap();
+        store
+            .record_partial_task_deployment(
+                task,
+                "this Hive, reloaded from its checkout",
+                "abc",
+                at,
+            )
+            .unwrap();
+        assert_eq!(store.get_task(check).unwrap().check.unwrap().due_at, None);
+
+        store
+            .record_task_deployment(task, "production", "v1.2.3", at)
+            .unwrap();
+        let started = store.get_task(check).unwrap();
+        let due = at + 24 * 3600;
+        assert_eq!(started.check.as_ref().unwrap().started_at, Some(at));
+        assert_eq!(started.check.as_ref().unwrap().due_at, Some(due));
+        assert_eq!(started.blocked_until, Some(due));
+        assert_eq!(started.lane, Some(BlockedLane::Scheduled));
+
+        assert!(
+            store
+                .resume_cleared_waits(due - 1)
+                .unwrap()
+                .resumed
+                .is_empty()
+        );
+        assert_eq!(
+            store.resume_cleared_waits(due).unwrap().resumed,
+            vec![check]
+        );
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Ready);
+        assert_eq!(queued_briefings(&store, check), 1, "its worker is told");
+    }
+
+    #[test]
+    fn a_wrongly_written_check_line_refuses_the_whole_handoff() {
+        let (store, _, task) = working("Stop the refusal storm");
+        let refused = store
+            .transition_task_with_note(
+                task,
+                TaskState::Review,
+                "Check: the refusal count\nPass when: fewer than 5 an hour",
+            )
+            .unwrap_err();
+        let TaskStoreError::InvalidCheck(said) = refused else {
+            panic!("refused as a Check line: {refused:?}");
+        };
+        assert!(said.contains("After:"), "{said}");
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
+        assert!(checks_on(&store, task).is_empty());
+    }
+
+    #[test]
+    fn a_deployment_recorded_before_the_handoff_starts_the_clock_at_filing() {
+        let (store, _, task) = working("Stop the refusal storm");
+        store
+            .transition_task_with_note(task, TaskState::Review, "Merged.")
+            .unwrap();
+        let at = now(&store) - 3600;
+        store
+            .record_partial_task_deployment(task, "production", "v1.2.3", at)
+            .unwrap();
+        // A later staging record does not hide the production one.
+        store
+            .record_partial_task_deployment(task, "staging slot", "v1.2.4", at + 60)
+            .unwrap();
+        store.transition_task(task, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("production"))
+            .unwrap();
+        let check = store.get_task(checks_on(&store, task)[0]).unwrap();
+        assert_eq!(check.check.unwrap().due_at, Some(at + 24 * 3600));
+        assert_eq!(check.blocked_until, Some(at + 24 * 3600));
+    }
+
+    #[test]
+    fn a_check_task_hands_in_its_result_only_when_due_and_against_its_bar() {
+        let (store, _, _, check) = started_check(3600);
+        store.transition_task(check, TaskState::Active).unwrap();
+        let early = store
+            .transition_task_with_note(check, TaskState::Review, &pass_note())
+            .unwrap_err();
+        assert!(
+            matches!(&early, TaskStoreError::InvalidCheck(said) if said.contains("not due for another 23 hours")),
+            "{early:?}"
+        );
+        let parked = store
+            .transition_task_with_note(check, TaskState::AwaitingRelease, &pass_note())
+            .unwrap_err();
+        assert!(
+            matches!(parked, TaskStoreError::InvalidCheck(_)),
+            "{parked:?}"
+        );
+
+        let (store, _, task, check) = started_check(25 * 3600);
+        store.resume_cleared_waits(now(&store)).unwrap();
+        store.transition_task(check, TaskState::Active).unwrap();
+        let reworded = store
+            .transition_task_with_note(
+                check,
+                TaskState::Review,
+                "Read: 9 an hour\nPass when: fewer than 10 refusals an hour\nResult: pass",
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&reworded, TaskStoreError::InvalidCheck(said) if said.contains(BAR)),
+            "the refusal gives the bar it was filed with: {reworded:?}"
+        );
+        store
+            .transition_task_with_note(check, TaskState::Review, &pass_note())
+            .unwrap();
+        let closed = store.get_task(check).unwrap();
+        assert_eq!(
+            closed.check.unwrap().result,
+            Some(swarm_domain::CheckResult::Pass)
+        );
+        let settled = store
+            .settle_reviewed_work_without_deployment_page(now(&store), None)
+            .unwrap();
+        assert!(settled.closed.contains(&check), "a check builds nothing");
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Completed);
+        let history = store.list_task_activity(task, 100).unwrap();
+        assert!(
+            history
+                .events
+                .iter()
+                .any(|line| line.note.starts_with(&format!("Check task {check} passed"))),
+            "the checked task says how its check came out"
+        );
+    }
+
+    #[test]
+    fn a_failed_check_files_one_follow_up_for_the_same_worker() {
+        let (store, worker, task, check) = started_check(25 * 3600);
+        store.resume_cleared_waits(now(&store)).unwrap();
+        store.transition_task(check, TaskState::Active).unwrap();
+        let fail = format!("Read: 9 refusals in the 14:00 hour\nPass when: {BAR}\nResult: fail");
+        store
+            .transition_task_with_note(check, TaskState::Review, &fail)
+            .unwrap();
+        let carried = store.get_task(check).unwrap().check.unwrap();
+        assert_eq!(carried.result, Some(swarm_domain::CheckResult::Fail));
+        let follow_up = store.get_task(carried.follow_up_task_id.unwrap()).unwrap();
+        assert_eq!(follow_up.state, TaskState::Ready);
+        assert_eq!(follow_up.assigned_worker_id, Some(worker));
+        assert!(
+            follow_up
+                .description
+                .contains("9 refusals in the 14:00 hour")
+        );
+        assert!(follow_up.description.contains(&task.to_string()));
+        assert_eq!(queued_briefings(&store, follow_up.id), 1);
+
+        // Sent back and handed in again with a plain answer: the closed
+        // check is not read again, and no second follow-up is filed.
+        store.transition_task(check, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(
+                check,
+                TaskState::Review,
+                "Answered: the reading came from the API log on the production host.",
+            )
+            .unwrap();
+        let follow_ups: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM tasks WHERE title LIKE 'Follow-up:%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(follow_ups, 1);
+    }
+
+    #[test]
+    fn an_open_check_holds_off_the_blocked_work_alarms() {
+        let (store, _, task) = working("Stop the refusal storm");
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("development"))
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        let held: bool = store
+            .connection()
+            .unwrap()
+            .query_row(
+                concat!(
+                    "SELECT ",
+                    crate::task_waits::typed_wait_holds!("task", "unixepoch()"),
+                    " FROM tasks task WHERE task.id = ?1"
+                ),
+                [check.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(held, "waiting for its deployment is not work nobody owns");
+    }
+}

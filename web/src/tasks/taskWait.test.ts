@@ -5,6 +5,30 @@ import { comesBackByItself, laneOf, returnsAt, scheduledLabel, waitLabel, waitLi
 const outside: TaskWait = { kind: "outside", needs: "The build approved.", party: "App Review", resume_at: 1_790_000_000, done_at: null, cleared: false };
 
 describe("wait labels", () => {
+  it("says a Check task starts at its deployment, then when it is due (ADR 0222)", () => {
+    const check = {
+      checks_task_id: "storm",
+      checks_task_title: "Stop the refusal storm",
+      what: "the refusal count",
+      after_seconds: 86_400,
+      environment: "production",
+      pass_when: "fewer than 5 an hour",
+    };
+    const waiting = { state: "blocked", lane: "scheduled", wait: null, blocked_until: null, prerequisites: [], check } as unknown as Task;
+    expect(scheduledLabel(waiting)).toBe("Starts after the production deployment of “Stop the refusal storm”");
+    expect(waitLine(waiting)).toBe("Starts after the production deployment");
+    expect(comesBackByItself(waiting)).toBe(true);
+
+    const started = { ...check, started_at: 1_789_913_600, due_at: 1_790_000_000 };
+    const due = { ...waiting, blocked_until: 1_790_000_000, check: started } as Task;
+    expect(scheduledLabel(due)).toMatch(/^Check due /);
+    expect(waitLine(due)).toMatch(/^Check due /);
+
+    // A closed check is an ordinary task again.
+    const closed = { ...due, check: { ...started, result: "pass" } } as Task;
+    expect(scheduledLabel(closed)).toMatch(/^A date, back /);
+  });
+
   it("drops a needs line's full stop before the time it comes back", () => {
     expect(waitLabel(outside)).toMatch(/^App Review: The build approved, back /);
     expect(waitLabel({ ...outside, resume_at: null })).toBe("App Review: The build approved.");

@@ -44,8 +44,19 @@ export function returnsAt(task: Task): number | null {
   return task.lane_through?.returns_at ?? task.wait?.resume_at ?? task.blocked_until ?? null;
 }
 
+/** A Check task with no result yet (ADR 0222). */
+function openCheck(task: Task) {
+  return task.check && !task.check.result ? task.check : null;
+}
+
 /** One line for a scheduled card: who or what it waits on, and when it is back. */
 export function scheduledLabel(task: Task) {
+  const check = openCheck(task);
+  if (check) {
+    return check.due_at
+      ? `Check due ${when(check.due_at)}`
+      : `Starts after the ${check.environment} deployment of “${check.checks_task_title}”`;
+  }
   const through = task.lane_through;
   if (through) {
     const back = through.returns_at ? `, back ${when(through.returns_at)}` : "";
@@ -66,6 +77,8 @@ function shortDate(seconds: number) {
  */
 export function waitLine(task: Task): string | null {
   if (task.state !== "blocked") return null;
+  const check = openCheck(task);
+  if (check) return check.due_at ? `Check due ${shortDate(check.due_at)}` : `Starts after the ${check.environment} deployment`;
   const through = task.lane_through;
   if (through) {
     if (task.lane === "waiting_on_others") return `Waiting on others through “${through.title}”${through.returns_at ? `, rechecks ${shortDate(through.returns_at)}` : ""}`;

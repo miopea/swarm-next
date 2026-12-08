@@ -12156,6 +12156,11 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "invalid_task_wait",
             error.to_string(),
         ),
+        // A Check line or a Check task's result written wrongly or too early
+        // (ADR 0222). The message carries the form that works.
+        TaskStoreError::InvalidCheck(_) => {
+            ApiError::new(StatusCode::BAD_REQUEST, "invalid_check", error.to_string())
+        }
         // ITS OWN CODE for the same reason as the refusal below: the approver
         // did nothing wrong, and the remedy is not in their hands. Reported as
         // invalid_task it reads as a malformed approval, which is how four
