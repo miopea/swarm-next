@@ -2,10 +2,10 @@
 
 - Status: Accepted
 - Date: 2026-12-08
-- Decided by: the operator, in an interview on 2026-12-08
-  (`docs/specs/blocked-scheduled-and-checks.md`, decision 8): "When a task's
-  work is split into its own tasks, the umbrella closes with links to them.
-  Each piece carries its own Check."
+- Decided by: the operator, in an interview on 2026-12-08. The spec records
+  it as decision 8 (`docs/specs/blocked-scheduled-and-checks.md`): "When a
+  task's work is split into its own tasks, the umbrella closes with links to
+  them. Each piece carries its own Check."
 
 ## Context
 
