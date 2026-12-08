@@ -875,6 +875,32 @@ mod tests {
     }
 
     #[test]
+    fn a_check_task_holds_itself_to_its_time_without_a_source() {
+        let (store, worker, _, check) = started_check(3600);
+        store.transition_task(check, TaskState::Active).unwrap();
+        let due = store
+            .get_task(check)
+            .unwrap()
+            .check
+            .unwrap()
+            .due_at
+            .unwrap();
+        // Its Check line is its source (ADR 0223).
+        store
+            .transition_task_with_note_as(
+                check,
+                TaskState::Blocked,
+                &format!(
+                    "Blocked until: {}",
+                    swarm_domain::format_rfc3339_seconds(due)
+                ),
+                &swarm_domain::TaskActivityActor::worker(worker),
+            )
+            .unwrap();
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Blocked);
+    }
+
+    #[test]
     fn an_open_check_holds_off_the_blocked_work_alarms() {
         let (store, _, task) = working("Stop the refusal storm");
         store

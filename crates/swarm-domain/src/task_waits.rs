@@ -183,7 +183,10 @@ pub const TASK_WAIT_FORMAT: &str = "Name the wait with marker lines in the Block
      No Recheck: the task is in her queue until she answers you on it.\n\
      - Someone off the board must act:\n  Waiting on: <who>\n  Needs: <what must happen>\n  \
      Recheck: <when to check again, e.g. 2026-10-20T13:00:00Z>\n\
-     - Nothing can happen until a date:\n  Blocked until: <e.g. 2026-11-16T14:00:00Z>\n\
+     - Someone set a date before which nothing can happen:\n  Blocked until: <e.g. 2026-11-16T14:00:00Z>\n  \
+     Source: decision <id>, message <id> (Queen's or the operator's, on this task), or task \
+     text \"<the task's words naming the date>\"\n  A worker does not give itself a date: work \
+     that can go on stays Ready, and finished work that needs watching takes a Check line.\n\
      Another worker on the board is not a wait: link the task it must finish with \
      prerequisite_id. Times are UTC with a Z, between one hour and 30 days ahead. The task \
      comes back to you by itself when the time arrives, the operator presses Done, or Queen \
