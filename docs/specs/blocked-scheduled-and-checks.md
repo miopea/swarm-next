@@ -204,6 +204,31 @@ handed in early by restating its After that way in its result.
 A Check's row says it is a Check and when its window closes, so it is not
 mistaken for held build work. There is no separate tab.
 
+## Settled in the third interview, 2026-12-08
+
+The operator asked why one worker's five Scheduled tasks were not being
+addressed. Each was waiting out its window. One had already failed, and two
+had read enough to judge.
+
+### 14. A broken bar fails at once
+
+A bar like "none in the window" cannot pass once one case breaks it. Such a
+Check is handed in as a fail as soon as it breaks, without waiting out its
+window. The operator chose "Yes, fail it at once".
+
+Built by ADR 0235. "Result: fail" is accepted once the Check's deployment is
+recorded, and the Check task notes it closed inside its window.
+
+### 15. An early pass is the operator's call
+
+A pass before the window closes is not decided by a count of cases. The
+operator's words: "I should be asked for my judgement". They chose a card
+Swarm checks over the worker quoting them.
+
+Built by ADR 0235. The worker asks on a card on the Check, and hands it in
+with "Early: decision <id>". Swarm refuses the hand-in unless the operator
+resolved that card, and the note quotes their answer.
+
 ## Edge cases settled
 
 - **A Check whose deployment never comes** stays in Scheduled, saying what it

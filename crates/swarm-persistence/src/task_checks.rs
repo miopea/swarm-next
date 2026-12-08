@@ -10,7 +10,9 @@
 //!
 //! A check whose bar is a count read at one moment is due at its deployment
 //! (ADR 0233): filed so with "After: at once", or handed in early by restating
-//! its After that way.
+//! its After that way. A fail is handed in once the check has started, and a
+//! pass before its time cites the operator's answer on a card on the Check
+//! (ADR 0235).
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use swarm_domain::{
@@ -172,21 +174,34 @@ pub(crate) struct CheckHandoff {
     pub(crate) line: Option<CheckRequest>,
     /// The result a Check task's own handoff gives.
     pub(crate) result: Option<CheckResult>,
-    /// Whether that handoff restated its After as at once, to hand it in
-    /// before its time because its bar is a count (ADR 0233).
-    pub(crate) at_once: bool,
+    /// Why that handoff came before the check was due, when it did.
+    pub(crate) early: Option<EarlyHandIn>,
+}
+
+/// Why a Check task was handed in before it was due.
+pub(crate) enum EarlyHandIn {
+    /// Its After was restated as at once, because its bar is a count read at
+    /// one moment (ADR 0233).
+    Count,
+    /// A fail: a bar that has broken cannot pass (ADR 0235).
+    Failed,
+    /// A pass on the operator's answer to a card on the Check (ADR 0235).
+    /// `answer` is what they chose, filled in once the card is confirmed.
+    Operator { decision: String, answer: String },
 }
 
 /// Reads what a move to Review or Awaiting release says about checks
 /// (ADR 0222): the Check line a finished task's handoff carries, or the
 /// result a Check task's own handoff gives.
 ///
-/// A Check task hands in its result by moving to Review, and not before it
-/// is due, since a fix is not checked before it has run. A bar that is a count
-/// read at one moment needs no time to run: restating its After as "at once
-/// from the <its> deployment" hands it in early, once that deployment is
-/// recorded (ADR 0233). One already closed is not read again: its handoff
-/// quotes its own Pass when line, which is not a new Check.
+/// A Check task hands in its result by moving to Review, once it has started.
+/// A pass waits until it is due, since a fix is not judged before it has run,
+/// with two exceptions: a bar that is a count read at one moment, restated as
+/// "at once from the <its> deployment" (ADR 0233), and the operator's answer
+/// on a card on the Check, cited on an "Early:" line (ADR 0235). A fail needs
+/// neither, since a bar that has broken cannot pass (ADR 0235). One already
+/// closed is not read again: its handoff quotes its own Pass when line, which
+/// is not a new Check.
 pub(crate) fn read_handoff(
     target: swarm_domain::TaskState,
     note: &str,
@@ -228,7 +243,7 @@ pub(crate) fn read_handoff(
             Some(Ok((CHECK_AT_ONCE_SECONDS, restated))) if restated == check.environment => {
                 Ok(CheckHandoff {
                     result: Some(result()?),
-                    at_once: true,
+                    early: Some(EarlyHandIn::Count),
                     ..CheckHandoff::default()
                 })
             }
@@ -236,19 +251,102 @@ pub(crate) fn read_handoff(
                 "This check counts from the {environment} deployment of the work it checks. \
                  Restate it as \"After: at once from the {environment} deployment\"."
             ))),
-            _ => Err(TaskStoreError::InvalidCheck(format!(
-                "This check is not due for another {}: a fix is read once it has run as long as \
-                 the check says. It comes back to you then. If its bar is a count read at one \
-                 moment, hand it in now with \"After: at once from the {environment} \
-                 deployment\" as well (ADR 0233).",
-                duration_words(((due - now + 3599) / 3600).max(1) * 3600)
-            ))),
+            _ => before_due(result()?, note, environment, due - now),
         },
         Some(_) => Ok(CheckHandoff {
             result: Some(result()?),
             ..CheckHandoff::default()
         }),
     }
+}
+
+/// A Check task's result handed in `left` seconds before it is due, with no
+/// restated After (ADR 0235): a fail is read now, and a pass only on the
+/// operator's answer an "Early:" line cites.
+fn before_due(
+    result: CheckResult,
+    note: &str,
+    environment: &str,
+    left: i64,
+) -> Result<CheckHandoff, TaskStoreError> {
+    let early = match (result, swarm_domain::early_pass_decision(note)) {
+        (CheckResult::Fail, _) => EarlyHandIn::Failed,
+        (CheckResult::Pass, Some(Ok(decision))) => EarlyHandIn::Operator {
+            decision,
+            answer: String::new(),
+        },
+        (CheckResult::Pass, Some(Err(_))) => {
+            return Err(TaskStoreError::InvalidCheck(format!(
+                "The Early line names no whole decision id. Write it as:\n{}",
+                swarm_domain::CHECK_EARLY_PASS_FORM
+            )));
+        }
+        (CheckResult::Pass, None) => {
+            return Err(TaskStoreError::InvalidCheck(format!(
+                "This check is not due for another {}: a fix is judged a pass once it has run as \
+                 long as the check says, and it comes back to you then. A fail can be handed in \
+                 now (ADR 0235). If its bar is a count read at one moment, add \"After: at once \
+                 from the {environment} deployment\" (ADR 0233). To pass it now, ask the operator \
+                 on a card on this Check whether it has read enough, and cite their answer \
+                 (ADR 0235):\n{}",
+                duration_words(((left + 3599) / 3600).max(1) * 3600),
+                swarm_domain::CHECK_EARLY_PASS_FORM
+            )));
+        }
+    };
+    Ok(CheckHandoff {
+        result: Some(result),
+        early: Some(early),
+        ..CheckHandoff::default()
+    })
+}
+
+/// Confirms the card an early pass cites is the operator's resolved answer on
+/// this Check, and fills in what they chose for its note (ADR 0235). The same
+/// test a date hold's decision source meets (ADR 0223): resolved, on this
+/// task, not superseded, and not a command card Queen granted.
+pub(crate) fn confirm_early_pass(
+    transaction: &Transaction<'_>,
+    check: TaskId,
+    handoff: &mut CheckHandoff,
+) -> Result<(), TaskStoreError> {
+    let Some(EarlyHandIn::Operator { decision, answer }) = &mut handoff.early else {
+        return Ok(());
+    };
+    let found: Option<(Option<String>, Option<String>)> = transaction
+        .query_row(
+            "SELECT d.resolution_action, d.resolution_answers FROM decision_requests d
+             JOIN task_decision_membership m ON m.decision_id = d.id AND m.task_id = ?2
+             WHERE d.id = ?1 AND d.state = 'resolved'
+               AND d.granted_by_queen IS NULL AND d.superseded_by IS NULL",
+            params![decision.as_str(), check.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((action, answers)) = found else {
+        return Err(TaskStoreError::InvalidCheck(format!(
+            "Decision {decision} is not the operator's resolved answer on a card on this Check. \
+             Ask them on a card on this Check whether it has read enough to pass now, and cite \
+             their answer once they give it (ADR 0235):\n{}",
+            swarm_domain::CHECK_EARLY_PASS_FORM
+        )));
+    };
+    let chosen = answers
+        .and_then(|text| {
+            serde_json::from_str::<std::collections::BTreeMap<String, Vec<String>>>(&text).ok()
+        })
+        .map(|picked| {
+            picked
+                .into_values()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .filter(|picked| !picked.is_empty())
+        .or(action)
+        .unwrap_or_default();
+    *answer = clip(&chosen, 300);
+    Ok(())
 }
 
 /// Cuts `text` to at most `bytes`, on a character boundary.
@@ -685,7 +783,7 @@ pub(crate) fn record_result(
     check: TaskId,
     result: CheckResult,
     handoff: &str,
-    at_once: bool,
+    early: Option<&EarlyHandIn>,
 ) -> Result<(), TaskStoreError> {
     type Row = (String, String, String, Option<String>, String, Option<i64>);
     let (checked, what, pass_when, follow_up, environment, due): Row = transaction.query_row(
@@ -706,23 +804,43 @@ pub(crate) fn record_result(
     let checked: TaskId = checked
         .parse()
         .map_err(|_| TaskStoreError::IntegrityFailure("checked task id".into()))?;
-    if at_once {
-        // Restated at once (ADR 0233): due at its deployment, as if filed so.
-        transaction.execute(
-            "UPDATE task_checks SET after_seconds = ?2, due_at = started_at
-             WHERE task_id = ?1 AND started_at IS NOT NULL",
-            params![check.to_string(), CHECK_AT_ONCE_SECONDS],
-        )?;
-        note_on(
+    let before = due.map_or_else(|| "its time".to_owned(), utc_minute);
+    match early {
+        Some(EarlyHandIn::Count) => {
+            // Restated at once (ADR 0233): due at its deployment, as if filed so.
+            transaction.execute(
+                "UPDATE task_checks SET after_seconds = ?2, due_at = started_at
+                 WHERE task_id = ?1 AND started_at IS NOT NULL",
+                params![check.to_string(), CHECK_AT_ONCE_SECONDS],
+            )?;
+            note_on(
+                transaction,
+                check,
+                &format!(
+                    "Handed in before {before}: its worker restated its After as at once from \
+                     the {environment} deployment, because its bar is a count read at one \
+                     moment (ADR 0233)."
+                ),
+            )?;
+        }
+        // The window stays as filed: the note says why it closed inside it.
+        Some(EarlyHandIn::Failed) => note_on(
             transaction,
             check,
             &format!(
-                "Handed in before {}: its worker restated its After as at once from the \
-                 {environment} deployment, because its bar is a count read at one moment \
-                 (ADR 0233).",
-                due.map_or_else(|| "its time".to_owned(), utc_minute),
+                "Handed in as a fail before {before}: a bar that has broken cannot pass, so it \
+                 closed without waiting out its window (ADR 0235)."
             ),
-        )?;
+        )?,
+        Some(EarlyHandIn::Operator { decision, answer }) => note_on(
+            transaction,
+            check,
+            &format!(
+                "Handed in as a pass before {before}, on the operator's answer to decision \
+                 {decision}: \"{answer}\" (ADR 0235)."
+            ),
+        )?,
+        None => {}
     }
     transaction.execute(
         "UPDATE task_checks SET result = ?2 WHERE task_id = ?1",
@@ -816,10 +934,11 @@ fn file_follow_up(
 #[cfg(test)]
 mod tests {
     use swarm_domain::{
-        BlockedLane, NextMoveOwner, ProviderKind, TaskId, TaskState, WorkerId, WorkerSessionId,
+        BlockedLane, DecisionRequestKind, DecisionUrgency, NextMoveOwner, ProviderKind, TaskId,
+        TaskState, WorkerId, WorkerSessionId,
     };
 
-    use crate::{TaskStore, TaskStoreError};
+    use crate::{NewDecisionRequest, TaskStore, TaskStoreError};
 
     const BAR: &str = "fewer than 5 refusals an hour across the day";
 
@@ -1406,6 +1525,149 @@ mod tests {
                 [],
             )
             .unwrap();
+    }
+
+    /// Raises a card on `task` asking the operator whether its check has read
+    /// enough to pass now.
+    fn card_on(store: &TaskStore, worker: WorkerId, task: TaskId) -> String {
+        store
+            .create_decision_request(&NewDecisionRequest {
+                requesting_worker_id: worker,
+                task_id: Some(task),
+                kind: DecisionRequestKind::Input,
+                urgency: DecisionUrgency::Normal,
+                title: "Pass this check now?",
+                summary: "It has read 21 of its 24 hours with no refusal storm.",
+                reason: "An early pass is the operator's call",
+                risk: "",
+                evidence: "",
+                suggested_action: "Pass it now",
+                allowed_actions: &["Pass it now".to_owned(), "Wait for its time".to_owned()],
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: None,
+                requested_script: None,
+            })
+            .unwrap()
+            .id
+            .to_string()
+    }
+
+    /// Back to Active after a card moved it, as its worker would.
+    fn active(store: &TaskStore, task: TaskId) {
+        if store.get_task(task).unwrap().state != TaskState::Active {
+            store.transition_task(task, TaskState::Active).unwrap();
+        }
+    }
+
+    fn handed_in_saying(store: &TaskStore, check: TaskId, words: &[&str]) -> bool {
+        store
+            .list_task_activity(check, 100)
+            .unwrap()
+            .events
+            .iter()
+            .any(|line| words.iter().all(|word| line.note.contains(word)))
+    }
+
+    #[test]
+    fn a_broken_bar_is_handed_in_as_a_fail_once_the_check_has_started() {
+        let fail = format!("Read: 9 refusals in the 14:00 hour\nPass when: {BAR}\nResult: fail");
+        // Its deployment is not recorded, so nothing has run to break the bar.
+        let (store, _, task) = working("Stop the refusal storm");
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("production"))
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        active(&store, check);
+        let unstarted = store
+            .transition_task_with_note(check, TaskState::Review, &fail)
+            .unwrap_err();
+        assert!(
+            matches!(&unstarted, TaskStoreError::InvalidCheck(said) if said.contains("has not started")),
+            "{unstarted:?}"
+        );
+
+        // Started an hour ago and due in 23: a fail closes it now.
+        let (store, worker, _, check) = started_check(3600);
+        active(&store, check);
+        store
+            .transition_task_with_note(check, TaskState::Review, &fail)
+            .unwrap();
+        let closed = store.get_task(check).unwrap().check.unwrap();
+        assert_eq!(closed.result, Some(swarm_domain::CheckResult::Fail));
+        assert_eq!(closed.after_seconds, 24 * 3600, "the window stays as filed");
+        let follow_up = store.get_task(closed.follow_up_task_id.unwrap()).unwrap();
+        assert_eq!(follow_up.assigned_worker_id, Some(worker));
+        assert!(
+            handed_in_saying(&store, check, &["Handed in as a fail before", "ADR 0235"]),
+            "the Check task says why it closed inside its window"
+        );
+    }
+
+    #[test]
+    fn an_early_pass_needs_the_operators_answer_on_a_card_on_the_check() {
+        let (store, worker, _, check) = started_check(3600);
+        active(&store, check);
+        let pass = |early: &str| format!("{}\n{early}", pass_note());
+        let refused = store
+            .transition_task_with_note(check, TaskState::Review, &pass_note())
+            .unwrap_err();
+        assert!(
+            matches!(&refused, TaskStoreError::InvalidCheck(said)
+                if said.contains("not due for another 23 hours")
+                    && said.contains("A fail can be handed in now")
+                    && said.contains("Early: decision")),
+            "the refusal says how to pass early: {refused:?}"
+        );
+        let unreadable = store
+            .transition_task_with_note(check, TaskState::Review, &pass("Early: decision 0190f1d2"))
+            .unwrap_err();
+        assert!(
+            matches!(&unreadable, TaskStoreError::InvalidCheck(said) if said.contains("no whole decision id")),
+            "{unreadable:?}"
+        );
+
+        // A card nobody has answered, and an id that is no card, are not the
+        // operator's answer.
+        let card = card_on(&store, worker, check);
+        for decision in [card.as_str(), "0190f1d2-3c4b-7a5e-8f60-112233445566"] {
+            active(&store, check);
+            let refused = store
+                .transition_task_with_note(
+                    check,
+                    TaskState::Review,
+                    &pass(&format!("Early: decision {decision}")),
+                )
+                .unwrap_err();
+            assert!(
+                matches!(&refused, TaskStoreError::InvalidCheck(said) if said.contains("is not the operator's resolved answer")),
+                "{decision}: {refused:?}"
+            );
+            assert_eq!(store.get_task(check).unwrap().check.unwrap().result, None);
+        }
+
+        store
+            .resolve_decision_request(card.parse().unwrap(), "Pass it now", "", "test")
+            .unwrap();
+        active(&store, check);
+        store
+            .transition_task_with_note(
+                check,
+                TaskState::Review,
+                &pass(&format!("Early: decision {card}")),
+            )
+            .unwrap();
+        let closed = store.get_task(check).unwrap().check.unwrap();
+        assert_eq!(closed.result, Some(swarm_domain::CheckResult::Pass));
+        assert!(
+            handed_in_saying(
+                &store,
+                check,
+                &["Handed in as a pass before", &card, "\"Pass it now\""]
+            ),
+            "the Check task names the card and the answer"
+        );
     }
 
     #[test]

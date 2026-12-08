@@ -112,7 +112,7 @@ pub fn parse_date_source(note: &str) -> Result<DateSource, DateSourceError> {
 
 /// A whole id as Swarm prints one: 36 characters, hyphens at 8, 13, 18 and
 /// 23, hex between. A prefix could match more than one record.
-fn is_full_id(id: &str) -> bool {
+pub(crate) fn is_full_id(id: &str) -> bool {
     id.len() == 36
         && id.char_indices().all(|(at, character)| {
             if matches!(at, 8 | 13 | 18 | 23) {

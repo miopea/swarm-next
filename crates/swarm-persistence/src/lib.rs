@@ -3659,7 +3659,10 @@ impl TaskStore {
         // handoff closes it on its result (ADR 0222). Both are read before
         // anything is written, so one written wrongly refuses the whole move.
         let carried = task_checks::carried_check(&transaction, id)?;
-        let checks = task_checks::read_handoff(target, note, carried.as_ref(), now)?;
+        let mut checks = task_checks::read_handoff(target, note, carried.as_ref(), now)?;
+        // An early pass rests on the operator's answer on a card on the Check
+        // (ADR 0235), confirmed before anything is written as well.
+        task_checks::confirm_early_pass(&transaction, id, &mut checks)?;
         // A Split line closes an umbrella with links to its pieces (ADR 0227),
         // read before anything is written for the same reason.
         let split = task_splits::read_handoff(
@@ -3840,7 +3843,7 @@ impl TaskStore {
             task_checks::file(&transaction, id, request)?;
         }
         if let Some(result) = checks.result {
-            task_checks::record_result(&transaction, id, result, note, checks.at_once)?;
+            task_checks::record_result(&transaction, id, result, note, checks.early.as_ref())?;
         }
         if let Some(pieces) = &split {
             task_splits::record(&transaction, id, pieces)?;
