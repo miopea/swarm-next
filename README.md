@@ -76,12 +76,15 @@ worker, and it is the install worth choosing a moment for.
 
 ## Upgrading, and your database
 
-Swarm keeps its state in SQLite, and releases carry schema migrations. **Copy
-`~/.local/state/swarm/swarm.sqlite3` before a tarball install**: the automatic
-backup covers a rebuild from a checkout and does not cover an upgrade from a
-downloaded release.
+Swarm keeps its state in SQLite, and releases carry schema migrations. You do
+not need to copy the database yourself. Every update and protocol migration
+first keeps a verified copy of it in `~/.local/state/swarm/backups`
+(`pre-update-<version>.sqlite3`), and so does a rebuild from a checkout that
+migrates it. The newest three of each are kept.
 
-`swarm-package rollback` returns to the previous release. If an update leaves
+`swarm-package rollback` returns to the previous release. If the update
+migrated the database, the previous release cannot read it, and you roll back
+with the pre-update copy: `swarm-package rollback <backup>`. If an update leaves
 the Hive unhealthy, [docs/install.md](docs/install.md#if-an-update-goes-wrong)
 is the recovery path.
 
