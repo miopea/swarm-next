@@ -130,6 +130,13 @@ export type TaskCheck = {
   holding: boolean;
 };
 
+/** A task a task's work was split into, as the board links it (ADR 0227). */
+export type TaskSplitPiece = {
+  task_id: string;
+  title: string;
+  state: TaskState;
+};
+
 export type Task = {
   id: string;
   hive_id: string;
@@ -195,6 +202,8 @@ export type Task = {
   lane_through?: { task_id: string; title: string; returns_at?: number | null } | null;
   /** What a Check task checks (ADR 0222). Absent on every other task. */
   check?: TaskCheck | null;
+  /** The tasks its work was split into (ADR 0227). Absent on every other task. */
+  split_into?: TaskSplitPiece[];
   prerequisites?: TaskPrerequisite[];
   assigned_worker_id: string | null;
   assigned_session_id: string | null;

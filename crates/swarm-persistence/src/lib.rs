@@ -105,6 +105,7 @@ pub use worker_engine_returns::WorkerEngineReturnSession;
 mod board_facts;
 mod command_scripts;
 mod date_sources;
+mod parked_work;
 mod queen_go_commands;
 mod ready_routing;
 mod shared_tasks;
@@ -114,6 +115,7 @@ mod task_checks;
 mod task_decision_links;
 mod task_prerequisites;
 mod task_read_links;
+mod task_splits;
 mod task_waits;
 pub use board_facts::TaskBoardFacts;
 pub use coordinator::{
@@ -604,7 +606,13 @@ const SILENT_RECHECKS_SCHEMA_MARKER: i64 = 248;
 /// A handoff's Check line files a Check task, whose clock starts at the
 /// deployment it names (ADR 0222).
 const TASK_CHECKS_SCHEMA_MARKER: i64 = 249;
-const CURRENT_SCHEMA_VERSION: i64 = TASK_CHECKS_SCHEMA_MARKER;
+/// A handoff's Split line links a task to the tasks its work was split into
+/// (ADR 0227).
+const TASK_SPLITS_SCHEMA_MARKER: i64 = 250;
+/// One pass hands Queen the work parked before Swarm could tell its waits
+/// apart, and records what it moved (ADR 0228).
+const PARKED_WORK_SCHEMA_MARKER: i64 = 251;
+const CURRENT_SCHEMA_VERSION: i64 = PARKED_WORK_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -906,6 +914,10 @@ pub enum TaskStoreError {
     /// too early (ADR 0222).
     #[error("{0}")]
     InvalidCheck(String),
+    /// A handoff's Split line written wrongly, or naming a task that cannot
+    /// carry the work (ADR 0227).
+    #[error("{0}")]
+    InvalidSplit(String),
     #[error(transparent)]
     TaskPrerequisite(#[from] swarm_domain::TaskPrerequisiteError),
     #[error(transparent)]
@@ -2698,7 +2710,13 @@ impl TaskStore {
                 crate::task_checks::check_holds!("t", "unixepoch()"),
                 " THEN 'true' ELSE 'false' END))
                     FROM task_checks c JOIN tasks checked ON checked.id = c.checks_task_id
-                    WHERE c.task_id = t.id)
+                    WHERE c.task_id = t.id),
+                   -- The tasks its work was split into (ADR 0227). Index 33,
+                   -- appended last for the same reason.
+                   (SELECT json_group_array(json_object(
+                       'task_id', s.piece_task_id, 'title', piece.title, 'state', piece.state))
+                    FROM task_splits s JOIN tasks piece ON piece.id = s.piece_task_id
+                    WHERE s.task_id = t.id)
             FROM tasks t
             LEFT JOIN task_assignments a
               ON a.task_id = t.id AND a.released_at IS NULL
@@ -3637,6 +3655,16 @@ impl TaskStore {
         let carried = task_checks::carried_check(&transaction, id)?;
         let (check_line, check_result) =
             task_checks::read_handoff(target, note, carried.as_ref(), now)?;
+        // A Split line closes an umbrella with links to its pieces (ADR 0227),
+        // read before anything is written for the same reason.
+        let split = task_splits::read_handoff(
+            &transaction,
+            id,
+            target,
+            note,
+            check_line.is_some(),
+            carried.is_some(),
+        )?;
         // A worker's date hold says who set the date (ADR 0223).
         if target == TaskState::Blocked {
             date_sources::ensure_date_source(
@@ -3808,6 +3836,9 @@ impl TaskStore {
         }
         if let Some(result) = check_result {
             task_checks::record_result(&transaction, id, result, note)?;
+        }
+        if let Some(pieces) = &split {
+            task_splits::record(&transaction, id, pieces)?;
         }
         if let Some(why) = unchecked {
             check_gate::note_unchecked_close(&transaction, id, &why)?;
@@ -5411,6 +5442,14 @@ fn migrate_worker_skill_schema_steps(
     if schema_version < TASK_CHECKS_SCHEMA_MARKER {
         // Empty: Check lines are read from the handoffs made after this step.
         crate::task_checks::migrate_task_checks(transaction, TASK_CHECKS_SCHEMA_MARKER)?;
+    }
+    if schema_version < TASK_SPLITS_SCHEMA_MARKER {
+        // Empty: Split lines are read from the handoffs made after this step.
+        crate::task_splits::migrate_task_splits(transaction, TASK_SPLITS_SCHEMA_MARKER)?;
+    }
+    if schema_version < PARKED_WORK_SCHEMA_MARKER {
+        // Runs once, here: the step that records the pass is the pass.
+        crate::parked_work::migrate_parked_work(transaction, PARKED_WORK_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -7714,6 +7753,15 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
                 Box::new(error),
             )
         })?;
+    // Index 33: the tasks its work was split into (ADR 0227).
+    let split_into: Vec<swarm_domain::TaskSplitPiece> =
+        serde_json::from_str(&row.get::<_, String>(33)?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                33,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
     let mut clarification_waits: Vec<swarm_domain::TaskClarificationWait> =
         serde_json::from_str(&row.get::<_, String>(27)?).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -7855,6 +7903,7 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         // tasks to where it ends (ADR 0219).
         lane_through: None,
         check,
+        split_into,
         wait,
         outcome_delivery_state: outcome_delivery_state
             .map(|value| TaskOutcomeDeliveryState::from_str(&value))
@@ -12260,6 +12309,22 @@ mod tests {
             undo_sql: "DROP TABLE task_checks;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'task_checks')",
+        },
+        // The tasks a task's work was split into (ADR 0227).
+        SchemaStep {
+            table: "task_splits",
+            artifact: "task_splits",
+            undo_sql: "DROP TABLE task_splits;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'task_splits')",
+        },
+        // The one pass over parked work, and its record (ADR 0228).
+        SchemaStep {
+            table: "parked_work_conversions",
+            artifact: "parked_work_conversions",
+            undo_sql: "DROP TABLE parked_work_conversions;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'parked_work_conversions')",
         },
     ];
 

@@ -21,6 +21,8 @@ else the release carries.
 
 ### New features
 - Work waiting in Review moves to Awaiting release by itself once its pull request is merged, so Queen no longer moves merged work by hand: she made that move about 12 times a day. Documentation merged the same way closes as nothing to deploy. A squash or rebase merge still leaves the work in Review for her.
+- A worker who splits a task's work into its own tasks can hand the original in with one line naming them. It closes with links to the pieces instead of waiting in Blocked behind them, and its card lists them.
+- Work parked before this release is sorted once. A worker's date that nobody assigned, and a task waiting behind pieces of its own work, each go to Queen to settle, so Scheduled and Waiting on others count only what belongs there.
 
 ### Fixes
 - A task Queen has answered no longer stays in her queue when another task it depends on is still unfinished. It now waits on that task, and its row on the board names it. One such task had asked Queen to review it again every few minutes. The same goes for a task you pressed Done on.
