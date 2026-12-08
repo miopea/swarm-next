@@ -386,9 +386,20 @@ convenience and not how Swarm is meant to be run.
 sh ~/.local/lib/swarm/current/swarm-package rollback
 ```
 
-Returns to the previous release. Your database is untouched by a rollback —
-schema changes are forward-only, so rolling back the binaries does not roll back
-your data.
+Returns to the previous release, leaving your database as it is. Schema
+changes are forward-only, so if the update migrated the database, the previous
+release cannot read it and the rollback refuses. It names the newest pre-update
+backup, and you roll back with it:
+
+```
+sh ~/.local/lib/swarm/current/swarm-package rollback ~/.local/state/swarm/backups/pre-update-<version>.sqlite3
+```
+
+The previous release checks a copy of the backup first. Swarm is then stopped,
+the copy is put in place, and only the previous release is started on it. The
+database it replaces is kept in the backups directory. Do not restore the
+backup and then roll back: restoring starts the current release, which migrates
+the backup forward again.
 
 To restore a database from a backup:
 

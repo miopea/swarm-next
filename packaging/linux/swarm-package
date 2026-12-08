@@ -52,6 +52,10 @@ restore_auth=
 restore_incoming=
 restore_offline_armed=
 restore_quarantine=
+rollback_backup_incoming=
+rollback_backup_armed=
+rollback_backup_replaced=
+rollback_backup_kept=
 daily_incoming=
 daily_auth=
 daily_status=
@@ -541,6 +545,7 @@ on_exit() {
   [ -z "$return_auth" ] || rm -f "$return_auth"
   [ -z "$auto_auth" ] || rm -f "$auto_auth"
   [ -z "$update_incoming" ] || rm -f "$update_incoming"
+  [ -z "$rollback_backup_incoming" ] || rm -f "$rollback_backup_incoming" "$rollback_backup_incoming-wal" "$rollback_backup_incoming-shm"
   if [ -n "$restore_rollback" ] && [ -f "$restore_rollback" ]; then
     if rollback_restore_database; then
       fail_changed=rolled-back
@@ -550,10 +555,28 @@ on_exit() {
       printf 'RESTORE ROLLBACK INCOMPLETE. API recovery could not be verified. Recovery copy retained at %s; inspect service state before retrying restore.\n' "$restore_rollback" >&2
     fi
   fi
-  # THESE TWO BRANCHES ARE THE ONLY CODE THAT KNOWS A ROLLBACK RAN, so they are
+  # THESE BRANCHES ARE THE ONLY CODE THAT KNOWS A ROLLBACK RAN, so they are
   # what set `changed`. Concluding it anywhere else would be a guess, and a
   # surface telling an operator "nothing was changed" on a guess is the same
   # defect as telling them a build did not compile when it did.
+  if [ -n "$rollback_backup_armed" ]; then
+    fail_changed=partial
+    # The same standalone errexit subshell as the package rollback below.
+    set +e
+    (
+      set -e
+      rollback_backup_recover
+    )
+    rollback_backup_result=$?
+    set -e
+    rm -f "$state_root/.rollback-return.sqlite3" || true
+    if [ "$rollback_backup_result" -eq 0 ]; then
+      fail_changed=rolled-back
+      printf 'Rollback undone: %s and the live database are back, and API health verified.\n' "$(basename "$current")" >&2
+    else
+      printf 'ROLLBACK RECOVERY INCOMPLETE. Recovery was not verified; the live database it replaced is kept at %s. Inspect service state before retrying.\n' "${rollback_backup_kept:-nowhere: there was none}" >&2
+    fi
+  fi
   if [ -n "$rollback_release" ]; then
     fail_changed=partial
     # Run recovery as a standalone errexit subshell. Calling these multi-step
@@ -1969,20 +1992,25 @@ rollback() {
   #
   # Checked BEFORE anything moves, and refused rather than half-done. A
   # rollback that stops and names the missing step costs a command; one that
-  # proceeds costs a hand-recovered machine. Naming a backup to restore is as
-  # far as this goes -- choosing one is the operator's call, because the wrong
-  # choice silently discards work.
+  # proceeds costs a hand-recovered machine. Naming a backup is as far as this
+  # goes -- choosing one is the operator's call, because the wrong choice
+  # silently discards work.
   target_schema=$(release_schema_version "$previous" || printf '')
+  if [ -n "$bundle" ]; then
+    rollback_with_backup "$bundle"
+    return
+  fi
   live_schema=$(database_schema_version "$state_root/swarm.sqlite3" || printf '')
   if [ -n "$target_schema" ] && [ -n "$live_schema" ] && [ "$live_schema" -gt "$target_schema" ]; then
     newest_backup=$(ls -1t "$state_root/backups"/pre-update-*.sqlite3 2>/dev/null | head -1)
     if [ -n "$newest_backup" ]; then
-      die "the database is at schema $live_schema and $(basename "$previous") reads $target_schema, so rolling back now would leave a Hive that cannot start. Restore the database first, then roll back:
+      die "the database is at schema $live_schema and $(basename "$previous") reads $target_schema, so rolling back now would leave a Hive that cannot start. Roll back with the newest pre-update backup, which puts it in place while the API is stopped:
 
-    swarm-package restore $newest_backup
-    swarm-package rollback"
+    swarm-package rollback $newest_backup
+
+The database it replaces is kept in $state_root/backups."
     fi
-    die "the database is at schema $live_schema and $(basename "$previous") reads $target_schema, so rolling back now would leave a Hive that cannot start. No pre-update backup is retained in $state_root/backups; restore one with 'swarm-package restore <backup>' before rolling back."
+    die "the database is at schema $live_schema and $(basename "$previous") reads $target_schema, so rolling back now would leave a Hive that cannot start. No pre-update backup is retained in $state_root/backups; name a backup $(basename "$previous") can read with 'swarm-package rollback <backup>'."
   fi
   rollback_release=$current
   activate_link "$previous"
@@ -1994,6 +2022,88 @@ rollback() {
   rollback_release=
   printf 'Swarm API rolled back to %s; terminal host %s was preserved\n' \
     "$(basename "$previous")" "$(basename "$host_release")"
+}
+
+# A ROLLBACK ACROSS A SCHEMA STEP TAKES ITS BACKUP WITH IT (ADR 0231).
+#
+# The refusal above used to say "restore the backup, then roll back", and that
+# pair cannot work for a release that migrated. `restore` verifies with the
+# CURRENT release and then starts the current API on the file, and both open it
+# through TaskStore::open, which migrates anything older to the current schema.
+# The restored database is back at the newer schema, any backfill has run
+# again, and the rollback that follows refuses again.
+#
+# So the backup goes in while the API is stopped, verified by the release being
+# returned to and started only by it. The operator's file is never opened: a
+# private copy is. The database it replaces is kept beside the pre-update
+# copies (ADR 0178), and a rollback that does not come up healthy puts that
+# database and the current release back.
+rollback_with_backup() {
+  rollback_backup=$1
+  case "$rollback_backup" in "$home_dir"/*) :;; *) die "rollback backup must remain below HOME";; esac
+  case "$rollback_backup" in *[!A-Za-z0-9_./-]*) die "rollback backup contains unsupported characters";; esac
+  [ -f "$rollback_backup" ] || die "rollback backup is missing"
+  database="$state_root/swarm.sqlite3"
+  umask 077
+  rollback_backup_incoming=$(mktemp "$state_root/.rollback-incoming-XXXXXX.sqlite3")
+  cp "$rollback_backup" "$rollback_backup_incoming"
+  # Migrates an older backup no further than the previous release's schema, and
+  # refuses one newer than it reads.
+  "$previous/bin/swarmctl" verify-database "$rollback_backup_incoming" >/dev/null \
+    || die "$rollback_backup did not verify with $(basename "$previous"), so nothing was changed. Name a backup that release can read."
+  rm -f "$rollback_backup_incoming-wal" "$rollback_backup_incoming-shm"
+  backup_schema=$(database_schema_version "$rollback_backup_incoming" || printf '')
+  if [ -n "$target_schema" ] && [ "${backup_schema:-0}" -gt "$target_schema" ]; then
+    die "$rollback_backup is at schema $backup_schema and $(basename "$previous") reads $target_schema, so nothing was changed. Name a backup taken before the update."
+  fi
+  stop_restore_api || die "API stop could not be confirmed; nothing was changed"
+  rollback_backup_armed=1
+  # Kept after the stop: the copy is a hard link where it can be, and a link to
+  # a file the API is still writing would not be a record of anything.
+  version=$(basename "$current")
+  keep_discarded_database "$database"
+  rollback_backup_kept=$discarded_database
+  chmod 0600 "$rollback_backup_incoming"
+  if ! mv -f "$rollback_backup_incoming" "$database"; then
+    # Until this move the kept copy shares the live database's file.
+    [ -z "$rollback_backup_kept" ] || rm -f "$rollback_backup_kept" "$rollback_backup_kept-wal" "$rollback_backup_kept-shm"
+    rollback_backup_kept=
+    die "could not put $rollback_backup in place; the live database was not replaced"
+  fi
+  rollback_backup_incoming=
+  rollback_backup_replaced=1
+  rm -f "$database-wal" "$database-shm"
+  activate_link "$previous"
+  ln -sfn "$current" "$install_root/previous"
+  install_units "$previous"
+  clear_start_limit swarm-api.service swarm.target
+  run_systemctl restart swarm-api.service
+  wait_for_health || die "$(basename "$previous") failed health verification on the database from $rollback_backup; putting $(basename "$current") and the live database back"
+  rollback_backup_armed=
+  printf 'Swarm API rolled back to %s with the database from %s; terminal host %s was preserved. The database it replaced is kept at %s\n' \
+    "$(basename "$previous")" "$rollback_backup" "$(basename "$host_release")" "${rollback_backup_kept:-nowhere: there was none}"
+}
+
+# Undoes rollback_with_backup: the current release, and the live database it
+# kept aside. Run by on_exit inside an errexit subshell, so any failing step
+# fails the recovery rather than being stepped over.
+rollback_backup_recover() {
+  stop_package_rollback_services swarm-api.service
+  activate_link "$current"
+  ln -sfn "$previous" "$install_root/previous"
+  install_units "$current"
+  if [ -n "$rollback_backup_replaced" ] && [ -n "$rollback_backup_kept" ]; then
+    [ -f "$rollback_backup_kept" ]
+    cp -p "$rollback_backup_kept" "$state_root/.rollback-return.sqlite3"
+    rm -f "$state_root/swarm.sqlite3-wal" "$state_root/swarm.sqlite3-shm"
+    if [ -f "$rollback_backup_kept-wal" ]; then
+      cp -p "$rollback_backup_kept-wal" "$state_root/swarm.sqlite3-wal"
+    fi
+    mv -f "$state_root/.rollback-return.sqlite3" "$state_root/swarm.sqlite3"
+  fi
+  clear_start_limit swarm-api.service swarm.target
+  run_systemctl restart swarm-api.service
+  wait_for_health
 }
 
 reconcile_host() {
@@ -2603,5 +2713,5 @@ case "$action" in
   restore) restore_database;;
   restore-offline) restore_database offline;;
   backup-daily) daily_database_backup;;
-  *) die "usage: swarm-package <install|update|migrate-protocol> RELEASE_DIR | apply-release | enable-development CHECKOUT | disable-development | reload-development | backup-daily | restore DATABASE | restore-offline DATABASE | rollback | reconcile-host | reconcile-host-if-idle | reconcile-host-requested | uninstall";;
+  *) die "usage: swarm-package <install|update|migrate-protocol> RELEASE_DIR | apply-release | enable-development CHECKOUT | disable-development | reload-development | backup-daily | restore DATABASE | restore-offline DATABASE | rollback [BACKUP] | reconcile-host | reconcile-host-if-idle | reconcile-host-requested | uninstall";;
 esac

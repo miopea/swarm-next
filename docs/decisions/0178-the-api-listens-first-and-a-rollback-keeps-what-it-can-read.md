@@ -1,6 +1,6 @@
 # 0178 — The API listens first, and a rollback keeps the database it can read
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0231 (a rollback across a schema step takes its backup)
 - Date: 2026-11-21
 - Decided by: the worker that owns reloads and installs, on Queen's triage of
   its report of a failed reload. Queen asked for a plan on three points first:

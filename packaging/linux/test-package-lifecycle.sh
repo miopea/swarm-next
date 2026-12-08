@@ -287,6 +287,19 @@ if [ "$(basename "$0")" = "swarmctl" ]; then
     # refused, not created. A stub that accepted it is how a schema probe that
     # answers nothing on any real release went unnoticed.
     [ -e "$2" ] || exit 1
+    # AS THE REAL ONE DOES WHERE A TEST ASKS: TaskStore::open migrates an older
+    # file to this build's schema and refuses a newer one. A stub that never
+    # migrated is how "restore, then roll back" was the advice for a database
+    # ahead of its target while it could not work (ADR 0231).
+    if [ -f "$HOME/verify-migrates" ]; then
+      build_schema=$(cat "$HOME/release-schema-$(cat "$(dirname "$0")/../VERSION")")
+      file_schema=$(printf '%d' "0x$(od -An -tx1 -j60 -N4 "$2" | tr -d ' \n')")
+      [ "$file_schema" -le "$build_schema" ] || exit 1
+      if [ "$file_schema" -lt "$build_schema" ]; then
+        printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $((build_schema >> 24 & 255)) $((build_schema >> 16 & 255)) $((build_schema >> 8 & 255)) $((build_schema & 255)))" \
+          | dd of="$2" bs=1 seek=60 conv=notrunc 2>/dev/null
+      fi
+    fi
     case "$2" in
       */.package-rollback-live.sqlite3)
         cat "$(dirname "$0")/../VERSION" >> "$HOME/live-verify.log"
@@ -1932,4 +1945,96 @@ printf 'app-first protocol upgrade passed\n'
   grep -aq 'ahead-of-the-target' "$live" || keep_fail "a refused rollback changed the database"
 )
 printf 'rollback keeps writes passed\n'
+
+# --- A ROLLBACK ACROSS A SCHEMA STEP TAKES ITS BACKUP WITH IT (ADR 0231) ---
+#
+# The refusal of a database ahead of its target said "restore the backup, then
+# roll back". Restore verifies with the current release and starts the current
+# API, and both migrate what they open, so the restored database came back at
+# the newer schema and the rollback refused again. Here verify-database
+# migrates as the real one does.
+(
+  backup_fail() { printf 'rollback with a backup: %s\n' "$1" >&2; exit 1; }
+  export HOME="$test_root/rollback-backup"
+  export SWARM_INSTALL_ROOT="$HOME/.local/lib/swarm"
+  export SWARM_CONFIG_ROOT="$HOME/.config/swarm"
+  export SWARM_STATE_ROOT="$HOME/.local/state/swarm"
+  export SWARM_SYSTEMD_USER_ROOT="$HOME/.config/systemd/user"
+  export SWARM_BIN_ROOT="$HOME/.local/bin"
+  export SWARM_WORKSPACE_ROOT="$HOME/workspaces"
+  mkdir -p "$HOME"
+  fake_database() {
+    {
+      printf 'SQLite format 3\000'
+      head -c 44 /dev/zero
+      printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 >> 24 & 255)) $(($1 >> 16 & 255)) $(($1 >> 8 & 255)) $(($1 & 255)))"
+      printf '%s\n' "$2"
+    } > "$3"
+  }
+  schema_of() { printf '%d' "0x$(od -An -tx1 -j60 -N4 "$1" | tr -d ' \n')"; }
+  live="$SWARM_STATE_ROOT/swarm.sqlite3"
+  make_bundle 40.0.0
+  make_bundle 41.0.0
+  printf '240\n' > "$HOME/release-schema-40.0.0"
+  printf '241\n' > "$HOME/release-schema-41.0.0"
+  : > "$HOME/verify-migrates"
+  "$package" install "$test_root/bundle-40.0.0" >/dev/null
+  fake_database 240 'before-the-update' "$live"
+  "$package" update "$test_root/bundle-41.0.0" >/dev/null
+  backup="$SWARM_STATE_ROOT/backups/pre-update-41.0.0.sqlite3"
+  [ "$(schema_of "$backup")" = 240 ] || backup_fail "the pre-update copy is not at the old schema"
+  cp "$backup" "$HOME/backup-as-taken"
+
+  # THE OLD ADVICE LOOPS, which is why the refusal no longer gives it.
+  fake_database 241 'written-after-the-update' "$live"
+  "$package" restore "$backup" >/dev/null 2>&1 || backup_fail "restore of the pre-update copy failed"
+  [ "$(schema_of "$live")" = 241 ] || backup_fail "the stub did not migrate a restore as the real verify-database does"
+  if report=$("$package" rollback 2>&1); then
+    backup_fail "a database restored by the current release was rolled back over"
+  fi
+  case "$report" in *"swarm-package rollback $backup"*) :;; *) backup_fail "the refusal does not name the rollback that takes the backup: $report";; esac
+  case "$report" in *"swarm-package restore"*) backup_fail "the refusal still recommends restore, which migrates the backup again: $report";; esac
+
+  # A BACKUP NEWER THAN THE TARGET IS REFUSED, AND NOTHING MOVES.
+  fake_database 241 'written-after-the-update' "$live"
+  fake_database 241 'too-new' "$HOME/too-new.sqlite3"
+  if report=$("$package" rollback "$HOME/too-new.sqlite3" 2>&1); then
+    backup_fail "a backup the previous release cannot read was rolled back onto"
+  fi
+  case "$report" in *"did not verify with 40.0.0"*) :;; *) backup_fail "the refusal does not say why: $report";; esac
+  [ "$(cat "$SWARM_INSTALL_ROOT/current/VERSION")" = 41.0.0 ] || backup_fail "a refused rollback moved the release"
+  grep -aq 'written-after-the-update' "$live" || backup_fail "a refused rollback changed the database"
+  [ -f "$HOME/unit-state/swarm-api.service" ] || backup_fail "a refused rollback stopped the API"
+
+  # THE PREVIOUS RELEASE DOES NOT COME UP: the current release and the live
+  # database come back, and the replaced database is still kept.
+  printf '40.0.0\n' > "$HOME/unhealthy-version"
+  if report=$("$package" rollback "$backup" 2>&1); then
+    backup_fail "a rollback whose release never answered reported success"
+  fi
+  rm "$HOME/unhealthy-version"
+  case "$report" in *"Rollback undone"*) :;; *) backup_fail "the recovery did not say it verified: $report";; esac
+  [ "$(cat "$SWARM_INSTALL_ROOT/current/VERSION")" = 41.0.0 ] || backup_fail "the failed rollback was not undone"
+  [ "$(basename "$(readlink -f "$SWARM_INSTALL_ROOT/previous")")" = 40.0.0 ] || backup_fail "the undone rollback lost its previous release"
+  grep -aq 'written-after-the-update' "$live" || backup_fail "the undone rollback did not bring the live database back: $report"
+  [ "$(schema_of "$live")" = 241 ] || backup_fail "the live database came back at the wrong schema"
+
+  # IT WORKS: the previous release, the backup's data at its schema, and the
+  # database it replaced kept.
+  : > "$HOME/verify-release.log"
+  report=$("$package" rollback "$backup" 2>&1) || backup_fail "rollback with the pre-update backup failed: $report"
+  [ "$(cat "$SWARM_INSTALL_ROOT/current/VERSION")" = 40.0.0 ] || backup_fail "the rollback did not return to the previous release"
+  [ "$(basename "$(readlink -f "$SWARM_INSTALL_ROOT/previous")")" = 41.0.0 ] || backup_fail "the rollback did not keep the release it left"
+  grep -aq 'before-the-update' "$live" || backup_fail "the backup's data is not the live database"
+  [ "$(schema_of "$live")" = 240 ] || backup_fail "the live database is at schema $(schema_of "$live"), not the previous release's 240"
+  [ ! -e "$live-wal" ] || backup_fail "a -wal from the replaced database was left beside the backup"
+  [ "$(cat "$HOME/verify-release.log")" = 40.0.0 ] || backup_fail "the backup was verified by $(tr '\n' ' ' < "$HOME/verify-release.log"), not only by the release it returns to"
+  cmp -s "$backup" "$HOME/backup-as-taken" || backup_fail "the operator's backup file was changed"
+  kept=$(printf '%s\n' "$report" | sed -n 's/.*The database it replaced is kept at //p')
+  [ -f "$kept" ] || backup_fail "the replaced database was not kept: $report"
+  grep -aq 'written-after-the-update' "$kept" || backup_fail "the kept copy is not the database the rollback replaced"
+  [ "$(stat -c %a "$kept")" = 600 ] || backup_fail "the kept database is readable beyond the operator"
+  [ -f "$HOME/unit-state/swarm-api.service" ] || backup_fail "the API is not running after the rollback"
+)
+printf 'rollback with a backup passed\n'
 printf 'package lifecycle smoke passed\n'
