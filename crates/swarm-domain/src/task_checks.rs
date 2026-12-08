@@ -319,14 +319,11 @@ pub struct TaskCheck {
     /// The task a failed check filed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up_task_id: Option<crate::TaskId>,
-}
-
-impl TaskCheck {
-    /// Still waiting for its deployment or its time, with no result yet.
-    #[must_use]
-    pub const fn is_open(&self) -> bool {
-        self.result.is_none()
-    }
+    /// Whether the check still holds its task as the store read it: no result
+    /// yet, and its deployment not yet recorded or its time not yet come
+    /// (ADR 0222). Derived at each read, never stored.
+    #[serde(default)]
+    pub holding: bool,
 }
 
 #[cfg(test)]

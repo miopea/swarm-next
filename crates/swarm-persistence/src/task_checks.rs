@@ -22,6 +22,25 @@ use crate::{
 /// The longest a wait's needs may be.
 const MAX_WAIT_NEEDS_CHARS: usize = 1000;
 
+/// Whether the check of the task aliased `$task` still holds it at `$now`:
+/// no result yet, and its deployment not yet recorded or its time not yet
+/// come (ADR 0222). One definition for the board's lane, the held flag behind
+/// the next move, and the blocked-work alarms, so a due check is no longer
+/// held by any of them.
+macro_rules! check_holds {
+    ($task:literal, $now:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM task_checks held_check WHERE held_check.task_id = ",
+            $task,
+            ".id AND held_check.result IS NULL
+               AND (held_check.due_at IS NULL OR held_check.due_at > ",
+            $now,
+            "))"
+        )
+    };
+}
+pub(crate) use check_holds;
+
 pub(crate) fn migrate_task_checks(
     transaction: &Transaction<'_>,
     version: i64,
@@ -55,6 +74,14 @@ pub(crate) struct CarriedCheck {
     pub(crate) due_at: Option<i64>,
     /// Whether its result is recorded.
     pub(crate) closed: bool,
+}
+
+impl CarriedCheck {
+    /// Whether it still holds its task at `now`, as `check_holds!` reads it:
+    /// no result yet, and its time not yet come (ADR 0225).
+    pub(crate) fn holds(&self, now: i64) -> bool {
+        !self.closed && self.due_at.is_none_or(|due| due > now)
+    }
 }
 
 /// The check `task_id` carries, if it is a Check task.
@@ -874,6 +901,81 @@ mod tests {
         assert_eq!(follow_ups, 1);
     }
 
+    /// A check holds its task only until its time, and only while it is the
+    /// task's own wait: a wait on the operator set on top of one is theirs,
+    /// and a due check still blocked is held by nothing (ADR 0222).
+    #[test]
+    fn a_check_holds_its_task_only_until_its_time_and_under_its_own_wait() {
+        let (store, _, _, check) = started_check(3600);
+        let waiting = store.get_task(check).unwrap();
+        assert!(waiting.check.as_ref().unwrap().holding);
+        assert_eq!(waiting.lane, Some(BlockedLane::Scheduled));
+        assert_eq!(waiting.next_move_owner, NextMoveOwner::Blocked);
+
+        store.transition_task(check, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(
+                check,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: turn the export back on so the count can be read",
+            )
+            .unwrap();
+        let theirs = store.get_task(check).unwrap();
+        assert!(
+            theirs.check.as_ref().unwrap().holding,
+            "still before its time"
+        );
+        assert_eq!(theirs.lane, Some(BlockedLane::Blocked));
+        let listed = store
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|task| task.id == check)
+            .unwrap();
+        assert_eq!(
+            listed.lane,
+            Some(BlockedLane::Blocked),
+            "the board's walk too"
+        );
+
+        let (store, _, _, check) = started_check(25 * 3600);
+        let due = store.get_task(check).unwrap();
+        assert!(!due.check.as_ref().unwrap().holding);
+        assert_eq!(
+            due.next_move_owner,
+            NextMoveOwner::Worker,
+            "its date has come, so it is its worker's move"
+        );
+        // With no wait left to say whose move it is, only the hold decides,
+        // and a due check no longer holds.
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "DELETE FROM task_waits WHERE task_id = ?1",
+                [check.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_task(check).unwrap().next_move_owner,
+            NextMoveOwner::Queen
+        );
+        let held: bool = store
+            .connection()
+            .unwrap()
+            .query_row(
+                concat!(
+                    "SELECT ",
+                    crate::task_waits::typed_wait_holds!("task", "unixepoch()"),
+                    " FROM tasks task WHERE task.id = ?1"
+                ),
+                [check.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!held, "the alarms agree with the board");
+    }
+
     #[test]
     fn a_check_task_holds_itself_to_its_time_without_a_source() {
         let (store, worker, _, check) = started_check(3600);
@@ -898,6 +1000,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.get_task(check).unwrap().state, TaskState::Blocked);
+
+        // Once its time has come the check no longer holds it, so a date its
+        // worker puts on it is the worker's own and needs a source
+        // (ADR 0225).
+        let (store, worker, _, check) = started_check(25 * 3600);
+        store.resume_cleared_waits(now(&store)).unwrap();
+        store.transition_task(check, TaskState::Active).unwrap();
+        let later = swarm_domain::format_rfc3339_seconds(now(&store) + 2 * 86_400);
+        let refused = store
+            .transition_task_with_note_as(
+                check,
+                TaskState::Blocked,
+                &format!("Blocked until: {later}"),
+                &swarm_domain::TaskActivityActor::worker(worker),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(refused, TaskStoreError::InvalidTaskWait(_)),
+            "{refused:?}"
+        );
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Active);
     }
 
     #[test]

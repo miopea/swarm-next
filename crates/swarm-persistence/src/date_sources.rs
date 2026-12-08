@@ -13,15 +13,16 @@ const MAX_AMENDMENTS_READ: i64 = 200;
 ///
 /// Queen and the operator set dates themselves, and Swarm's own moves cite
 /// what they act on, so only an ordinary worker's hold is checked. A Check
-/// task's hold carries its own source, the Check line (ADR 0222).
+/// task's hold before its time carries its own source, the Check line
+/// (ADR 0222, ADR 0225).
 pub(crate) fn ensure_date_source(
     transaction: &Transaction<'_>,
     task_id: TaskId,
     note: &str,
     actor: &TaskActivityActor,
-    carries_open_check: bool,
+    check_holds: bool,
 ) -> Result<(), TaskStoreError> {
-    if carries_open_check
+    if check_holds
         || actor.kind != TaskActivityActorKind::Worker
         || !swarm_domain::names_a_date_hold(note)
     {

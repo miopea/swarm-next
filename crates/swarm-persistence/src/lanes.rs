@@ -25,10 +25,7 @@ fn step_of(task: &Task) -> LaneStep {
             .filter(|prerequisite| prerequisite.outstanding())
             .map(|prerequisite| prerequisite.prerequisite_id)
             .collect(),
-        check_open: task
-            .check
-            .as_ref()
-            .is_some_and(swarm_domain::TaskCheck::is_open),
+        check_holds: task.check.as_ref().is_some_and(|check| check.holding),
     }
 }
 

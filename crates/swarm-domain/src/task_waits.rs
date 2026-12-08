@@ -280,8 +280,9 @@ pub struct LaneStep {
     /// Its prerequisites that can still finish: neither completed, abandoned
     /// nor removed.
     pub waits_on: Vec<crate::TaskId>,
-    /// A Check task with no result yet (ADR 0222).
-    pub check_open: bool,
+    /// A Check task's check that still holds it: no result yet, and its
+    /// time not yet come (ADR 0222).
+    pub check_holds: bool,
 }
 
 /// The task a chained wait goes through, for its row: "back after <title>
@@ -322,22 +323,25 @@ impl BlockedLane {
     ///
     /// A block with no typed wait and a `blocked_until` is a date hold
     /// recorded before typed waits, or one past their 30-day range, so it is
-    /// Scheduled too. So is a Check task with no result (ADR 0222): before
-    /// its deployment it has no date yet, and after, its wait is the date.
+    /// Scheduled too. So is a Check task whose check still holds it
+    /// (ADR 0222), while the check is its own wait: before its deployment it
+    /// has no wait yet, and after, the date wait the deployment wrote. A wait
+    /// on someone set on top of it says who must act, and decides.
     #[must_use]
     pub fn of(
         state: crate::TaskState,
         wait: Option<&TaskWaitView>,
         blocked_until: Option<i64>,
-        check_open: bool,
+        check_holds: bool,
     ) -> Option<Self> {
         if state != crate::TaskState::Blocked {
             return None;
         }
-        if check_open {
+        let kind = wait.map(|wait| wait.kind);
+        if check_holds && matches!(kind, None | Some(TaskWaitKind::Date)) {
             return Some(Self::Scheduled);
         }
-        Some(match wait.map(|wait| wait.kind) {
+        Some(match kind {
             Some(TaskWaitKind::Date) => Self::Scheduled,
             Some(TaskWaitKind::Outside) => Self::WaitingOnOthers,
             None if blocked_until.is_some() => Self::Scheduled,
@@ -381,18 +385,17 @@ impl LaneWalker {
         step: &LaneStep,
         lookup: &mut impl FnMut(crate::TaskId) -> Option<LaneStep>,
     ) -> LaneWalk {
-        let follows = !step.check_open
-            && match step.wait.as_ref().map(|wait| wait.kind) {
-                Some(TaskWaitKind::Task) => true,
-                None => step.blocked_until.is_none() && !step.waits_on.is_empty(),
-                Some(_) => false,
-            };
+        let follows = match step.wait.as_ref().map(|wait| wait.kind) {
+            Some(TaskWaitKind::Task) => true,
+            None => !step.check_holds && step.blocked_until.is_none() && !step.waits_on.is_empty(),
+            Some(_) => false,
+        };
         if !follows {
             let lane = BlockedLane::of(
                 step.state,
                 step.wait.as_ref(),
                 step.blocked_until,
-                step.check_open,
+                step.check_holds,
             )
             .unwrap_or(BlockedLane::Blocked);
             let returns_at = step
@@ -1124,12 +1127,32 @@ mod tests {
             Some(BlockedLane::Scheduled),
             "a date hold with no typed wait"
         );
-        // A Check task waiting for its deployment has no date yet (ADR 0222).
+        // A Check task waiting for its deployment has no date yet, and one
+        // waiting for its time has the date wait its deployment wrote
+        // (ADR 0222).
         assert_eq!(
             BlockedLane::of(blocked, None, None, true),
             Some(BlockedLane::Scheduled),
-            "an open check"
+            "a check waiting for its deployment"
         );
+        assert_eq!(
+            BlockedLane::of(blocked, Some(&wait(TaskWaitKind::Date)), Some(NOW), true),
+            Some(BlockedLane::Scheduled),
+            "a check waiting for its time"
+        );
+        // A wait on someone set on top of a check says who must act.
+        for (kind, lane) in [
+            (TaskWaitKind::OperatorAction, BlockedLane::Blocked),
+            (TaskWaitKind::Queen, BlockedLane::Blocked),
+            (TaskWaitKind::Decision, BlockedLane::Blocked),
+            (TaskWaitKind::Outside, BlockedLane::WaitingOnOthers),
+        ] {
+            assert_eq!(
+                BlockedLane::of(blocked, Some(&wait(kind)), None, true),
+                Some(lane),
+                "a check re-blocked on {kind:?}"
+            );
+        }
         assert_eq!(
             BlockedLane::of(
                 crate::TaskState::Ready,
@@ -1161,7 +1184,7 @@ mod tests {
             }),
             blocked_until: None,
             waits_on: waits_on.to_vec(),
-            check_open: false,
+            check_holds: false,
         }
     }
 

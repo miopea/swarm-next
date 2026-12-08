@@ -841,7 +841,8 @@ pub struct TaskCommit {
     #[serde(default)]
     pub found_in: Option<String>,
     /// Whether the repository's default branch held this commit when it was
-    /// reported (ADR 0189).
+    /// reported (ADR 0189), or, for documentation in Review, when Swarm later
+    /// saw its merge land (ADR 0226).
     ///
     /// `Some(false)` is a commit the default branch does not reach: a pull
     /// request's branch waiting for its merge, or work not yet pushed. `None`

@@ -74,6 +74,8 @@ pub use release_cards::{
     RELEASE_CARD_ACTION, RELEASE_CARD_GRACE_SECONDS, RELEASE_CARD_SERVED_WITHDRAWAL,
     RELEASE_CARD_WITHDRAWAL, ReleaseCardDue, ReleaseCardFiling, ReleaseCardTask,
 };
+mod review_merges;
+pub use review_merges::{MAX_REVIEW_MERGE_READS, ReviewMerge, ReviewMergeRead};
 mod release_waits;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
@@ -2657,11 +2659,12 @@ impl TaskStore {
                     FROM task_prerequisites p LEFT JOIN tasks prerequisite ON prerequisite.id = p.prerequisite_id
                     WHERE p.task_id = t.id),
                    CASE WHEN t.state = 'blocked' THEN t.blocked_until END,
-                   -- A Check task with no result is held until its time
-                   -- comes, with or without a date yet (ADR 0222).
+                   -- A Check task is held until its time comes, with or
+                   -- without a date yet, and no longer (ADR 0222).
                    coalesce(t.state = 'blocked' AND (t.blocked_until > unixepoch()
-                       OR EXISTS (SELECT 1 FROM task_checks held_check
-                           WHERE held_check.task_id = t.id AND held_check.result IS NULL)), 0),
+                       OR ",
+                crate::task_checks::check_holds!("t", "unixepoch()"),
+                "), 0),
                    (SELECT json_group_array(json_object(
                        'decision_id', dr.id, 'clarification_id', c.id,
                        'requesting_worker_id', dr.requesting_worker_id,
@@ -2702,7 +2705,10 @@ impl TaskStore {
                        'what', c.what, 'after_seconds', c.after_seconds,
                        'environment', c.environment, 'pass_when', c.pass_when,
                        'started_at', c.started_at, 'due_at', c.due_at, 'result', c.result,
-                       'follow_up_task_id', c.follow_up_task_id)
+                       'follow_up_task_id', c.follow_up_task_id,
+                       'holding', json(CASE WHEN ",
+                crate::task_checks::check_holds!("t", "unixepoch()"),
+                " THEN 'true' ELSE 'false' END))
                     FROM task_checks c JOIN tasks checked ON checked.id = c.checks_task_id
                     WHERE c.task_id = t.id),
                    -- The tasks its work was split into (ADR 0227). Index 33,
@@ -3666,7 +3672,7 @@ impl TaskStore {
                 id,
                 note,
                 actor,
-                carried.as_ref().is_some_and(|check| !check.closed),
+                carried.as_ref().is_some_and(|check| check.holds(now)),
             )?;
         }
         // What automatic settlement waits for (ADR 0066, ADR 0150), checked
@@ -7891,7 +7897,7 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
             TaskState::from_str(&state).unwrap_or(TaskState::Draft),
             wait.as_ref(),
             row.get(25)?,
-            check.as_ref().is_some_and(swarm_domain::TaskCheck::is_open),
+            check.as_ref().is_some_and(|check| check.holding),
         ),
         // Read from the wait alone here. A listing follows a wait on other
         // tasks to where it ends (ADR 0219).
