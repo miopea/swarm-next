@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Task, TaskWait } from "../api";
+import type { TaskPrerequisite } from "../api/tasks";
 import { comesBackByItself, laneOf, returnsAt, scheduledLabel, waitLabel, waitLine } from "./taskWait";
 
 const outside: TaskWait = { kind: "outside", needs: "The build approved.", party: "App Review", resume_at: 1_790_000_000, done_at: null, cleared: false };
@@ -68,6 +69,28 @@ describe("wait labels", () => {
     expect(scheduledLabel(waiting)).toMatch(/^Through “Pacing”, waiting on others, back /);
     expect(waitLine(waiting)).toMatch(/^Waiting on others through “Pacing”, rechecks /);
     expect(comesBackByItself({ ...task, lane: "blocked" })).toBe(false);
+  });
+
+  it("names the task that still holds an answered wait, not who answered it", () => {
+    const queen: TaskWait = { kind: "queen", needs: "The full id of P1.", party: null, resume_at: null, done_at: null, cleared: false };
+    const prerequisite: TaskPrerequisite = {
+      task_id: "admin",
+      prerequisite_id: "p1",
+      title: "Platform P1",
+      state: "active",
+      assigned_worker_id: null,
+      removed: false,
+      reason: "Builds on it",
+      created_at: 1,
+    };
+    const task = { state: "blocked", lane: "blocked", wait: queen, blocked_until: null, prerequisites: [prerequisite] } as unknown as Task;
+    expect(waitLine(task)).toBe("Waiting on Queen");
+    const answered = { ...task, wait: { ...queen, done_at: 1_790_000_000 } } as Task;
+    expect(waitLine(answered)).toBe("Waiting on “Platform P1”");
+    expect(waitLine({ ...answered, prerequisites: [{ ...prerequisite, state: "completed" }] } as Task)).toBe("Queen answered");
+    const done = { ...answered, wait: { ...queen, kind: "operator_action", done_at: 1_790_000_000 } } as Task;
+    expect(waitLine(done)).toBe("Waiting on “Platform P1”");
+    expect(waitLine({ ...done, prerequisites: [] } as Task)).toBe("You: done");
   });
 
   it("reads an outside wait as waiting on others, with its Recheck", () => {

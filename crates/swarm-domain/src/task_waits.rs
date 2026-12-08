@@ -128,6 +128,8 @@ impl crate::NextMoveOwner {
     /// - An operator action that is not done is the operator's.
     /// - A wait on Queen that she has not answered is hers, whatever the
     ///   earlier rules left (ADR 0166).
+    /// - An answered one that has not cleared is held only by its gates, an
+    ///   unfinished prerequisite or a pending decision, and waits on them.
     /// - An outside or date wait that has not cleared is nobody's until then.
     /// - A cleared wait is the assigned worker's, provided its prerequisites
     ///   are done. Swarm moves it back to Ready by itself, and this is what the
@@ -162,6 +164,15 @@ impl crate::NextMoveOwner {
             } else {
                 Self::Queen
             };
+        }
+        // ANSWERED IS NOT CLEARED. A wait clears when it is answered AND its
+        // gates are clear, so an answer given while a prerequisite was still
+        // open left it uncleared, and read by its kind it stayed with whoever
+        // had answered. One task stayed in Queen's queue after she answered it
+        // and raised a review run every couple of minutes. Only Queen's answer
+        // and the operator's Done set done_at.
+        if wait.done_at.is_some() {
+            return Self::Blocked;
         }
         match wait.kind {
             TaskWaitKind::OperatorAction => Self::Operator,
@@ -385,8 +396,10 @@ impl LaneWalker {
         step: &LaneStep,
         lookup: &mut impl FnMut(crate::TaskId) -> Option<LaneStep>,
     ) -> LaneWalk {
-        let follows = match step.wait.as_ref().map(|wait| wait.kind) {
-            Some(TaskWaitKind::Task) => true,
+        let follows = match step.wait.as_ref() {
+            Some(wait) if wait.kind == TaskWaitKind::Task => true,
+            // Answered, and still held: by its prerequisites when it has any.
+            Some(wait) if wait.done_at.is_some() => !step.waits_on.is_empty(),
             None => !step.check_holds && step.blocked_until.is_none() && !step.waits_on.is_empty(),
             Some(_) => false,
         };
@@ -969,6 +982,97 @@ mod tests {
                 NextMoveOwner::Queen.after_wait(TaskState::Blocked, Some(&answered), true, &[]),
                 NextMoveOwner::Worker,
                 "her answer brings it back to its worker"
+            );
+        }
+    }
+
+    /// ANSWERED IS NOT CLEARED. Queen answered a task whose prerequisite was
+    /// still Active, so its wait never cleared, and read by its kind it stayed
+    /// hers: a review run every couple of minutes, each checking the same
+    /// condition. The prerequisite holds it now, its lane follows the
+    /// prerequisite, and an operator's Done has the same gap.
+    #[test]
+    fn an_answered_wait_that_a_prerequisite_holds_waits_on_it() {
+        use crate::{NextMoveOwner, TaskPrerequisite, TaskState};
+        let blocked = TaskState::Blocked;
+        let active = crate::TaskId::new();
+        let dated = crate::TaskId::new();
+        let open = TaskPrerequisite {
+            task_id: crate::TaskId::new(),
+            prerequisite_id: active,
+            title: "Platform piece".to_owned(),
+            state: TaskState::Active,
+            assigned_worker_id: None,
+            removed: false,
+            reason: "Required".to_owned(),
+            created_at: 1,
+        };
+        let board = [
+            (active, lane_step(TaskState::Active, None, None, &[])),
+            (
+                dated,
+                lane_step(blocked, Some(TaskWaitKind::Date), Some(NOW + 10), &[]),
+            ),
+        ];
+        for (kind, unanswered_owner) in [
+            (TaskWaitKind::Queen, NextMoveOwner::Queen),
+            (TaskWaitKind::OperatorAction, NextMoveOwner::Operator),
+        ] {
+            let unanswered = TaskWaitView {
+                resume_at: None,
+                ..view(kind, false)
+            };
+            let answered = TaskWaitView {
+                done_at: Some(NOW),
+                ..unanswered.clone()
+            };
+            for base in [NextMoveOwner::Queen, NextMoveOwner::Blocked] {
+                let prerequisites = std::slice::from_ref(&open);
+                assert_eq!(
+                    base.after_wait(blocked, Some(&answered), true, prerequisites),
+                    NextMoveOwner::Blocked,
+                    "answered {kind:?} from {base:?} waits on its prerequisite"
+                );
+                assert_eq!(
+                    base.after_wait(blocked, Some(&unanswered), true, prerequisites),
+                    unanswered_owner,
+                    "unanswered {kind:?} from {base:?} is still owed"
+                );
+            }
+            assert_eq!(
+                NextMoveOwner::Operator.after_wait(blocked, Some(&answered), true, &[]),
+                NextMoveOwner::Operator,
+                "a pending decision is still the next move"
+            );
+
+            let step = |waits_on: &[crate::TaskId], wait: &TaskWaitView| LaneStep {
+                wait: Some(wait.clone()),
+                ..lane_step(blocked, Some(kind), None, waits_on)
+            };
+            assert_eq!(
+                read_with(&step(&[dated], &answered), &board),
+                Some(LaneReading {
+                    lane: BlockedLane::Scheduled,
+                    through: Some(LaneThrough {
+                        task_id: dated,
+                        title: "Some(Date)".into(),
+                        returns_at: Some(NOW + 10),
+                    }),
+                }),
+                "answered {kind:?}: the row names the task it waits on"
+            );
+            assert_eq!(
+                read_with(&step(&[active], &answered), &board).map(|reading| reading.lane),
+                Some(BlockedLane::Blocked),
+                "answered {kind:?} behind work someone is moving"
+            );
+            assert_eq!(
+                read_with(&step(&[dated], &unanswered), &board),
+                Some(LaneReading {
+                    lane: BlockedLane::Blocked,
+                    through: None,
+                }),
+                "unanswered {kind:?} stays on its answerer"
             );
         }
     }

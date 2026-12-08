@@ -24,6 +24,9 @@ else the release carries.
 - A worker who splits a task's work into its own tasks can hand the original in with one line naming them. It closes with links to the pieces instead of waiting in Blocked behind them, and its card lists them.
 - Work parked before this release is sorted once. A worker's date that nobody assigned, and a task waiting behind pieces of its own work, each go to Queen to settle, so Scheduled and Waiting on others count only what belongs there.
 
+### Fixes
+- A task Queen has answered no longer stays in her queue when another task it depends on is still unfinished. It now waits on that task, and its row on the board names it. One such task had asked Queen to review it again every few minutes. The same goes for a task you pressed Done on.
+
 ## 1.31.0
 
 Blocked work now says what it waits on. Work waiting on someone off the board has its own tab. A fix to watch after it ships gets a Check task. A worker's date has to say who set it. Work waiting only on Queen's GO waits in Review. The line under each worker's name says what it is doing.

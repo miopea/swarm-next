@@ -96,17 +96,18 @@ export function waitLine(task: Task): string | null {
     if (upstream.length > 0) return `Waiting on “${upstream[0].title}”${upstream.length > 1 ? ` and ${upstream.length - 1} more` : ""}`;
     return null;
   }
+  const holder = (task.prerequisites ?? []).find((item) => !item.removed && item.state !== "completed");
+  // Answered and still blocked, it waits on the task that holds it.
+  const heldBy = holder ? `Waiting on “${holder.title}”` : null;
   switch (wait.kind) {
     case "operator_action":
-      return wait.done_at ? "You: done" : "Waiting on you";
+      return wait.done_at ? (heldBy ?? "You: done") : "Waiting on you";
     case "queen":
-      return wait.done_at ? "Queen answered" : "Waiting on Queen";
+      return wait.done_at ? (heldBy ?? "Queen answered") : "Waiting on Queen";
     case "decision":
       return "Waiting on a decision";
-    case "task": {
-      const upstream = (task.prerequisites ?? []).find((item) => !item.removed && item.state !== "completed");
-      return upstream ? `Waiting on “${upstream.title}”` : "Waiting on another task";
-    }
+    case "task":
+      return heldBy ?? "Waiting on another task";
     case "outside":
       return `Waiting on ${wait.party ?? "an outside party"}${wait.resume_at ? `, rechecks ${shortDate(wait.resume_at)}` : ""}`;
     case "date":
