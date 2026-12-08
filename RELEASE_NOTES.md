@@ -24,6 +24,7 @@ This release brings a new worker engine build, which applies by itself once ever
 ### New features
 - The line under each worker's name now says what it is doing. It shows its Active task; "Asking you:" with the permission prompt's tool or its question; or, when it rests, when its next task is back. A worker busy with no task Active says so in amber, because the board cannot see that work.
 - The board has a Waiting on others tab. Work waiting on someone off the board, such as a store review or a vendor, moves there from Scheduled, sorted by when it is next rechecked, so Scheduled holds only work with a date. A task waiting on another task now sits where that task's wait ends: Scheduled if it only waits on a date, saying "Back after" that task and the date, Waiting on others if it ends with someone off the board, and Blocked if anyone here has to move. The worker summary and the Steward pulse count the three apart.
+- When three Rechecks in a row find no answer from someone off the board, such as a store review or a vendor, Needs you tells you who has gone quiet, about what, and for how long. Press "Done, I chased them" and the task keeps waiting for its next Recheck, or answer for them with what they told you and the task goes back to its worker now.
 - Swarm now keeps a 30-day record of the permission prompts that stopped workers: which worker, which tool, and roughly how long it waited. It shows nowhere yet. It is there to measure how often workers stop for your approval, and for what, before deciding how to cut those stops down.
 
 ### Fixes

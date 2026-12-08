@@ -402,13 +402,19 @@ export type CoordinatorStatus = {
    */
   operator_waits?: OperatorWait[];
 };
-/** A blocked task waiting on the operator to do something (ADR 0119). */
+/**
+ * A blocked task waiting on the operator to do something (ADR 0119), or a
+ * wait off the board that three Rechecks found unanswered (ADR 0221).
+ */
 export type OperatorWait = {
   task_id: string;
   task_title: string;
   worker_name: string | null;
   needs: string;
+  /** When the action was named, or when the silent wait began. */
   waiting_since: number;
+  /** Present for a silent wait: who has not answered, and in how many Rechecks. */
+  silence?: { party: string; rechecks: number };
 };
 export type UnsettledReview = {
   task_id: string;

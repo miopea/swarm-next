@@ -1,6 +1,14 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { OperatorWait } from "../api";
 
+/** How long a silent wait has gone on, in days once it is a day. */
+function waitedFor(since: number, now: number): string {
+  const hours = Math.max(0, Math.floor((now / 1000 - since) / 3600));
+  if (hours < 24) return hours <= 1 ? "about an hour" : `${hours} hours`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day" : `${days} days`;
+}
+
 /** The longest answer the API takes, in characters (ADR 0196). */
 const MAX_ANSWER_CHARS = 4000;
 
@@ -14,6 +22,8 @@ type Props = {
    */
   onAnswer?: (taskId: string, answer: string) => Promise<void>;
   onOpenTask?: (taskId: string) => void;
+  /** The clock silent waits are measured against; the test pins it. */
+  now?: number;
 };
 
 /**
@@ -35,7 +45,7 @@ type Props = {
  * a browser yourself". Answering in their own words sends the task back with
  * what they said, and the record says they answered rather than did it.
  */
-export default function OperatorWaitCard({ waits, busy = false, onDone, onAnswer, onOpenTask }: Props) {
+export default function OperatorWaitCard({ waits, busy = false, onDone, onAnswer, onOpenTask, now = Date.now() }: Props) {
   const idPrefix = useId();
   const [answering, setAnswering] = useState<string>();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -88,13 +98,25 @@ export default function OperatorWaitCard({ waits, busy = false, onDone, onAnswer
             const boxId = `${idPrefix}-answer-${index}`;
             return (
               <li key={wait.task_id}>
-                <p>
-                  <strong>Needed from you:</strong> {wait.needs}
-                </p>
+                {/* Three Rechecks found no answer from someone off the board
+                    (ADR 0221). Done says they chased it, and the task keeps
+                    waiting; an answer is what the party said. */}
+                {wait.silence ? (
+                  <>
+                    <p>
+                      <strong>No answer from {wait.silence.party}</strong> in {wait.silence.rechecks} Rechecks over {waitedFor(wait.waiting_since, now)}: {wait.needs}
+                    </p>
+                    <p className="muted">Chase them, then press Done; the task waits for its next Recheck. If you have their answer, answer for them and the task goes back to its worker now.</p>
+                  </>
+                ) : (
+                  <p>
+                    <strong>Needed from you:</strong> {wait.needs}
+                  </p>
+                )}
                 <p className="muted">{wait.worker_name ? `${wait.worker_name} · ${wait.task_title}` : wait.task_title}</p>
                 <div className="operator-wait-actions">
                   <button type="button" className="primary-button" disabled={busy || sending !== undefined} onClick={() => onDone(wait.task_id)}>
-                    Done
+                    {wait.silence ? "Done, I chased them" : "Done"}
                   </button>
                   {onAnswer && (
                     <button
@@ -105,7 +127,7 @@ export default function OperatorWaitCard({ waits, busy = false, onDone, onAnswer
                       disabled={sendingThis}
                       onClick={() => setAnswering(open ? undefined : wait.task_id)}
                     >
-                      Answer instead
+                      {wait.silence ? "Answer for them" : "Answer instead"}
                     </button>
                   )}
                   {onOpenTask && (
@@ -117,7 +139,7 @@ export default function OperatorWaitCard({ waits, busy = false, onDone, onAnswer
                 {open && (
                   <div id={boxId} className="operator-wait-answer" role="group" aria-label="Answer in your own words">
                     <label>
-                      <span>Tell the worker what to do instead</span>
+                      <span>{wait.silence ? `What ${wait.silence.party} said` : "Tell the worker what to do instead"}</span>
                       <textarea
                         ref={answerField}
                         rows={3}
