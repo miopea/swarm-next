@@ -23,6 +23,9 @@ import { nextMinor } from "./workspaceVersion";
  * because it IS the real shell.
  */
 const now = Math.floor(Date.now() / 1000);
+/** `?workerLines=all`: Orchard API rests with a dated task, Hedgerow is busy with none Active. */
+const WORKER_LINES_RESTING = "0199aaaa-0000-7000-8000-000000000003";
+const WORKER_LINES_BUSY = "0199aaaa-0000-7000-8000-000000000006";
 
 /**
  * The release this checkout is, read from Cargo.toml by vite.harness.config.ts,
@@ -305,9 +308,17 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
     case "/api/v1/workers":
       // A briefing Swarm could not confirm, which puts its warning in the
       // phone header beside the worker switcher.
-      return new URLSearchParams(window.location.search).get("briefing") === "unconfirmed"
-        ? demoWorkers.map((worker) => ({ ...worker, unconfirmed_delivery: true }))
-        : demoWorkers;
+      if (new URLSearchParams(window.location.search).get("briefing") === "unconfirmed") {
+        return demoWorkers.map((worker) => ({ ...worker, unconfirmed_delivery: true }));
+      }
+      // Every line under a worker's name (ADR 0220): one resting with a task
+      // that comes back by itself, and one busy with no task Active.
+      if (new URLSearchParams(window.location.search).get("workerLines") === "all") {
+        return demoWorkers.map((worker) => worker.id === WORKER_LINES_RESTING ? { ...worker, running: true, attention_state: "resting" as const }
+          : worker.id === WORKER_LINES_BUSY ? { ...worker, running: true, attention_state: "buzzing" as const, turn_failure: undefined }
+          : worker);
+      }
+      return demoWorkers;
     // Transcribed from the real measurement that prompted this panel
     // (2026-09-14, 7-day window), not invented: Queen at a third of everything,
     // a 98-99% cache hit rate, and cache reads dwarfing everything else. A
@@ -320,6 +331,11 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
         : [] };
     case "/api/v1/tasks":
       if (new URLSearchParams(window.location.search).get("board") === "large") return largeBoardTasks(now);
+      if (new URLSearchParams(window.location.search).get("workerLines") === "all") return [...demoTasks, {
+        ...demoTasks[0], id: "0199bbbb-0000-7000-8000-0000000000f1", title: "Read the export timings after the pacing change",
+        state: "blocked" as const, lane: "scheduled" as const, blocked_until: now + 2 * 86_400, wait: null,
+        assigned_worker_id: WORKER_LINES_RESTING, assigned_session_id: null, position: 900,
+      }];
       return new URLSearchParams(window.location.search).get("dependencies") === "linked"
         ? demoTasks.map((task, index) => index === 3 ? { ...task, prerequisites: [{
           task_id: task.id, prerequisite_id: demoTasks[2].id, title: demoTasks[2].title,

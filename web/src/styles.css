@@ -496,6 +496,7 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .worker-copy strong { color: var(--text); font-size: .81rem; }
 .worker-button:disabled { opacity: 1; }
 .worker-copy small { color: var(--muted); font-size: .68rem; }
+.worker-copy small.worker-untracked { color: var(--warn-strong); font-weight: 700; }
 .worker-work-summary { overflow: hidden; color: var(--good); font-size: .61rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .worker-notice { overflow: hidden; color: var(--warn); font-size: .61rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .worker-menu-trigger { min-height: 30px; padding: 0; border-color: transparent; color: var(--quiet); background: transparent; letter-spacing: 1px; }
@@ -826,6 +827,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .mobile-worker-detail { display: flex; min-width: 0; align-items: baseline; gap: 6px; }
 .mobile-worker-detail .worker-attention-label { flex: 0 0 auto; }
 .mobile-worker-detail-rest { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.mobile-worker-detail-rest.worker-untracked { color: var(--warn-strong); font-weight: 700; }
 .mobile-worker-choice-copy > .worker-work-summary { color: var(--good); }
 .mobile-manage-workers { width: 100%; }
 

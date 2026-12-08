@@ -9,6 +9,8 @@ type Props = {
   worker: Worker;
   selected: boolean;
   detail: string;
+  /** The worker is busy with no Active task: work the board cannot see (ADR 0220). */
+  untracked?: boolean;
   workSummary?: string;
   busy: boolean;
   /**
@@ -39,7 +41,7 @@ type Props = {
   onRelease?: () => void;
 };
 
-export default function WorkerRosterItem({ worker, selected, detail, workSummary, busy, busyReason, onOpen, onStart, onStop, onOpenShell, onSpawnTemporary, onAdopt, onRelease }: Props) {
+export default function WorkerRosterItem({ worker, selected, detail, untracked = false, workSummary, busy, busyReason, onOpen, onStart, onStop, onOpenShell, onSpawnTemporary, onAdopt, onRelease }: Props) {
   const [menuPoint, setMenuPoint] = useState<MenuPoint>();
   const [, refreshAttention] = useState(0);
   const primaryAction = worker.running ? onOpen : onStart;
@@ -93,7 +95,9 @@ export default function WorkerRosterItem({ worker, selected, detail, workSummary
               title="Swarm wrote a briefing to this worker and could not confirm it landed"
             >!</span>
           ) : null}</span></span>
-          <small title={detail}>{detail}</small>
+          {untracked
+            ? <small className="worker-untracked" title="Busy with no task Active, so the board cannot see what it is doing">{detail}</small>
+            : <small title={detail}>{detail}</small>}
           {workSummary ? <span className="worker-work-summary" title={`Open work: ${workSummary}`}>{workSummary}</span> : null}
           {attention.backgroundWork ? <span className="worker-work-summary">{attention.backgroundWork}</span> : null}
           {attention.notice ? <span className="worker-notice" title={attention.notice}>{attention.notice}</span> : null}

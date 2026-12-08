@@ -195,6 +195,7 @@ import { terminalWorkspace } from "./terminal/TerminalWorkspace";
 import WorkerRosterItem from "./workers/WorkerRosterItem";
 import WorkerAvatar from "./workers/WorkerAvatar";
 import WorkerContextBar from "./workers/WorkerContextBar";
+import { workerTitleLine } from "./workers/workerTitleLine";
 import { workerWork } from "./workers/workerWork";
 import { normalizeRosterQuery, orphanSessionMatchesRosterQuery, repositoryName, workerMatchesRosterQuery } from "./workers/workerRoster";
 import { useWorkerRailWidth } from "./layout/useWorkerRailWidth";
@@ -2105,6 +2106,11 @@ export function App() {
     return new Map([...grouped].map(([workerId, assigned]) => [workerId, workerWork(assigned)]));
   }, [tasks]);
   const activeWorkerWork = activeWorker ? workByWorker.get(activeWorker.id) : undefined;
+  /** What each running worker is doing, for the line under its name (ADR 0220). */
+  const titleLines = useMemo(
+    () => new Map(workers.map((worker) => [worker.id, workerTitleLine(worker, tasks, decisions)])),
+    [workers, tasks, decisions],
+  );
   /**
    * The one line under the worker's name in the collapsed picker.
    *
@@ -2112,7 +2118,8 @@ export function App() {
    * never a different KIND of fact for different workers — that inconsistency
    * is exactly what the operator reported.
    */
-  const activeWorkerSecondLine = activeWorkerWork?.current?.title
+  const activeWorkerSecondLine = (activeWorker ? titleLines.get(activeWorker.id)?.text : undefined)
+    ?? activeWorkerWork?.current?.title
     ?? (activeWorker
       ? (activeWorker.role === "queen" ? "Queen" : repositoryName(activeWorker.workspace))
       : "No worker selected");
@@ -2451,12 +2458,14 @@ export function App() {
                     const sessionId = worker.active_session_id;
                     const work = workByWorker.get(worker.id);
                     const task = work?.current ?? (sessionId ? tasksBySession.get(sessionId) : undefined);
+                    const line = titleLines.get(worker.id);
                     return (
                       <WorkerRosterItem
                         key={worker.id}
                         worker={worker}
                         selected={worker.id === terminalSelection.workerId}
-                        detail={worker.runtime_error ?? task?.title ?? (worker.role === "queen" ? "Always-active command terminal" : worker.running ? `${repositoryName(worker.workspace)} · Ready for work` : `${repositoryName(worker.workspace)} · Sleeping`)}
+                        detail={worker.runtime_error ?? line?.text ?? task?.title ?? (worker.role === "queen" ? "Always-active command terminal" : worker.running ? `${repositoryName(worker.workspace)} · Ready for work` : `${repositoryName(worker.workspace)} · Sleeping`)}
+                        untracked={!worker.runtime_error && line?.untracked === true}
                         workSummary={work?.summary}
                         busy={busy}
                         busyReason={busyLabel}
@@ -2737,7 +2746,8 @@ export function App() {
                   // THE PICKER IS THE ROSTER ON A PHONE — the rail's worker rows
                   // are display:none below 680px — so it carries the rail's
                   // state language rather than a reduced one of its own.
-                  const detail = workerSwitcherLine(worker, assignedTask?.title, assignedTask?.state === "active");
+                  const titleLine = titleLines.get(worker.id);
+                  const detail = workerSwitcherLine(worker, titleLine?.text ?? assignedTask?.title, assignedTask?.state === "active");
                   return (
                     <div className="mobile-worker-row" key={worker.id}>
                     <button
@@ -2774,7 +2784,7 @@ export function App() {
                         {worker.runtime_error ? <small>{worker.runtime_error}</small> : (
                           <small className="mobile-worker-detail">
                             <span className="worker-attention-label">{detail.state}</span>
-                            {detail.rest ? <span className="mobile-worker-detail-rest">{detail.rest}</span> : null}
+                            {detail.rest ? <span className={`mobile-worker-detail-rest${titleLine?.untracked ? " worker-untracked" : ""}`}>{detail.rest}</span> : null}
                           </small>
                         )}
                         {work?.summary ? <span className="worker-work-summary" title={`${worker.name}'s open work: ${work.summary}`}>Open work · {work.summary}</span> : null}
