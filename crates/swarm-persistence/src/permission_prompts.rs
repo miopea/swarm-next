@@ -5,6 +5,11 @@
 //! bounded by the roster. A row goes when that worker is seen not waiting, or
 //! has no live session; a worker whose session could not be read keeps its
 //! row, so a failed read never turns one prompt into two pushes.
+//!
+//! A row that goes is kept in `permission_prompt_history`, closed at the look
+//! that saw it gone (ADR 0218), so prompts can be counted afterwards without
+//! someone watching while one is open. That history is bounded by age and by
+//! count.
 
 use std::collections::HashMap;
 
@@ -23,6 +28,30 @@ pub struct PermissionPrompt {
     pub tool: Option<String>,
     /// When Swarm first saw this wait.
     pub since: i64,
+}
+
+/// How long a closed prompt is kept (ADR 0218).
+const HISTORY_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// The most closed prompts kept, whatever their age (ADR 0218).
+const HISTORY_ROWS: i64 = 2_000;
+
+/// The closed prompts, kept for counting (ADR 0218).
+pub(crate) fn migrate_permission_prompt_history(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS permission_prompt_history (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             worker_id TEXT NOT NULL REFERENCES worker_profiles(id) ON DELETE CASCADE,
+             tool TEXT,
+             opened_at INTEGER NOT NULL,
+             closed_at INTEGER NOT NULL CHECK (closed_at >= opened_at)
+         );
+         CREATE INDEX IF NOT EXISTS permission_prompt_history_closed
+             ON permission_prompt_history(closed_at);",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
 }
 
 pub(crate) fn migrate_permission_prompts(
@@ -97,10 +126,7 @@ impl TaskStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         for worker in cleared {
-            transaction.execute(
-                "DELETE FROM permission_prompts WHERE worker_id = ?1",
-                [worker.to_string()],
-            )?;
+            close_prompt(&transaction, *worker, now)?;
         }
         for (worker, tool) in waiting {
             let recorded: Option<Option<String>> = transaction
@@ -113,13 +139,22 @@ impl TaskStore {
             if recorded.as_ref() == Some(tool) {
                 continue;
             }
+            // Another tool is another dialog, so the one before it closed.
+            close_prompt(&transaction, *worker, now)?;
             // A worker deleted since the look has no row to keep.
             transaction.execute(
-                "INSERT OR REPLACE INTO permission_prompts (worker_id, tool, opened_at)
+                "INSERT INTO permission_prompts (worker_id, tool, opened_at)
                  SELECT id, ?2, ?3 FROM worker_profiles WHERE id = ?1",
                 params![worker.to_string(), tool, now],
             )?;
         }
+        transaction.execute(
+            "DELETE FROM permission_prompt_history
+             WHERE closed_at < ?1
+                OR id <= (SELECT id FROM permission_prompt_history
+                          ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+            params![now - HISTORY_SECONDS, HISTORY_ROWS],
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -150,6 +185,26 @@ impl TaskStore {
         })?;
         Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
     }
+}
+
+/// Moves a worker's open prompt, if it has one, into the history, closed at
+/// `now`: the look that saw it gone (ADR 0218).
+fn close_prompt(
+    transaction: &rusqlite::Transaction<'_>,
+    worker: WorkerId,
+    now: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute(
+        "INSERT INTO permission_prompt_history (worker_id, tool, opened_at, closed_at)
+         SELECT worker_id, tool, opened_at, MAX(opened_at, ?2)
+         FROM permission_prompts WHERE worker_id = ?1",
+        params![worker.to_string(), now],
+    )?;
+    transaction.execute(
+        "DELETE FROM permission_prompts WHERE worker_id = ?1",
+        [worker.to_string()],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -227,6 +282,107 @@ mod tests {
         assert_eq!(
             needs_you(&store),
             vec![("permission_prompt", format!("permission:{worker}:130"), 130)]
+        );
+    }
+
+    /// What the history kept: tool, opened, closed.
+    fn history(store: &TaskStore) -> Vec<(Option<String>, i64, i64)> {
+        let connection = store.connection().unwrap();
+        let mut statement = connection
+            .prepare("SELECT tool, opened_at, closed_at FROM permission_prompt_history ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_prompt_seen_answered_is_kept_with_when_it_opened_and_closed() {
+        let (store, worker) = store_with_worker();
+        let tool = Some("Artifact".to_owned());
+        store
+            .sync_permission_prompts(&[(worker, tool.clone())], &[], 100)
+            .unwrap();
+        store
+            .sync_permission_prompts(&[(worker, tool.clone())], &[], 130)
+            .unwrap();
+        assert!(
+            history(&store).is_empty(),
+            "an open prompt is not history yet"
+        );
+
+        // A look that could not read the worker closes nothing.
+        store.sync_permission_prompts(&[], &[], 145).unwrap();
+        assert!(history(&store).is_empty());
+
+        store.sync_permission_prompts(&[], &[worker], 160).unwrap();
+        assert_eq!(history(&store), vec![(tool.clone(), 100, 160)]);
+
+        // Seen not waiting again: nothing open, nothing more kept.
+        store.sync_permission_prompts(&[], &[worker], 190).unwrap();
+        assert_eq!(history(&store), vec![(tool, 100, 160)]);
+    }
+
+    #[test]
+    fn another_tool_closes_the_prompt_before_it() {
+        let (store, worker) = store_with_worker();
+        store
+            .sync_permission_prompts(&[(worker, Some("Artifact".to_owned()))], &[], 100)
+            .unwrap();
+        store
+            .sync_permission_prompts(&[(worker, Some("Bash".to_owned()))], &[], 130)
+            .unwrap();
+        store
+            .sync_permission_prompts(&[(worker, None)], &[], 160)
+            .unwrap();
+        assert_eq!(
+            history(&store),
+            vec![
+                (Some("Artifact".to_owned()), 100, 130),
+                (Some("Bash".to_owned()), 130, 160),
+            ]
+        );
+        assert_eq!(store.permission_prompts().unwrap()[&worker].since, 160);
+    }
+
+    #[test]
+    fn the_history_keeps_thirty_days_and_at_most_two_thousand_prompts() {
+        let (store, worker) = store_with_worker();
+        let day = 24 * 60 * 60;
+        let tool = Some("Artifact".to_owned());
+        store
+            .sync_permission_prompts(&[(worker, tool.clone())], &[], 0)
+            .unwrap();
+        store.sync_permission_prompts(&[], &[worker], 10).unwrap();
+        store
+            .sync_permission_prompts(&[(worker, tool.clone())], &[], 20 * day)
+            .unwrap();
+        store
+            .sync_permission_prompts(&[], &[worker], 20 * day + 10)
+            .unwrap();
+        assert_eq!(history(&store).len(), 2);
+
+        // A look 31 days on drops the first, closed 31 days before it.
+        store.sync_permission_prompts(&[], &[], 31 * day).unwrap();
+        assert_eq!(history(&store), vec![(tool, 20 * day, 20 * day + 10)]);
+
+        for second in 0..2_100 {
+            let now = 31 * day + 2 * second;
+            store
+                .sync_permission_prompts(&[(worker, Some("Bash".to_owned()))], &[], now)
+                .unwrap();
+            store
+                .sync_permission_prompts(&[], &[worker], now + 1)
+                .unwrap();
+        }
+        let kept = history(&store);
+        assert_eq!(kept.len(), 2_000, "bounded by count, not only by age");
+        assert_eq!(
+            kept.last().unwrap().2,
+            31 * day + 2 * 2_099 + 1,
+            "the newest prompts are the ones kept"
         );
     }
 

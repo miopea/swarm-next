@@ -21,6 +21,9 @@ else the release carries.
 
 This release brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update.
 
+### New features
+- Swarm now keeps a 30-day record of the permission prompts that stopped workers: which worker, which tool, and roughly how long it waited. It shows nowhere yet. It is there to measure how often workers stop for your approval, and for what, before deciding how to cut those stops down.
+
 ### Fixes
 - The Release it card no longer comes back for merged work that is already in production. Work shipped in pieces stays in Awaiting release until its last piece, and the card kept asking you to release a merge production was already running, as often as every two hours. Swarm now checks the deployments recorded for the task, and a card already showing for such work is taken down.
 - A terminal that stops reading what is typed into it, as Claude's does while it compacts, no longer holds up typing into every other terminal, or the reports their hooks send. Text sent to the busy terminal still lands. A second message sent while it is still busy is turned away whole instead of piling up behind the first. (after the worker engine update)

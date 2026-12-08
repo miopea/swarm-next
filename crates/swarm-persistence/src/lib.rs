@@ -589,7 +589,10 @@ const UNDRAWN_WRITES_SCHEMA_MARKER: i64 = 245;
 /// Merged work a production deployment already carries waits for no release
 /// (ADR 0216).
 const SERVED_RELEASE_WAITS_SCHEMA_MARKER: i64 = 246;
-const CURRENT_SCHEMA_VERSION: i64 = SERVED_RELEASE_WAITS_SCHEMA_MARKER;
+/// Each permission prompt a look saw close is kept, bounded, for counting
+/// (ADR 0218).
+const PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER: i64 = 247;
+const CURRENT_SCHEMA_VERSION: i64 = PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5329,6 +5332,13 @@ fn migrate_worker_skill_schema_steps(
             "served_by",
             "TEXT CHECK (served_by IS NULL OR merged_at IS NOT NULL)",
             SERVED_RELEASE_WAITS_SCHEMA_MARKER,
+        )?;
+    }
+    if schema_version < PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER {
+        // Empty: a prompt that closed before this step left nothing to keep.
+        crate::permission_prompts::migrate_permission_prompt_history(
+            transaction,
+            PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER,
         )?;
     }
     Ok(())
@@ -12138,6 +12148,14 @@ mod tests {
             artifact: "served_by",
             undo_sql: "",
             probe_sql: "",
+        },
+        // Closed permission prompts, kept for counting (ADR 0218).
+        SchemaStep {
+            table: "permission_prompt_history",
+            artifact: "permission_prompt_history",
+            undo_sql: "DROP TABLE permission_prompt_history;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'permission_prompt_history')",
         },
     ];
 

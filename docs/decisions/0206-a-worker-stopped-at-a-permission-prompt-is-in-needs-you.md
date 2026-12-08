@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-06
+- Amended by: ADR 0218. A prompt a look sees end is kept, bounded, so
+  prompts can be counted afterwards.
 - Decided by: the operator, on 2026-12-06, on a card "When a worker stops on
   a permission prompt, should Swarm put it in Needs you, naming the tool?":
   they chose "Yes, at once".
