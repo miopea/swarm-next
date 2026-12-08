@@ -126,6 +126,8 @@ export type TaskCheck = {
   due_at?: number | null;
   result?: "pass" | "fail" | null;
   follow_up_task_id?: string | null;
+  /** Whether it still holds its task as the server read it: no result, and its time not yet come (ADR 0222). */
+  holding: boolean;
 };
 
 export type Task = {

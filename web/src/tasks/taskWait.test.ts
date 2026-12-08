@@ -13,6 +13,7 @@ describe("wait labels", () => {
       after_seconds: 86_400,
       environment: "production",
       pass_when: "fewer than 5 an hour",
+      holding: true,
     };
     const waiting = { state: "blocked", lane: "scheduled", wait: null, blocked_until: null, prerequisites: [], check } as unknown as Task;
     expect(scheduledLabel(waiting)).toBe("Starts after the production deployment of “Stop the refusal storm”");
@@ -24,9 +25,15 @@ describe("wait labels", () => {
     expect(scheduledLabel(due)).toMatch(/^Check due /);
     expect(waitLine(due)).toMatch(/^Check due /);
 
-    // A closed check is an ordinary task again.
-    const closed = { ...due, check: { ...started, result: "pass" } } as Task;
+    // A closed check, or one whose time has come, is an ordinary task again.
+    const closed = { ...due, check: { ...started, result: "pass", holding: false } } as Task;
     expect(scheduledLabel(closed)).toMatch(/^A date, back /);
+    const comeDue = { ...due, check: { ...started, holding: false } } as Task;
+    expect(waitLine(comeDue)).toMatch(/^Back /);
+
+    // A wait on the operator set on top of a check is theirs.
+    const reblocked = { ...due, lane: "blocked", blocked_until: null, wait: { kind: "operator_action", needs: "Turn the export back on.", party: null, resume_at: null, done_at: null, cleared: false } } as Task;
+    expect(waitLine(reblocked)).toBe("Waiting on you");
   });
 
   it("drops a needs line's full stop before the time it comes back", () => {
