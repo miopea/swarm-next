@@ -205,8 +205,9 @@ pub(super) enum CompactionStep {
     Record(Boundary),
 }
 
-/// Decides the step from what is known now. `held` is a run in flight, a
-/// steward takeover, or the operator engaged with her terminal.
+/// Decides the step from what is known now. `held` is a run in flight or
+/// queued for her, a steward takeover, or the operator engaged with her
+/// terminal.
 #[must_use]
 pub(super) fn compaction_step(
     resting: bool,
@@ -402,7 +403,11 @@ async fn advance_in(
         return CompactionStep::Wait;
     }
     let now = crate::unix_timestamp();
+    // A review queued for her goes first (ADR 0234): after a compaction her
+    // Claude reads no input for one to four minutes, and a review sent behind
+    // `/compact` waited all of it.
     let held = !matches!(store.queen_rotation_hold(now), Ok(None))
+        || !matches!(store.queen_review_queued(), Ok(false))
         || profile.engagement_expires_at.is_some_and(|at| at > now);
     let resting = observed
         .get(&session)
@@ -915,6 +920,89 @@ mod tests {
             })
         );
         assert_eq!(submitted.lock().unwrap().len(), 1);
+    }
+
+    /// A review queued for her when her prompt comes to rest is delivered
+    /// before `/compact`, which waits for the end of that review instead.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_review_queued_for_her_goes_before_her_compaction() {
+        let session = WorkerSessionId::new();
+        let (_host, client, submitted) = fake_host(session);
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join("projects");
+        let workspace = home.path().join("queen");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = workspace.to_str().unwrap().to_owned();
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen(&workspace).unwrap();
+        let conversation = swarm_domain::ProviderConversationId::new();
+        store
+            .repoint_provider_conversation(queen.id, &conversation)
+            .unwrap();
+        store.bind_worker_session(queen.id, session).unwrap();
+        let folder = projects.join(swarm_domain::claude_project_slugs(&workspace)[0].clone());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("{conversation}.jsonl")),
+            lines(&[reply(330_000, false)]),
+        )
+        .unwrap();
+        let now = crate::unix_timestamp();
+        store.set_queen_automation_enabled(true, now - 20).unwrap();
+        let review = |store: &swarm_persistence::TaskStore, at: i64| {
+            store.request_queen_automation_run(at).unwrap();
+            let run = store.claim_queen_automation(at + 1).unwrap().unwrap();
+            store
+                .complete_queen_automation_delivery(&run.run_id, at + 2)
+                .unwrap();
+            store
+                .finish_queen_automation_run(
+                    &run.run_id,
+                    swarm_domain::QueenAutomationOutcome::Completed,
+                    at + 3,
+                )
+                .unwrap();
+        };
+        review(&store, now - 19);
+        // The next review is queued while she finishes the last one.
+        store.request_queen_automation_run(now - 10).unwrap();
+        let state = AppState::default()
+            .with_terminal_host(client, "fixture-only")
+            .with_task_store(store);
+        let resting = HashMap::from([(session, signals(ProviderActivity::Resting))]);
+
+        assert_eq!(
+            advance_in(&state, &resting, Some(&projects)).await,
+            CompactionStep::Wait,
+            "a queued review goes first"
+        );
+        assert!(submitted.lock().unwrap().is_empty());
+
+        let store = task_store(&state).unwrap();
+        let run = store.claim_queen_automation(now - 9).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, now - 8)
+            .unwrap();
+        store
+            .finish_queen_automation_run(
+                &run.run_id,
+                swarm_domain::QueenAutomationOutcome::Completed,
+                now - 7,
+            )
+            .unwrap();
+        assert_eq!(
+            advance_in(&state, &resting, Some(&projects)).await,
+            CompactionStep::Compact {
+                before_tokens: 330_000
+            },
+            "at the end of that review, with nothing queued"
+        );
+        assert_eq!(*submitted.lock().unwrap(), vec!["/compact".to_owned()]);
+        let history = store.queen_run_history(now, 10).unwrap();
+        assert_eq!(history.records[0].run_id, run.run_id);
+        assert!(history.records[0].compaction.is_some());
+        assert!(history.records[1].compaction.is_none());
     }
 
     /// A conversation file Swarm cannot find leaves her uncompacted, and says

@@ -494,6 +494,25 @@ impl TaskStore {
         Ok(queued)
     }
 
+    /// Whether a review is queued for Queen and not yet delivered (ADR 0234).
+    ///
+    /// Read-only, like `queen_rotation_hold`: compaction asks on its way past
+    /// and must not move automation state.
+    ///
+    /// # Errors
+    /// Returns persistence failures.
+    pub fn queen_review_queued(&self) -> Result<bool, TaskStoreError> {
+        let connection = self.connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT state = 'queued' FROM queen_automation WHERE id = 1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     /// Atomically claims the queued review only when Queen is running and no human or Steward owns her attention.
     ///
     /// # Errors
@@ -1426,6 +1445,36 @@ mod tests {
             operator_engaged: false,
             unsent_input: Some(false),
         }
+    }
+
+    /// Only a review waiting to be delivered reads as queued: not one being
+    /// delivered, nor one that disabling automation dropped.
+    #[test]
+    fn a_review_reads_as_queued_only_until_it_is_claimed() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        assert!(!store.queen_review_queued().unwrap(), "nothing requested");
+        store.set_queen_automation_enabled(true, 99).unwrap();
+        store.request_queen_automation_run(100).unwrap();
+        assert!(store.queen_review_queued().unwrap());
+        let run = store.claim_queen_automation(101).unwrap().unwrap();
+        assert!(!store.queen_review_queued().unwrap(), "being delivered");
+        store
+            .complete_queen_automation_delivery(&run.run_id, 102)
+            .unwrap();
+        store
+            .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::Completed, 103)
+            .unwrap();
+        store.request_queen_automation_run(104).unwrap();
+        assert!(store.queen_review_queued().unwrap());
+        store.set_queen_automation_enabled(false, 105).unwrap();
+        assert!(
+            !store.queen_review_queued().unwrap(),
+            "disabling drops a review nobody was handed"
+        );
     }
 
     #[test]
