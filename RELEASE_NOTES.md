@@ -26,6 +26,7 @@ else the release carries.
 
 ### Fixes
 - A task Queen has answered no longer stays in her queue when another task it depends on is still unfinished. It now waits on that task, and its row on the board names it. One such task had asked Queen to review it again every few minutes. The same goes for a task you pressed Done on.
+- Pressing Release it once covers every task the card lists. Swarm had filed a second card for the same checkout and the same work as soon as you answered the first.
 
 ## 1.31.0
 

@@ -1,6 +1,6 @@
 # 0205 — Merged work nobody released raises a card to the operator
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0230 (its answer covers every task it names)
 - Date: 2026-12-06
 - Decided by: the operator, on 2026-12-06, in three answers:
   - in chat, looking at many tasks in Awaiting release, they asked for a card

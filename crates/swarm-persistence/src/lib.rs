@@ -612,7 +612,10 @@ const TASK_SPLITS_SCHEMA_MARKER: i64 = 250;
 /// One pass hands Queen the work parked before Swarm could tell its waits
 /// apart, and records what it moved (ADR 0228).
 const PARKED_WORK_SCHEMA_MARKER: i64 = 251;
-const CURRENT_SCHEMA_VERSION: i64 = PARKED_WORK_SCHEMA_MARKER;
+/// A release card records every task it names, so the operator's answer
+/// restarts the wait of each of them (ADR 0230).
+const RELEASE_CARD_TASKS_SCHEMA_MARKER: i64 = 252;
+const CURRENT_SCHEMA_VERSION: i64 = RELEASE_CARD_TASKS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5450,6 +5453,13 @@ fn migrate_worker_skill_schema_steps(
     if schema_version < PARKED_WORK_SCHEMA_MARKER {
         // Runs once, here: the step that records the pass is the pass.
         crate::parked_work::migrate_parked_work(transaction, PARKED_WORK_SCHEMA_MARKER)?;
+    }
+    if schema_version < RELEASE_CARD_TASKS_SCHEMA_MARKER {
+        // Empty: cards filed before this step named their tasks only in words.
+        crate::release_cards::migrate_release_card_tasks(
+            transaction,
+            RELEASE_CARD_TASKS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -12325,6 +12335,14 @@ mod tests {
             undo_sql: "DROP TABLE parked_work_conversions;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'parked_work_conversions')",
+        },
+        // Every task a release card names (ADR 0230).
+        SchemaStep {
+            table: "release_wait_card_tasks",
+            artifact: "release_wait_card_tasks",
+            undo_sql: "DROP TABLE release_wait_card_tasks;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'release_wait_card_tasks')",
         },
     ];
 
