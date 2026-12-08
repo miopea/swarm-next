@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-12-08
 - Amends: ADR 0206, decision 3
+- Amended by: ADR 0236. The kept tool names a subagent's dialog too, and
+  the tool's action when its input gives one as a single word.
 
 ## Context
 

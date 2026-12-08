@@ -21,6 +21,8 @@ pub const MAX_PROVIDER_TURN_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DENIED_TOOL_CHARS: usize = 64;
 /// The longest permission-prompt tool name kept; the rest is cut (ADR 0206).
 const MAX_PERMISSION_TOOL_CHARS: usize = 64;
+/// The longest tool action kept with it; a longer one is left off (ADR 0236).
+const MAX_PERMISSION_ACTION_CHARS: usize = 24;
 const MAX_DENIAL_REASON_CHARS: usize = 160;
 const MAX_TOOL_CALL_ID_CHARS: usize = 64;
 const MAX_PROMPT_ID_CHARS: usize = 64;
@@ -262,6 +264,8 @@ struct ClaudeHook<'a> {
     agent_id: Option<serde::de::IgnoredAny>,
     #[serde(default, borrow)]
     tool_name: Option<Cow<'a, str>>,
+    #[serde(default)]
+    tool_input: Option<ToolAction>,
     #[serde(default, borrow)]
     tool_use_id: Option<Cow<'a, str>>,
     #[serde(default, borrow)]
@@ -295,6 +299,81 @@ struct ClaudeBackgroundTask<'a> {
     server: Option<serde::de::IgnoredAny>,
 }
 
+/// The one field of a tool's input that is read (ADR 0236): an `action` that is
+/// a single short word, as the Artifact tool's `read` or `publish`. Every other
+/// field is skipped unread, and so is an input of any other shape, so the hook
+/// still reads as before.
+#[derive(Debug, Default)]
+struct ToolAction(Option<String>);
+
+impl<'de> Deserialize<'de> for ToolAction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ToolActionVisitor)
+    }
+}
+
+struct ToolActionVisitor;
+
+impl<'de> serde::de::Visitor<'de> for ToolActionVisitor {
+    type Value = ToolAction;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a tool's input")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<ToolAction, A::Error> {
+        let mut action = None;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            if key == "action" {
+                action = map
+                    .next_value::<serde_json::Value>()?
+                    .as_str()
+                    .and_then(action_word);
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(ToolAction(action))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ToolAction, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(ToolAction(None))
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<ToolAction, E> {
+        Ok(ToolAction(None))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<ToolAction, E> {
+        Ok(ToolAction(None))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<ToolAction, E> {
+        Ok(ToolAction(None))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<ToolAction, E> {
+        Ok(ToolAction(None))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<ToolAction, E> {
+        Ok(ToolAction(None))
+    }
+}
+
+/// An action kept only when it is a word: lowercase letters, digits and
+/// underscores, starting with a letter. A URL, a path or a sentence is not one,
+/// so no text a person wrote can come through it.
+fn action_word(action: &str) -> Option<String> {
+    let word = action.len() <= MAX_PERMISSION_ACTION_CHARS
+        && action.starts_with(|first: char| first.is_ascii_lowercase())
+        && action.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        });
+    word.then(|| action.to_owned())
+}
+
 /// One call in a `PostToolBatch`. Its input and response are skipped unread.
 #[derive(Deserialize)]
 struct ClaudeToolCall<'a> {
@@ -313,7 +392,13 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
         return None;
     }
     let hook: ClaudeHook<'_> = serde_json::from_slice(input).ok()?;
-    if hook.agent_id.is_some() || hook.session_id.len() != 36 {
+    // A subagent's permission dialog opens in the main session, under the main
+    // session's id, and Claude's notification that it waits comes from the main
+    // session with no agent_id (measured on 2.1.339, ADR 0236). So that
+    // dialog's tool names the main session's wait. Every other subagent hook
+    // says nothing about the main session's turn.
+    let subagent = hook.agent_id.is_some() && hook.hook_event_name != "PermissionRequest";
+    if subagent || hook.session_id.len() != 36 {
         return None;
     }
     let conversation = hook.session_id.parse().ok()?;
@@ -354,7 +439,13 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
         ),
         "PermissionRequest" => (
             ProviderTurnEvent::PermissionAsked {
-                tool: bounded(tool?, MAX_PERMISSION_TOOL_CHARS),
+                tool: bounded(
+                    &match hook.tool_input.and_then(|input| input.0) {
+                        Some(action) => format!("{} ({action})", tool?),
+                        None => tool?.to_owned(),
+                    },
+                    MAX_PERMISSION_TOOL_CHARS,
+                ),
             },
             false,
         ),
@@ -713,6 +804,119 @@ mod tests {
         let mut nameless = hook("PermissionRequest");
         nameless["tool_input"] = serde_json::json!({});
         assert_eq!(event(&nameless), None, "a dialog with no tool says nothing");
+    }
+
+    /// ADR 0236, measured on 2.1.339: a subagent's dialog fires
+    /// `PermissionRequest` with its `agent_id` under the main session's id,
+    /// and the notification that it waits comes with none.
+    #[test]
+    fn a_subagents_permission_dialog_names_the_main_sessions_wait() {
+        let mut asked = hook("PermissionRequest");
+        asked["agent_id"] = "a1".into();
+        asked["agent_type"] = "general-purpose".into();
+        asked["tool_name"] = "Bash".into();
+        asked["tool_input"] = serde_json::json!({"command": "touch private-file"});
+        let observation = read(&asked).unwrap();
+        assert_eq!(
+            observation.event,
+            ProviderTurnEvent::PermissionAsked {
+                tool: "Bash".into()
+            }
+        );
+        assert!(!format!("{observation:?}").contains("private-file"));
+        let compact = compact_turn_payload(&observation).unwrap();
+        assert!(!compact.contains("agent"), "{compact}");
+        assert_eq!(
+            read_claude_turn_event(compact.as_bytes()).unwrap().event,
+            observation.event
+        );
+
+        // Nothing else a subagent does is the main session's turn.
+        for (name, tool) in [
+            ("Stop", None),
+            ("StopFailure", None),
+            ("UserPromptSubmit", None),
+            ("PermissionDenied", Some("Bash")),
+            ("PreToolUse", Some("AskUserQuestion")),
+            ("PostToolUse", Some("AskUserQuestion")),
+            ("PostToolBatch", None),
+        ] {
+            let mut child = hook(name);
+            child["agent_id"] = "a1".into();
+            if let Some(tool) = tool {
+                child["tool_name"] = tool.into();
+            }
+            assert!(read(&child.clone()).is_none(), "{name}");
+            child.as_object_mut().unwrap().remove("agent_id");
+            assert!(read(&child).is_some(), "{name} from the main session");
+        }
+        let mut notified = hook("Notification");
+        notified["notification_type"] = "permission_prompt".into();
+        notified["agent_id"] = "a1".into();
+        assert_eq!(event(&notified), None);
+    }
+
+    /// ADR 0236: the dialog names the tool's action when its input gives one
+    /// as a single word, so an Artifact read and an Artifact publish differ.
+    #[test]
+    fn a_permission_dialog_names_its_action_only_when_it_is_a_word() {
+        let named = |input: serde_json::Value| {
+            let mut asked = hook("PermissionRequest");
+            asked["tool_name"] = "Artifact".into();
+            asked["tool_input"] = input;
+            match event(&asked) {
+                Some(ProviderTurnEvent::PermissionAsked { tool }) => tool,
+                other => panic!("expected a permission dialog, got {other:?}"),
+            }
+        };
+        assert_eq!(
+            named(serde_json::json!({"action": "read", "url": "https://private.example/secret"})),
+            "Artifact (read)"
+        );
+        assert_eq!(
+            named(serde_json::json!({"url": "https://private.example/a", "action": "publish"})),
+            "Artifact (publish)"
+        );
+        for not_a_word in [
+            serde_json::json!({"action": "https://private.example/secret"}),
+            serde_json::json!({"action": "Read"}),
+            serde_json::json!({"action": "read it now"}),
+            serde_json::json!({"action": "_read"}),
+            serde_json::json!({"action": ""}),
+            serde_json::json!({"action": "a".repeat(MAX_PERMISSION_ACTION_CHARS + 1)}),
+            serde_json::json!({"action": 5}),
+            serde_json::json!({"action": {"nested": "read"}}),
+            serde_json::json!({}),
+            serde_json::json!("a string input"),
+            serde_json::json!(["read"]),
+            serde_json::json!(7),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(named(not_a_word.clone()), "Artifact", "{not_a_word}");
+        }
+        assert_eq!(
+            named(serde_json::json!({"action": "a".repeat(MAX_PERMISSION_ACTION_CHARS)})).len(),
+            "Artifact ()".len() + MAX_PERMISSION_ACTION_CHARS
+        );
+
+        // A long tool name and its action are cut together.
+        let mut long = hook("PermissionRequest");
+        long["tool_name"] = "x".repeat(60).into();
+        long["tool_input"] = serde_json::json!({"action": "publish"});
+        let Some(ProviderTurnEvent::PermissionAsked { tool }) = event(&long) else {
+            panic!("expected a permission dialog");
+        };
+        assert_eq!(tool.chars().count(), MAX_PERMISSION_TOOL_CHARS);
+
+        // Only the dialog reads it: a refusal still names the tool alone.
+        let mut denied = hook("PermissionDenied");
+        denied["tool_name"] = "Artifact".into();
+        denied["tool_input"] = serde_json::json!({"action": "read"});
+        let Some(ProviderTurnEvent::Denied(denial)) = event(&denied) else {
+            panic!("expected a denial");
+        };
+        assert_eq!(denial.tool, "Artifact");
     }
 
     #[test]
