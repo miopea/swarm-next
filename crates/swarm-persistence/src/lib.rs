@@ -102,6 +102,7 @@ mod worker_recovery;
 pub use worker_engine_returns::WorkerEngineReturnSession;
 mod board_facts;
 mod command_scripts;
+mod date_sources;
 mod queen_go_commands;
 mod ready_routing;
 mod shared_tasks;
@@ -3631,12 +3632,19 @@ impl TaskStore {
         // A handoff's Check line files a Check task, and a Check task's own
         // handoff closes it on its result (ADR 0222). Both are read before
         // anything is written, so one written wrongly refuses the whole move.
-        let (check_line, check_result) = task_checks::read_handoff(
-            target,
-            note,
-            task_checks::carried_check(&transaction, id)?.as_ref(),
-            now,
-        )?;
+        let carried = task_checks::carried_check(&transaction, id)?;
+        let (check_line, check_result) =
+            task_checks::read_handoff(target, note, carried.as_ref(), now)?;
+        // A worker's date hold says who set the date (ADR 0223).
+        if target == TaskState::Blocked {
+            date_sources::ensure_date_source(
+                &transaction,
+                id,
+                note,
+                actor,
+                carried.as_ref().is_some_and(|check| check.holds(now)),
+            )?;
+        }
         // What automatic settlement waits for (ADR 0066, ADR 0150), checked
         // again here because the sweep selected this task earlier.
         if automatic_settlement {

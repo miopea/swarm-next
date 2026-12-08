@@ -36,6 +36,10 @@ was "it has no result yet", applied in three places:
    others. A date set on top stays Scheduled.
 3. The board's label follows the same rule. A check that no longer decides
    shows the wait that does, or the date gone by.
+4. **So does the date-source exemption** (ADR 0223). While its check holds,
+   a worker's date on a Check task needs no source, because the Check line
+   is the source. Once its time has come, a date the worker puts on it is
+   the worker's own and needs a source.
 
 ## Consequences
 
@@ -44,9 +48,14 @@ was "it has no result yet", applied in three places:
 - A due check still blocked is held by nothing. Its date wait has cleared,
   so the return-at-a-date path hands it back to its worker, as it does any
   date gone by.
-- Tests cover a check re-blocked on the operator, which both the lane and
-  the board's chain walk read as Blocked, and a due check, which the held
-  flag and the alarms both stop holding. Ablating either half fails them.
+- Tests cover:
+  - a check re-blocked on the operator, which both the lane and the board's
+    chain walk read as Blocked;
+  - a due check, which the held flag and the alarms both stop holding;
+  - a due check its worker puts on a date without a source, which is
+    refused.
+
+  Ablating any of the three fails its test.
 
 ## Removal condition
 

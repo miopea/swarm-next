@@ -76,6 +76,14 @@ pub(crate) struct CarriedCheck {
     pub(crate) closed: bool,
 }
 
+impl CarriedCheck {
+    /// Whether it still holds its task at `now`, as `check_holds!` reads it:
+    /// no result yet, and its time not yet come (ADR 0225).
+    pub(crate) fn holds(&self, now: i64) -> bool {
+        !self.closed && self.due_at.is_none_or(|due| due > now)
+    }
+}
+
 /// The check `task_id` carries, if it is a Check task.
 pub(crate) fn carried_check(
     transaction: &Transaction<'_>,
@@ -966,6 +974,53 @@ mod tests {
             )
             .unwrap();
         assert!(!held, "the alarms agree with the board");
+    }
+
+    #[test]
+    fn a_check_task_holds_itself_to_its_time_without_a_source() {
+        let (store, worker, _, check) = started_check(3600);
+        store.transition_task(check, TaskState::Active).unwrap();
+        let due = store
+            .get_task(check)
+            .unwrap()
+            .check
+            .unwrap()
+            .due_at
+            .unwrap();
+        // Its Check line is its source (ADR 0223).
+        store
+            .transition_task_with_note_as(
+                check,
+                TaskState::Blocked,
+                &format!(
+                    "Blocked until: {}",
+                    swarm_domain::format_rfc3339_seconds(due)
+                ),
+                &swarm_domain::TaskActivityActor::worker(worker),
+            )
+            .unwrap();
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Blocked);
+
+        // Once its time has come the check no longer holds it, so a date its
+        // worker puts on it is the worker's own and needs a source
+        // (ADR 0225).
+        let (store, worker, _, check) = started_check(25 * 3600);
+        store.resume_cleared_waits(now(&store)).unwrap();
+        store.transition_task(check, TaskState::Active).unwrap();
+        let later = swarm_domain::format_rfc3339_seconds(now(&store) + 2 * 86_400);
+        let refused = store
+            .transition_task_with_note_as(
+                check,
+                TaskState::Blocked,
+                &format!("Blocked until: {later}"),
+                &swarm_domain::TaskActivityActor::worker(worker),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(refused, TaskStoreError::InvalidTaskWait(_)),
+            "{refused:?}"
+        );
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Active);
     }
 
     #[test]
