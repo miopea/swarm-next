@@ -15,24 +15,79 @@
 //!   reach the default branch, so such a stay reads as not merged.
 //! - **It does not trust a deployment's words.** A stay is serving only when a
 //!   production record names a commit git places after its merge (ADR 0216).
+//!
+//! The same refs move Review work whose merge landed after its handoff on to
+//! Awaiting release (ADR 0226), with the same restraints: no fetch, no guess,
+//! and a squash or rebase merge leaves the work in Review for Queen.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use swarm_persistence::{ReleaseWaitDeployment, ReleaseWaitMerge};
+use swarm_persistence::{ReleaseWaitDeployment, ReleaseWaitMerge, ReviewMerge};
 
 use crate::AppState;
 use crate::runtime::git_output;
 
 impl AppState {
-    /// The release sweep: records the parked work a pushed tag released, then
+    /// The release sweep: moves Review work whose merge landed on to Awaiting
+    /// release (ADR 0226), records the parked work a pushed tag released, then
     /// when the work still parked merged, which the release-wait alert
-    /// decides from (ADR 0180). One thread and one cadence, because both read
-    /// the same workspaces' refs.
+    /// decides from (ADR 0180). One thread and one cadence, because all three
+    /// read the same workspaces' refs. Merged work moves first, so a tag that
+    /// already carries it releases it in the same pass.
     pub fn sweep_releases(&self) {
+        self.move_merged_reviews();
         self.record_released_tasks();
         self.read_release_waits();
+    }
+
+    /// Moves each Review task handed off before its merge on to Awaiting
+    /// release once its default branch holds every recorded commit, and marks
+    /// merged documentation for the settle sweep (ADR 0226).
+    ///
+    /// Synchronous on purpose, like `record_released_tasks`: it runs git and
+    /// holds a database connection, so its caller puts it on a blocking thread.
+    pub fn move_merged_reviews(&self) {
+        let Some(store) = self.task_store.as_ref() else {
+            return;
+        };
+        let reads = match store.review_merge_reads() {
+            Ok(reads) => reads,
+            Err(error) => {
+                tracing::warn!(%error, "could not list the Review work whose merge to read");
+                return;
+            }
+        };
+        let mut branches: HashMap<String, Option<String>> = HashMap::new();
+        for read in reads {
+            let workspace = Path::new(read.workspace.as_str());
+            let branch = branches
+                .entry(read.workspace.clone())
+                .or_insert_with(|| default_branch(workspace))
+                .clone();
+            let Some(branch) = branch else {
+                continue;
+            };
+            if !all_merged(workspace, &branch, &read.off_default_branch) {
+                continue;
+            }
+            let named = branch.strip_prefix("refs/remotes/").unwrap_or(&branch);
+            match store.record_review_merge(read.task_id, &read.off_default_branch, named) {
+                Ok(ReviewMerge::Parked) => {
+                    tracing::info!(task = %read.task_id, "merged Review work now waits for its release");
+                    self.control_room_notify.notify_waiters();
+                }
+                Ok(ReviewMerge::MarkedMerged) => {
+                    tracing::info!(task = %read.task_id, "merged Review documentation is left to settle");
+                    self.control_room_notify.notify_waiters();
+                }
+                Ok(ReviewMerge::Unchanged) => {}
+                Err(error) => {
+                    tracing::warn!(task = %read.task_id, %error, "could not record a Review task's merge");
+                }
+            }
+        }
     }
 
     /// Reads the merge of every stay in Awaiting Release, and a bounded batch
@@ -193,7 +248,7 @@ fn named_commits(reference: &str) -> impl Iterator<Item = &str> {
 fn merge_of_commit(workspace: &Path, branch: &str, commit: &str) -> Option<CommitMerge> {
     // A recorded commit is a hex name. Anything else could be read as an
     // option or a revision expression, and is not evidence of a merge.
-    if !(7..=64).contains(&commit.len()) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_commit_name(commit) {
         return None;
     }
     if !is_ancestor(workspace, commit, branch)? {
@@ -233,6 +288,21 @@ fn merge_of_commit(workspace: &Path, branch: &str, commit: &str) -> Option<Commi
         time.trim().parse().ok()?,
         sha.to_owned(),
     ))
+}
+
+/// Whether `name` is a commit name: 7 to 64 hex digits, so it cannot be read
+/// as an option or a revision expression.
+fn is_commit_name(name: &str) -> bool {
+    (7..=64).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Whether `branch` holds every one of `commits` now. False the moment git
+/// cannot say, or a name is not a commit name: neither is a merge.
+fn all_merged(workspace: &Path, branch: &str, commits: &[String]) -> bool {
+    !commits.is_empty()
+        && commits.iter().all(|commit| {
+            is_commit_name(commit) && is_ancestor(workspace, commit, branch) == Some(true)
+        })
 }
 
 /// Whether `ancestor` is an ancestor of `descendant`. `None` when git failed.
@@ -519,5 +589,94 @@ mod tests {
         );
         let nowhere = tempfile::tempdir().unwrap();
         assert_eq!(default_branch(nowhere.path()), None);
+    }
+
+    /// A Review task handed off with the commit of `branch_name`, made in
+    /// `repository` and not yet on its default branch.
+    fn review_of_branch(
+        store: &swarm_persistence::TaskStore,
+        repository: &Repository,
+        branch_name: &str,
+    ) -> swarm_domain::TaskId {
+        use swarm_domain::{
+            CommitRepositoryState, CommitVerdict, ProviderKind, TaskCommit, TaskState,
+            WorkerSessionId,
+        };
+        repository.git(&["switch", "--quiet", "-c", branch_name, "main"]);
+        let sha = repository.commit(branch_name, 2_000);
+        repository.git(&["switch", "--quiet", "main"]);
+        let workspace = repository.path().to_str().unwrap();
+        let worker = store
+            .create_worker(branch_name, ProviderKind::ClaudeCode, workspace, false, 1)
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let task = store.create_task(branch_name, workspace).unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        let commit = TaskCommit {
+            sha,
+            verdict: CommitVerdict::Present,
+            subject: branch_name.to_owned(),
+            changed_paths: vec![format!("src/{branch_name}.rs")],
+            found_in: None,
+            on_default_branch: Some(false),
+        };
+        store
+            .record_task_commits(
+                task.id,
+                workspace,
+                CommitRepositoryState::Read,
+                &[commit],
+                2_000,
+            )
+            .unwrap();
+        store
+            .transition_task_with_note(task.id, TaskState::Review, "Ready for review.")
+            .unwrap();
+        task.id
+    }
+
+    /// Review work moves on when a merge carrying its commits reaches the
+    /// remote default branch, and not before. A squash merge carries none of
+    /// them, so its task stays in Review for Queen (ADR 0226).
+    #[test]
+    fn review_work_moves_on_once_its_merge_reaches_the_remote_default_branch() {
+        use swarm_domain::TaskState;
+        let repository = Repository::new();
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let merged = review_of_branch(&store, &repository, "export");
+        let squashed = review_of_branch(&store, &repository, "menu");
+        let state = crate::AppState::default().with_task_store(store.clone());
+
+        state.move_merged_reviews();
+        assert_eq!(store.get_task(merged).unwrap().state, TaskState::Review);
+
+        repository.git(&[
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "-m",
+            "Merge export",
+            "export",
+        ]);
+        state.move_merged_reviews();
+        assert_eq!(
+            store.get_task(merged).unwrap().state,
+            TaskState::Review,
+            "merged on this machine only"
+        );
+
+        repository.git(&["merge", "--quiet", "--squash", "menu"]);
+        repository.git(&["commit", "--quiet", "-m", "Squash menu"]);
+        repository.git(&["push", "--quiet", "origin", "main"]);
+        state.move_merged_reviews();
+        assert_eq!(
+            store.get_task(merged).unwrap().state,
+            TaskState::AwaitingRelease
+        );
+        assert_eq!(store.get_task(squashed).unwrap().state, TaskState::Review);
     }
 }
