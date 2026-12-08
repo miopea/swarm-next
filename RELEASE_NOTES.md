@@ -19,7 +19,14 @@ else the release carries.
 
 ## Next release
 
-This release brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update.
+### New features
+- Work waiting in Review moves to Awaiting release by itself once its pull request is merged, so Queen no longer moves merged work by hand: she made that move about 12 times a day. Documentation merged the same way closes as nothing to deploy. A squash or rebase merge still leaves the work in Review for her.
+
+## 1.31.0
+
+Blocked work now says what it waits on. Work waiting on someone off the board has its own tab. A fix to watch after it ships gets a Check task. A worker's date has to say who set it. Work waiting only on Queen's GO waits in Review. The line under each worker's name says what it is doing.
+
+This release carries four database updates (246 to 249). They add one column and three empty tables, and change no existing data. Your Hive backs up its database by itself before applying them. It also brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update. Engine protocol 19, unchanged: install with `swarm-package update`.
 
 ### New features
 - The line under each worker's name now says what it is doing. It shows its Active task; "Asking you:" with the permission prompt's tool or its question; or, when it rests, when its next task is back. A worker busy with no task Active says so in amber, because the board cannot see that work.
@@ -28,7 +35,6 @@ This release brings a new worker engine build, which applies by itself once ever
 - A worker who wants to check later that a fix worked can add three lines to its handoff: what to read, how long after the deployment, and the result that counts as a pass. Swarm files a Check task for that worker, which waits in Scheduled until the deployment is recorded, then comes back when the time is up. It closes only when the worker quotes the bar they set beside the numbers they read, so a miss cannot be reworded as a pass. A failed check files a follow-up for the same worker. If the worker blocks a Check task on you or someone else, it moves to that lane instead of Scheduled, and once a check is due its worker cannot put it on a date of its own.
 - A worker can no longer put its own work on a date. A date hold now has to say who set it: your decision on the task, a message from Queen or you on it, or the task's own words naming the date, and Swarm checks that the record is there on the task before it moves. Work that can go on stays Ready, and a finished fix that needs watching gets a Check task instead.
 - Finished work waiting on Queen's GO for a pull request now waits in Review instead of Blocked. About half of all waits on Queen were these, and each made Blocked flicker for the minutes until she answered. Work that has more to do than the pull request can still block, by saying what is left.
-- Work waiting in Review moves to Awaiting release by itself once its pull request is merged, so Queen no longer moves merged work by hand: she made that move about 12 times a day. Documentation merged the same way closes as nothing to deploy. A squash or rebase merge still leaves the work in Review for her.
 - Swarm now keeps a 30-day record of the permission prompts that stopped workers: which worker, which tool, and roughly how long it waited. It shows nowhere yet. It is there to measure how often workers stop for your approval, and for what, before deciding how to cut those stops down.
 
 ### Fixes
