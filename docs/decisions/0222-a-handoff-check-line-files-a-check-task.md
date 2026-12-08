@@ -11,6 +11,8 @@
 - Amended by: ADR 0232. A check counts from when the change went live, the
   earliest among the deployments that start it, not from when it was
   recorded.
+- Amended by: ADR 0233. A Check whose bar is a count may say "at once",
+  and is due when its deployment is recorded.
 
 ## Context
 

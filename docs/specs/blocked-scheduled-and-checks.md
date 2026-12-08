@@ -1,6 +1,6 @@
 # Blocked, Scheduled, Waiting on others, and Check tasks
 
-Status: Agreed in the operator interview of 2026-12-08. Not built. Amends
+Status: Agreed in the operator interviews of 2026-12-08. Partly built. Amends
 ADR 0210 (lanes) and ADR 0211 (tabs) when built; each numbered decision
 below needs its ADR then.
 
@@ -173,6 +173,37 @@ When this ships:
 
 The counts are right the day it ships.
 
+## Settled in the second interview, 2026-12-08
+
+The operator asked why six Swarm tasks sat in Scheduled when they looked
+like work to queue up and do one at a time. Each was a Check waiting for a
+span of traffic that had not run yet.
+
+### 11. A Check counts from when the change went live
+
+Built as ADR 0232. Recording a deployment late no longer delays its Check:
+the record carries the time the change went live, and a later record with an
+earlier go-live moves a running clock back.
+
+### 12. A Check whose bar is a count is due at once
+
+- **A count is Ready at once.** A bar read at one moment, such as "0 such
+  tasks", can be read as soon as the change is live. Its Check line says so,
+  and the Check is due when the deployment is recorded.
+- **A span keeps its clock.** A bar over a day or a week of traffic waits for
+  it, because its numbers do not exist until the span has run.
+- **The open Check on answered waits** has a count for its bar. It is handed
+  in on that count, and the spec's build task closes with it.
+
+Built by ADR 0233. A Check line says "After: at once from the
+<development|production> deployment". An open Check filed with a time is
+handed in early by restating its After that way in its result.
+
+### 13. Check tasks stay in the dated lane, marked
+
+A Check's row says it is a Check and when its window closes, so it is not
+mistaken for held build work. There is no separate tab.
+
 ## Edge cases settled
 
 - **A Check whose deployment never comes** stays in Scheduled, saying what it
@@ -186,6 +217,8 @@ The counts are right the day it ships.
 
 ## Not decided
 
+- What the dated lane is called. "Scheduled" no longer fits what it holds.
+  The operator set it aside to settle Swarm's own tasks first.
 - What a Check task's title says. A start: "Check: <original title>".
 - Whether the worker card counts Check tasks apart from other Scheduled work.
 - The exact refusal texts.

@@ -7,11 +7,15 @@
 //! hands it back. Its own handoff closes it: Swarm records the result and an
 //! empty commit report, and the sweep that settles work which built nothing
 //! completes it. A failed check also files a follow-up for the same worker.
+//!
+//! A check whose bar is a count read at one moment is due at its deployment
+//! (ADR 0233): filed so with "After: at once", or handed in early by restating
+//! its After that way.
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use swarm_domain::{
-    CheckEnvironment, CheckRequest, CheckResult, HiveId, TaskActivityActor, TaskId, TaskPriority,
-    WorkerId,
+    CHECK_AT_ONCE_SECONDS, CheckEnvironment, CheckRequest, CheckResult, HiveId, TaskActivityActor,
+    TaskId, TaskPriority, WorkerId,
 };
 
 use crate::{
@@ -67,6 +71,58 @@ pub(crate) fn migrate_task_checks(
     transaction.pragma_update(None, "user_version", version)
 }
 
+/// A Check line may say "at once" (ADR 0233), so an After of 0 joins the hour
+/// to thirty days. `SQLite` cannot alter a CHECK, so this is a rebuild, and
+/// every row keeps its values.
+///
+/// Guarded on the table being there and not yet widened, because the
+/// migration tests rewind `user_version` without rewinding the tables.
+pub(crate) fn migrate_check_at_once(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    let shape: Option<String> = transaction
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'task_checks'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if shape.is_some_and(|sql| !sql.contains("after_seconds = 0")) {
+        transaction.execute_batch(
+            "PRAGMA legacy_alter_table = ON;
+             ALTER TABLE task_checks RENAME TO task_checks_v252;
+             CREATE TABLE task_checks (
+                 task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                 checks_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                 what TEXT NOT NULL CHECK (length(what) BETWEEN 1 AND 600),
+                 after_seconds INTEGER NOT NULL
+                     CHECK (after_seconds = 0 OR after_seconds BETWEEN 3600 AND 2592000),
+                 environment TEXT NOT NULL CHECK (environment IN ('development','production')),
+                 pass_when TEXT NOT NULL CHECK (length(pass_when) BETWEEN 1 AND 600),
+                 filed_at INTEGER NOT NULL,
+                 started_at INTEGER,
+                 due_at INTEGER,
+                 result TEXT CHECK (result IS NULL OR result IN ('pass','fail')),
+                 follow_up_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+                 CHECK ((started_at IS NULL) = (due_at IS NULL)),
+                 CHECK (follow_up_task_id IS NULL OR result = 'fail'),
+                 CHECK (checks_task_id != task_id)
+             );
+             INSERT INTO task_checks
+                 (task_id, checks_task_id, what, after_seconds, environment, pass_when,
+                  filed_at, started_at, due_at, result, follow_up_task_id)
+             SELECT task_id, checks_task_id, what, after_seconds, environment, pass_when,
+                    filed_at, started_at, due_at, result, follow_up_task_id
+             FROM task_checks_v252;
+             DROP TABLE task_checks_v252;
+             CREATE INDEX IF NOT EXISTS task_checks_by_checked ON task_checks(checks_task_id);
+             PRAGMA legacy_alter_table = OFF;",
+        )?;
+    }
+    transaction.pragma_update(None, "user_version", version)
+}
+
 /// The check a Check task carries.
 pub(crate) struct CarriedCheck {
     pub(crate) pass_when: String,
@@ -109,31 +165,48 @@ pub(crate) fn carried_check(
     .transpose()
 }
 
+/// What a move's handoff says about checks.
+#[derive(Default)]
+pub(crate) struct CheckHandoff {
+    /// The Check line a finished task's handoff carries.
+    pub(crate) line: Option<CheckRequest>,
+    /// The result a Check task's own handoff gives.
+    pub(crate) result: Option<CheckResult>,
+    /// Whether that handoff restated its After as at once, to hand it in
+    /// before its time because its bar is a count (ADR 0233).
+    pub(crate) at_once: bool,
+}
+
 /// Reads what a move to Review or Awaiting release says about checks
 /// (ADR 0222): the Check line a finished task's handoff carries, or the
 /// result a Check task's own handoff gives.
 ///
 /// A Check task hands in its result by moving to Review, and not before it
-/// is due, since a fix is not checked before it has run. One already closed
-/// is not read again: its handoff quotes its own Pass when line, which is not
-/// a new Check.
+/// is due, since a fix is not checked before it has run. A bar that is a count
+/// read at one moment needs no time to run: restating its After as "at once
+/// from the <its> deployment" hands it in early, once that deployment is
+/// recorded (ADR 0233). One already closed is not read again: its handoff
+/// quotes its own Pass when line, which is not a new Check.
 pub(crate) fn read_handoff(
     target: swarm_domain::TaskState,
     note: &str,
     carried: Option<&CarriedCheck>,
     now: i64,
-) -> Result<(Option<CheckRequest>, Option<CheckResult>), TaskStoreError> {
+) -> Result<CheckHandoff, TaskStoreError> {
     use swarm_domain::TaskState;
     if !matches!(target, TaskState::Review | TaskState::AwaitingRelease) {
-        return Ok((None, None));
+        return Ok(CheckHandoff::default());
     }
     let Some(check) = carried else {
-        let request = swarm_domain::parse_check_line(note)
+        let line = swarm_domain::parse_check_line(note)
             .map_err(|error| TaskStoreError::InvalidCheck(error.message()))?;
-        return Ok((request, None));
+        return Ok(CheckHandoff {
+            line,
+            ..CheckHandoff::default()
+        });
     };
     if check.closed {
-        return Ok((None, None));
+        return Ok(CheckHandoff::default());
     }
     if target != TaskState::Review {
         return Err(TaskStoreError::InvalidCheck(format!(
@@ -141,20 +214,40 @@ pub(crate) fn read_handoff(
             swarm_domain::CHECK_RESULT_FORM
         )));
     }
+    let environment = check.environment.as_str();
+    let result = || {
+        swarm_domain::parse_check_result(note, &check.pass_when)
+            .map_err(|error| TaskStoreError::InvalidCheck(error.message(&check.pass_when)))
+    };
     match check.due_at {
         None => Err(TaskStoreError::InvalidCheck(format!(
-            "This check has not started: it waits for the {} deployment of the work it checks, \
-             and comes back to you when it is due.",
-            check.environment.as_str()
+            "This check has not started: it waits for the {environment} deployment of the work \
+             it checks, and comes back to you when it is due."
         ))),
-        Some(due) if due > now => Err(TaskStoreError::InvalidCheck(format!(
-            "This check is not due for another {}: a fix is read once it has run as long as \
-             the check says. It comes back to you then.",
-            duration_words(((due - now + 3599) / 3600).max(1) * 3600)
-        ))),
-        Some(_) => swarm_domain::parse_check_result(note, &check.pass_when)
-            .map(|result| (None, Some(result)))
-            .map_err(|error| TaskStoreError::InvalidCheck(error.message(&check.pass_when))),
+        Some(due) if due > now => match swarm_domain::restated_after(note) {
+            Some(Ok((CHECK_AT_ONCE_SECONDS, restated))) if restated == check.environment => {
+                Ok(CheckHandoff {
+                    result: Some(result()?),
+                    at_once: true,
+                    ..CheckHandoff::default()
+                })
+            }
+            Some(Ok((CHECK_AT_ONCE_SECONDS, _))) => Err(TaskStoreError::InvalidCheck(format!(
+                "This check counts from the {environment} deployment of the work it checks. \
+                 Restate it as \"After: at once from the {environment} deployment\"."
+            ))),
+            _ => Err(TaskStoreError::InvalidCheck(format!(
+                "This check is not due for another {}: a fix is read once it has run as long as \
+                 the check says. It comes back to you then. If its bar is a count read at one \
+                 moment, hand it in now with \"After: at once from the {environment} \
+                 deployment\" as well (ADR 0233).",
+                duration_words(((due - now + 3599) / 3600).max(1) * 3600)
+            ))),
+        },
+        Some(_) => Ok(CheckHandoff {
+            result: Some(result()?),
+            ..CheckHandoff::default()
+        }),
     }
 }
 
@@ -290,8 +383,8 @@ pub(crate) fn file(
         return Ok(None);
     }
     let origin = origin(transaction, checked)?;
-    let after = duration_words(request.after_seconds);
     let environment = request.environment.as_str();
+    let at_once = request.after_seconds == CHECK_AT_ONCE_SECONDS;
     let id = insert_draft(
         transaction,
         origin.hive_id,
@@ -317,7 +410,17 @@ pub(crate) fn file(
         id,
         "ready",
         "blocked",
-        &format!("Waits for the {environment} deployment of task {checked}, then {after}."),
+        &if at_once {
+            format!(
+                "Waits for the {environment} deployment of task {checked}, and is due then: its \
+                 bar is a count (ADR 0233)."
+            )
+        } else {
+            format!(
+                "Waits for the {environment} deployment of task {checked}, then {}.",
+                duration_words(request.after_seconds)
+            )
+        },
     )?;
     transaction.execute(
         "INSERT INTO task_checks
@@ -341,12 +444,19 @@ pub(crate) fn file(
             "The worker that finished the work it checks.",
         )?;
     }
+    let when = if at_once {
+        format!("due at the {environment} deployment")
+    } else {
+        format!(
+            "{} after the {environment} deployment",
+            duration_words(request.after_seconds)
+        )
+    };
     note_on(
         transaction,
         checked,
         &format!(
-            "Filed Check task {id}: {what}, {after} after the {environment} deployment. \
-             Passes when: {pass_when}",
+            "Filed Check task {id}: {what}, {when}. Passes when: {pass_when}",
             what = request.what,
             pass_when = request.pass_when,
         ),
@@ -358,15 +468,26 @@ pub(crate) fn file(
 
 /// What a Check task's description tells its worker.
 fn describe(title: &str, checked: TaskId, request: &CheckRequest) -> String {
-    let after = duration_words(request.after_seconds);
     let environment = request.environment.as_str();
+    let (after, comes_back) = if request.after_seconds == CHECK_AT_ONCE_SECONDS {
+        (
+            "at once".to_owned(),
+            format!("as soon as that task's {environment} deployment is recorded"),
+        )
+    } else {
+        let after = duration_words(request.after_seconds);
+        let comes_back = format!(
+            "{after} after that task's {environment} deployment went live, as recorded on it"
+        );
+        (after, comes_back)
+    };
     format!(
         "Check what \"{title}\" (task {checked}) shipped, once it has run.\n\n\
          Check: {what}\n\
          After: {after} from the {environment} deployment\n\
          Pass when: {pass_when}\n\n\
-         It comes back to you {after} after that task's {environment} deployment went live, as \
-         recorded on it. Read what it names, then move this task to Review with:\n\n\
+         It comes back to you {comes_back}. Read what it names, then move this task to Review \
+         with:\n\n\
          Read: <what you read, with its numbers>\n\
          Pass when: {pass_when}\n\
          Result: pass or fail\n\n\
@@ -564,17 +685,45 @@ pub(crate) fn record_result(
     check: TaskId,
     result: CheckResult,
     handoff: &str,
+    at_once: bool,
 ) -> Result<(), TaskStoreError> {
-    let (checked, what, pass_when, follow_up): (String, String, String, Option<String>) =
-        transaction.query_row(
-            "SELECT checks_task_id, what, pass_when, follow_up_task_id FROM task_checks
-             WHERE task_id = ?1",
-            [check.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
+    type Row = (String, String, String, Option<String>, String, Option<i64>);
+    let (checked, what, pass_when, follow_up, environment, due): Row = transaction.query_row(
+        "SELECT checks_task_id, what, pass_when, follow_up_task_id, environment, due_at
+         FROM task_checks WHERE task_id = ?1",
+        [check.to_string()],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        },
+    )?;
     let checked: TaskId = checked
         .parse()
         .map_err(|_| TaskStoreError::IntegrityFailure("checked task id".into()))?;
+    if at_once {
+        // Restated at once (ADR 0233): due at its deployment, as if filed so.
+        transaction.execute(
+            "UPDATE task_checks SET after_seconds = ?2, due_at = started_at
+             WHERE task_id = ?1 AND started_at IS NOT NULL",
+            params![check.to_string(), CHECK_AT_ONCE_SECONDS],
+        )?;
+        note_on(
+            transaction,
+            check,
+            &format!(
+                "Handed in before {}: its worker restated its After as at once from the \
+                 {environment} deployment, because its bar is a count read at one moment \
+                 (ADR 0233).",
+                due.map_or_else(|| "its time".to_owned(), utc_minute),
+            ),
+        )?;
+    }
     transaction.execute(
         "UPDATE task_checks SET result = ?2 WHERE task_id = ?1",
         params![check.to_string(), result.as_str()],
@@ -697,7 +846,10 @@ mod tests {
 
     /// A store with a running worker holding one Active task.
     fn working(title: &str) -> (TaskStore, WorkerId, TaskId) {
-        let store = TaskStore::in_memory().unwrap();
+        working_in(TaskStore::in_memory().unwrap(), title)
+    }
+
+    fn working_in(store: TaskStore, title: &str) -> (TaskStore, WorkerId, TaskId) {
         let worker = store
             .create_worker("Builder", ProviderKind::ClaudeCode, "/workspace", false, 1)
             .unwrap();
@@ -1017,6 +1169,243 @@ mod tests {
                 .any(|line| line.note.starts_with(&format!("Check task {check} passed"))),
             "the checked task says how its check came out"
         );
+    }
+
+    /// A handoff whose Check line has a count for its bar.
+    fn count_handoff(after: &str) -> String {
+        format!(
+            "Merged and reloaded.\n\
+             Check: blocked tasks whose answered wait still reads as Queen's\n\
+             After: {after}\n\
+             Pass when: 0 such tasks"
+        )
+    }
+
+    #[test]
+    fn a_count_bar_files_a_check_due_at_its_deployment() {
+        let (store, _, task) = working("Answered waits stop raising review runs");
+        // Written wrongly, "at once" refuses the whole handoff like any Check line.
+        let refused = store
+            .transition_task_with_note(task, TaskState::Review, &count_handoff("at once"))
+            .unwrap_err();
+        assert!(
+            matches!(&refused, TaskStoreError::InvalidCheck(said) if said.contains("at once")),
+            "{refused:?}"
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
+        assert!(checks_on(&store, task).is_empty());
+
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Review,
+                &count_handoff("at once from the production deployment"),
+            )
+            .unwrap();
+        let [check] = checks_on(&store, task)[..] else {
+            panic!("one Check task");
+        };
+        let filed = store.get_task(check).unwrap();
+        assert_eq!(
+            filed.state,
+            TaskState::Blocked,
+            "its deployment is not recorded yet"
+        );
+        assert!(
+            filed
+                .description
+                .contains("After: at once from the production deployment")
+                && filed
+                    .description
+                    .contains("as soon as that task's production deployment is recorded"),
+            "{}",
+            filed.description
+        );
+        let carried = filed.check.unwrap();
+        assert_eq!((carried.after_seconds, carried.due_at), (0, None));
+
+        let at = now(&store);
+        store
+            .record_task_deployment(task, "production", "v1.2.3", at)
+            .unwrap();
+        let started = store.get_task(check).unwrap().check.unwrap();
+        assert_eq!(started.due_at, Some(at));
+        assert!(
+            !started.holding,
+            "due the moment its deployment is recorded"
+        );
+        assert_eq!(store.resume_cleared_waits(at).unwrap().resumed, vec![check]);
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Ready);
+
+        // Filed after its deployment was recorded, it is due from that record.
+        let (store, _, task) = working("Answered waits stop raising review runs");
+        store
+            .transition_task_with_note(task, TaskState::Review, "Merged.")
+            .unwrap();
+        let at = now(&store) - 600;
+        store
+            .record_partial_task_deployment(
+                task,
+                "this Hive, reloaded from its checkout",
+                "abc",
+                at,
+            )
+            .unwrap();
+        store.transition_task(task, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Review,
+                &count_handoff("at once from the development deployment"),
+            )
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        assert_eq!(
+            store.get_task(check).unwrap().check.unwrap().due_at,
+            Some(at)
+        );
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap().resumed,
+            vec![check]
+        );
+    }
+
+    #[test]
+    fn a_check_whose_bar_is_a_count_is_handed_in_early_by_restating_its_after() {
+        let (store, _, task) = working("Answered waits stop raising review runs");
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Review,
+                &count_handoff("1 day from the production deployment"),
+            )
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        let at = now(&store) - 3600;
+        store
+            .record_task_deployment(task, "production", "v1.2.3", at)
+            .unwrap();
+        store.transition_task(check, TaskState::Active).unwrap();
+        let hand_in = |after: &str| {
+            format!("Read: 0 such tasks\nPass when: 0 such tasks\nResult: pass\nAfter: {after}")
+        };
+
+        let early = store
+            .transition_task_with_note(
+                check,
+                TaskState::Review,
+                "Read: 0 such tasks\nPass when: 0 such tasks\nResult: pass",
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&early, TaskStoreError::InvalidCheck(said)
+                if said.contains("not due for another 23 hours")
+                    && said.contains("After: at once from the production deployment")),
+            "the refusal says how a count is handed in: {early:?}"
+        );
+        // Another deployment, or a time, is not this check at once.
+        for after in [
+            "at once from the development deployment",
+            "2 hours from the production deployment",
+        ] {
+            let refused = store
+                .transition_task_with_note(check, TaskState::Review, &hand_in(after))
+                .unwrap_err();
+            assert!(
+                matches!(refused, TaskStoreError::InvalidCheck(_)),
+                "{after}: {refused:?}"
+            );
+        }
+        // At once still quotes its bar as filed.
+        let reworded = store
+            .transition_task_with_note(
+                check,
+                TaskState::Review,
+                "Read: 0\nPass when: none\nResult: pass\nAfter: at once from the production deployment",
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&reworded, TaskStoreError::InvalidCheck(said) if said.contains("0 such tasks")),
+            "{reworded:?}"
+        );
+
+        store
+            .transition_task_with_note(
+                check,
+                TaskState::Review,
+                &hand_in("at once from the production deployment"),
+            )
+            .unwrap();
+        let closed = store.get_task(check).unwrap().check.unwrap();
+        assert_eq!(closed.result, Some(swarm_domain::CheckResult::Pass));
+        assert_eq!(
+            (closed.after_seconds, closed.due_at),
+            (0, Some(at)),
+            "recorded as if filed at once"
+        );
+        let history = store.list_task_activity(check, 100).unwrap();
+        assert!(
+            history
+                .events
+                .iter()
+                .any(|line| line.note.starts_with("Handed in before")
+                    && line.note.contains("at once from the production deployment")),
+            "the Check task says it was restated"
+        );
+    }
+
+    #[test]
+    fn the_at_once_step_keeps_every_check_and_widens_after() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("checks.sqlite");
+        let (store, _, task) =
+            working_in(TaskStore::open(&path).unwrap(), "Stop the refusal storm");
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("production"))
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        let at = now(&store) - 3600;
+        store
+            .record_task_deployment(task, "production", "v1.2.3", at)
+            .unwrap();
+        {
+            // The table as schema 252 left it.
+            let mut connection = store.connection().unwrap();
+            let transaction = connection.transaction().unwrap();
+            transaction
+                .execute_batch("ALTER TABLE task_checks RENAME TO kept;")
+                .unwrap();
+            crate::task_checks::migrate_task_checks(&transaction, 252).unwrap();
+            transaction
+                .execute_batch("INSERT INTO task_checks SELECT * FROM kept; DROP TABLE kept;")
+                .unwrap();
+            assert!(
+                transaction
+                    .execute("UPDATE task_checks SET after_seconds = 0", [])
+                    .is_err(),
+                "schema 252 refuses at once"
+            );
+            transaction.commit().unwrap();
+        }
+        drop(store);
+
+        let reopened = TaskStore::open(&path).unwrap();
+        let kept = reopened.get_task(check).unwrap().check.unwrap();
+        assert_eq!(
+            (kept.after_seconds, kept.started_at, kept.due_at),
+            (24 * 3600, Some(at), Some(at + 24 * 3600))
+        );
+        let connection = reopened.connection().unwrap();
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, crate::CURRENT_SCHEMA_VERSION);
+        connection
+            .execute(
+                "UPDATE task_checks SET after_seconds = 0, due_at = started_at",
+                [],
+            )
+            .unwrap();
     }
 
     #[test]

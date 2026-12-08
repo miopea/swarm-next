@@ -6,6 +6,10 @@
 //! worker. Its clock starts when the named deployment is recorded, and it
 //! closes by quoting the bar it was filed with beside the numbers it read, so
 //! a miss cannot be reworded as a pass.
+//!
+//! A bar that is a count read at one moment, such as "0 such tasks", needs no
+//! time to run: its Check line says "at once", and it is due when its
+//! deployment is recorded (ADR 0233).
 
 use serde::{Deserialize, Serialize};
 
@@ -15,10 +19,13 @@ pub const MAX_CHECK_TEXT_CHARS: usize = 600;
 pub const MIN_CHECK_AFTER_SECONDS: i64 = 60 * 60;
 /// The longest: thirty days, as a wait's Recheck.
 pub const MAX_CHECK_AFTER_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// "At once": a bar that is a count read at one moment is due when its
+/// deployment is recorded (ADR 0233).
+pub const CHECK_AT_ONCE_SECONDS: i64 = 0;
 
 /// What a handoff writes to file a Check task.
 pub const CHECK_LINE_FORM: &str = "Check: <what to read>\n\
-     After: <how long> from the <development|production> deployment\n\
+     After: <how long, or \"at once\" for a count> from the <development|production> deployment\n\
      Pass when: <the result that counts as the fix working>";
 
 /// What a Check task's own handoff writes to close it.
@@ -88,7 +95,7 @@ pub enum CheckLineError {
     Missing(&'static str),
     /// The After part names no duration or no deployment.
     AfterUnreadable,
-    /// The After part is under an hour or over thirty days.
+    /// The After part is under an hour or over thirty days, and not "at once".
     AfterOutOfRange,
     /// The reading or the bar is longer than the limit.
     TooLong,
@@ -101,7 +108,7 @@ impl CheckLineError {
         let why = match self {
             Self::Missing(part) => format!("A Check line needs all three parts, and \"{part}\" is missing."),
             Self::AfterUnreadable => "\"After:\" needs a time and a deployment, such as \"24 hours from the production deployment\".".to_owned(),
-            Self::AfterOutOfRange => "\"After:\" must be between an hour and thirty days.".to_owned(),
+            Self::AfterOutOfRange => "\"After:\" must be between an hour and thirty days, or \"at once\" when the bar is a count read at one moment.".to_owned(),
             Self::TooLong => format!("\"Check:\" and \"Pass when:\" may be at most {MAX_CHECK_TEXT_CHARS} characters each."),
         };
         format!("{why} Write it as:\n{CHECK_LINE_FORM}")
@@ -158,8 +165,18 @@ pub fn parse_check_line(note: &str) -> Result<Option<CheckRequest>, CheckLineErr
     }))
 }
 
+/// The "After:" line a note restates, read as a Check line's After: a Check
+/// task whose bar is a count is handed in before its time by restating it as
+/// "at once" (ADR 0233). None when the note has no "After:" line.
+#[must_use]
+pub fn restated_after(note: &str) -> Option<Result<(i64, CheckEnvironment), CheckLineError>> {
+    labelled(note, "after").map(parse_after)
+}
+
 /// "24 hours from the production deployment", "2d after the development
-/// deployment": a number, a unit, and the deployment it counts from.
+/// deployment": a number, a unit, and the deployment it counts from. Or "at
+/// once from the production deployment", for a bar that is a count read at one
+/// moment (ADR 0233).
 fn parse_after(after: &str) -> Result<(i64, CheckEnvironment), CheckLineError> {
     let words: Vec<String> = after
         .split(|character: char| !character.is_ascii_alphanumeric())
@@ -172,7 +189,15 @@ fn parse_after(after: &str) -> Result<(i64, CheckEnvironment), CheckLineError> {
         _ => None,
     });
     let environment = environment.ok_or(CheckLineError::AfterUnreadable)?;
-    let seconds = duration_seconds(&words).ok_or(CheckLineError::AfterUnreadable)?;
+    let at_once = words
+        .windows(2)
+        .any(|pair| pair[0] == "at" && pair[1] == "once");
+    let seconds = match (at_once, duration_seconds(&words)) {
+        (true, None) => return Ok((CHECK_AT_ONCE_SECONDS, environment)),
+        // "At once" with a time as well says two things, and neither is read.
+        (true, Some(_)) | (false, None) => return Err(CheckLineError::AfterUnreadable),
+        (false, Some(seconds)) => seconds,
+    };
     if !(MIN_CHECK_AFTER_SECONDS..=MAX_CHECK_AFTER_SECONDS).contains(&seconds) {
         return Err(CheckLineError::AfterOutOfRange);
     }
@@ -329,8 +354,8 @@ pub struct TaskCheck {
 #[cfg(test)]
 mod tests {
     use super::{
-        CheckEnvironment, CheckLineError, CheckResult, CheckResultError, parse_check_line,
-        parse_check_result,
+        CHECK_AT_ONCE_SECONDS, CheckEnvironment, CheckLineError, CheckResult, CheckResultError,
+        parse_check_line, parse_check_result, restated_after,
     };
 
     const BAR: &str = "fewer than 5 refusals an hour across the day";
@@ -373,6 +398,61 @@ mod tests {
                 "{after}"
             );
         }
+    }
+
+    #[test]
+    fn a_count_bar_is_due_at_once_and_says_so_in_words() {
+        for (after, environment) in [
+            (
+                "at once from the development deployment",
+                CheckEnvironment::Development,
+            ),
+            (
+                "At once, from the PRODUCTION deployment",
+                CheckEnvironment::Production,
+            ),
+        ] {
+            let note = format!("Check: x\nAfter: {after}\nPass when: 0 such tasks");
+            let check = parse_check_line(&note).unwrap().unwrap();
+            assert_eq!(
+                (check.after_seconds, check.environment),
+                (CHECK_AT_ONCE_SECONDS, environment),
+                "{after}"
+            );
+        }
+        for (after, error) in [
+            // Which deployment it counts from is still needed.
+            ("at once", CheckLineError::AfterUnreadable),
+            // A time as well as "at once" says two things.
+            (
+                "at once, 24 hours from production",
+                CheckLineError::AfterUnreadable,
+            ),
+            // "Once" alone is not "at once".
+            (
+                "once a day from production",
+                CheckLineError::AfterUnreadable,
+            ),
+            // Nothing is due at once without saying so.
+            ("0 hours from production", CheckLineError::AfterOutOfRange),
+        ] {
+            let note = format!("Check: x\nAfter: {after}\nPass when: 0 such tasks");
+            assert_eq!(parse_check_line(&note), Err(error.clone()), "{after}");
+            assert!(error.message().contains("at once"), "{after}");
+        }
+    }
+
+    #[test]
+    fn a_hand_in_restates_its_after_line_only_when_it_has_one() {
+        assert_eq!(restated_after("Read: 0 tasks\nResult: pass"), None);
+        assert_eq!(
+            restated_after("Read: 0 tasks\nAfter: at once from the development deployment"),
+            Some(Ok((CHECK_AT_ONCE_SECONDS, CheckEnvironment::Development)))
+        );
+        assert_eq!(
+            restated_after("After: soon"),
+            Some(Err(CheckLineError::AfterUnreadable))
+        );
     }
 
     #[test]
