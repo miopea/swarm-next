@@ -32,6 +32,8 @@ else the release carries.
 - When `swarm-package rollback` refuses because the database is newer than the previous release reads, it now names one command that works: `swarm-package rollback <backup>`. It puts the pre-update backup in place while Swarm is stopped and starts the previous release on it, keeping the database it replaces. The advice it gave before, restore then roll back, could never work: restoring migrated the backup forward again.
 - A Check task now comes back when its window has actually closed. Its clock counted from when someone recorded the deployment, so a deployment recorded a day late held its Check a day too long. A worker recording late now gives the time the change went live, and recording again with an earlier time moves a running Check back to it.
 
+- A worker stopped at a permission dialog that one of its helpers (a subagent) opened now names the tool in Needs you. Swarm had dropped that name, so 5 of the first day's 43 prompts named no tool. An Artifact dialog also says what it asks for, as in "Artifact (read)" or "Artifact (publish)", so a read can be told from a publish. (after the worker engine update)
+
 ## 1.31.0
 
 Blocked work now says what it waits on. Work waiting on someone off the board has its own tab. A fix to watch after it ships gets a Check task. A worker's date has to say who set it. Work waiting only on Queen's GO waits in Review. The line under each worker's name says what it is doing.
