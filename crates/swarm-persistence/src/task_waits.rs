@@ -1465,6 +1465,34 @@ mod tests {
         );
     }
 
+    /// Finished work waiting on Queen's GO for a pull request is refused as a
+    /// block and goes to Review (ADR 0224), and nothing is written.
+    #[test]
+    fn a_block_on_queen_s_go_for_a_pull_request_is_refused_toward_review() {
+        let (store, task) = active_task("Payments B2");
+        let refused = store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: Queen\nNeeds: her GO on PR #12 at exact head 5efae364",
+            )
+            .unwrap_err();
+        let TaskStoreError::InvalidTaskWait(said) = refused else {
+            panic!("refused as a wait: {refused:?}");
+        };
+        assert!(said.contains("goes to Review"), "{said}");
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: Queen\nNeeds: her GO on PR #12 at exact head 5efae364\n\
+                 Still to do: the export page, which needs this merged first",
+            )
+            .unwrap();
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Blocked);
+    }
+
     /// A wait on Queen is hers whatever else holds the task, as its next move
     /// says, so an unfinished prerequisite does not stop it waking her
     /// (ADR 0166).

@@ -180,7 +180,9 @@ pub const TASK_WAIT_FORMAT: &str = "Name the wait with marker lines in the Block
      - The operator must answer or choose: no wait line. Ask it with swarm_request_decision \
      on the task, which blocks the task until they answer.\n\
      - Queen must answer or decide:\n  Waiting on: Queen\n  Needs: <what she must answer>\n  \
-     No Recheck: the task is in her queue until she answers you on it.\n\
+     No Recheck: the task is in her queue until she answers you on it.\n  \
+     Her GO on a pull request of finished work is not a wait: move the task to Review. Only \
+     work with more still to do blocks on it, saying so: Still to do: <what is left>\n\
      - Someone off the board must act:\n  Waiting on: <who>\n  Needs: <what must happen>\n  \
      Recheck: <when to check again, e.g. 2026-10-20T13:00:00Z>\n\
      - Someone set a date before which nothing can happen:\n  Blocked until: <e.g. 2026-11-16T14:00:00Z>\n  \
@@ -572,6 +574,8 @@ pub enum TaskWaitError {
     QueenHasNoRecheck,
     NeedsTheOperator,
     PartyIsTheOperator,
+    /// A wait on Queen's GO for a pull request of finished work (ADR 0224).
+    GoIsAReview,
 }
 
 impl std::fmt::Display for TaskWaitError {
@@ -587,6 +591,7 @@ impl std::fmt::Display for TaskWaitError {
             Self::RecheckWithoutParty => "\"Recheck:\" belongs with \"Waiting on:\" an outside party. For a date alone, use \"Blocked until:\".".to_owned(),
             Self::QueenHasNoRecheck => "Queen is on the board, so a wait on her has no \"Recheck:\". The task is in her queue, and her answer to you on it brings it back. Drop the Recheck line and keep \"Waiting on: Queen\" with \"Needs:\".".to_owned(),
             Self::NeedsTheOperator => "\"Needs:\" names the operator's move under someone else's name, so nobody would ask them. If they must do something, name them: \"Waiting on: operator\". If they must decide or approve, ask with swarm_request_decision on this task, or send the command as a command request. If Queen must get it from them, name her: \"Waiting on: Queen\".".to_owned(),
+            Self::GoIsAReview => "Finished work waiting on Queen's GO for a pull request goes to Review, not Blocked (ADR 0224). Move it to Review with a handoff naming the pull request and its head, and a Check line if it needs watching once it ships. Her GO and the merge move it on. If the task has more to do than this pull request and nothing else can move, say what with \"Still to do: <the done-when lines not yet met>\" and block.".to_owned(),
             Self::PartyIsTheOperator => "\"Waiting on:\" names the operator as the one who acts or carries it, so the move is theirs, and as an outside party nobody would ask them: it would rest in Scheduled until its Recheck. Name them: \"Waiting on: operator\", with \"Needs:\" saying what they must do, such as getting someone's answer to you. It goes to Needs you, and comes back when they press Done. If they must decide or approve, ask with swarm_request_decision on this task.".to_owned(),
         };
         write!(formatter, "{problem}\n\n{TASK_WAIT_FORMAT}")
@@ -605,6 +610,38 @@ fn marker<'a>(note: &'a str, key: &str) -> Option<&'a str> {
 fn within_range(at: i64, now: i64) -> bool {
     let ahead = at.saturating_sub(now);
     (MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS).contains(&ahead)
+}
+
+/// Whether a wait on Queen asks for her GO on a pull request (ADR 0224): it
+/// names one ("PR", "pull request", "#12" or a /pull/ address) and asks her to
+/// GO, merge, land or review it. A GO on a plan names no pull request, and a
+/// choice about one asks for no GO, so both stay waits.
+#[must_use]
+pub fn asks_queen_for_a_pull_request_go(needs: &str) -> bool {
+    let lower = needs.to_lowercase();
+    let words: Vec<&str> = needs
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let names_one = words.iter().any(|word| matches!(*word, "PR" | "PRs"))
+        || lower.contains("pull request")
+        || lower.contains("/pull/")
+        || needs
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0] == b'#' && pair[1].is_ascii_digit());
+    let lower_words: Vec<String> = lower
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let asks_go = words.contains(&"GO")
+        || lower.contains("merge")
+        || lower.contains("go-ahead")
+        || lower_words
+            .iter()
+            .any(|word| word.starts_with("review") || word == "land");
+    names_one && asks_go
 }
 
 /// Reads the wait a Blocked note names, if it names one.
@@ -663,6 +700,12 @@ pub fn parse_block_wait(note: &str, now: i64) -> Result<Option<TaskWait>, TaskWa
     if party.eq_ignore_ascii_case("queen") {
         if recheck.is_some() {
             return Err(TaskWaitError::QueenHasNoRecheck);
+        }
+        // ⚠️ HALF THE WAITS ON QUEEN WERE A REVIEW. In the 30 days to
+        // 2026-12-08, 546 of 1,088 asked for her GO on a pull request: finished
+        // work, shown as Blocked for the minutes until she answered (ADR 0224).
+        if asks_queen_for_a_pull_request_go(needs) && marker(note, "Still to do:").is_none() {
+            return Err(TaskWaitError::GoIsAReview);
         }
         return Ok(Some(TaskWait {
             kind: TaskWaitKind::Queen,
@@ -945,6 +988,47 @@ mod tests {
         let said = refused.to_string();
         assert!(said.contains("Queen is on the board"), "{said}");
         assert!(said.contains("Waiting on: Queen"), "{said}");
+    }
+
+    /// A GO on a pull request of finished work is a review, not a wait
+    /// (ADR 0224). Shapes from waits workers wrote on the Keeper, numbers and
+    /// heads changed. A GO on a plan, a choice about a pull request, and work
+    /// with more still to do stay waits on Queen.
+    #[test]
+    fn queen_s_go_on_a_pull_request_is_a_review_not_a_wait() {
+        for needs in [
+            "your GO, or changes, for draft PR #41 at exact head 5efae364",
+            "a GO to mark the platform PR #11 ready and merge it at head bd7e9516",
+            "a fresh GO (or changes) on #13 at EXACT head c7f9bc62",
+            "her read of https://example.org/acme/app/pull/7 and a go-ahead to land it",
+            "review of draft pull request 259 at exactly 28cd8b8d",
+        ] {
+            let note = format!("Waiting on: Queen\nNeeds: {needs}");
+            assert!(asks_queen_for_a_pull_request_go(needs), "{needs}");
+            let refused = parse_block_wait(&note, NOW).expect_err(needs);
+            assert_eq!(refused, TaskWaitError::GoIsAReview, "{needs}");
+            assert!(refused.to_string().contains("goes to Review"), "{needs}");
+            let still = format!("{note}\nStill to do: step 4, the export page");
+            assert_eq!(
+                parse_block_wait(&still, NOW).unwrap().map(|wait| wait.kind),
+                Some(TaskWaitKind::Queen),
+                "{needs}"
+            );
+        }
+        for needs in [
+            "a GO on the B6 slices in her message (slice 1 the page, slice 2 the moves)",
+            "GO on the Stage 3 plan, or changes to it",
+            "her choice for #122 (override or dismissal)",
+            "her answer on how the export closes",
+        ] {
+            assert!(!asks_queen_for_a_pull_request_go(needs), "{needs}");
+            let note = format!("Waiting on: Queen\nNeeds: {needs}");
+            assert_eq!(
+                parse_block_wait(&note, NOW).unwrap().map(|wait| wait.kind),
+                Some(TaskWaitKind::Queen),
+                "{needs}"
+            );
+        }
     }
 
     /// The other half of the same evening: nine of those waits needed "the
