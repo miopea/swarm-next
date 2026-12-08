@@ -19,7 +19,11 @@ else the release carries.
 
 ## Next release
 
-This release brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update.
+## 1.31.0
+
+Blocked work now says what it waits on. Work waiting on someone off the board has its own tab. A fix to watch after it ships gets a Check task. A worker's date has to say who set it. Work waiting only on Queen's GO waits in Review. The line under each worker's name says what it is doing.
+
+This release carries four database updates (246 to 249). They add one column and three empty tables, and change no existing data. Your Hive backs up its database by itself before applying them. It also brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update. Engine protocol 19, unchanged: install with `swarm-package update`.
 
 ### New features
 - The line under each worker's name now says what it is doing. It shows its Active task; "Asking you:" with the permission prompt's tool or its question; or, when it rests, when its next task is back. A worker busy with no task Active says so in amber, because the board cannot see that work.
