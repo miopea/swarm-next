@@ -10,6 +10,11 @@
 //! A bar that is a count read at one moment, such as "0 such tasks", needs no
 //! time to run: its Check line says "at once", and it is due when its
 //! deployment is recorded (ADR 0233).
+//!
+//! A bar that has broken cannot pass, so a fail is handed in once the Check
+//! has started, without waiting out its window. A pass before its time is the
+//! operator's call: the handoff cites their answer on a card on the Check
+//! (ADR 0235).
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +37,31 @@ pub const CHECK_LINE_FORM: &str = "Check: <what to read>\n\
 pub const CHECK_RESULT_FORM: &str = "Read: <what you read, with its numbers>\n\
      Pass when: <the bar, as it was filed>\n\
      Result: pass|fail";
+
+/// The line a Check task's handoff adds to pass before its time, citing the
+/// operator's answer on a card on that Check (ADR 0235).
+pub const CHECK_EARLY_PASS_FORM: &str =
+    "Early: decision <id of the operator's answer, on a card on this Check, to passing it now>";
+
+/// An "Early:" line Swarm cannot read: it names no whole decision id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EarlyLineUnreadable;
+
+/// Reads the "Early:" line a Check task's handoff cites to pass before its
+/// time (ADR 0235): the whole id of a decision, lowercased. None when the
+/// handoff has no such line.
+#[must_use]
+pub fn early_pass_decision(note: &str) -> Option<Result<String, EarlyLineUnreadable>> {
+    let value = labelled(note, "early")?;
+    let id = value
+        .get(..9)
+        .filter(|head| head.eq_ignore_ascii_case("decision "))
+        .map(|_| value[9..].trim().trim_end_matches('.'));
+    Some(match id {
+        Some(id) if crate::date_sources::is_full_id(id) => Ok(id.to_ascii_lowercase()),
+        _ => Err(EarlyLineUnreadable),
+    })
+}
 
 /// Which deployment starts a Check's clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -355,7 +385,8 @@ pub struct TaskCheck {
 mod tests {
     use super::{
         CHECK_AT_ONCE_SECONDS, CheckEnvironment, CheckLineError, CheckResult, CheckResultError,
-        parse_check_line, parse_check_result, restated_after,
+        EarlyLineUnreadable, early_pass_decision, parse_check_line, parse_check_result,
+        restated_after,
     };
 
     const BAR: &str = "fewer than 5 refusals an hour across the day";
@@ -553,6 +584,29 @@ mod tests {
         ] {
             assert_eq!(parse_check_result(note, BAR), Err(error.clone()), "{note}");
             assert!(error.message(BAR).contains(BAR), "{note}");
+        }
+    }
+
+    #[test]
+    fn an_early_pass_names_one_whole_decision() {
+        let id = "0190F1D2-3C4B-7A5E-8F60-112233445566";
+        let note = format!("Read: 0 misses in 21 hours\nEarly: Decision {id}.\nResult: pass");
+        assert_eq!(
+            early_pass_decision(&note),
+            Some(Ok(id.to_ascii_lowercase()))
+        );
+        assert_eq!(early_pass_decision("Read: 0\nResult: pass"), None);
+        // A prefix could match more than one record; a message is not a card.
+        for line in [
+            "Early: decision 0190f1d2-3c4b",
+            "Early: message 0190f1d2-3c4b-7a5e-8f60-112233445566",
+            "Early: the operator said so",
+        ] {
+            assert_eq!(
+                early_pass_decision(line),
+                Some(Err(EarlyLineUnreadable)),
+                "{line}"
+            );
         }
     }
 }

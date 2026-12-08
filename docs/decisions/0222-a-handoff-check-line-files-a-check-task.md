@@ -13,6 +13,8 @@
   recorded.
 - Amended by: ADR 0233. A Check whose bar is a count may say "at once",
   and is due when its deployment is recorded.
+- Amended by: ADR 0235. A fail is handed in once the Check has started, and
+  a pass before its time cites the operator's answer on a card on the Check.
 
 ## Context
 

@@ -21,6 +21,7 @@ else the release carries.
 
 ### New features
 - A Check whose bar is a count, such as "0 such tasks", comes back as soon as its deployment is recorded instead of waiting out a day: its Check line says "After: at once from the production deployment". A Check already filed with a time is handed in early by adding that line to its result. A bar over a day of traffic still waits for the day.
+- A Check that has already failed is handed in at once instead of sitting in Scheduled until its window closes. A pass before its time is your call: the worker asks on a card on the Check, and Swarm accepts the early pass only once you have answered it.
 - Work waiting in Review moves to Awaiting release by itself once its pull request is merged, so Queen no longer moves merged work by hand: she made that move about 12 times a day. Documentation merged the same way closes as nothing to deploy. A squash or rebase merge still leaves the work in Review for her.
 - A worker who splits a task's work into its own tasks can hand the original in with one line naming them. It closes with links to the pieces instead of waiting in Blocked behind them, and its card lists them.
 - Work parked before this release is sorted once. A worker's date that nobody assigned, and a task waiting behind pieces of its own work, each go to Queen to settle, so Scheduled and Waiting on others count only what belongs there.

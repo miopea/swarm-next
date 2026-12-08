@@ -8,6 +8,8 @@
   when its bar is a count".
 - Amends: ADR 0222, decision 3, and ADR 0232. A Check still waits for its
   deployment. The time it waits after that may now be none.
+- Amended by: ADR 0235. The restatement is no longer the only way in early:
+  a fail needs no line, and an operator's call cites their card.
 
 ## Context
 
