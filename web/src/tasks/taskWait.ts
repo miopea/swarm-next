@@ -44,14 +44,19 @@ export function returnsAt(task: Task): number | null {
   return task.lane_through?.returns_at ?? task.wait?.resume_at ?? task.blocked_until ?? null;
 }
 
-/** A Check task with no result yet (ADR 0222). */
-function openCheck(task: Task) {
-  return task.check && !task.check.result ? task.check : null;
+/**
+ * A Check task's check while it is the task's own wait: it still holds, and
+ * nobody's wait was set on top of it (ADR 0222).
+ */
+function holdingCheck(task: Task) {
+  const check = task.check;
+  if (!check?.holding) return null;
+  return !task.wait || task.wait.kind === "date" ? check : null;
 }
 
 /** One line for a scheduled card: who or what it waits on, and when it is back. */
 export function scheduledLabel(task: Task) {
-  const check = openCheck(task);
+  const check = holdingCheck(task);
   if (check) {
     return check.due_at
       ? `Check due ${when(check.due_at)}`
@@ -77,7 +82,7 @@ function shortDate(seconds: number) {
  */
 export function waitLine(task: Task): string | null {
   if (task.state !== "blocked") return null;
-  const check = openCheck(task);
+  const check = holdingCheck(task);
   if (check) return check.due_at ? `Check due ${shortDate(check.due_at)}` : `Starts after the ${check.environment} deployment`;
   const through = task.lane_through;
   if (through) {
