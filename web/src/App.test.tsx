@@ -626,7 +626,8 @@ test("removes completed assignments from the live worker roster", async () => {
 
   render(<App />);
 
-  expect(await screen.findByRole("button", { name: /^Daisy/ })).toHaveTextContent("daisy · Ready for work");
+  // Busy with nothing Active, since its only task is finished (ADR 0220).
+  expect(await screen.findByRole("button", { name: /^Daisy/ })).toHaveTextContent("Working with no task Active");
   expect(screen.queryByText("Already shipped")).not.toBeInTheDocument();
 });
 
