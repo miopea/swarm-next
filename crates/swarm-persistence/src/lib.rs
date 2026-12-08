@@ -105,6 +105,7 @@ pub use worker_engine_returns::WorkerEngineReturnSession;
 mod board_facts;
 mod command_scripts;
 mod date_sources;
+mod parked_work;
 mod queen_go_commands;
 mod ready_routing;
 mod shared_tasks;
@@ -608,7 +609,10 @@ const TASK_CHECKS_SCHEMA_MARKER: i64 = 249;
 /// A handoff's Split line links a task to the tasks its work was split into
 /// (ADR 0227).
 const TASK_SPLITS_SCHEMA_MARKER: i64 = 250;
-const CURRENT_SCHEMA_VERSION: i64 = TASK_SPLITS_SCHEMA_MARKER;
+/// One pass hands Queen the work parked before Swarm could tell its waits
+/// apart, and records what it moved (ADR 0228).
+const PARKED_WORK_SCHEMA_MARKER: i64 = 251;
+const CURRENT_SCHEMA_VERSION: i64 = PARKED_WORK_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5442,6 +5446,10 @@ fn migrate_worker_skill_schema_steps(
     if schema_version < TASK_SPLITS_SCHEMA_MARKER {
         // Empty: Split lines are read from the handoffs made after this step.
         crate::task_splits::migrate_task_splits(transaction, TASK_SPLITS_SCHEMA_MARKER)?;
+    }
+    if schema_version < PARKED_WORK_SCHEMA_MARKER {
+        // Runs once, here: the step that records the pass is the pass.
+        crate::parked_work::migrate_parked_work(transaction, PARKED_WORK_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12309,6 +12317,14 @@ mod tests {
             undo_sql: "DROP TABLE task_splits;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'task_splits')",
+        },
+        // The one pass over parked work, and its record (ADR 0228).
+        SchemaStep {
+            table: "parked_work_conversions",
+            artifact: "parked_work_conversions",
+            undo_sql: "DROP TABLE parked_work_conversions;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'parked_work_conversions')",
         },
     ];
 
