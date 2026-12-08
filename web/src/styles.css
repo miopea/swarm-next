@@ -1339,7 +1339,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 button.task-waiting-on-you { cursor: pointer; }
 button.task-waiting-on-you:hover { filter: brightness(.95); }
 /* Scheduled work comes back by itself, so it is drawn quieter than a block. */
-.task-state.scheduled, .task-card.lane-scheduled { --state: var(--muted); }
+.task-state.scheduled, .task-card.lane-scheduled, .task-card.lane-waiting { --state: var(--muted); }
 /* A tab per open state over one list of rows (ADR 0211). The tabs wrap
    rather than scroll, so every state and its count shows at any width. */
 .task-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }

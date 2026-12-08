@@ -110,7 +110,11 @@ export function largeBoardTasks(now: number): Task[] {
   return tasks;
 }
 
-/** Of the blocked work, about half waits on a date or someone off the board, as on a live board. */
+/**
+ * Of the blocked work, about half waits on a date or someone off the board, as
+ * on a live board, and some waits on a task that itself only waits on a date
+ * (ADR 0219).
+ */
 function blockedShape(within: number, now: number): Partial<Task> {
   const back = now + ((within * 5) % 14 + 1) * DAY + (within % 6) * HOUR;
   switch (within % 6) {
@@ -120,10 +124,12 @@ function blockedShape(within: number, now: number): Partial<Task> {
       return { lane: "blocked", next_move_owner: "queen", wait: wait("queen", "a ruling on which release this belongs in", null, null) };
     case 2: {
       const [party, needs] = PARTIES[within % PARTIES.length];
-      return { lane: "scheduled", next_move_owner: "blocked", wait: wait("outside", needs, party, back) };
+      return { lane: "waiting_on_others", next_move_owner: "blocked", wait: wait("outside", needs, party, back) };
     }
     case 3:
-      return { lane: "blocked", next_move_owner: "blocked", wait: wait("task", "the API contract to land first", null, null) };
+      return within % 12 === 9
+        ? { lane: "scheduled", next_move_owner: "blocked", wait: wait("task", "the pacing change to settle first", null, null), lane_through: { task_id: "pacing", title: "Measure the pacing change", returns_at: back } }
+        : { lane: "blocked", next_move_owner: "blocked", wait: wait("task", "the API contract to land first", null, null) };
     default:
       return { lane: "scheduled", next_move_owner: "blocked", blocked_until: back, wait: wait("date", "the next billing cycle", null, back) };
   }

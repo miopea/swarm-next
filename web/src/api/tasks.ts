@@ -108,6 +108,9 @@ export type SharedTaskMark = SharedRepository & {
   workers: { id: string; name: string }[];
 };
 
+/** The board lanes of blocked work (ADR 0210, ADR 0219). */
+export type TaskLane = "blocked" | "scheduled" | "waiting_on_others";
+
 export type Task = {
   id: string;
   hive_id: string;
@@ -160,10 +163,17 @@ export type Task = {
   wait?: TaskWait | null;
   /**
    * The board lane of a blocked task, read by the server from its wait (ADR
-   * 0210): "scheduled" waits on a date or a party off the board and comes back
-   * by itself; "blocked" waits on the board. Absent when not blocked.
+   * 0210, ADR 0219): "scheduled" waits on a date, "waiting_on_others" on a
+   * party off the board, and both come back by themselves; "blocked" waits on
+   * someone on the board. A wait on other tasks takes the lane its chain ends
+   * in. Absent when not blocked.
    */
-  lane?: "blocked" | "scheduled";
+  lane?: TaskLane;
+  /**
+   * The task a chained wait goes through, and when its chain comes back by
+   * itself (ADR 0219). Absent unless the lane came from the chain.
+   */
+  lane_through?: { task_id: string; title: string; returns_at?: number | null } | null;
   prerequisites?: TaskPrerequisite[];
   assigned_worker_id: string | null;
   assigned_session_id: string | null;

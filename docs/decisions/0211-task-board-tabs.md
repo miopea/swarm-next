@@ -1,6 +1,7 @@
 # 0211 — The Tasks page: a tab per state over one compact list, its view in the address
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0219 (a Waiting on others tab after
+  Scheduled)
 - Date: 2026-12-07
 - Decided by: the operator, on 2026-12-06. They agreed a tab per state with
   counts over one compact list, each tab's own order, the view kept in the

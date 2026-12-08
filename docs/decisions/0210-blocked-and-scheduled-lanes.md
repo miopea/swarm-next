@@ -1,6 +1,8 @@
 # 0210 — Blocked and Scheduled, read from what a task waits on
 
 - Status: Accepted; amended by ADR 0211 (the lanes are tabs, not sections)
+  and ADR 0219 (outside parties are their own lane, Waiting on others, and a
+  wait on other tasks takes the lane its chain ends in)
 - Date: 2026-12-07
 - Decided by: the operator, in an interview on 2026-12-06. They agreed to
   keep one Blocked state and split the board by the typed wait, with a

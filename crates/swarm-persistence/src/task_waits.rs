@@ -1383,6 +1383,74 @@ mod tests {
         assert_eq!(wakes(&store), before, "it still wakes her");
     }
 
+    /// A wait on another task takes the lane its chain ends in, on every
+    /// listing and on a single read (ADR 0219).
+    #[test]
+    fn a_wait_on_a_dated_task_lists_as_scheduled_through_it() {
+        let (store, task) = active_task("Read the metrics");
+        let worker = store.get_task(task).unwrap().assigned_worker_id.unwrap();
+        let upstream = store.create_task("Pacing", "/workspace").unwrap();
+        store
+            .transition_task(upstream.id, TaskState::Ready)
+            .unwrap();
+        let back = now(&store) + 86_400;
+        store
+            .transition_task_with_note(
+                upstream.id,
+                TaskState::Blocked,
+                &format!(
+                    "Blocked until: {}",
+                    swarm_domain::format_rfc3339_seconds(back)
+                ),
+            )
+            .unwrap();
+        store
+            .add_task_prerequisite(
+                task,
+                upstream.id,
+                "Reads what pacing changed",
+                &TaskActivityActor::operator(),
+                1,
+            )
+            .unwrap();
+        store
+            .transition_task_with_note(task, TaskState::Blocked, "Waiting for pacing.")
+            .unwrap();
+        let through = Some(swarm_domain::LaneThrough {
+            task_id: upstream.id,
+            title: "Pacing".into(),
+            returns_at: Some(back),
+        });
+
+        let read = store.get_task(task).unwrap();
+        assert_eq!(read.lane, Some(swarm_domain::BlockedLane::Scheduled));
+        assert_eq!(read.lane_through, through);
+        let listed = store
+            .list_board_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|listed| listed.id == task)
+            .unwrap();
+        assert_eq!(
+            (listed.lane, listed.lane_through.clone()),
+            (Some(swarm_domain::BlockedLane::Scheduled), through.clone())
+        );
+        // A worker's own listing reads the prerequisite it does not hold.
+        let own = store.list_unfinished_tasks_assigned_to(worker).unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].lane_through, through);
+
+        // Once the upstream task needs someone to move it, this is Blocked.
+        store
+            .transition_task(upstream.id, TaskState::Ready)
+            .unwrap();
+        let read = store.get_task(task).unwrap();
+        assert_eq!(
+            (read.lane, read.lane_through),
+            (Some(swarm_domain::BlockedLane::Blocked), None)
+        );
+    }
+
     #[test]
     fn a_block_on_another_task_comes_back_when_that_task_completes() {
         let (store, task) = active_task("SOA Phase F");
@@ -1691,14 +1759,17 @@ mod tests {
 
     /// A wait an earlier release took as an outside party although it named
     /// the operator moves to Needs you with its words unchanged. A true
-    /// outside party keeps its wait in Scheduled, and a block the task has
+    /// outside party keeps its wait in Waiting on others, and a block the task has
     /// since left stays as history (ADR 0210).
     #[test]
     fn the_migration_brings_waits_the_operator_carries_into_needs_you() {
         let (store, relayed) = active_task("Check the build on a phone");
         block_as_older_releases_did(&store, relayed);
         let before = store.get_task(relayed).unwrap();
-        assert_eq!(before.lane, Some(swarm_domain::BlockedLane::Scheduled));
+        assert_eq!(
+            before.lane,
+            Some(swarm_domain::BlockedLane::WaitingOnOthers)
+        );
         assert!(
             store.operator_waits().unwrap().is_empty(),
             "nobody asked them"
@@ -1778,7 +1849,10 @@ mod tests {
         );
         let outside = store.get_task(vendor).unwrap();
         assert_eq!(outside.wait.unwrap().kind, TaskWaitKind::Outside);
-        assert_eq!(outside.lane, Some(swarm_domain::BlockedLane::Scheduled));
+        assert_eq!(
+            outside.lane,
+            Some(swarm_domain::BlockedLane::WaitingOnOthers)
+        );
         assert_eq!(history(&store), "outside", "a closed block is history");
         assert!(
             store

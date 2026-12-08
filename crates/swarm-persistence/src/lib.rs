@@ -182,6 +182,7 @@ pub use support_outbox::{
 };
 mod jira;
 mod jira_replies;
+mod lanes;
 mod legacy_source;
 mod migration;
 pub use feedback::{DogfoodReport, MAX_DOGFOOD_REPORTS};
@@ -2780,10 +2781,11 @@ impl TaskStore {
             ordering = "            ORDER BY CASE t.state WHEN 'completed' THEN 1 ELSE 0 END,\n                     CASE t.state WHEN 'completed' THEN -t.updated_at ELSE t.position END,\n                     t.id",
         );
         let mut statement = connection.prepare(&sql)?;
-        statement
+        let mut tasks = statement
             .query_map(params, task_from_row)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(TaskStoreError::from)
+            .collect::<Result<Vec<_>, _>>()?;
+        crate::lanes::follow_chains(&connection, &mut tasks)?;
+        Ok(tasks)
     }
 
     /// Lists the newest removed local tasks that can safely return to this Hive.
@@ -2821,10 +2823,12 @@ impl TaskStore {
             "{projection}\n            WHERE t.id = ?1 AND t.removed_at IS NULL",
             projection = Self::TASK_PROJECTION,
         );
-        connection
+        let mut task = connection
             .query_row(&sql, [id.to_string()], task_from_row)
             .optional()?
-            .ok_or(TaskStoreError::NotFound)
+            .ok_or(TaskStoreError::NotFound)?;
+        crate::lanes::follow_chains(&connection, std::slice::from_mut(&mut task))?;
+        Ok(task)
     }
 
     /// Lists a bounded, chronological activity history for one task.
@@ -7767,6 +7771,9 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
             wait.as_ref(),
             row.get(25)?,
         ),
+        // Read from the wait alone here. A listing follows a wait on other
+        // tasks to where it ends (ADR 0219).
+        lane_through: None,
         wait,
         outcome_delivery_state: outcome_delivery_state
             .map(|value| TaskOutcomeDeliveryState::from_str(&value))

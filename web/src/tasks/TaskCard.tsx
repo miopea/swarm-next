@@ -19,7 +19,7 @@ import TaskActivityPanel from "./TaskActivityPanel";
 import TaskAssignment from "./TaskAssignment";
 import TaskDetailDialog from "./TaskDetailDialog";
 import TaskMetadata from "./TaskMetadata";
-import { laneOf, scheduledLabel, waitLabel } from "./taskWait";
+import { comesBackByItself, laneOf, scheduledLabel, waitLabel } from "./taskWait";
 import TaskPrerequisiteList from "../queues/TaskPrerequisiteList";
 import TaskPrerequisiteDialog from "./TaskPrerequisiteDialog";
 
@@ -126,7 +126,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
     <article
       data-task-id={task.id}
       tabIndex={-1}
-      className={`task-card state-${task.state}${laneOf(task) === "scheduled" ? " lane-scheduled" : ""}${dropTarget ? " drop-target-before" : ""}`}
+      className={`task-card state-${task.state}${comesBackByItself(task) ? ` lane-${laneOf(task) === "scheduled" ? "scheduled" : "waiting"}` : ""}${dropTarget ? " drop-target-before" : ""}`}
       aria-label={task.title}
       draggable={!busy && task.state !== "completed" && (canMoveEarlier || canMoveLater)}
       onDragStart={(event: DragEvent<HTMLElement>) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", task.id); onDragStart(task.id); }}
@@ -142,13 +142,13 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
       <TaskMetadata task={task} jiraLink={jiraLink} busy={busy} onRetryJira={onRetryJira} operatorToken={operatorToken} />
       <h4><button type="button" className="task-title-button" onClick={() => setDetailsOpen(true)}>{task.title}</button></h4>
       {task.description && <p className="task-description">{task.description}</p>}
-      {task.state === "blocked" && (task.wait || laneOf(task) === "scheduled" || task.next_move_owner === "operator") && (
+      {task.state === "blocked" && (task.wait || comesBackByItself(task) || task.next_move_owner === "operator") && (
         <p className="task-wait">
           {/* The move is the operator's, so it is in Needs you (ADR 0210). */}
           {task.next_move_owner === "operator" && (onOpenNeedsYou
             ? <button type="button" className="task-waiting-on-you" onClick={onOpenNeedsYou}>Waiting on you</button>
             : <strong className="task-waiting-on-you">Waiting on you</strong>)}
-          <span>{laneOf(task) === "scheduled" ? scheduledLabel(task) : task.wait ? waitLabel(task.wait) : null}</span>
+          <span>{comesBackByItself(task) ? scheduledLabel(task) : task.wait ? waitLabel(task.wait) : null}</span>
         </p>
       )}
       {task.state !== "completed" && (
