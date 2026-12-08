@@ -1,7 +1,9 @@
 # 0166 — A wait on Queen is hers
 
 - Status: Accepted; amended by ADR 0210 (a party the operator leads or
-  carries, such as "<person>, through the operator", is refused too)
+  carries, such as "<person>, through the operator", is refused too) and by
+  ADR 0229 (her answer on a task an unfinished prerequisite still holds
+  leaves it waiting on that prerequisite, not in her queue)
 - Date: 2026-11-08
 - Asked for by: the operator, 2026-11-08, after finding work stuck that
   nothing had asked them about: "things should be sitting in review, or on

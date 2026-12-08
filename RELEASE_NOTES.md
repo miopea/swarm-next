@@ -22,6 +22,9 @@ else the release carries.
 ### New features
 - Work waiting in Review moves to Awaiting release by itself once its pull request is merged, so Queen no longer moves merged work by hand: she made that move about 12 times a day. Documentation merged the same way closes as nothing to deploy. A squash or rebase merge still leaves the work in Review for her.
 
+### Fixes
+- A task Queen has answered no longer stays in her queue when another task it depends on is still unfinished. It now waits on that task, and its row on the board names it. One such task had asked Queen to review it again every few minutes. The same goes for a task you pressed Done on.
+
 ## 1.31.0
 
 Blocked work now says what it waits on. Work waiting on someone off the board has its own tab. A fix to watch after it ships gets a Check task. A worker's date has to say who set it. Work waiting only on Queen's GO waits in Review. The line under each worker's name says what it is doing.

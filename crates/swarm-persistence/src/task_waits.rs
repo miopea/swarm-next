@@ -1210,6 +1210,118 @@ mod tests {
         assert!(notes[1].1.contains("her GO on the exact head"), "{notes:?}");
     }
 
+    /// ANSWERED IS NOT CLEARED. Queen answered a task that also waited on an
+    /// unfinished prerequisite. The wait stayed uncleared, read by its kind
+    /// it stayed hers, and a review run asked her about it every couple of
+    /// minutes. Her answer now leaves it waiting on the prerequisite.
+    #[test]
+    fn an_answered_wait_on_queen_with_an_open_prerequisite_leaves_her_queue() {
+        let (store, task) = active_task("Draft-first editor");
+        store.ensure_queen("/workspace").unwrap();
+        let worker = store.get_task(task).unwrap().assigned_worker_id.unwrap();
+        let upstream = store.create_task("Platform P1", "/workspace").unwrap();
+        store
+            .transition_task(upstream.id, TaskState::Ready)
+            .unwrap();
+        let back = now(&store) + 86_400;
+        store
+            .transition_task_with_note(
+                upstream.id,
+                TaskState::Blocked,
+                &format!(
+                    "Blocked until: {}",
+                    swarm_domain::format_rfc3339_seconds(back)
+                ),
+            )
+            .unwrap();
+        store
+            .add_task_prerequisite(
+                task,
+                upstream.id,
+                "Builds on its draft model",
+                &TaskActivityActor::operator(),
+                1,
+            )
+            .unwrap();
+        // What a review run must account for: an uncovered task of hers fails
+        // it, and that is what asked again every couple of minutes.
+        let in_review_queue =
+            |store: &TaskStore| match store.queen_run_review_coverage("run").unwrap() {
+                swarm_domain::QueenReviewCoverage::Missing { task_ids } => task_ids.contains(&task),
+                other => {
+                    assert!(
+                        matches!(other, swarm_domain::QueenReviewCoverage::Covered { .. }),
+                        "{other:?}"
+                    );
+                    false
+                }
+            };
+        let blocked = store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: Queen\nNeeds: the full id of Platform P1",
+            )
+            .unwrap();
+        assert_eq!(blocked.next_move_owner, NextMoveOwner::Queen);
+        assert!(in_review_queue(&store), "unanswered, it is hers");
+
+        store
+            .send_queen_worker_message(
+                task,
+                worker,
+                swarm_domain::WorkerMessagePurpose::AssignedTask,
+                "Platform P1 is the prerequisite now on this task.",
+                now(&store),
+            )
+            .unwrap();
+
+        let answered = store.get_task(task).unwrap();
+        let wait = answered.wait.clone().expect("the answered wait is kept");
+        assert!(wait.done_at.is_some() && !wait.cleared, "{wait:?}");
+        assert_eq!(answered.next_move_owner, NextMoveOwner::Blocked);
+        assert!(!in_review_queue(&store), "answered, it is not hers");
+        assert_eq!(
+            (answered.lane, answered.lane_through),
+            (
+                Some(swarm_domain::BlockedLane::Scheduled),
+                Some(swarm_domain::LaneThrough {
+                    task_id: upstream.id,
+                    title: "Platform P1".into(),
+                    returns_at: Some(back),
+                })
+            ),
+            "it lists behind the prerequisite"
+        );
+        assert!(
+            store
+                .resume_cleared_waits(now(&store))
+                .unwrap()
+                .resumed
+                .is_empty(),
+            "the prerequisite still holds it"
+        );
+
+        store
+            .remove_task_prerequisite(
+                task,
+                upstream.id,
+                "Built without it",
+                &TaskActivityActor::operator(),
+                now(&store),
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_task(task).unwrap().next_move_owner,
+            NextMoveOwner::Worker
+        );
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap().resumed,
+            [task]
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+    }
+
     /// Four tasks waited on the operator while Needs you was empty.
     #[test]
     fn an_operator_action_is_owed_in_needs_you_until_done() {
