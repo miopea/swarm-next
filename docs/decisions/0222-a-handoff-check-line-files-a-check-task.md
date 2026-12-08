@@ -6,6 +6,8 @@
   (`docs/specs/blocked-scheduled-and-checks.md`, decisions 1 and 2). They
   ruled that finished work closes, and the watching becomes its own Check
   task that Swarm files from the handoff.
+- Amended by: ADR 0225. A check holds its task only until its time, and a
+  wait on someone set on top of it decides its lane.
 
 ## Context
 

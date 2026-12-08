@@ -126,6 +126,8 @@ export type TaskCheck = {
   due_at?: number | null;
   result?: "pass" | "fail" | null;
   follow_up_task_id?: string | null;
+  /** Whether it still holds its task as the server read it: no result, and its time not yet come (ADR 0222). */
+  holding: boolean;
 };
 
 /** A task a task's work was split into, as the board links it (ADR 0227). */
