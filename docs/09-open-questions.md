@@ -1,5 +1,16 @@
 # Open product questions
 
+## A Check task returned early — December 8, 2026
+
+ADR 0222 refuses a Check task's result before it is due, because a fix is
+read once it has run as long as its Check line says. The operator can still
+move a Scheduled Check task to Ready early, as with any Scheduled task. Its
+worker then cannot hand in a result, and blocks it again until it is due.
+
+Open: should the operator's early return let the result be handed in now?
+Not chosen silently, because the spec says nothing either way, and allowing
+it lets a check be read before its fix has run its time.
+
 ## The grant mod sends only commands that spell a merge — November 25, 2026
 
 ADR 0190 has the grant mod look for "merge" as bash may spell it, with

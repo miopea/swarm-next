@@ -291,7 +291,8 @@ macro_rules! wait_cleared {
 pub(crate) use wait_cleared;
 
 /// Whether a typed wait still holds the task aliased `$task` at `$now`: an
-/// operator action not yet done, or an outside or date wait before its time.
+/// operator action not yet done, an outside or date wait before its time, or
+/// a Check task waiting for its deployment or its time (ADR 0222).
 /// Waits on a task or a decision are left to the gates themselves, which every
 /// caller already reads. One definition for Queen's wake count and the two
 /// blocked-work alarms, which exist to catch work nobody owns, and a typed wait
@@ -299,7 +300,7 @@ pub(crate) use wait_cleared;
 macro_rules! typed_wait_holds {
     ($task:literal, $now:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM task_waits wait WHERE wait.task_id = ",
+            "(EXISTS (SELECT 1 FROM task_waits wait WHERE wait.task_id = ",
             $task,
             ".id AND wait.block_sequence = (SELECT max(entry.sequence) FROM task_activity entry
                  WHERE entry.task_id = ",
@@ -307,6 +308,12 @@ macro_rules! typed_wait_holds {
             ".id AND entry.kind = 'state_changed')
                AND ((wait.kind = 'operator_action' AND wait.done_at IS NULL)
                  OR (wait.kind IN ('outside','date') AND wait.resume_at > ",
+            $now,
+            ")))
+             OR EXISTS (SELECT 1 FROM task_checks held_check WHERE held_check.task_id = ",
+            $task,
+            ".id AND held_check.result IS NULL
+               AND (held_check.due_at IS NULL OR held_check.due_at > ",
             $now,
             ")))"
         )

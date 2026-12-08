@@ -111,6 +111,23 @@ export type SharedTaskMark = SharedRepository & {
 /** The board lanes of blocked work (ADR 0210, ADR 0219). */
 export type TaskLane = "blocked" | "scheduled" | "waiting_on_others";
 
+/**
+ * What a Check task checks, filed from a handoff's Check line (ADR 0222). Its
+ * clock starts at the deployment it names; `due_at` is absent until then.
+ */
+export type TaskCheck = {
+  checks_task_id: string;
+  checks_task_title: string;
+  what: string;
+  after_seconds: number;
+  environment: "development" | "production";
+  pass_when: string;
+  started_at?: number | null;
+  due_at?: number | null;
+  result?: "pass" | "fail" | null;
+  follow_up_task_id?: string | null;
+};
+
 export type Task = {
   id: string;
   hive_id: string;
@@ -174,6 +191,8 @@ export type Task = {
    * itself (ADR 0219). Absent unless the lane came from the chain.
    */
   lane_through?: { task_id: string; title: string; returns_at?: number | null } | null;
+  /** What a Check task checks (ADR 0222). Absent on every other task. */
+  check?: TaskCheck | null;
   prerequisites?: TaskPrerequisite[];
   assigned_worker_id: string | null;
   assigned_session_id: string | null;

@@ -130,7 +130,18 @@ function blockedShape(within: number, now: number): Partial<Task> {
       return within % 12 === 9
         ? { lane: "scheduled", next_move_owner: "blocked", wait: wait("task", "the pacing change to settle first", null, null), lane_through: { task_id: "pacing", title: "Measure the pacing change", returns_at: back } }
         : { lane: "blocked", next_move_owner: "blocked", wait: wait("task", "the API contract to land first", null, null) };
-    default:
+    default: {
+      // Check tasks (ADR 0222): one waiting for its deployment, one started.
+      const check = {
+        checks_task_id: "pacing", checks_task_title: "Measure the pacing change", what: "the export timings in the API log",
+        after_seconds: 86_400, environment: "production" as const, pass_when: "every export finishes inside 30 seconds",
+      };
+      if (within % 12 === 4) return { lane: "scheduled", next_move_owner: "blocked", wait: null, check };
+      if (within % 12 === 10) {
+        return { lane: "scheduled", next_move_owner: "blocked", blocked_until: back, wait: wait("date", "The check is due: the export timings in the API log", null, back),
+          check: { ...check, started_at: back - 86_400, due_at: back } };
+      }
       return { lane: "scheduled", next_move_owner: "blocked", blocked_until: back, wait: wait("date", "the next billing cycle", null, back) };
+    }
   }
 }

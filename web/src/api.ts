@@ -183,6 +183,7 @@ export type {
   TaskActivityActorKind,
   TaskActivityKind,
   TaskActivityPage,
+  TaskCheck,
   TaskCreateInput,
   TaskDraftInput,
   TaskLane,

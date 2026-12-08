@@ -752,6 +752,15 @@ impl TaskStore {
         if saved_whole_task != delivers_whole_task {
             return Err(TaskStoreError::DeploymentScopeConflict);
         }
+        // A Check filed from this task's handoff starts counting at the
+        // deployment it names (ADR 0222).
+        crate::task_checks::start_clocks(
+            &transaction,
+            task_id,
+            environment,
+            delivers_whole_task,
+            deployed_at,
+        )?;
         // AWAITING RELEASE SETTLES ITSELF HERE, and this is the whole point of
         // the state. Work parked waiting to ship has already been accepted; the
         // only open question was whether it shipped, and this call answers it.

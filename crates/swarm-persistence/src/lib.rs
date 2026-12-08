@@ -107,6 +107,7 @@ mod ready_routing;
 mod shared_tasks;
 mod silent_rechecks;
 mod task_block;
+mod task_checks;
 mod task_decision_links;
 mod task_prerequisites;
 mod task_read_links;
@@ -597,7 +598,10 @@ const PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER: i64 = 247;
 /// Three unanswered Rechecks on one wait off the board come to the operator
 /// (ADR 0221).
 const SILENT_RECHECKS_SCHEMA_MARKER: i64 = 248;
-const CURRENT_SCHEMA_VERSION: i64 = SILENT_RECHECKS_SCHEMA_MARKER;
+/// A handoff's Check line files a Check task, whose clock starts at the
+/// deployment it names (ADR 0222).
+const TASK_CHECKS_SCHEMA_MARKER: i64 = 249;
+const CURRENT_SCHEMA_VERSION: i64 = TASK_CHECKS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -895,6 +899,10 @@ pub enum TaskStoreError {
     /// A Blocked note that starts to name a wait and gets it wrong (ADR 0119).
     #[error("{0}")]
     InvalidTaskWait(String),
+    /// A handoff's Check line, or a Check task's result, written wrongly or
+    /// too early (ADR 0222).
+    #[error("{0}")]
+    InvalidCheck(String),
     #[error(transparent)]
     TaskPrerequisite(#[from] swarm_domain::TaskPrerequisiteError),
     #[error(transparent)]
@@ -2636,7 +2644,11 @@ impl TaskStore {
                     FROM task_prerequisites p LEFT JOIN tasks prerequisite ON prerequisite.id = p.prerequisite_id
                     WHERE p.task_id = t.id),
                    CASE WHEN t.state = 'blocked' THEN t.blocked_until END,
-                   coalesce(t.state = 'blocked' AND t.blocked_until > unixepoch(), 0),
+                   -- A Check task with no result is held until its time
+                   -- comes, with or without a date yet (ADR 0222).
+                   coalesce(t.state = 'blocked' AND (t.blocked_until > unixepoch()
+                       OR EXISTS (SELECT 1 FROM task_checks held_check
+                           WHERE held_check.task_id = t.id AND held_check.result IS NULL)), 0),
                    (SELECT json_group_array(json_object(
                        'decision_id', dr.id, 'clarification_id', c.id,
                        'requesting_worker_id', dr.requesting_worker_id,
@@ -2669,7 +2681,17 @@ impl TaskStore {
                    ", crate::task_waits::current_wait_json!(), ",
                    -- The repository a Shared task waits in (ADR 0198). Index
                    -- 31, appended last for the same reason.
-                   t.shared_repository
+                   t.shared_repository,
+                   -- What a Check task checks and where it stands (ADR 0222).
+                   -- Index 32, appended last for the same reason.
+                   (SELECT json_object(
+                       'checks_task_id', c.checks_task_id, 'checks_task_title', checked.title,
+                       'what', c.what, 'after_seconds', c.after_seconds,
+                       'environment', c.environment, 'pass_when', c.pass_when,
+                       'started_at', c.started_at, 'due_at', c.due_at, 'result', c.result,
+                       'follow_up_task_id', c.follow_up_task_id)
+                    FROM task_checks c JOIN tasks checked ON checked.id = c.checks_task_id
+                    WHERE c.task_id = t.id)
             FROM tasks t
             LEFT JOIN task_assignments a
               ON a.task_id = t.id AND a.released_at IS NULL
@@ -3602,6 +3624,15 @@ impl TaskStore {
             None
         };
         let current = reportable_task_state(&transaction, id, reporting_session_id)?;
+        // A handoff's Check line files a Check task, and a Check task's own
+        // handoff closes it on its result (ADR 0222). Both are read before
+        // anything is written, so one written wrongly refuses the whole move.
+        let (check_line, check_result) = task_checks::read_handoff(
+            target,
+            note,
+            task_checks::carried_check(&transaction, id)?.as_ref(),
+            now,
+        )?;
         // What automatic settlement waits for (ADR 0066, ADR 0150), checked
         // again here because the sweep selected this task earlier.
         if automatic_settlement {
@@ -3757,6 +3788,12 @@ impl TaskStore {
                 wait.as_ref(),
                 actor,
             )?;
+        }
+        if let Some(request) = &check_line {
+            task_checks::file(&transaction, id, request)?;
+        }
+        if let Some(result) = check_result {
+            task_checks::record_result(&transaction, id, result, note)?;
         }
         if let Some(why) = unchecked {
             check_gate::note_unchecked_close(&transaction, id, &why)?;
@@ -5356,6 +5393,10 @@ fn migrate_worker_skill_schema_steps(
             transaction,
             SILENT_RECHECKS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < TASK_CHECKS_SCHEMA_MARKER {
+        // Empty: Check lines are read from the handoffs made after this step.
+        crate::task_checks::migrate_task_checks(transaction, TASK_CHECKS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -7647,6 +7688,18 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
                 Box::new(error),
             )
         })?;
+    // Index 32: what a Check task checks (ADR 0222).
+    let check: Option<swarm_domain::TaskCheck> = row
+        .get::<_, Option<String>>(32)?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                32,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
     let mut clarification_waits: Vec<swarm_domain::TaskClarificationWait> =
         serde_json::from_str(&row.get::<_, String>(27)?).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -7782,10 +7835,12 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
             TaskState::from_str(&state).unwrap_or(TaskState::Draft),
             wait.as_ref(),
             row.get(25)?,
+            check.as_ref().is_some_and(swarm_domain::TaskCheck::is_open),
         ),
         // Read from the wait alone here. A listing follows a wait on other
         // tasks to where it ends (ADR 0219).
         lane_through: None,
+        check,
         wait,
         outcome_delivery_state: outcome_delivery_state
             .map(|value| TaskOutcomeDeliveryState::from_str(&value))
@@ -12183,6 +12238,14 @@ mod tests {
             undo_sql: "DROP TABLE silent_rechecks;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'silent_rechecks')",
+        },
+        // Check tasks filed from handoffs (ADR 0222).
+        SchemaStep {
+            table: "task_checks",
+            artifact: "task_checks",
+            undo_sql: "DROP TABLE task_checks;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'task_checks')",
         },
     ];
 

@@ -700,6 +700,10 @@ pub struct Task {
     /// (ADR 0219). Left out otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane_through: Option<crate::LaneThrough>,
+    /// What a Check task checks, and where it stands (ADR 0222). Left out
+    /// on every other task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<crate::TaskCheck>,
 }
 
 /// Why a blocked task is waiting, as Queen's review recorded it.
