@@ -8,6 +8,9 @@
   task that Swarm files from the handoff.
 - Amended by: ADR 0225. A check holds its task only until its time, and a
   wait on someone set on top of it decides its lane.
+- Amended by: ADR 0232. A check counts from when the change went live, the
+  earliest among the deployments that start it, not from when it was
+  recorded.
 
 ## Context
 

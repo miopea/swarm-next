@@ -929,7 +929,7 @@ struct AgentMcp {
 /// what one of them accepts. So the pin would not have fired, and this bump is
 /// by judgement rather than by the test catching it. Worth knowing before
 /// trusting the pin as complete.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 52;
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 53;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -939,7 +939,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 52;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 52. Update this and the revision together.
+/// The served surface as of revision 53. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -948,7 +948,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 52;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "80efa26ab921848f0578a3e8bbb24600a52fe4f75ae82d1512b38feb09f6ed55";
+    "89674c5c3d8186ce29ffcc96b48d4d9104cd3239163f9b5bb988b5284d366754";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -3729,20 +3729,22 @@ impl AgentMcp {
     fn record_deployment(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
         let input = parse::<RecordDeploymentInput>(arguments)?;
         let task_id = self.task_evidence_may_reach(&input.task_id)?;
+        let deployed_at =
+            deployment_went_live(input.deployed_at.as_deref(), crate::unix_timestamp())?;
         let store = self.tasks.store();
         let record = if input.delivers_whole_task {
             store.record_task_deployment(
                 task_id,
                 &input.environment,
                 &input.reference,
-                crate::unix_timestamp(),
+                deployed_at,
             )?
         } else {
             store.record_partial_task_deployment(
                 task_id,
                 &input.environment,
                 &input.reference,
-                crate::unix_timestamp(),
+                deployed_at,
             )?
         };
         let completes =
@@ -3751,6 +3753,7 @@ impl AgentMcp {
             "task_id": task_id,
             "environment": record.environment,
             "reference": record.reference,
+            "deployed_at": record.deployed_at,
             "delivers_whole_task": completes,
             "next": if completes {
                 "Recorded as delivering the whole task, so work in Review or Awaiting Release closes on it with nobody in the loop."
@@ -5888,6 +5891,37 @@ struct RecordDeploymentInput {
     /// existed, so an omitted field behaves exactly as it always did.
     #[serde(default = "delivers_whole_task_by_default")]
     delivers_whole_task: bool,
+    /// When the change went live, as a UTC time, when that was before now.
+    ///
+    /// Absent means now, which is what every record meant before this existed
+    /// (ADR 0232). A Check's clock counts from it.
+    #[serde(default)]
+    deployed_at: Option<String>,
+}
+
+/// The go-live time a deployment record carries: the one given, or now.
+///
+/// Refuses a time that is not a UTC time, or one still to come: a deployment
+/// that has not happened yet is not evidence of anything.
+fn deployment_went_live(given: Option<&str>, now: i64) -> Result<i64, ApplicationError> {
+    let Some(given) = given else {
+        return Ok(now);
+    };
+    let went_live = chrono::DateTime::parse_from_rfc3339(given.trim())
+        .map_err(|_| {
+            ApplicationError::Refused(format!(
+                "deployed_at \"{given}\" is not a UTC time. Give it like 2026-12-06T23:00:31Z, \
+                 or leave it out to mean now."
+            ))
+        })?
+        .timestamp();
+    if went_live > now {
+        return Err(ApplicationError::Refused(format!(
+            "deployed_at \"{given}\" is in the future. Give the time the change went live, \
+             or leave it out to mean now."
+        )));
+    }
+    Ok(went_live)
 }
 
 const fn delivers_whole_task_by_default() -> bool {
@@ -6988,7 +7022,7 @@ fn transition_task_tool() -> Tool {
     tool(
         "swarm_transition_task",
         DESCRIPTION.get_or_init(|| format!(
-            "Move a task through its explicit lifecycle. Workers may report only Active, Blocked, or Review for their own assignment. Queen must wake an assigned sleeping worker and observe its live session before moving Ready or Blocked work to Active. MOVING WORK TO READY ROUTES IT (ADR 0201): a Ready task nobody holds is shared where two or more workers work in its repository, or assigned where one does, and the answer's `routing` says which; `unrouted` means it is still yours to route, and its `what_to_do` says how. Include a concise Blocked reason or Review handoff note. TO CHECK LATER THAT A FIX WORKED (ADR 0222), add three lines to a Review or Awaiting release handoff: \"Check: <what to read>\", \"After: <n hours, days or weeks> from the <development|production> deployment\" and \"Pass when: <the bar, with a number>\". Swarm files a Check task for you that comes back that long after that deployment is recorded on this task. Hand it in by moving it to Review with \"Read: <what you read, with its numbers>\", \"Pass when: <the bar exactly as filed>\" and \"Result: pass\" or \"Result: fail\"; a fail files a follow-up for you. WHEN YOU SPLIT A TASK'S WORK INTO ITS OWN TASKS (ADR 0227), do not block it behind them: file them, then move it to Review with \"Split into: <full task id>, <full task id>\", and it closes with links to them. Each piece carries its own Check line; a task that recorded commits of its own is handed off as usual instead. WHEN BLOCKING ON SOMEONE, name the wait in the note and the task comes back to you by itself: \"Waiting on: operator\" with \"Needs: <what they must do>\" puts it in the operator's Needs you with Done, for something they DO; a question or a choice is a decision instead, asked with swarm_request_decision, because Done answers nothing; \"Waiting on: Queen\" with \"Needs: <what she must answer>\" and no Recheck puts it in Queen's queue until she answers you on the task, but her GO on a pull request of finished work is not a wait (ADR 0224): move the task to Review, and her GO and the merge move it on, unless the task has more to do that cannot move, which you name with \"Still to do: <what is left>\"; \"Waiting on: <who>\", where <who> is someone OFF the board, with \"Needs: <what must happen>\" and \"Recheck: <UTC time, e.g. 2026-10-20T13:00:00Z>\" brings it back to you at that time to check; \"Blocked until: <UTC time>\" brings it back on that date, but only a date someone else set (ADR 0223): add \"Source: decision <id>\" for a resolved operator decision on the task, \"Source: message <id>\" for Queen's or the operator's message on it, or \"Source: task text “<its words naming the date>”\". Never date your own work: work that can go on stays Ready, and finished work that needs watching goes to Review with a Check line. Another worker on the board is never a \"Waiting on:\": link the task it must finish with prerequisite_id. A Needs line that is the operator's move belongs to \"Waiting on: operator\" or a decision, not under another name. Times are one hour to 30 days ahead. Completed requires verification evidence, including release or handoff evidence when shipping was part of done. Awaiting release is for work you have ACCEPTED that is finished and merely unshipped — it needs no evidence to enter, and it completes ITSELF when a WHOLE-TASK deployment is recorded, so send work there rather than holding it in review or closing it on a nothing-to-deploy claim that is really ships-later; it is a resting state and not a trap, and work that turns out unfinished returns through Active. REVIEW WORK MERGED AFTER ITS HANDOFF MOVES ON BY ITSELF (ADR 0226): once the remote default branch holds every commit recorded for the task, Swarm moves built code to Awaiting release and completes documentation as nothing to deploy, so record your commits before the merge; a squash or rebase merge leaves the task in Review. SHIPPING ONE INCREMENT OF SEVERAL DOES NOT CLOSE IT: record that with delivers_whole_task=false and the evidence is kept while the task stays exactly where it is, however many deployments it already carries. So a multi-line DONE WHEN belongs here rather than in Blocked -- unmet acceptance lines are unfinished work, not an external dependency, and parking them as a blocker hides real remaining work among genuine waits. Abandoned closes work that was superseded or given up on and asks for no evidence, because nothing shipped and nothing is coming; it is Queen's to set, like Completed. THE MOVES THAT EXIST, and every move not listed here is refused with \"task cannot move from X to Y\": {}. Read that as the exits, not only the entries: a state's meaning does not tell you what you can do next, and reading only entry conditions is how a task got parked behind a door somebody then could not find the handle for. Completed and Abandoned are the only genuinely final states. Refusal is about the SHAPE of the move and never about your authority — being told a move does not exist is different from being told it is not yours to make, and the second says so.",
+            "Move a task through its explicit lifecycle. Workers may report only Active, Blocked, or Review for their own assignment. Queen must wake an assigned sleeping worker and observe its live session before moving Ready or Blocked work to Active. MOVING WORK TO READY ROUTES IT (ADR 0201): a Ready task nobody holds is shared where two or more workers work in its repository, or assigned where one does, and the answer's `routing` says which; `unrouted` means it is still yours to route, and its `what_to_do` says how. Include a concise Blocked reason or Review handoff note. TO CHECK LATER THAT A FIX WORKED (ADR 0222), add three lines to a Review or Awaiting release handoff: \"Check: <what to read>\", \"After: <n hours, days or weeks> from the <development|production> deployment\" and \"Pass when: <the bar, with a number>\". Swarm files a Check task for you that comes back that long after that deployment went live, as recorded on this task; when you record it late, give swarm_record_deployment its deployed_at (ADR 0232). Hand it in by moving it to Review with \"Read: <what you read, with its numbers>\", \"Pass when: <the bar exactly as filed>\" and \"Result: pass\" or \"Result: fail\"; a fail files a follow-up for you. WHEN YOU SPLIT A TASK'S WORK INTO ITS OWN TASKS (ADR 0227), do not block it behind them: file them, then move it to Review with \"Split into: <full task id>, <full task id>\", and it closes with links to them. Each piece carries its own Check line; a task that recorded commits of its own is handed off as usual instead. WHEN BLOCKING ON SOMEONE, name the wait in the note and the task comes back to you by itself: \"Waiting on: operator\" with \"Needs: <what they must do>\" puts it in the operator's Needs you with Done, for something they DO; a question or a choice is a decision instead, asked with swarm_request_decision, because Done answers nothing; \"Waiting on: Queen\" with \"Needs: <what she must answer>\" and no Recheck puts it in Queen's queue until she answers you on the task, but her GO on a pull request of finished work is not a wait (ADR 0224): move the task to Review, and her GO and the merge move it on, unless the task has more to do that cannot move, which you name with \"Still to do: <what is left>\"; \"Waiting on: <who>\", where <who> is someone OFF the board, with \"Needs: <what must happen>\" and \"Recheck: <UTC time, e.g. 2026-10-20T13:00:00Z>\" brings it back to you at that time to check; \"Blocked until: <UTC time>\" brings it back on that date, but only a date someone else set (ADR 0223): add \"Source: decision <id>\" for a resolved operator decision on the task, \"Source: message <id>\" for Queen's or the operator's message on it, or \"Source: task text “<its words naming the date>”\". Never date your own work: work that can go on stays Ready, and finished work that needs watching goes to Review with a Check line. Another worker on the board is never a \"Waiting on:\": link the task it must finish with prerequisite_id. A Needs line that is the operator's move belongs to \"Waiting on: operator\" or a decision, not under another name. Times are one hour to 30 days ahead. Completed requires verification evidence, including release or handoff evidence when shipping was part of done. Awaiting release is for work you have ACCEPTED that is finished and merely unshipped — it needs no evidence to enter, and it completes ITSELF when a WHOLE-TASK deployment is recorded, so send work there rather than holding it in review or closing it on a nothing-to-deploy claim that is really ships-later; it is a resting state and not a trap, and work that turns out unfinished returns through Active. REVIEW WORK MERGED AFTER ITS HANDOFF MOVES ON BY ITSELF (ADR 0226): once the remote default branch holds every commit recorded for the task, Swarm moves built code to Awaiting release and completes documentation as nothing to deploy, so record your commits before the merge; a squash or rebase merge leaves the task in Review. SHIPPING ONE INCREMENT OF SEVERAL DOES NOT CLOSE IT: record that with delivers_whole_task=false and the evidence is kept while the task stays exactly where it is, however many deployments it already carries. So a multi-line DONE WHEN belongs here rather than in Blocked -- unmet acceptance lines are unfinished work, not an external dependency, and parking them as a blocker hides real remaining work among genuine waits. Abandoned closes work that was superseded or given up on and asks for no evidence, because nothing shipped and nothing is coming; it is Queen's to set, like Completed. THE MOVES THAT EXIST, and every move not listed here is refused with \"task cannot move from X to Y\": {}. Read that as the exits, not only the entries: a state's meaning does not tell you what you can do next, and reading only entry conditions is how a task got parked behind a door somebody then could not find the handle for. Completed and Abandoned are the only genuinely final states. Refusal is about the SHAPE of the move and never about your authority — being told a move does not exist is different from being told it is not yours to make, and the second says so.",
             lifecycle_moves(),
         )).as_str(),
         &json!({
@@ -7435,7 +7469,8 @@ fn record_deployment_tool() -> Tool {
                 "task_id": { "type": "string", "format": "uuid" },
                 "environment": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Where it is running, such as production or staging. A record naming staging (of production, prod and staging, the first one it names) never completes a task: record production once the work reaches it." },
                 "reference": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Anything a third party could use to confirm this is running. Nothing about the shape is required — a bare commit or a bare URL is accepted — but the more checkable the better. Example: \"budgetbug e99140c (PR #66 squash-merge), deploy run 32667983788 — /api/health returns sha e99140c matching origin/main, read 2026-08-23T21:49Z\"." },
-                "delivers_whole_task": { "type": "boolean", "description": "Whether this shipped the WHOLE task. Defaults to true. Set it FALSE when part of the work shipped and the rest has not — a real and common state that had no way to be said, so a true deployment for one half closed the whole ticket. False records the deployment as evidence and leaves the task where it is; the acceptance lines you have not met stay owed, and you should name them in your handoff." }
+                "delivers_whole_task": { "type": "boolean", "description": "Whether this shipped the WHOLE task. Defaults to true. Set it FALSE when part of the work shipped and the rest has not — a real and common state that had no way to be said, so a true deployment for one half closed the whole ticket. False records the deployment as evidence and leaves the task where it is; the acceptance lines you have not met stay owed, and you should name them in your handoff." },
+                "deployed_at": { "type": "string", "maxLength": 64, "description": "When the change went live, as a UTC time such as 2026-12-06T23:00:31Z. Leave it out when it went live just now. GIVE IT WHENEVER YOU RECORD AFTER THE FACT (ADR 0232): a Check task's clock counts from it, so a deployment recorded a day late without it holds its Check a day too long. Recording again with an earlier time moves a running Check's clock back to it, never forward. A time still to come is refused." }
             },
             "required": ["task_id", "environment", "reference"],
             "additionalProperties": false
@@ -15461,6 +15496,94 @@ mod tests {
         let active = response_json(start(bridge).await).await;
         assert_eq!(active["result"]["isError"], false);
         assert_eq!(active["result"]["structuredContent"]["state"], "active");
+    }
+
+    /// A DEPLOYMENT RECORDED LATE SAYS WHEN IT WENT LIVE (ADR 0232).
+    ///
+    /// The tool stamped every record with the moment it was called, and a
+    /// Check's clock counts from the record. On 2026-12-08 five deployments
+    /// were recorded 14 to 40 hours after their changes went live, and every
+    /// Check was held that much longer. A time still to come, or one that is
+    /// not a time, records nothing.
+    #[tokio::test]
+    async fn a_deployment_recorded_late_carries_when_it_went_live() {
+        let (bridge, store, _, worker_id, _) = setup();
+        let token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Stop the refusal storm", "/workspace/petal")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker_id).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store.transition_task(task.id, TaskState::Review).unwrap();
+
+        let record = |reference: &'static str, deployed_at: Option<&'static str>| {
+            let mut arguments = json!({
+                "task_id": task.id.to_string(),
+                "environment": "production",
+                "reference": reference,
+                "delivers_whole_task": false,
+            });
+            if let Some(deployed_at) = deployed_at {
+                arguments["deployed_at"] = json!(deployed_at);
+            }
+            handle(
+                bridge.clone(),
+                plain_state(),
+                mcp_request(
+                    Some(&token),
+                    "tools/call",
+                    &json!({ "name": "swarm_record_deployment", "arguments": arguments }),
+                ),
+            )
+        };
+
+        let late = response_json(record("v1.2.3", Some("2026-12-06T23:00:31Z")).await).await;
+        assert_eq!(late["result"]["isError"], false, "{late}");
+        assert_eq!(
+            late["result"]["structuredContent"]["deployed_at"],
+            1_796_598_031
+        );
+
+        for (given, said) in [
+            ("2999-01-01T00:00:00Z", "in the future"),
+            ("yesterday afternoon", "not a UTC time"),
+        ] {
+            let refused = response_json(record("v1.2.4", Some(given)).await).await;
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+            assert!(
+                refused["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(said),
+                "{refused}"
+            );
+        }
+
+        let before = crate::unix_timestamp();
+        let now = response_json(record("v1.2.5", None).await).await;
+        assert_eq!(now["result"]["isError"], false, "{now}");
+        assert!(
+            now["result"]["structuredContent"]["deployed_at"]
+                .as_i64()
+                .unwrap()
+                >= before,
+            "left out, it means now: {now}"
+        );
+        let references = store
+            .task_deployments(task.id)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.reference)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            references.len(),
+            2,
+            "nothing refused was recorded: {references:?}"
+        );
     }
 
     /// BOTH PARTIES' EVIDENCE SURVIVES, when they write seconds apart.
