@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-06
+- Amended by: ADR 0234. A review queued for her also holds the compaction,
+  so it is delivered first.
 - Decided by: the operator, 2026-12-06, in the speed work agreed with them:
   Swarm sends `/compact` at the end of a Queen run, while her prompt rests and
   her context is past a threshold. The operator chose 300k tokens.

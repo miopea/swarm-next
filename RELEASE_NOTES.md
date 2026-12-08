@@ -25,6 +25,7 @@ else the release carries.
 - Work parked before this release is sorted once. A worker's date that nobody assigned, and a task waiting behind pieces of its own work, each go to Queen to settle, so Scheduled and Waiting on others count only what belongs there.
 
 ### Fixes
+- Queen's next review is no longer held behind her compaction. When a review was waiting as she finished a run, Swarm typed `/compact` first, and her Claude then read nothing for one to four minutes, so three reviews waited over five minutes in a day. The waiting review now goes first, and the compaction comes at the end of a run with nothing waiting.
 - A task Queen has answered no longer stays in her queue when another task it depends on is still unfinished. It now waits on that task, and its row on the board names it. One such task had asked Queen to review it again every few minutes. The same goes for a task you pressed Done on.
 - Pressing Release it once covers every task the card lists. Swarm had filed a second card for the same checkout and the same work as soon as you answered the first.
 - When `swarm-package rollback` refuses because the database is newer than the previous release reads, it now names one command that works: `swarm-package rollback <backup>`. It puts the pre-update backup in place while Swarm is stopped and starts the previous release on it, keeping the database it replaces. The advice it gave before, restore then roll back, could never work: restoring migrated the backup forward again.
