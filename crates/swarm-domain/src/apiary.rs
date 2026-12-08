@@ -2378,10 +2378,15 @@ pub struct FederationStewardHiveObservation {
     /// Queen or the operator, or naming nothing (ADR 0210). A Keeper before
     /// that counted every blocked task here.
     pub blocked_swarm_task_count: usize,
-    /// Blocked work waiting on a date or a party off the board (ADR 0210).
-    /// Zero from a Keeper before that, which counted it as blocked.
+    /// Blocked work waiting on a date (ADR 0210). A Keeper before ADR 0219
+    /// counted waits on a party off the board here too, and one before
+    /// ADR 0210 counted both as blocked.
     #[serde(default)]
     pub scheduled_swarm_task_count: usize,
+    /// Blocked work waiting on a party off the board (ADR 0219). Zero from a
+    /// Keeper before that, which counted it as scheduled.
+    #[serde(default)]
+    pub waiting_on_others_swarm_task_count: usize,
     pub review_swarm_task_count: usize,
     pub active_jira_claim_count: usize,
     pub last_shared_activity_at: Option<i64>,

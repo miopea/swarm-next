@@ -184,6 +184,7 @@ fn validate_snapshot_shape(
                     || observation.active_swarm_task_count > MAX_OBSERVED_ITEMS
                     || observation.blocked_swarm_task_count > MAX_OBSERVED_ITEMS
                     || observation.scheduled_swarm_task_count > MAX_OBSERVED_ITEMS
+                    || observation.waiting_on_others_swarm_task_count > MAX_OBSERVED_ITEMS
                     || observation.review_swarm_task_count > MAX_OBSERVED_ITEMS
                     || observation.active_jira_claim_count > MAX_OBSERVED_ITEMS
                     || observation
@@ -202,10 +203,12 @@ fn steward_hive_observation(
     hive_id: HiveId,
     now: i64,
 ) -> Result<FederationStewardHiveObservation, TaskStoreError> {
-    // The lanes of BlockedLane::of (ADR 0210), read from the wait a member
-    // reported. Shared work carries no date hold of its own, so a block with
-    // no wait, or one from a member before 1.17.5, is in the Blocked lane.
-    let (ready, active, blocked, scheduled, review, task_activity): (
+    // The lanes of BlockedLane::of (ADR 0210, ADR 0219), read from the wait a
+    // member reported. Shared work carries no date hold or prerequisite of its
+    // own, so a block with no wait, or one from a member before 1.17.5, is in
+    // the Blocked lane, and a wait on a task is never followed.
+    let (ready, active, blocked, scheduled, waiting, review, task_activity): (
+        i64,
         i64,
         i64,
         i64,
@@ -216,14 +219,16 @@ fn steward_hive_observation(
         "SELECT
              COALESCE(SUM(CASE WHEN state = 'ready' THEN 1 ELSE 0 END), 0),
              COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN state = 'blocked' AND NOT scheduled THEN 1 ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN state = 'blocked' AND scheduled THEN 1 ELSE 0 END), 0),
+             COALESCE(SUM(CASE WHEN state = 'blocked'
+                               AND kind IS NOT 'date' AND kind IS NOT 'outside'
+                          THEN 1 ELSE 0 END), 0),
+             COALESCE(SUM(CASE WHEN state = 'blocked' AND kind IS 'date' THEN 1 ELSE 0 END), 0),
+             COALESCE(SUM(CASE WHEN state = 'blocked' AND kind IS 'outside' THEN 1 ELSE 0 END), 0),
              COALESCE(SUM(CASE WHEN state = 'review' THEN 1 ELSE 0 END), 0),
              MAX(updated_at)
          FROM (SELECT state, updated_at,
-                      COALESCE((CASE WHEN json_valid(wait_json)
-                                     THEN json_extract(wait_json, '$.kind') END)
-                               IN ('date', 'outside'), 0) AS scheduled
+                      CASE WHEN json_valid(wait_json)
+                           THEN json_extract(wait_json, '$.kind') END AS kind
                FROM apiary_tasks WHERE apiary_id = ?1 AND home_hive_id = ?2)",
         params![apiary_id.to_string(), hive_id.to_string()],
         |row| {
@@ -234,6 +239,7 @@ fn steward_hive_observation(
                 row.get(3)?,
                 row.get(4)?,
                 row.get(5)?,
+                row.get(6)?,
             ))
         },
     )?;
@@ -251,6 +257,7 @@ fn steward_hive_observation(
         active_swarm_task_count: observed_count(active)?,
         blocked_swarm_task_count: observed_count(blocked)?,
         scheduled_swarm_task_count: observed_count(scheduled)?,
+        waiting_on_others_swarm_task_count: observed_count(waiting)?,
         review_swarm_task_count: observed_count(review)?,
         active_jira_claim_count: observed_count(jira_claims)?,
         last_shared_activity_at: task_activity.into_iter().chain(claim_activity).max(),
@@ -361,6 +368,7 @@ mod tests {
             active_swarm_task_count: 2,
             blocked_swarm_task_count: 3,
             scheduled_swarm_task_count: 6,
+            waiting_on_others_swarm_task_count: 7,
             review_swarm_task_count: 4,
             active_jira_claim_count: 5,
             last_shared_activity_at: Some(99),
@@ -374,8 +382,8 @@ mod tests {
         assert!(validate_snapshot_shape(&snapshot, 100).is_err());
     }
 
-    /// The pulse counts the Blocked lane as blocked and the Scheduled lane on
-    /// its own, from the wait each member reported (ADR 0210).
+    /// The pulse counts the Blocked, Scheduled and Waiting on others lanes
+    /// apart, from the wait each member reported (ADR 0210, ADR 0219).
     #[test]
     fn the_pulse_counts_blocked_and_scheduled_shared_work_apart() {
         let store = TaskStore::in_memory().unwrap();
@@ -427,9 +435,10 @@ mod tests {
             (
                 observation.ready_swarm_task_count,
                 observation.blocked_swarm_task_count,
-                observation.scheduled_swarm_task_count
+                observation.scheduled_swarm_task_count,
+                observation.waiting_on_others_swarm_task_count
             ),
-            (1, 5, 2)
+            (1, 5, 1, 1)
         );
         // A Keeper before this sent no Scheduled count.
         let older: FederationStewardHiveObservation = serde_json::from_value(serde_json::json!({
@@ -445,9 +454,10 @@ mod tests {
         assert_eq!(
             (
                 older.blocked_swarm_task_count,
-                older.scheduled_swarm_task_count
+                older.scheduled_swarm_task_count,
+                older.waiting_on_others_swarm_task_count
             ),
-            (7, 0)
+            (7, 0, 0)
         );
     }
 }

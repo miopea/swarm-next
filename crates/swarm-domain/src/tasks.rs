@@ -695,6 +695,11 @@ pub struct Task {
     /// exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<crate::BlockedLane>,
+    /// The task a blocked task's wait on other tasks goes through, and when
+    /// its chain comes back by itself, when the lane came from the chain
+    /// (ADR 0219). Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_through: Option<crate::LaneThrough>,
 }
 
 /// Why a blocked task is waiting, as Queen's review recorded it.

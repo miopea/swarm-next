@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Task, TaskWait } from "../api";
-import { laneOf, returnsAt, scheduledLabel, waitLabel } from "./taskWait";
+import { comesBackByItself, laneOf, returnsAt, scheduledLabel, waitLabel, waitLine } from "./taskWait";
 
 const outside: TaskWait = { kind: "outside", needs: "The build approved.", party: "App Review", resume_at: 1_790_000_000, done_at: null, cleared: false };
 
@@ -17,5 +17,32 @@ describe("wait labels", () => {
     expect(scheduledLabel(task)).toMatch(/^A date, back /);
     expect(laneOf({ ...task, lane: undefined })).toBe("blocked");
     expect(laneOf({ ...task, state: "ready" })).toBeNull();
+  });
+
+  it("names the task a chained wait goes through, and when its chain comes back (ADR 0219)", () => {
+    const task = {
+      state: "blocked",
+      lane: "scheduled",
+      wait: { kind: "task", needs: "Pacing first.", party: null, resume_at: null, done_at: null, cleared: false },
+      lane_through: { task_id: "pacing", title: "Pacing", returns_at: 1_790_000_000 },
+      prerequisites: [],
+      blocked_until: null,
+    } as unknown as Task;
+    expect(returnsAt(task)).toBe(1_790_000_000);
+    expect(scheduledLabel(task)).toMatch(/^After “Pacing”, back /);
+    expect(waitLine(task)).toMatch(/^Back after “Pacing” \(\w+ \d+\)$/);
+    expect(waitLine({ ...task, lane_through: { task_id: "pacing", title: "Pacing", returns_at: null } } as Task)).toBe("Back after “Pacing”");
+    const waiting = { ...task, lane: "waiting_on_others" } as Task;
+    expect(comesBackByItself(waiting)).toBe(true);
+    expect(scheduledLabel(waiting)).toMatch(/^Through “Pacing”, waiting on others, back /);
+    expect(waitLine(waiting)).toMatch(/^Waiting on others through “Pacing”, rechecks /);
+    expect(comesBackByItself({ ...task, lane: "blocked" })).toBe(false);
+  });
+
+  it("reads an outside wait as waiting on others, with its Recheck", () => {
+    const task = { state: "blocked", lane: "waiting_on_others", wait: outside, blocked_until: null } as unknown as Task;
+    expect(laneOf(task)).toBe("waiting_on_others");
+    expect(returnsAt(task)).toBe(1_790_000_000);
+    expect(waitLine(task)).toMatch(/^Waiting on App Review, rechecks /);
   });
 });

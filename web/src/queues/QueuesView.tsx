@@ -1,5 +1,5 @@
 import { useId, useMemo } from "react";
-import { laneOf, returnsAt } from "../tasks/taskWait";
+import { comesBackByItself, returnsAt } from "../tasks/taskWait";
 import HeldBriefingList, { BlockingTaskLink, holdReason, waitedFor, briefingWait } from "../orchestration/HeldBriefingList";
 import type { BlockedEscalation, DecisionRequest, HeldBriefing, HeldDelivery, QueenAutomationStatus, RecoveryQueueItem, RecoveryQueueSnapshot, QueenReviewQueueSnapshot } from "../api";
 import { projectReviewQueue } from "./reviewQueueProjection";
@@ -86,12 +86,13 @@ const GROUP_MEANINGS: Record<Group["owner"], string> = {
 
 /** Presentation of a recorded hold, never an instruction to resume a task. */
 function displayOwner(task: Task, now: number): Group["owner"] {
-  // The board's Scheduled lane (ADR 0210): a date or a party off the board,
-  // read from the wait, so an outside wait's Recheck counts as well as a
-  // "Blocked until:" line. A hold whose time has passed stays in Blocked,
-  // where it is seen to be overdue.
+  // The board's Scheduled and Waiting on others lanes (ADR 0210, ADR 0219): a
+  // date or a party off the board, read from the wait or from the chain it
+  // waits through, so an outside wait's Recheck counts as well as a "Blocked
+  // until:" line. A hold whose time has passed stays in Blocked, where it is
+  // seen to be overdue.
   const back = returnsAt(task);
-  if (task.next_move_owner === "blocked" && laneOf(task) === "scheduled"
+  if (task.next_move_owner === "blocked" && comesBackByItself(task)
     && (back === null || (Number.isFinite(new Date(back * 1000).getTime()) && back * 1000 > now))) return "scheduled";
   return task.next_move_owner && GROUP_ORDER.includes(task.next_move_owner)
     ? task.next_move_owner : "unknown";

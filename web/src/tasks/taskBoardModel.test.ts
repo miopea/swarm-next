@@ -51,8 +51,8 @@ test("separates completed work and retains the total open count while filtering"
   const onYou = tasks.map((task) => (task.id === "blocked" ? { ...task, next_move_owner: "operator" } as Task : task));
   const view = buildTaskBoardView(onYou, [jiraLink], [worker], { ...baseQuery, waitingOnYou: true });
   expect(ids(view.rows)).toEqual([]);
-  expect(view.tabCounts).toEqual({ draft: 0, ready: 0, active: 0, blocked: 1, scheduled: 0, review: 0, awaiting_release: 0 });
-  expect(view.allTabCounts).toEqual({ draft: 1, ready: 1, active: 0, blocked: 1, scheduled: 0, review: 0, awaiting_release: 0 });
+  expect(view.tabCounts).toEqual({ draft: 0, ready: 0, active: 0, blocked: 1, scheduled: 0, waiting: 0, review: 0, awaiting_release: 0 });
+  expect(view.allTabCounts).toEqual({ draft: 1, ready: 1, active: 0, blocked: 1, scheduled: 0, waiting: 0, review: 0, awaiting_release: 0 });
   // Whose move it is says nothing about finished work, so it stays listed.
   expect(ids(view.completed)).toEqual(["done"]);
   expect(view.allOpenCount).toBe(3);
@@ -254,21 +254,25 @@ test("abandoned work is excluded from the open count", () => {
   expect(after).toBe(before);
 });
 
-test("blocked work splits into a Blocked lane and a Scheduled lane, soonest back first (ADR 0210)", () => {
+test("blocked work splits into Blocked, Scheduled and Waiting on others, soonest back first (ADR 0210, ADR 0219)", () => {
   const blocked = tasks[2];
   const wait = (kind: "task" | "outside" | "date", resume_at: number | null) => ({ kind, needs: "x", party: kind === "outside" ? "App Review" : null, resume_at, done_at: null, cleared: false });
   const onTask = { ...blocked, id: "on-task", lane: "blocked", wait: wait("task", null), position: 4, state_entered_at: 50 } as Task;
   const later = { ...blocked, id: "later", lane: "scheduled", wait: wait("date", 900), position: 5 } as Task;
-  const sooner = { ...blocked, id: "sooner", lane: "scheduled", wait: wait("outside", 500), position: 6 } as Task;
+  const sooner = { ...blocked, id: "sooner", lane: "scheduled", wait: wait("date", 500), position: 6 } as Task;
   const held = { ...blocked, id: "held", lane: "scheduled", wait: null, blocked_until: 700, position: 7 } as Task;
-  const all = [...tasks, onTask, later, sooner, held];
+  const store = { ...blocked, id: "store", lane: "waiting_on_others", wait: wait("outside", 800), position: 8 } as Task;
+  // A wait on a task that waits on a party off the board, back when that one rechecks.
+  const chained = { ...blocked, id: "chained", lane: "waiting_on_others", wait: wait("task", null), lane_through: { task_id: "store", title: "Store review", returns_at: 600 }, position: 9 } as Task;
+  const all = [...tasks, onTask, later, sooner, held, store, chained];
   const view = (tab: TaskTab) => buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, tab, sort: "default" });
   // A blocked task from a server that sent no lane is in Blocked, as before.
   expect(ids(view("blocked").rows)).toEqual(["blocked", "on-task"]);
   expect(ids(view("scheduled").rows)).toEqual(["sooner", "held", "later"]);
-  expect(view("blocked").allTabCounts).toEqual({ draft: 1, ready: 1, active: 0, blocked: 2, scheduled: 3, review: 0, awaiting_release: 0 });
-  expect(view("blocked").allOpenCount).toBe(7);
-  expect(all.map(tabOf)).toEqual(["draft", "ready", "blocked", null, "blocked", "scheduled", "scheduled", "scheduled"]);
+  expect(ids(view("waiting").rows)).toEqual(["chained", "store"]);
+  expect(view("blocked").allTabCounts).toEqual({ draft: 1, ready: 1, active: 0, blocked: 2, scheduled: 3, waiting: 2, review: 0, awaiting_release: 0 });
+  expect(view("blocked").allOpenCount).toBe(9);
+  expect(all.map(tabOf)).toEqual(["draft", "ready", "blocked", null, "blocked", "scheduled", "scheduled", "scheduled", "waiting", "waiting"]);
 });
 
 test("reordering one tab leaves every other task where it stood in the queue", () => {
@@ -339,7 +343,7 @@ test("a task with no state-entered time reads as in its state since it was made"
 });
 
 test("there is a tab for every open state and none for finished work", () => {
-  expect(TASK_TABS.map((tab) => tab.id)).toEqual(["draft", "ready", "active", "blocked", "scheduled", "review", "awaiting_release"]);
+  expect(TASK_TABS.map((tab) => tab.id)).toEqual(["draft", "ready", "active", "blocked", "scheduled", "waiting", "review", "awaiting_release"]);
   expect(tabOf({ ...tasks[0], state: "completed" } as Task)).toBeNull();
   expect(tabOf({ ...tasks[0], state: "abandoned" } as Task)).toBeNull();
 });

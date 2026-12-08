@@ -1,4 +1,4 @@
-import type { Task, TaskWait } from "../api";
+import type { Task, TaskLane, TaskWait } from "../api";
 
 function when(seconds: number) {
   return new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -24,22 +24,33 @@ export function waitLabel(wait: TaskWait) {
 }
 
 /**
- * The lane a task sits in on the board (ADR 0210), as the server read it from
- * its wait. A blocked task from a server that sent no lane is in Blocked,
+ * The lane a task sits in on the board (ADR 0210, ADR 0219), as the server
+ * read it. A blocked task from a server that sent no lane is in Blocked,
  * where every blocked task was before.
  */
-export function laneOf(task: Task): "blocked" | "scheduled" | null {
+export function laneOf(task: Task): TaskLane | null {
   if (task.state !== "blocked") return null;
   return task.lane ?? "blocked";
 }
 
+/** Whether a task waits only for a time or a party off the board, and comes back by itself. */
+export function comesBackByItself(task: Task): boolean {
+  const lane = laneOf(task);
+  return lane === "scheduled" || lane === "waiting_on_others";
+}
+
 /** When a scheduled task comes back by itself, or null when nothing says. */
 export function returnsAt(task: Task): number | null {
-  return task.wait?.resume_at ?? task.blocked_until ?? null;
+  return task.lane_through?.returns_at ?? task.wait?.resume_at ?? task.blocked_until ?? null;
 }
 
 /** One line for a scheduled card: who or what it waits on, and when it is back. */
 export function scheduledLabel(task: Task) {
+  const through = task.lane_through;
+  if (through) {
+    const back = through.returns_at ? `, back ${when(through.returns_at)}` : "";
+    return task.lane === "waiting_on_others" ? `Through “${through.title}”, waiting on others${back}` : `After “${through.title}”${back}`;
+  }
   if (task.wait) return waitLabel(task.wait);
   const back = returnsAt(task);
   return back ? `A date, back ${when(back)}` : "A date";
@@ -55,6 +66,11 @@ function shortDate(seconds: number) {
  */
 export function waitLine(task: Task): string | null {
   if (task.state !== "blocked") return null;
+  const through = task.lane_through;
+  if (through) {
+    if (task.lane === "waiting_on_others") return `Waiting on others through “${through.title}”${through.returns_at ? `, rechecks ${shortDate(through.returns_at)}` : ""}`;
+    return `Back after “${through.title}”${through.returns_at ? ` (${shortDate(through.returns_at)})` : ""}`;
+  }
   const wait = task.wait;
   if (!wait) {
     if (task.blocked_until) return `Back ${shortDate(task.blocked_until)}`;

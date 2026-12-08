@@ -185,6 +185,7 @@ export type {
   TaskActivityPage,
   TaskCreateInput,
   TaskDraftInput,
+  TaskLane,
   TaskPriority,
   TaskState,
   TaskUpdateInput,
@@ -837,8 +838,10 @@ export type FederationStewardHiveObservation = {
   active_swarm_task_count: number;
   /** The Blocked lane only (ADR 0210). */
   blocked_swarm_task_count: number;
-  /** Waiting on a date or someone off the board. Absent from a Keeper before ADR 0210. */
+  /** Waiting on a date. Absent from a Keeper before ADR 0210; one before ADR 0219 counted waits on others here too. */
   scheduled_swarm_task_count?: number;
+  /** Waiting on someone off the board (ADR 0219). Absent from a Keeper before that. */
+  waiting_on_others_swarm_task_count?: number;
   review_swarm_task_count: number;
   active_jira_claim_count: number;
   last_shared_activity_at: number | null;

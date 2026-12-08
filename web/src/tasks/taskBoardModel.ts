@@ -4,15 +4,16 @@ import { laneOf, returnsAt } from "./taskWait";
 
 /**
  * The board's tabs (ADR 0211): one per open state, with blocked work split
- * into its two lanes (ADR 0210).
+ * into its three lanes (ADR 0210, ADR 0219).
  */
-export type TaskTab = "draft" | "ready" | "active" | "blocked" | "scheduled" | "review" | "awaiting_release";
+export type TaskTab = "draft" | "ready" | "active" | "blocked" | "scheduled" | "waiting" | "review" | "awaiting_release";
 export const TASK_TABS: readonly { id: TaskTab; label: string }[] = [
   { id: "draft", label: "Draft" },
   { id: "ready", label: "Ready" },
   { id: "active", label: "Active" },
   { id: "blocked", label: "Blocked" },
   { id: "scheduled", label: "Scheduled" },
+  { id: "waiting", label: "Waiting on others" },
   { id: "review", label: "Review" },
   { id: "awaiting_release", label: "Awaiting release" },
 ];
@@ -43,6 +44,7 @@ export const TAB_ORDER: Record<TaskTab, TaskOrder> = {
   active: "queue",
   blocked: "in_state",
   scheduled: "returns",
+  waiting: "returns",
   review: "oldest",
   awaiting_release: "oldest",
 };
@@ -96,7 +98,10 @@ const DAY_SECONDS = 24 * 60 * 60;
 
 /** The tab an open task is listed under, or null for finished work. */
 export function tabOf(task: Task): TaskTab | null {
-  if (task.state === "blocked") return laneOf(task) === "scheduled" ? "scheduled" : "blocked";
+  if (task.state === "blocked") {
+    const lane = laneOf(task);
+    return lane === "scheduled" ? "scheduled" : lane === "waiting_on_others" ? "waiting" : "blocked";
+  }
   if (!isOpenTaskState(task.state)) return null;
   return task.state as Exclude<TaskState, "blocked" | "completed" | "abandoned">;
 }
@@ -153,7 +158,7 @@ function taskComparator(
 }
 
 function emptyCounts(): Record<TaskTab, number> {
-  return { draft: 0, ready: 0, active: 0, blocked: 0, scheduled: 0, review: 0, awaiting_release: 0 };
+  return { draft: 0, ready: 0, active: 0, blocked: 0, scheduled: 0, waiting: 0, review: 0, awaiting_release: 0 };
 }
 
 export function buildTaskBoardView(
