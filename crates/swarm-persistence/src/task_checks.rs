@@ -365,8 +365,8 @@ fn describe(title: &str, checked: TaskId, request: &CheckRequest) -> String {
          Check: {what}\n\
          After: {after} from the {environment} deployment\n\
          Pass when: {pass_when}\n\n\
-         It comes back to you {after} after the {environment} deployment is recorded on that \
-         task. Read what it names, then move this task to Review with:\n\n\
+         It comes back to you {after} after that task's {environment} deployment went live, as \
+         recorded on it. Read what it names, then move this task to Review with:\n\n\
          Read: <what you read, with its numbers>\n\
          Pass when: {pass_when}\n\
          Result: pass or fail\n\n\
@@ -376,8 +376,9 @@ fn describe(title: &str, checked: TaskId, request: &CheckRequest) -> String {
     )
 }
 
-/// Starts a just-filed check's clock at the latest deployment already
-/// recorded on `checked` that it names, when the handoff came after it.
+/// Starts a just-filed check's clock at the earliest deployment already
+/// recorded on `checked` that it names, when the handoff came after it: the
+/// change has been live there since then (ADR 0232).
 fn start_if_already_deployed(
     transaction: &Transaction<'_>,
     check: TaskId,
@@ -387,7 +388,7 @@ fn start_if_already_deployed(
     let recorded: Vec<(String, i64, bool)> = {
         let mut statement = transaction.prepare(
             "SELECT environment, deployed_at, delivers_whole_task FROM task_deployments
-             WHERE task_id = ?1 ORDER BY deployed_at DESC LIMIT 64",
+             WHERE task_id = ?1 ORDER BY deployed_at LIMIT 64",
         )?;
         statement
             .query_map([checked.to_string()], |row| {
@@ -414,7 +415,8 @@ fn start_if_already_deployed(
 }
 
 /// Starts the clock of every open check on `checked` that a deployment just
-/// recorded on it names (ADR 0222).
+/// recorded on it names (ADR 0222), or moves a running one back to it when the
+/// change went live before that clock started (ADR 0232).
 pub(crate) fn start_clocks(
     transaction: &Transaction<'_>,
     checked: TaskId,
@@ -425,10 +427,11 @@ pub(crate) fn start_clocks(
     let waiting: Vec<(String, String, i64, String)> = {
         let mut statement = transaction.prepare(
             "SELECT task_id, environment, after_seconds, what FROM task_checks
-             WHERE checks_task_id = ?1 AND started_at IS NULL AND result IS NULL",
+             WHERE checks_task_id = ?1 AND result IS NULL
+               AND (started_at IS NULL OR started_at > ?2)",
         )?;
         statement
-            .query_map([checked.to_string()], |row| {
+            .query_map(params![checked.to_string(), deployed_at], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<Result<_, _>>()?
@@ -448,6 +451,12 @@ pub(crate) fn start_clocks(
 
 /// Starts one check's clock: due After from the deployment, on a date wait
 /// that the return-at-a-date path hands back.
+///
+/// A clock already running moves EARLIER when the change went live before it
+/// started, and never later (ADR 0232). Recording a deployment is not the
+/// deployment: on 2026-12-08 five were recorded 14 to 40 hours after their
+/// changes went live, every clock started at the recording, and a window that
+/// had already closed kept its Check Scheduled for another day.
 fn start(
     transaction: &Transaction<'_>,
     check: TaskId,
@@ -456,11 +465,22 @@ fn start(
     deployed_at: i64,
 ) -> Result<(), TaskStoreError> {
     let due = deployed_at.saturating_add(after_seconds);
-    transaction.execute(
+    let running_due: Option<i64> = transaction
+        .query_row(
+            "SELECT due_at FROM task_checks WHERE task_id = ?1",
+            [check.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let started = transaction.execute(
         "UPDATE task_checks SET started_at = ?2, due_at = ?3
-         WHERE task_id = ?1 AND started_at IS NULL",
+         WHERE task_id = ?1 AND result IS NULL AND (started_at IS NULL OR started_at > ?2)",
         params![check.to_string(), deployed_at, due],
     )?;
+    if started == 0 {
+        return Ok(());
+    }
     let needs: String = format!("The check is due: {what}")
         .chars()
         .take(MAX_WAIT_NEEDS_CHARS)
@@ -483,9 +503,57 @@ fn start(
             "UPDATE tasks SET blocked_until = ?2, updated_at = unixepoch() WHERE id = ?1",
             params![check.to_string(), due],
         )?;
+    } else if let Some(running_due) = running_due {
+        move_clock_back(transaction, check, running_due, due)?;
     }
     insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
     Ok(())
+}
+
+/// Moves the date a running check waits on back to its earlier due time, and
+/// says so on the Check task. Only the wait the clock itself set moves: one
+/// its worker set is theirs and keeps its date.
+fn move_clock_back(
+    transaction: &Transaction<'_>,
+    check: TaskId,
+    running_due: i64,
+    due: i64,
+) -> Result<(), TaskStoreError> {
+    let moved = transaction.execute(
+        &format!(
+            "UPDATE task_waits SET resume_at = ?2
+             WHERE task_id = ?1 AND kind = 'date' AND actor_kind = 'system'
+               AND resume_at = ?3 AND done_at IS NULL
+               AND block_sequence =
+                   (SELECT {entry} FROM tasks t WHERE t.id = ?1 AND t.state = 'blocked')",
+            entry = wait_block_entry!(),
+        ),
+        params![check.to_string(), due, running_due],
+    )?;
+    if moved > 0 {
+        transaction.execute(
+            "UPDATE tasks SET blocked_until = ?2, updated_at = unixepoch()
+             WHERE id = ?1 AND blocked_until = ?3",
+            params![check.to_string(), due, running_due],
+        )?;
+    }
+    note_on(
+        transaction,
+        check,
+        &format!(
+            "This check is now due {} rather than {}: a deployment recorded on the checked \
+             task went live before its clock started (ADR 0232).",
+            utc_minute(due),
+            utc_minute(running_due),
+        ),
+    )
+}
+
+fn utc_minute(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0).map_or_else(
+        || at.to_string(),
+        |at| at.format("%Y-%m-%d %H:%MZ").to_string(),
+    )
 }
 
 /// Records how a Check task came out, from its own handoff (ADR 0222), and
@@ -792,6 +860,11 @@ mod tests {
         store
             .record_partial_task_deployment(task, "staging slot", "v1.2.4", at + 60)
             .unwrap();
+        // Nor does a later production one: the change has been live there
+        // since the first (ADR 0232).
+        store
+            .record_partial_task_deployment(task, "production", "v1.2.5", at + 120)
+            .unwrap();
         store.transition_task(task, TaskState::Active).unwrap();
         store
             .transition_task_with_note(task, TaskState::Review, &handoff("production"))
@@ -799,6 +872,95 @@ mod tests {
         let check = store.get_task(checks_on(&store, task)[0]).unwrap();
         assert_eq!(check.check.unwrap().due_at, Some(at + 24 * 3600));
         assert_eq!(check.blocked_until, Some(at + 24 * 3600));
+    }
+
+    #[test]
+    fn a_running_clock_moves_back_to_when_the_change_went_live_and_never_forward() {
+        // Recorded when somebody got to it, a day after the change went live.
+        let (store, _, task, check) = started_check(0);
+        let recorded = store.get_task(check).unwrap().check.unwrap().started_at;
+        let went_live = recorded.unwrap() - 25 * 3600;
+        store
+            .record_task_deployment(task, "production", "v1.2.3, live a day earlier", went_live)
+            .unwrap();
+        let moved = store.get_task(check).unwrap();
+        let due = went_live + 24 * 3600;
+        assert_eq!(moved.check.as_ref().unwrap().started_at, Some(went_live));
+        assert_eq!(moved.check.as_ref().unwrap().due_at, Some(due));
+        assert_eq!(moved.blocked_until, Some(due), "its date moved with it");
+        let history = store.list_task_activity(check, 50).unwrap();
+        assert!(
+            history
+                .events
+                .iter()
+                .any(|line| line.note.contains("is now due")),
+            "the Check task says why its date moved"
+        );
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap().resumed,
+            vec![check],
+            "a window that already closed is due now"
+        );
+
+        // A later go-live never pushes it back out.
+        store
+            .record_task_deployment(task, "production", "v1.2.4", went_live + 3600)
+            .unwrap();
+        assert_eq!(
+            store.get_task(check).unwrap().check.unwrap().due_at,
+            Some(due)
+        );
+
+        // Nothing moves a check that has been handed in.
+        store.transition_task(check, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(check, TaskState::Review, &pass_note())
+            .unwrap();
+        store
+            .record_task_deployment(task, "production", "v1.2.2", went_live - 3600)
+            .unwrap();
+        let handed_in = store.get_task(check).unwrap().check.unwrap();
+        assert_eq!(
+            (handed_in.started_at, handed_in.due_at),
+            (Some(went_live), Some(due))
+        );
+    }
+
+    #[test]
+    fn a_clock_moved_back_leaves_a_wait_its_worker_set() {
+        let (store, _, task, check) = started_check(0);
+        store.transition_task(check, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(
+                check,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: turn the export back on so the count can be read",
+            )
+            .unwrap();
+        let before = store.get_task(check).unwrap().blocked_until;
+        let went_live = now(&store) - 25 * 3600;
+        store
+            .record_task_deployment(task, "production", "v1.2.3, live a day earlier", went_live)
+            .unwrap();
+        let theirs = store.get_task(check).unwrap();
+        assert_eq!(
+            theirs.check.as_ref().unwrap().due_at,
+            Some(went_live + 24 * 3600),
+            "the clock moved"
+        );
+        assert_eq!(theirs.state, TaskState::Blocked);
+        assert_eq!(
+            theirs.blocked_until, before,
+            "the worker's wait kept its date"
+        );
+        assert!(
+            store
+                .resume_cleared_waits(now(&store))
+                .unwrap()
+                .resumed
+                .is_empty(),
+            "it still waits on the operator"
+        );
     }
 
     #[test]
