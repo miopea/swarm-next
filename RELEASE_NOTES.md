@@ -29,6 +29,7 @@ This release brings a new worker engine build, which applies by itself once ever
 - A worker can no longer put its own work on a date. A date hold now has to say who set it: your decision on the task, a message from Queen or you on it, or the task's own words naming the date, and Swarm checks that the record is there on the task before it moves. Work that can go on stays Ready, and a finished fix that needs watching gets a Check task instead.
 - Finished work waiting on Queen's GO for a pull request now waits in Review instead of Blocked. About half of all waits on Queen were these, and each made Blocked flicker for the minutes until she answered. Work that has more to do than the pull request can still block, by saying what is left.
 - A worker who splits a task's work into its own tasks can hand the original in with one line naming them. It closes with links to the pieces instead of waiting in Blocked behind them, and its card lists them.
+- Work parked before this release is sorted once. A worker's date that nobody assigned, and a task waiting behind pieces of its own work, each go to Queen to settle, so Scheduled and Waiting on others count only what belongs there.
 - Swarm now keeps a 30-day record of the permission prompts that stopped workers: which worker, which tool, and roughly how long it waited. It shows nowhere yet. It is there to measure how often workers stop for your approval, and for what, before deciding how to cut those stops down.
 
 ### Fixes
