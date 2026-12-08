@@ -1,0 +1,356 @@
+//! Review work whose merge landed moves on by itself (ADR 0226).
+//!
+//! Finished work waits in Review for Queen's GO, and the merge that follows
+//! accepts it (ADR 0224). Until now Queen then moved it to Awaiting release by
+//! hand: 368 of her 1,026 such moves in the 30 days to 2026-12-08 were work
+//! whose commits merged after the handoff. Swarm now makes that move.
+//!
+//! WHAT THIS WILL NOT DO:
+//!
+//! - **Only work handed off before its merge.** At least one recorded commit
+//!   must have been off the default branch when it was reported. Work pushed
+//!   straight onto the default branch was merged before anyone reviewed it, so
+//!   its merge accepts nothing, and moving it stays Queen's.
+//! - **Only when every recorded commit is on the default branch now.** The
+//!   caller asks git. A squash or rebase merge leaves the recorded commits off
+//!   it, so that work stays in Review for Queen: the safe direction.
+//! - **Not while a review answer or a message to the worker is owed.** The
+//!   move would cancel either, so the next pass looks again.
+//! - **Documentation is not parked.** Its commits are marked as on the default
+//!   branch, and the settle sweep completes it as nothing to deploy, as it does
+//!   documentation merged before its report (ADR 0189).
+
+use rusqlite::{OptionalExtension as _, params};
+use swarm_domain::{CommitSettlement, TaskActivityActor, TaskId, TaskState, commit_settlement};
+
+use crate::{TaskStore, TaskStoreError};
+
+/// The most Review tasks one pass reads, newest handoff first.
+pub const MAX_REVIEW_MERGE_READS: usize = 64;
+
+/// A Review task whose merge may have landed: its workspace, and the recorded
+/// commits its default branch did not hold when they were reported.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewMergeRead {
+    pub task_id: TaskId,
+    pub workspace: String,
+    pub off_default_branch: Vec<String>,
+}
+
+/// What recording a landed merge did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewMerge {
+    /// Built code, now waiting in Awaiting release for its release.
+    Parked,
+    /// Documentation, marked as merged for the settle sweep to complete.
+    MarkedMerged,
+    /// Nothing: the task moved on, a commit is still off the default branch,
+    /// or something it owes holds it until the next pass.
+    Unchanged,
+}
+
+impl TaskStore {
+    /// Review tasks handed off before their merge, whose merge to read.
+    ///
+    /// Only tasks whose every recorded commit was found and placed: a commit
+    /// git could not place makes the merge unknowable, and the task stays
+    /// Queen's.
+    ///
+    /// # Errors
+    /// Returns a persistence error.
+    pub fn review_merge_reads(&self) -> Result<Vec<ReviewMergeRead>, TaskStoreError> {
+        let connection = self.connection()?;
+        let tasks = connection
+            .prepare(
+                "SELECT task.id, report.workspace
+                 FROM tasks task
+                 JOIN task_commit_reports report
+                   ON report.task_id = task.id AND report.repository_state = 'read'
+                 WHERE task.state = 'review' AND task.removed_at IS NULL
+                   AND EXISTS (SELECT 1 FROM task_commits c
+                               WHERE c.task_id = task.id AND c.on_default_branch = 0)
+                   AND NOT EXISTS (SELECT 1 FROM task_commits c
+                                   WHERE c.task_id = task.id
+                                     AND (c.verdict != 'present' OR c.on_default_branch IS NULL))
+                 ORDER BY report.reported_at DESC, task.id LIMIT ?1",
+            )?
+            .query_map(
+                [i64::try_from(MAX_REVIEW_MERGE_READS).unwrap_or(i64::MAX)],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut reads = Vec::with_capacity(tasks.len());
+        for (task_id, workspace) in tasks {
+            let Ok(task_id) = task_id.parse::<TaskId>() else {
+                continue;
+            };
+            let off_default_branch = connection
+                .prepare(
+                    "SELECT sha FROM task_commits
+                     WHERE task_id = ?1 AND on_default_branch = 0 ORDER BY sha",
+                )?
+                .query_map([task_id.to_string()], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            reads.push(ReviewMergeRead {
+                task_id,
+                workspace,
+                off_default_branch,
+            });
+        }
+        Ok(reads)
+    }
+
+    /// Records that `merged`, commits a Review task's default branch did not
+    /// hold when they were reported, are on it now (ADR 0226).
+    ///
+    /// When that leaves every recorded commit on the default branch, built code
+    /// moves to Awaiting release, and documentation is marked as merged for the
+    /// settle sweep. Otherwise nothing is written.
+    ///
+    /// # Errors
+    /// Returns a persistence error, or a transition refusal other than the
+    /// ones that wait for the next pass.
+    pub fn record_review_merge(
+        &self,
+        task_id: TaskId,
+        merged: &[String],
+        branch: &str,
+    ) -> Result<ReviewMerge, TaskStoreError> {
+        let Some(mut report) = self.task_commit_report(task_id)? else {
+            return Ok(ReviewMerge::Unchanged);
+        };
+        for commit in &mut report.commits {
+            if merged.contains(&commit.sha) {
+                commit.on_default_branch = Some(true);
+            }
+        }
+        if report.commits.is_empty()
+            || report
+                .commits
+                .iter()
+                .any(|commit| commit.on_default_branch != Some(true))
+        {
+            return Ok(ReviewMerge::Unchanged);
+        }
+        match commit_settlement(Some(&report)) {
+            CommitSettlement::BuiltCode => {
+                let note = format!(
+                    "Merged: every commit recorded for this task is now on {branch}, so it \
+                     waits for its release (ADR 0226)."
+                );
+                match self.transition_task_guarded(
+                    task_id,
+                    TaskState::AwaitingRelease,
+                    &note,
+                    None,
+                    &TaskActivityActor::system(),
+                    true,
+                ) {
+                    Ok(_) => Ok(ReviewMerge::Parked),
+                    Err(
+                        TaskStoreError::ReviewAnswerRequired
+                        | TaskStoreError::MessageOwedToAssignee
+                        | TaskStoreError::NotFound
+                        | TaskStoreError::InvalidTransition { .. }
+                        | TaskStoreError::TaskPrerequisite(
+                            swarm_domain::TaskPrerequisiteError::Unresolved,
+                        ),
+                    ) => Ok(ReviewMerge::Unchanged),
+                    Err(error) => Err(error),
+                }
+            }
+            CommitSettlement::DocumentationOnly => {
+                let mut connection = self.connection()?;
+                let transaction = connection.transaction()?;
+                let in_review = transaction
+                    .query_row(
+                        "SELECT 1 FROM tasks WHERE id = ?1 AND state = 'review' AND removed_at IS NULL",
+                        [task_id.to_string()],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if !in_review {
+                    return Ok(ReviewMerge::Unchanged);
+                }
+                for sha in merged {
+                    transaction.execute(
+                        "UPDATE task_commits SET on_default_branch = 1
+                         WHERE task_id = ?1 AND sha = ?2 AND on_default_branch = 0",
+                        params![task_id.to_string(), sha],
+                    )?;
+                }
+                transaction.commit()?;
+                Ok(ReviewMerge::MarkedMerged)
+            }
+            CommitSettlement::NothingBuilt
+            | CommitSettlement::DocumentationOffDefaultBranch
+            | CommitSettlement::NotReported
+            | CommitSettlement::Unestablished => Ok(ReviewMerge::Unchanged),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use swarm_domain::{
+        CommitRepositoryState, CommitVerdict, ProviderKind, TaskCommit, TaskId, TaskState,
+        WorkerSessionId,
+    };
+
+    use super::ReviewMerge;
+    use crate::{MessageEnd, TaskStore};
+
+    const CODE: &str = "1111111111111111111111111111111111111111";
+    const MORE: &str = "2222222222222222222222222222222222222222";
+
+    fn commit(sha: &str, path: &str, on_default_branch: Option<bool>) -> TaskCommit {
+        TaskCommit {
+            sha: sha.to_owned(),
+            verdict: CommitVerdict::Present,
+            subject: "feat: the export page".into(),
+            changed_paths: vec![path.to_owned()],
+            found_in: None,
+            on_default_branch,
+        }
+    }
+
+    /// A worker's task handed off to Review with `commits` reported.
+    fn in_review(commits: &[TaskCommit]) -> (TaskStore, TaskId) {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker("Builder", ProviderKind::ClaudeCode, "/workspace", false, 1)
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let task = store.create_task("The export page", "/workspace").unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store
+            .record_task_commits(
+                task.id,
+                "/workspace",
+                CommitRepositoryState::Read,
+                commits,
+                1_000,
+            )
+            .unwrap();
+        store
+            .transition_task_with_note(task.id, TaskState::Review, "Ready for review: PR #12.")
+            .unwrap();
+        (store, task.id)
+    }
+
+    fn read_ids(store: &TaskStore) -> Vec<TaskId> {
+        store
+            .review_merge_reads()
+            .unwrap()
+            .into_iter()
+            .map(|read| read.task_id)
+            .collect()
+    }
+
+    #[test]
+    fn review_work_merged_after_its_handoff_waits_for_its_release() {
+        let (store, task) = in_review(&[
+            commit(CODE, "crates/app/src/export.rs", Some(false)),
+            commit(MORE, "docs/export.md", Some(true)),
+        ]);
+        let reads = store.review_merge_reads().unwrap();
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].task_id, task);
+        assert_eq!(reads[0].workspace, "/workspace");
+        assert_eq!(reads[0].off_default_branch, [CODE]);
+
+        let moved = store
+            .record_review_merge(task, &[CODE.to_owned()], "refs/remotes/origin/main")
+            .unwrap();
+        assert_eq!(moved, ReviewMerge::Parked);
+        assert_eq!(
+            store.get_task(task).unwrap().state,
+            TaskState::AwaitingRelease
+        );
+        assert!(read_ids(&store).is_empty(), "read once, then left alone");
+    }
+
+    /// Work pushed onto the default branch was merged before anyone reviewed
+    /// it, and a commit still off it, or one git could not place, leaves the
+    /// merge unknown: each stays Queen's.
+    #[test]
+    fn only_a_merge_that_landed_after_the_handoff_moves_review_work() {
+        let (store, _) = in_review(&[commit(CODE, "crates/app/src/export.rs", Some(true))]);
+        assert!(read_ids(&store).is_empty(), "pushed before review");
+
+        let (store, task) = in_review(&[
+            commit(CODE, "crates/app/src/export.rs", Some(false)),
+            commit(MORE, "crates/app/src/menu.rs", Some(false)),
+        ]);
+        let moved = store
+            .record_review_merge(task, &[CODE.to_owned()], "refs/remotes/origin/main")
+            .unwrap();
+        assert_eq!(moved, ReviewMerge::Unchanged);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Review);
+        assert_eq!(read_ids(&store), [task], "asked again next pass");
+
+        let mut unplaced = commit(MORE, "crates/app/src/menu.rs", None);
+        unplaced.verdict = CommitVerdict::Unreachable;
+        let (store, _) = in_review(&[
+            commit(CODE, "crates/app/src/export.rs", Some(false)),
+            unplaced,
+        ]);
+        assert!(read_ids(&store).is_empty(), "a commit git could not place");
+    }
+
+    /// Documentation merged after its handoff is finished with nothing to
+    /// deploy, as documentation merged before its report is (ADR 0189).
+    #[test]
+    fn documentation_merged_after_its_handoff_is_completed_by_the_settle_sweep() {
+        let (store, task) = in_review(&[commit(CODE, "docs/export.md", Some(false))]);
+        assert!(
+            store
+                .settle_reviewed_work_without_deployment_page(2_000, None)
+                .unwrap()
+                .closed
+                .is_empty(),
+            "not before its merge"
+        );
+        let marked = store
+            .record_review_merge(task, &[CODE.to_owned()], "refs/remotes/origin/main")
+            .unwrap();
+        assert_eq!(marked, ReviewMerge::MarkedMerged);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Review);
+        assert_eq!(
+            store
+                .settle_reviewed_work_without_deployment_page(2_000, None)
+                .unwrap()
+                .closed,
+            [task]
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Completed);
+    }
+
+    /// A move would cancel a message to the worker that it has not read, so
+    /// the merge waits for the next pass (ADR 0150).
+    #[test]
+    fn a_message_owed_to_the_worker_holds_the_move_for_the_next_pass() {
+        let (store, task) = in_review(&[commit(CODE, "crates/app/src/export.rs", Some(false))]);
+        let worker = store.get_task(task).unwrap().assigned_worker_id.unwrap();
+        store
+            .send_task_message(
+                task,
+                MessageEnd::queen(),
+                MessageEnd::worker(worker),
+                "One question about the export page before I look.",
+                1_500,
+            )
+            .unwrap();
+        let held = store
+            .record_review_merge(task, &[CODE.to_owned()], "refs/remotes/origin/main")
+            .unwrap();
+        assert_eq!(held, ReviewMerge::Unchanged);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Review);
+        assert_eq!(read_ids(&store), [task]);
+    }
+}
