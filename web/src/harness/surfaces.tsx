@@ -763,6 +763,8 @@ export const SURFACES: Surface[] = [
             waits={[
               { task_id: "typed-wait-1", task_title: "Phase E: build the sync configuration", worker_name: "Network", needs: "Sign in to the identity portal and approve the second step", waiting_since: 1 },
               { task_id: "typed-wait-2", task_title: "Publish the privacy policy", worker_name: "Watch faces", needs: "Test the build on a second person's watch and say whether it binds", waiting_since: 1 },
+              // Three Rechecks found no answer (ADR 0221).
+              { task_id: "typed-wait-3", task_title: "Ship the store build", worker_name: "Field Notes", needs: "the build approved for release", waiting_since: Math.floor(Date.now() / 1000) - 9 * 86_400, silence: { party: "App Review", rechecks: 3 } },
             ]}
             onDone={() => undefined}
             // The second wait's answer fails, so a failed send can be seen too.

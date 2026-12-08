@@ -90,3 +90,27 @@ test("offers only Done where nothing takes an answer", () => {
   expect(screen.queryByRole("button", { name: "Answer instead" })).not.toBeInTheDocument();
   expect(screen.queryByText(/answer in your own words/)).not.toBeInTheDocument();
 });
+
+test("a wait three Rechecks found unanswered says who is silent, for how long, and what Done does (ADR 0221)", async () => {
+  const onDone = vi.fn();
+  const onAnswer = vi.fn().mockResolvedValue(undefined);
+  const silent = {
+    task_id: "task-store",
+    task_title: "Ship the store build",
+    worker_name: "Field Notes",
+    needs: "the build approved",
+    waiting_since: 1_000_000,
+    silence: { party: "App Review", rechecks: 3 },
+  };
+  render(<OperatorWaitCard waits={[silent]} onDone={onDone} onAnswer={onAnswer} now={(1_000_000 + 9 * 86_400) * 1000} />);
+  expect(screen.getByText("No answer from App Review")).toBeInTheDocument();
+  expect(screen.getByText(/in 3 Rechecks over 9 days: the build approved/)).toBeInTheDocument();
+  expect(screen.getByText(/the task waits for its next Recheck/)).toBeInTheDocument();
+  expect(screen.queryByText("Needed from you:")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Done, I chased them" }));
+  expect(onDone).toHaveBeenCalledWith("task-store");
+  fireEvent.click(screen.getByRole("button", { name: "Answer for them" }));
+  fireEvent.change(screen.getByLabelText("What App Review said"), { target: { value: "Approved by email." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send this instead" }));
+  await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("task-store", "Approved by email."));
+});

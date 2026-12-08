@@ -417,6 +417,73 @@ pub(crate) fn record_block_wait(
             actor.id.as_deref(),
         ],
     )?;
+    if let (TaskWaitKind::Outside, Some(party)) = (kind, party.as_deref()) {
+        crate::silent_rechecks::note_outside_block(
+            transaction,
+            task_id,
+            block_sequence,
+            party,
+            &needs,
+        )?;
+    }
+    Ok(())
+}
+
+/// Clears the silent-Recheck item on a task's current block (ADR 0221).
+///
+/// Done says the operator chased the party: the task keeps waiting for its
+/// next Recheck. An answer brings it back now, with the answer in its note.
+fn clear_silent_recheck(
+    transaction: &rusqlite::Transaction<'_>,
+    task_id: TaskId,
+    answer: Option<&str>,
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    let block: Option<i64> = transaction
+        .query_row(
+            &format!(
+                "SELECT {BLOCK_ENTRY} FROM tasks t
+                 WHERE t.id = ?1 AND t.state = 'blocked' AND t.removed_at IS NULL"
+            ),
+            [task_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(block) = block else {
+        return Err(TaskStoreError::NotFound);
+    };
+    let Some((party, needs, rechecks)) =
+        crate::silent_rechecks::clear(transaction, task_id, block, answer, now)?
+    else {
+        return Err(TaskStoreError::NotFound);
+    };
+    let note = answer.map_or_else(
+        || {
+            format!(
+                "Done: chased {party} about \"{needs}\" after {rechecks} Rechecks with no answer. \
+                 It waits for its next Recheck."
+            )
+        },
+        |answer| {
+            format!(
+                "Answered for {party}, who had not answered \"{needs}\" in {rechecks} Rechecks.\n\
+                 Their answer: {answer}"
+            )
+        },
+    );
+    transaction.execute(
+        "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+         VALUES (?1, 'noted', ?2, 'operator', NULL)",
+        params![task_id.to_string(), note],
+    )?;
+    if answer.is_some() {
+        transaction.execute(
+            "UPDATE task_waits SET resume_at = MIN(IFNULL(resume_at, ?3), ?3)
+             WHERE task_id = ?1 AND block_sequence = ?2",
+            params![task_id.to_string(), block, now],
+        )?;
+    }
     Ok(())
 }
 
@@ -556,24 +623,47 @@ pub struct OperatorWait {
     pub task_title: String,
     pub worker_name: Option<String>,
     pub needs: String,
+    /// When the operator action was named, or when the silent wait began.
     pub waiting_since: i64,
+    /// Present when this is a wait off the board that three Rechecks found
+    /// unanswered, rather than an operator action (ADR 0221).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub silence: Option<SilentRecheck>,
+}
+
+/// Who a silent wait is on, and how many Rechecks found no answer.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct SilentRecheck {
+    pub party: String,
+    pub rechecks: i64,
 }
 
 impl TaskStore {
-    /// Every operator action still owed, oldest first (ADR 0119 Decision 3).
+    /// Every operator action still owed, and every wait off the board that
+    /// three Rechecks found unanswered, oldest first (ADR 0119 Decision 3,
+    /// ADR 0221).
     ///
     /// # Errors
     /// Returns database failures.
     pub fn operator_waits(&self) -> Result<Vec<OperatorWait>, TaskStoreError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(&format!(
-            "SELECT t.id, t.title, worker.name, w.needs, w.created_at
+            "SELECT t.id, t.title, worker.name, w.needs, w.created_at, NULL, NULL
              FROM tasks t
              JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
              LEFT JOIN worker_profiles worker ON worker.id = t.assigned_worker_id
              WHERE t.state = 'blocked' AND t.removed_at IS NULL
                AND w.kind = 'operator_action' AND w.done_at IS NULL
-             ORDER BY w.created_at, t.id LIMIT 64"
+             UNION ALL
+             SELECT t.id, t.title, worker.name, w.needs, item.waiting_since, w.party, item.rechecks
+             FROM tasks t
+             JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
+             JOIN silent_rechecks item
+               ON item.task_id = w.task_id AND item.block_sequence = w.block_sequence
+             LEFT JOIN worker_profiles worker ON worker.id = t.assigned_worker_id
+             WHERE t.state = 'blocked' AND t.removed_at IS NULL
+               AND w.kind = 'outside' AND item.done_at IS NULL
+             ORDER BY 5, 1 LIMIT 64"
         ))?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -582,11 +672,13 @@ impl TaskStore {
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<i64>>(6)?,
             ))
         })?;
         let mut waits = Vec::new();
         for row in rows {
-            let (task_id, task_title, worker_name, needs, waiting_since) = row?;
+            let (task_id, task_title, worker_name, needs, waiting_since, party, rechecks) = row?;
             waits.push(OperatorWait {
                 task_id: TaskId::from_str(&task_id)
                     .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?,
@@ -594,6 +686,9 @@ impl TaskStore {
                 worker_name,
                 needs,
                 waiting_since,
+                silence: party
+                    .zip(rechecks)
+                    .map(|(party, rechecks)| SilentRecheck { party, rechecks }),
             });
         }
         Ok(waits)
@@ -642,7 +737,7 @@ impl TaskStore {
         answer: Option<&str>,
         now: i64,
     ) -> Result<(), TaskStoreError> {
-        {
+        let silent = {
             let mut connection = self.connection()?;
             let transaction = connection.transaction()?;
             let changed = transaction.execute(
@@ -655,14 +750,20 @@ impl TaskStore {
                 params![task_id.to_string(), now, answer],
             )?;
             if changed == 0 {
-                return Err(TaskStoreError::NotFound);
-            }
-            // The operator is who acted, so the history says so in its own
-            // line, not only in the system's note when the task comes back.
-            // An answer is not Done: they did not say they did it.
-            transaction.execute(
-                &format!(
-                    "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+                // Not an operator action: a wait off the board three Rechecks
+                // found unanswered, which Done and an answer clear the same
+                // way (ADR 0221).
+                clear_silent_recheck(&transaction, task_id, answer, now)?;
+                insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+                transaction.commit()?;
+                true
+            } else {
+                // The operator is who acted, so the history says so in its own
+                // line, not only in the system's note when the task comes back.
+                // An answer is not Done: they did not say they did it.
+                transaction.execute(
+                    &format!(
+                        "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
                      SELECT ?1, 'noted',
                             CASE WHEN w.answer IS NULL THEN 'Done: ' || w.needs
                                  ELSE 'Answered in their own words instead of doing it: '
@@ -670,20 +771,25 @@ impl TaskStore {
                             'operator', NULL
                      FROM task_waits w JOIN tasks t ON t.id = w.task_id
                      WHERE w.task_id = ?1 AND w.block_sequence = {BLOCK_ENTRY}"
-                ),
-                [task_id.to_string()],
-            )?;
-            transaction.execute(
-                "DELETE FROM queen_task_review_receipts
+                    ),
+                    [task_id.to_string()],
+                )?;
+                transaction.execute(
+                    "DELETE FROM queen_task_review_receipts
                  WHERE task_id = ?1 AND kind = 'operator_deferral'",
-                [task_id.to_string()],
-            )?;
-            insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
-            transaction.commit()?;
-        }
+                    [task_id.to_string()],
+                )?;
+                insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+                transaction.commit()?;
+                false
+            }
+        };
         // Back now if nothing else holds it. A task that cannot move yet is
-        // left for the coordination pass, which reports why.
-        self.resume_cleared_waits(now)?;
+        // left for the coordination pass, which reports why. Done on a silent
+        // wait leaves it waiting for its Recheck.
+        if !silent || answer.is_some() {
+            self.resume_cleared_waits(now)?;
+        }
         Ok(())
     }
 
@@ -727,7 +833,9 @@ impl TaskStore {
                             SELECT 1 FROM task_activity entered
                             WHERE entered.sequence = {BLOCK_ENTRY}
                               AND entered.from_state = 'awaiting_release'),
-                        w.answer
+                        COALESCE(w.answer, (SELECT item.answer FROM silent_rechecks item
+                            WHERE item.task_id = w.task_id
+                              AND item.block_sequence = w.block_sequence))
                  FROM tasks t
                  JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
                  WHERE t.state = 'blocked' AND t.removed_at IS NULL
@@ -796,6 +904,12 @@ impl TaskStore {
                 }
                 "operator_action" => format!("Came back by itself: {operator_move}."),
                 "queen" => format!("Came back by itself: Queen answered on this task about \"{needs}\". Read her message before going on."),
+                // The operator answered for a party that had not (ADR 0221).
+                "outside" if answer.is_some() => crate::silent_rechecks::answered_return_note(
+                    party.as_deref(),
+                    &needs,
+                    answer.as_deref().unwrap_or_default(),
+                ),
                 "outside" => format!(
                     "Came back by itself to be rechecked: is \"{needs}\" done yet? It was waiting on {}. \
                      If not, block it again with a new Recheck time.",
@@ -1381,6 +1495,199 @@ mod tests {
             .unwrap();
         assert_eq!(blocked.next_move_owner, NextMoveOwner::Queen);
         assert_eq!(wakes(&store), before, "it still wakes her");
+    }
+
+    /// Blocks `task` on App Review with `needs`, as a worker does after each
+    /// Recheck finds no answer, then brings it back at that Recheck and has
+    /// its worker pick it up again.
+    fn block_on_app_review(store: &TaskStore, task: TaskId, needs: &str) {
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on: App Review\nNeeds: {needs}\nRecheck: {}",
+                    recheck(store)
+                ),
+            )
+            .unwrap();
+    }
+
+    fn recheck_finds_nothing(store: &TaskStore, task: TaskId) {
+        let back = store.resume_cleared_waits(i64::MAX / 2).unwrap();
+        assert_eq!(back.resumed, vec![task], "{:?}", back.held);
+        store.transition_task(task, TaskState::Active).unwrap();
+    }
+
+    fn silences(store: &TaskStore) -> Vec<(TaskId, String, i64)> {
+        store
+            .operator_waits()
+            .unwrap()
+            .into_iter()
+            .filter_map(|wait| {
+                wait.silence
+                    .map(|silence| (wait.task_id, silence.party, silence.rechecks))
+            })
+            .collect()
+    }
+
+    /// The third Recheck that finds no answer comes to the operator, and stays
+    /// until they press Done or answer, or the task leaves the wait (ADR 0221).
+    #[test]
+    fn three_unanswered_rechecks_come_to_the_operator() {
+        let (store, task) = active_task("Ship the store build");
+        block_on_app_review(&store, task, "the build approved");
+        for _ in 0..2 {
+            recheck_finds_nothing(&store, task);
+            // Spacing, case and a full stop do not make it a different need.
+            block_on_app_review(&store, task, "The build  approved.");
+        }
+        assert!(
+            silences(&store).is_empty(),
+            "two unanswered Rechecks are not yet news"
+        );
+        recheck_finds_nothing(&store, task);
+        block_on_app_review(&store, task, "the build approved");
+        assert_eq!(silences(&store), vec![(task, "App Review".to_owned(), 3)]);
+        let item = store
+            .operator_waits()
+            .unwrap()
+            .into_iter()
+            .find(|wait| wait.silence.is_some())
+            .unwrap();
+        assert_eq!(item.needs, "the build approved");
+        let first_block: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT MIN(created_at) FROM task_waits WHERE task_id = ?1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(item.waiting_since, first_block, "how long it has waited");
+
+        // Blocking on the same wait again carries the item.
+        recheck_finds_nothing(&store, task);
+        assert!(
+            silences(&store).is_empty(),
+            "back with its worker, it waits on nobody"
+        );
+        block_on_app_review(&store, task, "the build approved");
+        assert_eq!(silences(&store), vec![(task, "App Review".to_owned(), 4)]);
+
+        // Done: they chased it. The task keeps waiting for its Recheck.
+        store.complete_operator_wait(task, now(&store)).unwrap();
+        assert!(silences(&store).is_empty());
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Blocked);
+        // The count starts again after Done.
+        for _ in 0..2 {
+            recheck_finds_nothing(&store, task);
+            block_on_app_review(&store, task, "the build approved");
+        }
+        assert!(silences(&store).is_empty(), "two since Done");
+        recheck_finds_nothing(&store, task);
+        block_on_app_review(&store, task, "the build approved");
+        assert_eq!(silences(&store), vec![(task, "App Review".to_owned(), 3)]);
+
+        // An answer brings the task back now, with the answer in its note.
+        store
+            .answer_operator_wait(task, "They approved it by email this morning.", now(&store))
+            .unwrap();
+        assert!(silences(&store).is_empty());
+        let back = store.get_task(task).unwrap();
+        assert_eq!(back.state, TaskState::Ready);
+        let said: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1 AND kind = 'state_changed'
+                 ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            said.contains("App Review had not answered")
+                && said.contains("They approved it by email this morning."),
+            "{said}"
+        );
+    }
+
+    /// Another need, or another party, starts the count again; nothing is
+    /// owed on a task with no item (ADR 0221).
+    #[test]
+    fn a_different_wait_starts_the_count_again() {
+        let (store, task) = active_task("Ship the store build");
+        block_on_app_review(&store, task, "the build approved");
+        for needs in [
+            "the build approved",
+            "the screenshots approved",
+            "the screenshots approved",
+        ] {
+            recheck_finds_nothing(&store, task);
+            block_on_app_review(&store, task, needs);
+        }
+        assert!(
+            silences(&store).is_empty(),
+            "two unanswered on the new need"
+        );
+        recheck_finds_nothing(&store, task);
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on: Google Play\nNeeds: the screenshots approved\nRecheck: {}",
+                    recheck(&store)
+                ),
+            )
+            .unwrap();
+        assert!(silences(&store).is_empty(), "another party is another wait");
+        assert!(
+            matches!(
+                store.complete_operator_wait(task, now(&store)),
+                Err(TaskStoreError::NotFound)
+            ),
+            "nothing is owed"
+        );
+    }
+
+    /// A refused answer changes nothing, and the item goes when the task
+    /// leaves the wait (ADR 0221).
+    #[test]
+    fn a_silent_item_survives_a_refused_answer_and_goes_with_its_wait() {
+        let (store, task) = active_task("Ship the store build");
+        block_on_app_review(&store, task, "the build approved");
+        for _ in 0..3 {
+            recheck_finds_nothing(&store, task);
+            block_on_app_review(&store, task, "the build approved");
+        }
+        assert_eq!(silences(&store).len(), 1);
+        assert!(matches!(
+            store.answer_operator_wait(task, "   ", now(&store)),
+            Err(TaskStoreError::InvalidOperatorWaitAnswer)
+        ));
+        assert_eq!(silences(&store).len(), 1, "a refused answer clears nothing");
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Blocked);
+
+        // The worker finds an answer at the Recheck and blocks on the next step.
+        recheck_finds_nothing(&store, task);
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on: App Review\nNeeds: the release date confirmed\nRecheck: {}",
+                    recheck(&store)
+                ),
+            )
+            .unwrap();
+        assert!(silences(&store).is_empty(), "a new need is a new wait");
+        assert!(matches!(
+            store.complete_operator_wait(task, now(&store)),
+            Err(TaskStoreError::NotFound)
+        ));
     }
 
     /// A wait on another task takes the lane its chain ends in, on every

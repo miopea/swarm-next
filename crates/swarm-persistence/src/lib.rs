@@ -105,6 +105,7 @@ mod command_scripts;
 mod queen_go_commands;
 mod ready_routing;
 mod shared_tasks;
+mod silent_rechecks;
 mod task_block;
 mod task_decision_links;
 mod task_prerequisites;
@@ -593,7 +594,10 @@ const SERVED_RELEASE_WAITS_SCHEMA_MARKER: i64 = 246;
 /// Each permission prompt a look saw close is kept, bounded, for counting
 /// (ADR 0218).
 const PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER: i64 = 247;
-const CURRENT_SCHEMA_VERSION: i64 = PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER;
+/// Three unanswered Rechecks on one wait off the board come to the operator
+/// (ADR 0221).
+const SILENT_RECHECKS_SCHEMA_MARKER: i64 = 248;
+const CURRENT_SCHEMA_VERSION: i64 = SILENT_RECHECKS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5343,6 +5347,14 @@ fn migrate_worker_skill_schema_steps(
         crate::permission_prompts::migrate_permission_prompt_history(
             transaction,
             PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER,
+        )?;
+    }
+    if schema_version < SILENT_RECHECKS_SCHEMA_MARKER {
+        // Empty: Rechecks already parked count from the next block, which
+        // reads the waits before it.
+        crate::silent_rechecks::migrate_silent_rechecks(
+            transaction,
+            SILENT_RECHECKS_SCHEMA_MARKER,
         )?;
     }
     Ok(())
@@ -12163,6 +12175,14 @@ mod tests {
             undo_sql: "DROP TABLE permission_prompt_history;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'permission_prompt_history')",
+        },
+        // Unanswered Rechecks that came to the operator (ADR 0221).
+        SchemaStep {
+            table: "silent_rechecks",
+            artifact: "silent_rechecks",
+            undo_sql: "DROP TABLE silent_rechecks;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'silent_rechecks')",
         },
     ];
 
