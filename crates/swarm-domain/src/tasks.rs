@@ -704,6 +704,10 @@ pub struct Task {
     /// on every other task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<crate::TaskCheck>,
+    /// The tasks its work was split into, which its close links to
+    /// (ADR 0227). Left out on every other task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_into: Vec<crate::TaskSplitPiece>,
 }
 
 /// Why a blocked task is waiting, as Queen's review recorded it.

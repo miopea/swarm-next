@@ -12161,6 +12161,11 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::InvalidCheck(_) => {
             ApiError::new(StatusCode::BAD_REQUEST, "invalid_check", error.to_string())
         }
+        // A Split line written wrongly, or naming a task that cannot carry the
+        // work (ADR 0227). The message says which, with the form.
+        TaskStoreError::InvalidSplit(_) => {
+            ApiError::new(StatusCode::BAD_REQUEST, "invalid_split", error.to_string())
+        }
         // ITS OWN CODE for the same reason as the refusal below: the approver
         // did nothing wrong, and the remedy is not in their hands. Reported as
         // invalid_task it reads as a malformed approval, which is how four

@@ -3885,6 +3885,32 @@ impl TaskStore {
                 | CommitSettlement::NotReported
                 | CommitSettlement::Unestablished => continue,
             };
+            // A split task closes citing the tasks that carry its work on
+            // (ADR 0227).
+            let pieces = self.task_split_pieces(task_id)?;
+            let (reason, basis) = if pieces.is_empty() {
+                (reason.to_owned(), basis.to_owned())
+            } else {
+                let count = match pieces.len() {
+                    1 => "one task".to_owned(),
+                    n => format!("{n} tasks"),
+                };
+                let named = pieces
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!(
+                        "Settled automatically: this task's work was split into {count}, which \
+                         carry it on: {named}."
+                    ),
+                    format!(
+                        "Derived: its handoff named {count} open on this board that carry its \
+                         work, and it recorded no commits of its own."
+                    ),
+                )
+            };
             // A crossing nobody has seen waits for Queen, before anything is
             // claimed on the task's behalf (ADR 0172). A row that cannot be
             // read is held, not closed.
@@ -3892,13 +3918,13 @@ impl TaskStore {
                 continue;
             }
             if self.completion_evidence(task_id)? != CompletionEvidence::ExemptionApproved {
-                self.claim_completion_exemption(task_id, reason, None, now)?;
-                self.approve_completion_exemption(task_id, "coordinator", basis, now)?;
+                self.claim_completion_exemption(task_id, &reason, None, now)?;
+                self.approve_completion_exemption(task_id, "coordinator", &basis, now)?;
             }
             match self.transition_task_guarded(
                 task_id,
                 TaskState::Completed,
-                reason,
+                &reason,
                 None,
                 &TaskActivityActor::system(),
                 true,

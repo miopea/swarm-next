@@ -104,6 +104,13 @@ export function largeBoardTasks(now: number): Task[] {
       };
       if (state === "ready" && index % 7 === 3) task.shared = { ...orchardWeb, workers: [{ id: WORKERS[0], name: "Orchard Web" }] };
       if (state === "blocked") Object.assign(task, blockedShape(within, now));
+      // An umbrella handed off with a Split line, before the settle sweep closes it (ADR 0227).
+      if (state === "review" && within === 0) {
+        task.split_into = [
+          { task_id: "0199cccc-0000-7000-8000-000000000025", title: "Write the export page", state: "ready" },
+          { task_id: "0199cccc-0000-7000-8000-000000000026", title: "Send the export email from the nightly job once the page is live", state: "draft" },
+        ];
+      }
       tasks.push(task);
     }
   }

@@ -21,6 +21,7 @@ import TaskDetailDialog from "./TaskDetailDialog";
 import TaskMetadata from "./TaskMetadata";
 import { comesBackByItself, laneOf, scheduledLabel, waitLabel } from "./taskWait";
 import TaskPrerequisiteList from "../queues/TaskPrerequisiteList";
+import TaskSplitList from "./TaskSplitList";
 import TaskPrerequisiteDialog from "./TaskPrerequisiteDialog";
 
 export type TaskCardProps = {
@@ -177,6 +178,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
         </CursorMenu>
       )}
       {(task.prerequisites?.length ?? 0) > 0 && <div className="task-card-panel"><TaskPrerequisiteList task={task} workerNames={new Map(workers.map((worker) => [worker.id, worker.name]))} onOpenTask={onOpenTask} /></div>}
+      {(task.split_into?.length ?? 0) > 0 && <div className="task-card-panel"><TaskSplitList task={task} onOpenTask={onOpenTask} /></div>}
       {historyOpen && <TaskActivityPanel activity={activity} loading={historyLoading} failed={historyError} olderPage={historyBefore !== undefined} onOlder={() => showHistoryPage(activity?.events[0]?.sequence)} onLatest={() => showHistoryPage()} onRetry={() => void refreshActivity()} />}
       {/* The wrapper is the grid item, so it carries the full-width span. The
           panels inside declare one too, which does nothing from in here — that
