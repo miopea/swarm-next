@@ -74,6 +74,8 @@ pub use release_cards::{
     RELEASE_CARD_ACTION, RELEASE_CARD_GRACE_SECONDS, RELEASE_CARD_SERVED_WITHDRAWAL,
     RELEASE_CARD_WITHDRAWAL, ReleaseCardDue, ReleaseCardFiling, ReleaseCardTask,
 };
+mod review_merges;
+pub use review_merges::{MAX_REVIEW_MERGE_READS, ReviewMerge, ReviewMergeRead};
 mod release_waits;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
