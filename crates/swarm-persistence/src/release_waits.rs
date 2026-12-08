@@ -64,10 +64,23 @@ macro_rules! card_answered_during_stay {
         concat!(
             "(SELECT MAX(COALESCE(answered.resolved_at, answered.withdrawn_at))
               FROM decision_requests answered
-              WHERE answered.id IN (SELECT decision_id FROM task_decision_membership
-                                    WHERE task_id = ",
+              WHERE (answered.id IN (SELECT decision_id FROM task_decision_membership
+                                     WHERE task_id = ",
             $wait,
             ".task_id)
+                     -- The operator's answer to a release card restarts the
+                     -- wait of every task it names, not only the one it hangs
+                     -- off (ADR 0230). Swarm taking a card down does not:
+                     -- other work still waiting raises its card then
+                     -- (ADR 0216).
+                     OR (answered.state = 'resolved'
+                         AND answered.id IN (SELECT named.decision_id
+                                        FROM release_wait_card_tasks named
+                                        WHERE named.task_id = ",
+            $wait,
+            ".task_id AND named.parked_sequence = ",
+            $wait,
+            ".parked_sequence)))
                 AND ((answered.state = 'resolved' AND answered.granted_by_queen IS NULL)
                      OR answered.state = 'withdrawn')
                 AND COALESCE(answered.resolved_at, answered.withdrawn_at) >= ",

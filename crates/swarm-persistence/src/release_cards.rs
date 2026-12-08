@@ -91,6 +91,9 @@ pub(crate) use release_card;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReleaseCardTask {
     pub task_id: TaskId,
+    /// The stay it waits in, so the card's answer restarts this stay's wait
+    /// and no other (ADR 0230).
+    pub parked_sequence: i64,
     pub title: String,
     pub merge_commit: String,
     pub waited_seconds: i64,
@@ -150,6 +153,32 @@ pub(crate) fn migrate_release_cards(
          );
          CREATE INDEX IF NOT EXISTS release_wait_cards_by_workspace
              ON release_wait_cards(workspace);",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
+/// Records every task a release card names, not only the one it hangs off.
+///
+/// THE CARD NAMES EVERY MERGED TASK IN ITS CHECKOUT, BUT THE ANSWER USED TO
+/// RESTART THE WAIT OF ONLY ONE. An answered card starts a task's wait again
+/// (ADR 0181), and that was read through the decision's own task. The other
+/// tasks it named kept their clocks, so the next pass found one of them due,
+/// with no pending card left to hold the checkout, and filed a second card
+/// naming the same tasks. The operator answered the same question twice, 20
+/// seconds apart (ADR 0230).
+pub(crate) fn migrate_release_card_tasks(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS release_wait_card_tasks (
+             decision_id TEXT NOT NULL REFERENCES decision_requests(id),
+             task_id TEXT NOT NULL REFERENCES tasks(id),
+             parked_sequence INTEGER NOT NULL,
+             PRIMARY KEY (decision_id, task_id)
+         );
+         CREATE INDEX IF NOT EXISTS release_wait_card_tasks_by_stay
+             ON release_wait_card_tasks(task_id, parked_sequence);",
     )?;
     transaction.pragma_update(None, "user_version", version)
 }
@@ -260,6 +289,7 @@ impl TaskStore {
             for (row, waited, _) in &rows {
                 waiting.push(ReleaseCardTask {
                     task_id: TaskId::from_str(&row.task_id).map_err(|_| invalid("task id"))?,
+                    parked_sequence: row.parked_sequence,
                     title: row.task_title.clone(),
                     merge_commit: row.merge_commit.clone(),
                     waited_seconds: *waited,
@@ -363,6 +393,20 @@ impl TaskStore {
                 now
             ],
         )?;
+        // Every task the card names, so its answer restarts each one's wait
+        // (ADR 0230). The holder is among them.
+        for task in &due.waiting {
+            transaction.execute(
+                "INSERT OR IGNORE INTO release_wait_card_tasks
+                     (decision_id, task_id, parked_sequence)
+                 VALUES (?1, ?2, ?3)",
+                params![
+                    id.to_string(),
+                    task.task_id.to_string(),
+                    task.parked_sequence
+                ],
+            )?;
+        }
         transaction.commit()?;
         Ok(ReleaseCardFiling::Filed(id))
     }
@@ -1077,6 +1121,116 @@ mod tests {
             1,
             "and if it still waits past the threshold and the hour, the operator hears again"
         );
+    }
+
+    /// The card names every merged task in its checkout, but its answer used
+    /// to restart the wait of only the one it hangs off. The next pass then
+    /// found the other due with no pending card left and filed a second card
+    /// naming the same tasks, in the same second the operator answered the
+    /// first (ADR 0230).
+    #[test]
+    fn one_answer_restarts_the_wait_of_every_task_its_card_names() {
+        let hive = hive();
+        let first = park_merged(&hive, "Ship the fix", "", None, MERGED);
+        let second = park_merged(&hive, "Ship the other fix", "", None, MERGED + HOUR);
+        let now = MERGED + HOUR + DAY + HOUR + 60;
+        let [card] = file_due(&hive, now)[..] else {
+            panic!("one card for the checkout");
+        };
+        assert!(
+            file_due(&hive, now + 5).is_empty(),
+            "a second pass close behind files nothing while the card waits"
+        );
+        // Scoped: the store's other calls need this connection back.
+        let mut named: Vec<String> = {
+            let connection = hive.store.connection().unwrap();
+            let mut statement = connection
+                .prepare("SELECT task_id FROM release_wait_card_tasks WHERE decision_id = ?1")
+                .unwrap();
+            statement
+                .query_map([card.to_string()], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        named.sort();
+        let mut both = vec![first.to_string(), second.to_string()];
+        both.sort();
+        assert_eq!(named, both, "the card records both tasks it names");
+
+        hive.store
+            .resolve_decision_request(card, RELEASE_CARD_ACTION, "", "inbox_action")
+            .unwrap();
+        let answered = now + 60;
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE decision_requests SET resolved_at = ?2 WHERE id = ?1",
+                params![card.to_string(), answered],
+            )
+            .unwrap();
+        for pass in [answered, answered + 20, answered + HOUR] {
+            assert!(
+                file_due(&hive, pass).is_empty(),
+                "the answer covers both tasks, so no pass files another card"
+            );
+        }
+        let again = file_due(&hive, answered + DAY + HOUR + 60);
+        assert_eq!(
+            again.len(),
+            1,
+            "both still waiting past the threshold raise one card again, not two"
+        );
+    }
+
+    /// Swarm taking a card down is not the operator's answer: the other work
+    /// it named still waits, and raises its own card at once (ADR 0216).
+    #[test]
+    fn a_card_swarm_takes_down_leaves_the_other_task_due() {
+        let hive = hive();
+        let first = park_merged(&hive, "Ship the fix", "", None, MERGED);
+        let second = park_merged(&hive, "Ship the other fix", "", None, MERGED + HOUR);
+        let now = MERGED + HOUR + DAY + HOUR + 60;
+        let [card] = file_due(&hive, now)[..] else {
+            panic!("one card for the checkout");
+        };
+        let deployment = hive
+            .store
+            .record_partial_task_deployment(first, "production", "main 3333cccc", now)
+            .unwrap();
+        let read = hive
+            .store
+            .release_wait_reads(now)
+            .unwrap()
+            .into_iter()
+            .find(|read| read.task_id == first)
+            .expect("the stay is read");
+        hive.store
+            .record_release_waits(
+                &[(
+                    read,
+                    ReleaseWaitMerge::Merged {
+                        merged_at: MERGED,
+                        merge_commit: MERGE_COMMIT.to_owned(),
+                        served_by: Some(deployment.id.clone()),
+                    },
+                )],
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            hive.store
+                .withdraw_released_release_cards(now + 60)
+                .unwrap(),
+            1
+        );
+        let card = hive.store.get_decision_request(card).unwrap();
+        assert_eq!(card.state, DecisionRequestState::Withdrawn);
+
+        let lines = due(&hive, now + 120);
+        assert_eq!(lines.len(), 1, "the other task is due at once");
+        assert_eq!(lines[0].task_id, second);
     }
 
     #[test]
