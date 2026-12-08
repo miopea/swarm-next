@@ -310,12 +310,9 @@ macro_rules! typed_wait_holds {
                  OR (wait.kind IN ('outside','date') AND wait.resume_at > ",
             $now,
             ")))
-             OR EXISTS (SELECT 1 FROM task_checks held_check WHERE held_check.task_id = ",
-            $task,
-            ".id AND held_check.result IS NULL
-               AND (held_check.due_at IS NULL OR held_check.due_at > ",
-            $now,
-            ")))"
+             OR ",
+            crate::task_checks::check_holds!($task, $now),
+            ")"
         )
     };
 }

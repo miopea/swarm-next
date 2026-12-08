@@ -135,6 +135,7 @@ function blockedShape(within: number, now: number): Partial<Task> {
       const check = {
         checks_task_id: "pacing", checks_task_title: "Measure the pacing change", what: "the export timings in the API log",
         after_seconds: 86_400, environment: "production" as const, pass_when: "every export finishes inside 30 seconds",
+        holding: true,
       };
       if (within % 12 === 4) return { lane: "scheduled", next_move_owner: "blocked", wait: null, check };
       if (within % 12 === 10) {
