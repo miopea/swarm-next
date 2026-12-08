@@ -7,6 +7,8 @@
 - Amends: ADR 0222, decision 3. A Check still waits for its deployment and
   then its time. The time now counts from when the change went live, not
   from when someone wrote down that it had.
+- Amended by: ADR 0233. A Check whose bar is a count is due at its
+  deployment, with no time after it.
 
 ## Context
 

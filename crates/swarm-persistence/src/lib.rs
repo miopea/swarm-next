@@ -615,7 +615,10 @@ const PARKED_WORK_SCHEMA_MARKER: i64 = 251;
 /// A release card records every task it names, so the operator's answer
 /// restarts the wait of each of them (ADR 0230).
 const RELEASE_CARD_TASKS_SCHEMA_MARKER: i64 = 252;
-const CURRENT_SCHEMA_VERSION: i64 = RELEASE_CARD_TASKS_SCHEMA_MARKER;
+/// A Check whose bar is a count is due at its deployment: "After: at once"
+/// (ADR 0233).
+const CHECK_AT_ONCE_SCHEMA_MARKER: i64 = 253;
+const CURRENT_SCHEMA_VERSION: i64 = CHECK_AT_ONCE_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -3656,8 +3659,7 @@ impl TaskStore {
         // handoff closes it on its result (ADR 0222). Both are read before
         // anything is written, so one written wrongly refuses the whole move.
         let carried = task_checks::carried_check(&transaction, id)?;
-        let (check_line, check_result) =
-            task_checks::read_handoff(target, note, carried.as_ref(), now)?;
+        let checks = task_checks::read_handoff(target, note, carried.as_ref(), now)?;
         // A Split line closes an umbrella with links to its pieces (ADR 0227),
         // read before anything is written for the same reason.
         let split = task_splits::read_handoff(
@@ -3665,7 +3667,7 @@ impl TaskStore {
             id,
             target,
             note,
-            check_line.is_some(),
+            checks.line.is_some(),
             carried.is_some(),
         )?;
         // A worker's date hold says who set the date (ADR 0223).
@@ -3834,11 +3836,11 @@ impl TaskStore {
                 actor,
             )?;
         }
-        if let Some(request) = &check_line {
+        if let Some(request) = &checks.line {
             task_checks::file(&transaction, id, request)?;
         }
-        if let Some(result) = check_result {
-            task_checks::record_result(&transaction, id, result, note)?;
+        if let Some(result) = checks.result {
+            task_checks::record_result(&transaction, id, result, note, checks.at_once)?;
         }
         if let Some(pieces) = &split {
             task_splits::record(&transaction, id, pieces)?;
@@ -5460,6 +5462,10 @@ fn migrate_worker_skill_schema_steps(
             transaction,
             RELEASE_CARD_TASKS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < CHECK_AT_ONCE_SCHEMA_MARKER {
+        // A rebuild that keeps every row: only the After range widens.
+        crate::task_checks::migrate_check_at_once(transaction, CHECK_AT_ONCE_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12343,6 +12349,37 @@ mod tests {
             undo_sql: "DROP TABLE release_wait_card_tasks;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'release_wait_card_tasks')",
+        },
+        // A Check's After may be "at once" (ADR 0233). A value inside a CHECK,
+        // so the undo rebuilds the table with the hour-to-thirty-days range.
+        SchemaStep {
+            table: "task_checks",
+            artifact: "",
+            undo_sql: "PRAGMA legacy_alter_table = ON;
+                 ALTER TABLE task_checks RENAME TO task_checks_undo;
+                 CREATE TABLE task_checks (
+                     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                     checks_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                     what TEXT NOT NULL CHECK (length(what) BETWEEN 1 AND 600),
+                     after_seconds INTEGER NOT NULL CHECK (after_seconds BETWEEN 3600 AND 2592000),
+                     environment TEXT NOT NULL CHECK (environment IN ('development','production')),
+                     pass_when TEXT NOT NULL CHECK (length(pass_when) BETWEEN 1 AND 600),
+                     filed_at INTEGER NOT NULL,
+                     started_at INTEGER,
+                     due_at INTEGER,
+                     result TEXT CHECK (result IS NULL OR result IN ('pass','fail')),
+                     follow_up_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+                     CHECK ((started_at IS NULL) = (due_at IS NULL)),
+                     CHECK (follow_up_task_id IS NULL OR result = 'fail'),
+                     CHECK (checks_task_id != task_id)
+                 );
+                 INSERT INTO task_checks SELECT * FROM task_checks_undo;
+                 DROP TABLE task_checks_undo;
+                 CREATE INDEX IF NOT EXISTS task_checks_by_checked ON task_checks(checks_task_id);
+                 PRAGMA legacy_alter_table = OFF;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'task_checks'
+                   AND sql LIKE '%after_seconds = 0%')",
         },
     ];
 

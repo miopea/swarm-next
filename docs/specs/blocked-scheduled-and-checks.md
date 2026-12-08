@@ -195,6 +195,10 @@ earlier go-live moves a running clock back.
 - **The open Check on answered waits** has a count for its bar. It is handed
   in on that count, and the spec's build task closes with it.
 
+Built by ADR 0233. A Check line says "After: at once from the
+<development|production> deployment". An open Check filed with a time is
+handed in early by restating its After that way in its result.
+
 ### 13. Check tasks stay in the dated lane, marked
 
 A Check's row says it is a Check and when its window closes, so it is not
@@ -215,8 +219,6 @@ mistaken for held build work. There is no separate tab.
 
 - What the dated lane is called. "Scheduled" no longer fits what it holds.
   The operator set it aside to settle Swarm's own tasks first.
-- How a Check line says its bar is a count. A start: "After: at once from the
-  <development|production> deployment".
 - What a Check task's title says. A start: "Check: <original title>".
 - Whether the worker card counts Check tasks apart from other Scheduled work.
 - The exact refusal texts.
