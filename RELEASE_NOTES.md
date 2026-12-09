@@ -19,6 +19,12 @@ else the release carries.
 
 ## Next release
 
+## 1.32.0
+
+The sidebar shows how much of your Claude plan is used. A Check comes back as soon as its bar can be read, and one that has already failed is handed in at once. Merged work leaves Review by itself, and a task split into pieces closes with links to them.
+
+This release carries four database updates (250 to 253). Updates 250 and 252 add empty tables, and 253 rebuilds the Check table keeping every row. Update 251 runs once: work parked before 1.31.0 with a date nobody assigned, or waiting behind pieces of its own work, goes to Queen to settle. Your Hive backs up its database by itself before applying them. It also brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update. Engine protocol 19, unchanged: install with `swarm-package update`.
+
 ### New features
 - The sidebar shows how much of your Claude plan is used, beside "Control room": the week, and the five-hour window on a plan that has one. Hover it, or focus it from the keyboard, to see when each resets, which account is signed in, and how old the reading is. It comes from your workers' own Claude sessions, so it appears after a worker's next reply (after the worker engine update)
 - A Check whose bar is a count, such as "0 such tasks", comes back as soon as its deployment is recorded instead of waiting out a day: its Check line says "After: at once from the production deployment". A Check already filed with a time is handed in early by adding that line to its result. A bar over a day of traffic still waits for the day.
@@ -33,7 +39,6 @@ else the release carries.
 - Pressing Release it once covers every task the card lists. Swarm had filed a second card for the same checkout and the same work as soon as you answered the first.
 - When `swarm-package rollback` refuses because the database is newer than the previous release reads, it now names one command that works: `swarm-package rollback <backup>`. It puts the pre-update backup in place while Swarm is stopped and starts the previous release on it, keeping the database it replaces. The advice it gave before, restore then roll back, could never work: restoring migrated the backup forward again.
 - A Check task now comes back when its window has actually closed. Its clock counted from when someone recorded the deployment, so a deployment recorded a day late held its Check a day too long. A worker recording late now gives the time the change went live, and recording again with an earlier time moves a running Check back to it.
-
 - A worker stopped at a permission dialog that one of its helpers (a subagent) opened now names the tool in Needs you. Swarm had dropped that name, so 5 of the first day's 43 prompts named no tool. An Artifact dialog also says what it asks for, as in "Artifact (read)" or "Artifact (publish)", so a read can be told from a publish. (after the worker engine update)
 - A dialog from a helper working in the background now keeps its tool, and stays in Needs you, when the worker's own turn ends before you answer it. Swarm had dropped the name and could drop the card, and the first such prompt after the last engine update was recorded with no tool. (after the worker engine update)
 
