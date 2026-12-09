@@ -47,10 +47,10 @@ export function taskStateLabel(task: Task): string {
     if (task.dispatch_state === "uncertain") return "Delivery unconfirmed";
   }
   if (task.state === "ready" && task.assigned_worker_id) return "Assigned";
-  // Blocked means waiting on the board (ADR 0210). Work waiting on a date or a
-  // party off the board comes back by itself, and says so (ADR 0219).
+  // Blocked means waiting on another task (ADR 0240). Work waiting on its own
+  // date, or on a person, says so.
   if (laneOf(task) === "scheduled") return "Scheduled";
-  if (laneOf(task) === "waiting_on_others") return "Waiting on others";
+  if (laneOf(task) === "waiting_on_others") return "Waiting on";
   // Finished is not the same as shown to be live. Calling it completed claims
   // more than anyone has established, which is the distinction between
   // committed and deployed drawn everywhere else here.

@@ -158,7 +158,7 @@ test("shows a Member her Keeper, convergence, projects, and local shared ownersh
   expect(stewardship).toHaveTextContent("Observe, Assist, Take over");
   const observations = screen.getByRole("list", { name: "Managed Hive shared-work status" });
   expect(observations).toHaveTextContent("Clover Hive");
-  expect(observations).toHaveTextContent("Ready2Active1Blocked1Scheduled5Waiting on others6Review3Jira owned4");
+  expect(observations).toHaveTextContent("Ready2Active1Blocked1Scheduled5Waiting on6Review3Jira owned4");
   // ⚠️ THIS ASSERTION CHANGED BECAUSE THE DECISION DID, not because the copy
   // was tidied. It used to pin "private workers and terminals stay local",
   // which ADR 0107 reversed: a Steward now sees a Hive in scope exactly as

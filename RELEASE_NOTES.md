@@ -22,6 +22,9 @@ else the release carries.
 ### New features
 - Change a task's status from the task itself. Edit, then Change status, offers every move its state allows, so a Scheduled task can go back to Ready early. On a blocked task you can also change its date, or what it waits on, without waking its worker. Each change is kept in the task's history under your name.
 
+- Blocked now means waiting on another task. A task waiting on a dated task is Blocked, not Scheduled, and its row says "Blocked by" that task, with its date. Waits on you, Queen, a decision or someone outside are under Waiting on, which names who. Scheduled is only a task's own date, and a Check is Blocked by the work it checks until that is deployed.
+- A task whose blocking work was abandoned goes to Queen to decide, instead of staying Blocked for good. A block has to name a task, a person or a date that is still current.
+
 ### Fixes
 - A development Hive running a branch that was later squashed into main can reload from main again. Before, Reload refused with "the configured development checkout does not contain the deployed source", although main held all of that work.
 

@@ -618,7 +618,17 @@ pub struct ResumedWaits {
     pub resumed: Vec<TaskId>,
     /// Tasks whose wait cleared but that could not move yet, and why.
     pub held: Vec<(TaskId, String)>,
+    /// Tasks whose prerequisite was abandoned during the block, now waiting
+    /// on Queen to decide whether they go ahead (ADR 0240).
+    pub to_queen: Vec<TaskId>,
 }
+
+/// The block's own wait has cleared, apart from its gates: a wait on tasks or
+/// a decision clears with them, Done or Queen's answer clears the others, and
+/// a time clears when it comes. `?1` is now.
+const OWN_WAIT_CLEARED: &str = "(w.kind IN ('task','decision')
+     OR (w.kind IN ('operator_action','queen') AND w.done_at IS NOT NULL)
+     OR (w.kind IN ('outside','date') AND w.resume_at <= ?1))";
 
 /// A wait the operator owes, as Needs you shows it.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
@@ -927,9 +937,7 @@ impl TaskStore {
                  JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
                  WHERE t.state = 'blocked' AND t.removed_at IS NULL
                    AND ({gates})
-                   AND (w.kind IN ('task','decision')
-                     OR (w.kind IN ('operator_action','queen') AND w.done_at IS NOT NULL)
-                     OR (w.kind IN ('outside','date') AND w.resume_at <= ?1))
+                   AND {OWN_WAIT_CLEARED}
                    AND NOT {from_draft}
                  ORDER BY t.position, t.id LIMIT ?2",
                 gates = wait_gates_clear!(),
@@ -1015,7 +1023,111 @@ impl TaskStore {
                 Err(error) => outcome.held.push((id, error.to_string())),
             }
         }
+        // Held by work that will never finish, which this pass cannot move.
+        outcome.to_queen = self.refer_abandoned_blockers(now)?;
         Ok(outcome)
+    }
+
+    /// Sends Queen every blocked task held only by prerequisites that can
+    /// never finish: abandoned, or removed from the board (ADR 0240, decision
+    /// 21 of the board lanes spec).
+    ///
+    /// What it waited for will not come, so whether it still goes ahead is her
+    /// call. Before this the task sat Blocked for good: it is released only
+    /// when every prerequisite completes, and an abandoned one never does.
+    /// Each dead link is removed, with a history line naming it, as Queen
+    /// would have to before it could move, and the wait becomes a wait on
+    /// her. Her answer to its worker brings it back Ready, as any answered
+    /// wait does; abandoning it is the other answer. A block entered from
+    /// Draft is already hers when it clears (ADR 0152) and is left to her.
+    ///
+    /// # Errors
+    /// Returns database failures.
+    fn refer_abandoned_blockers(&self, now: i64) -> Result<Vec<TaskId>, TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let due: Vec<(String, i64, String)> = {
+            let mut statement = transaction.prepare(&format!(
+                "SELECT t.id, w.block_sequence, min(gone.title)
+                 FROM tasks t
+                 JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
+                 JOIN task_prerequisites p ON p.task_id = t.id
+                 JOIN tasks gone ON gone.id = p.prerequisite_id
+                 WHERE t.state = 'blocked' AND t.removed_at IS NULL
+                   AND (gone.removed_at IS NOT NULL OR gone.state = 'abandoned')
+                   AND NOT EXISTS(SELECT 1 FROM task_prerequisites open
+                       JOIN tasks upstream ON upstream.id = open.prerequisite_id
+                       WHERE open.task_id = t.id AND upstream.removed_at IS NULL
+                         AND upstream.state NOT IN ('completed','abandoned'))
+                   AND NOT EXISTS(SELECT 1 FROM task_decision_membership m
+                       JOIN decision_requests d ON d.id = m.decision_id
+                       WHERE m.task_id = t.id AND d.state = 'pending')
+                   AND {OWN_WAIT_CLEARED}
+                   AND NOT {from_draft}
+                 GROUP BY t.id, w.block_sequence
+                 ORDER BY t.position, t.id LIMIT ?2",
+                from_draft = block_entered_from_draft!(),
+            ))?;
+            statement
+                .query_map(params![now, MAX_RESUMED_PER_PASS], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?
+        };
+        if due.is_empty() {
+            return Ok(Vec::new());
+        }
+        let system = TaskActivityActor::system();
+        let mut referred = Vec::with_capacity(due.len());
+        for (task_id, block, title) in due {
+            let id = TaskId::from_str(&task_id)
+                .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?;
+            let gone: Vec<String> = {
+                let mut statement = transaction.prepare(
+                    "SELECT p.prerequisite_id FROM task_prerequisites p
+                     JOIN tasks gone ON gone.id = p.prerequisite_id
+                     WHERE p.task_id = ?1 AND (gone.removed_at IS NOT NULL OR gone.state = 'abandoned')",
+                )?;
+                statement
+                    .query_map([&task_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?
+            };
+            for prerequisite in gone {
+                transaction.execute(
+                    "DELETE FROM task_prerequisites WHERE task_id = ?1 AND prerequisite_id = ?2",
+                    params![task_id, prerequisite],
+                )?;
+                crate::task_prerequisites::audit(
+                    &transaction,
+                    id,
+                    TaskId::from_str(&prerequisite)
+                        .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?,
+                    "It can never finish. Queen decides whether this still goes ahead.",
+                    "removed",
+                    &system,
+                    now,
+                )?;
+            }
+            let wait = TaskWait {
+                kind: TaskWaitKind::Queen,
+                needs: bounded(&format!(
+                    "\"{title}\" will not finish, so what this waited for will not come. \
+                     Tell its worker whether it goes ahead, or abandon it."
+                )),
+                party: None,
+                resume_at: None,
+            };
+            // The old wait's silent-Recheck item goes with it (ON DELETE CASCADE).
+            transaction.execute(
+                "DELETE FROM task_waits WHERE task_id = ?1 AND block_sequence = ?2",
+                params![task_id, block],
+            )?;
+            record_block_wait(&transaction, id, block, Some(&wait), &system)?;
+            referred.push(id);
+        }
+        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        transaction.commit()?;
+        Ok(referred)
     }
 
     /// Puts work parked out of Awaiting Release back there. The exact inverse of
@@ -1367,14 +1479,14 @@ mod tests {
         assert_eq!(
             (answered.lane, answered.lane_through),
             (
-                Some(swarm_domain::BlockedLane::Scheduled),
+                Some(swarm_domain::BlockedLane::Blocked),
                 Some(swarm_domain::LaneThrough {
                     task_id: upstream.id,
                     title: "Platform P1".into(),
                     returns_at: Some(back),
                 })
             ),
-            "it lists behind the prerequisite"
+            "Blocked by the prerequisite, with its date (ADR 0240)"
         );
         assert!(
             store
@@ -1917,10 +2029,11 @@ mod tests {
         ));
     }
 
-    /// A wait on another task takes the lane its chain ends in, on every
-    /// listing and on a single read (ADR 0219).
+    /// A wait on another task is Blocked by it, wherever that task waits,
+    /// on every listing and on a single read (ADR 0240). The row names it,
+    /// with its own date while it has one.
     #[test]
-    fn a_wait_on_a_dated_task_lists_as_scheduled_through_it() {
+    fn a_wait_on_a_dated_task_lists_as_blocked_by_it() {
         let (store, task) = active_task("Read the metrics");
         let worker = store.get_task(task).unwrap().assigned_worker_id.unwrap();
         let upstream = store.create_task("Pacing", "/workspace").unwrap();
@@ -1950,14 +2063,15 @@ mod tests {
         store
             .transition_task_with_note(task, TaskState::Blocked, "Waiting for pacing.")
             .unwrap();
-        let through = Some(swarm_domain::LaneThrough {
+        let named = swarm_domain::LaneThrough {
             task_id: upstream.id,
             title: "Pacing".into(),
             returns_at: Some(back),
-        });
+        };
+        let through = Some(named.clone());
 
         let read = store.get_task(task).unwrap();
-        assert_eq!(read.lane, Some(swarm_domain::BlockedLane::Scheduled));
+        assert_eq!(read.lane, Some(swarm_domain::BlockedLane::Blocked));
         assert_eq!(read.lane_through, through);
         let listed = store
             .list_board_tasks()
@@ -1967,21 +2081,28 @@ mod tests {
             .unwrap();
         assert_eq!(
             (listed.lane, listed.lane_through.clone()),
-            (Some(swarm_domain::BlockedLane::Scheduled), through.clone())
+            (Some(swarm_domain::BlockedLane::Blocked), through.clone())
         );
         // A worker's own listing reads the prerequisite it does not hold.
         let own = store.list_unfinished_tasks_assigned_to(worker).unwrap();
         assert_eq!(own.len(), 1);
         assert_eq!(own[0].lane_through, through);
 
-        // Once the upstream task needs someone to move it, this is Blocked.
+        // Once the upstream task needs someone to move it, it has no date
+        // to name, and this is still Blocked by it.
         store
             .transition_task(upstream.id, TaskState::Ready)
             .unwrap();
         let read = store.get_task(task).unwrap();
         assert_eq!(
             (read.lane, read.lane_through),
-            (Some(swarm_domain::BlockedLane::Blocked), None)
+            (
+                Some(swarm_domain::BlockedLane::Blocked),
+                Some(swarm_domain::LaneThrough {
+                    returns_at: None,
+                    ..named
+                })
+            )
         );
     }
 
@@ -2022,6 +2143,103 @@ mod tests {
             .transition_task(upstream.id, TaskState::Completed)
             .unwrap();
 
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap().resumed,
+            [task]
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+    }
+
+    /// A task held only by a prerequisite that was abandoned goes to Queen,
+    /// not to Ready: what it waited for will not come (ADR 0240). Before this
+    /// it sat Blocked for good, since Ready needs every prerequisite done.
+    #[test]
+    fn a_block_whose_prerequisite_is_abandoned_goes_to_queen() {
+        let (store, task) = active_task("Ship the export");
+        let worker = store.get_task(task).unwrap().assigned_worker_id.unwrap();
+        let dropped = store
+            .create_task("Old export format", "/workspace")
+            .unwrap();
+        let other = store.create_task("New schema", "/workspace").unwrap();
+        for upstream in [dropped.id, other.id] {
+            store.transition_task(upstream, TaskState::Ready).unwrap();
+            store
+                .add_task_prerequisite(
+                    task,
+                    upstream,
+                    "needs both",
+                    &TaskActivityActor::operator(),
+                    1,
+                )
+                .unwrap();
+        }
+        store
+            .transition_task_with_note(task, TaskState::Blocked, "Waiting for both.")
+            .unwrap();
+        store
+            .transition_task_with_note(dropped.id, TaskState::Abandoned, "Not needed.")
+            .unwrap();
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap(),
+            ResumedWaits::default(),
+            "the other can still finish, so it is still Blocked by that"
+        );
+        let held = store.get_task(task).unwrap();
+        assert_eq!(held.lane, Some(swarm_domain::BlockedLane::Blocked));
+        assert_eq!(held.lane_through.unwrap().task_id, other.id);
+
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            store.transition_task(other.id, state).unwrap();
+        }
+        let pass = store.resume_cleared_waits(now(&store)).unwrap();
+        assert_eq!((pass.to_queen, pass.resumed), (vec![task], vec![]));
+        let referred = store.get_task(task).unwrap();
+        assert_eq!(referred.state, TaskState::Blocked);
+        let wait = referred.wait.clone().unwrap();
+        assert_eq!(wait.kind, TaskWaitKind::Queen);
+        assert!(
+            wait.needs.contains("\"Old export format\" will not finish"),
+            "{}",
+            wait.needs
+        );
+        assert_eq!(
+            referred.lane,
+            Some(swarm_domain::BlockedLane::WaitingOnOthers)
+        );
+        assert_eq!(referred.next_move_owner, NextMoveOwner::Queen);
+        assert!(
+            referred
+                .prerequisites
+                .iter()
+                .all(|prerequisite| prerequisite.prerequisite_id != dropped.id),
+            "the dead link goes, so her answer can bring it back"
+        );
+        let removed: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM task_activity WHERE task_id = ?1
+                   AND note LIKE 'Prerequisite removed: ' || ?2 || '%'",
+                params![task.to_string(), dropped.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(removed, 1, "and the history says so");
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap(),
+            ResumedWaits::default(),
+            "once: it now waits on her"
+        );
+
+        store
+            .send_queen_worker_message(
+                task,
+                worker,
+                swarm_domain::WorkerMessagePurpose::AssignedTask,
+                "Go ahead without the old format.",
+                now(&store),
+            )
+            .unwrap();
         assert_eq!(
             store.resume_cleared_waits(now(&store)).unwrap().resumed,
             [task]
@@ -2355,7 +2573,8 @@ mod tests {
         assert_eq!(wait.needs, "the tester's answer on the build");
         assert_eq!((wait.party, wait.resume_at), (None, None));
         assert_eq!(moved.next_move_owner, NextMoveOwner::Operator);
-        assert_eq!(moved.lane, Some(swarm_domain::BlockedLane::Blocked));
+        // Still Waiting on, now naming the operator (ADR 0240).
+        assert_eq!(moved.lane, Some(swarm_domain::BlockedLane::WaitingOnOthers));
         assert_eq!(
             moved.blocked_note, before.blocked_note,
             "its words are unchanged"

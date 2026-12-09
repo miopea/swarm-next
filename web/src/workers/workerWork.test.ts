@@ -141,7 +141,7 @@ test("abandoned work is closed and does not swell the open count", () => {
   expect(work.summary).toBe("1 active");
 });
 
-test("work waiting on a date reads as scheduled and on someone off the board as waiting on others (ADR 0210, ADR 0219)", () => {
+test("work waiting on a date reads as scheduled and on a person as waiting on (ADR 0210, ADR 0240)", () => {
   const work = workerWork([
     task("active", "active", 1),
     { ...task("on-task", "blocked", 2), lane: "blocked" },
@@ -151,6 +151,6 @@ test("work waiting on a date reads as scheduled and on someone off the board as 
     task("ready", "ready", 6),
   ]);
 
-  expect(work.summary).toBe("1 active · 1 blocked · 2 scheduled · 1 waiting on others · 1 ready");
+  expect(work.summary).toBe("1 active · 1 blocked · 2 scheduled · 1 waiting on · 1 ready");
   expect(work.openCount).toBe(6);
 });

@@ -19,7 +19,7 @@ import TaskActivityPanel from "./TaskActivityPanel";
 import TaskAssignment from "./TaskAssignment";
 import TaskDetailDialog from "./TaskDetailDialog";
 import TaskMetadata from "./TaskMetadata";
-import { comesBackByItself, laneOf, scheduledLabel, waitLabel } from "./taskWait";
+import { cardWaitLabel, comesBackByItself, laneOf } from "./taskWait";
 import TaskPrerequisiteList from "../queues/TaskPrerequisiteList";
 import TaskSplitList from "./TaskSplitList";
 import TaskPrerequisiteDialog from "./TaskPrerequisiteDialog";
@@ -127,6 +127,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
     setDetailsOpen(true);
   }
 
+  const waitText = task.state === "blocked" ? cardWaitLabel(task) : null;
   return (
     <article
       data-task-id={task.id}
@@ -147,13 +148,13 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
       <TaskMetadata task={task} jiraLink={jiraLink} busy={busy} onRetryJira={onRetryJira} operatorToken={operatorToken} />
       <h4><button type="button" className="task-title-button" onClick={() => setDetailsOpen(true)}>{task.title}</button></h4>
       {task.description && <p className="task-description">{task.description}</p>}
-      {task.state === "blocked" && (task.wait || comesBackByItself(task) || task.next_move_owner === "operator") && (
+      {task.state === "blocked" && (waitText || task.next_move_owner === "operator") && (
         <p className="task-wait">
           {/* The move is the operator's, so it is in Needs you (ADR 0210). */}
           {task.next_move_owner === "operator" && (onOpenNeedsYou
             ? <button type="button" className="task-waiting-on-you" onClick={onOpenNeedsYou}>Waiting on you</button>
             : <strong className="task-waiting-on-you">Waiting on you</strong>)}
-          <span>{comesBackByItself(task) ? scheduledLabel(task) : task.wait ? waitLabel(task.wait) : null}</span>
+          <span>{waitText}</span>
         </p>
       )}
       {task.state !== "completed" && (

@@ -254,25 +254,28 @@ test("abandoned work is excluded from the open count", () => {
   expect(after).toBe(before);
 });
 
-test("blocked work splits into Blocked, Scheduled and Waiting on others, soonest back first (ADR 0210, ADR 0219)", () => {
+test("blocked work splits into Blocked, Scheduled and Waiting on, soonest back first (ADR 0210, ADR 0240)", () => {
   const blocked = tasks[2];
-  const wait = (kind: "task" | "outside" | "date", resume_at: number | null) => ({ kind, needs: "x", party: kind === "outside" ? "App Review" : null, resume_at, done_at: null, cleared: false });
+  const wait = (kind: "task" | "outside" | "date" | "queen", resume_at: number | null) => ({ kind, needs: "x", party: kind === "outside" ? "App Review" : null, resume_at, done_at: null, cleared: false });
   const onTask = { ...blocked, id: "on-task", lane: "blocked", wait: wait("task", null), position: 4, state_entered_at: 50 } as Task;
   const later = { ...blocked, id: "later", lane: "scheduled", wait: wait("date", 900), position: 5 } as Task;
   const sooner = { ...blocked, id: "sooner", lane: "scheduled", wait: wait("date", 500), position: 6 } as Task;
   const held = { ...blocked, id: "held", lane: "scheduled", wait: null, blocked_until: 700, position: 7 } as Task;
   const store = { ...blocked, id: "store", lane: "waiting_on_others", wait: wait("outside", 800), position: 8 } as Task;
-  // A wait on a task that waits on a party off the board, back when that one rechecks.
-  const chained = { ...blocked, id: "chained", lane: "waiting_on_others", wait: wait("task", null), lane_through: { task_id: "store", title: "Store review", returns_at: 600 }, position: 9 } as Task;
-  const all = [...tasks, onTask, later, sooner, held, store, chained];
+  // A wait on a task that waits on a party off the board is Blocked by it.
+  const chained = { ...blocked, id: "chained", lane: "blocked", wait: wait("task", null), lane_through: { task_id: "store", title: "Store review", returns_at: 600 }, position: 9, state_entered_at: 70 } as Task;
+  // A wait on Queen is Waiting on, with no date, after those that have one.
+  const onQueen = { ...blocked, id: "on-queen", lane: "waiting_on_others", wait: wait("queen", null), position: 10 } as Task;
+  const all = [...tasks, onTask, later, sooner, held, store, chained, onQueen];
   const view = (tab: TaskTab) => buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, tab, sort: "default" });
   // A blocked task from a server that sent no lane is in Blocked, as before.
-  expect(ids(view("blocked").rows)).toEqual(["blocked", "on-task"]);
+  expect(ids(view("blocked").rows)).toEqual(["blocked", "on-task", "chained"]);
   expect(ids(view("scheduled").rows)).toEqual(["sooner", "held", "later"]);
-  expect(ids(view("waiting").rows)).toEqual(["chained", "store"]);
-  expect(view("blocked").allTabCounts).toEqual({ draft: 1, ready: 1, active: 0, blocked: 2, scheduled: 3, waiting: 2, review: 0, awaiting_release: 0 });
-  expect(view("blocked").allOpenCount).toBe(9);
-  expect(all.map(tabOf)).toEqual(["draft", "ready", "blocked", null, "blocked", "scheduled", "scheduled", "scheduled", "waiting", "waiting"]);
+  expect(ids(view("waiting").rows)).toEqual(["store", "on-queen"]);
+  expect(view("blocked").allTabCounts).toEqual({ draft: 1, ready: 1, active: 0, blocked: 3, scheduled: 3, waiting: 2, review: 0, awaiting_release: 0 });
+  expect(view("blocked").allOpenCount).toBe(10);
+  expect(all.map(tabOf)).toEqual(["draft", "ready", "blocked", null, "blocked", "scheduled", "scheduled", "scheduled", "waiting", "blocked", "waiting"]);
+  expect(TASK_TABS.find((tab) => tab.id === "waiting")?.label).toBe("Waiting on");
 });
 
 test("reordering one tab leaves every other task where it stood in the queue", () => {

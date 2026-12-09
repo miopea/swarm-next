@@ -2439,7 +2439,7 @@ impl AppState {
                 for (task, why) in &outcome.held {
                     tracing::warn!(task = %task, why = %why, "a task whose wait cleared could not come back yet");
                 }
-                if !outcome.resumed.is_empty() {
+                if !outcome.resumed.is_empty() || !outcome.to_queen.is_empty() {
                     self.control_room_notify.notify_waiters();
                 }
             }

@@ -4,7 +4,7 @@ import { laneOf, returnsAt } from "./taskWait";
 
 /**
  * The board's tabs (ADR 0211): one per open state, with blocked work split
- * into its three lanes (ADR 0210, ADR 0219).
+ * into its three lanes (ADR 0210, ADR 0240).
  */
 export type TaskTab = "draft" | "ready" | "active" | "blocked" | "scheduled" | "waiting" | "review" | "awaiting_release";
 export const TASK_TABS: readonly { id: TaskTab; label: string }[] = [
@@ -13,7 +13,7 @@ export const TASK_TABS: readonly { id: TaskTab; label: string }[] = [
   { id: "active", label: "Active" },
   { id: "blocked", label: "Blocked" },
   { id: "scheduled", label: "Scheduled" },
-  { id: "waiting", label: "Waiting on others" },
+  { id: "waiting", label: "Waiting on" },
   { id: "review", label: "Review" },
   { id: "awaiting_release", label: "Awaiting release" },
 ];

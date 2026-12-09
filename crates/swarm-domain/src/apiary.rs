@@ -2374,8 +2374,9 @@ pub struct FederationStewardHiveObservation {
     pub hive_id: HiveId,
     pub ready_swarm_task_count: usize,
     pub active_swarm_task_count: usize,
-    /// Blocked work in the Blocked lane only: waiting on another task, on
-    /// Queen or the operator, or naming nothing (ADR 0210). A Keeper before
+    /// Blocked work in the Blocked lane only: waiting on another task, or
+    /// naming nothing (ADR 0210, ADR 0240). A Keeper before ADR 0240 counted
+    /// waits on Queen, the operator and decisions here too. A Keeper before
     /// that counted every blocked task here.
     pub blocked_swarm_task_count: usize,
     /// Blocked work waiting on a date (ADR 0210). A Keeper before ADR 0219
@@ -2383,8 +2384,9 @@ pub struct FederationStewardHiveObservation {
     /// ADR 0210 counted both as blocked.
     #[serde(default)]
     pub scheduled_swarm_task_count: usize,
-    /// Blocked work waiting on a party off the board (ADR 0219). Zero from a
-    /// Keeper before that, which counted it as scheduled.
+    /// Blocked work waiting on a person: Queen, the operator, a decision or a
+    /// party off the board (ADR 0219, ADR 0240), the board's Waiting on. Zero
+    /// from a Keeper before ADR 0219, which counted it as scheduled.
     #[serde(default)]
     pub waiting_on_others_swarm_task_count: usize,
     pub review_swarm_task_count: usize,

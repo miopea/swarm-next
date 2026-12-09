@@ -91,7 +91,7 @@ fn local_task(tx: &Connection, id: TaskId) -> Result<TaskState, TaskStoreError> 
     TaskState::from_str(&state).map_err(|_| TaskStoreError::Sql(rusqlite::Error::InvalidQuery))
 }
 
-fn audit(
+pub(super) fn audit(
     tx: &Transaction<'_>,
     task: TaskId,
     prerequisite: TaskId,

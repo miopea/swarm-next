@@ -2841,7 +2841,7 @@ impl TaskStore {
         let mut tasks = statement
             .query_map(params, task_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
-        crate::lanes::follow_chains(&connection, &mut tasks)?;
+        crate::lanes::name_blockers(&connection, &mut tasks)?;
         Ok(tasks)
     }
 
@@ -2884,7 +2884,7 @@ impl TaskStore {
             .query_row(&sql, [id.to_string()], task_from_row)
             .optional()?
             .ok_or(TaskStoreError::NotFound)?;
-        crate::lanes::follow_chains(&connection, std::slice::from_mut(&mut task))?;
+        crate::lanes::name_blockers(&connection, std::slice::from_mut(&mut task))?;
         Ok(task)
     }
 
@@ -3352,7 +3352,8 @@ impl TaskStore {
         self.check_integrity_result(&connection)
     }
 
-    /// Whether this task names what it is waiting for, in a form the board can act on.
+    /// Whether this task waits on something the board can see resolve: a
+    /// prerequisite that can still finish, or a decision still pending.
     ///
     /// ⚠️ A STRUCTURED LINK, NOT PROSE, and the difference is what makes Blocked
     /// mean anything. A decision link or a prerequisite lets the board compute
@@ -3361,9 +3362,14 @@ impl TaskStore {
     /// nobody could act on. Measured when this was written: only 6 of 32 blocked
     /// tasks carried either link.
     ///
+    /// ⚠️ AND A LIVE ONE (ADR 0240). Links outlive the block they were made
+    /// for, so any link at all let a block through that named only a finished
+    /// task or an answered decision: it named nothing, and no tab could say
+    /// what it waited on.
+    ///
     /// # Errors
     /// Returns database failures.
-    pub fn task_has_structured_blocker(&self, id: TaskId) -> Result<bool, TaskStoreError> {
+    pub fn task_has_live_blocker(&self, id: TaskId) -> Result<bool, TaskStoreError> {
         Ok(self.connection()?.query_row(
             // ⚠️ PRIMARY MEMBERSHIP COUNTS, and leaving it out told a worker to
             // name a blocker it had ALREADY named. A decision carries its own
@@ -3373,9 +3379,13 @@ impl TaskStore {
             // refused a block whose gate was recorded, and the refusal said the
             // work was under-specified. Measured on the live board: 6 of the 13
             // blocked tasks that looked link-less were gated exactly this way.
-            "SELECT EXISTS(SELECT 1 FROM task_decision_links WHERE task_id = ?1)
-                 OR EXISTS(SELECT 1 FROM task_prerequisites WHERE task_id = ?1)
-                 OR EXISTS(SELECT 1 FROM decision_requests WHERE task_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM task_prerequisites p
+                     JOIN tasks upstream ON upstream.id = p.prerequisite_id
+                     WHERE p.task_id = ?1 AND upstream.removed_at IS NULL
+                       AND upstream.state NOT IN ('completed','abandoned'))
+                 OR EXISTS(SELECT 1 FROM task_decision_membership m
+                     JOIN decision_requests d ON d.id = m.decision_id
+                     WHERE m.task_id = ?1 AND d.state = 'pending')",
             [id.to_string()],
             |row| row.get(0),
         )?)
@@ -7918,8 +7928,8 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
             row.get(25)?,
             check.as_ref().is_some_and(|check| check.holding),
         ),
-        // Read from the wait alone here. A listing follows a wait on other
-        // tasks to where it ends (ADR 0219).
+        // Read from the wait alone here. A listing adds the prerequisites,
+        // which make it Blocked by the task they name (ADR 0240).
         lane_through: None,
         check,
         split_into,

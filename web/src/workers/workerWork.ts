@@ -86,8 +86,8 @@ export function workerWork(tasks: Task[]): WorkerWork {
   })[0];
 
   // Blocked counts the Blocked lane only; work waiting on a date reads as
-  // scheduled and work waiting on someone off the board as waiting on
-  // others, right after it (ADR 0210, ADR 0219).
+  // scheduled and work waiting on a person as waiting on, right after it
+  // (ADR 0210, ADR 0240).
   const counts = new Map<string, number>();
   open.forEach((task) => {
     const key = laneOf(task) ?? task.state;
@@ -97,7 +97,7 @@ export function workerWork(tasks: Task[]): WorkerWork {
     .flatMap((state): string[] => (state === "blocked" ? ["blocked", "scheduled", "waiting_on_others"] : [state]))
     .map((key) => {
       const count = counts.get(key) ?? 0;
-      const label = key === "awaiting_release" ? "awaiting release" : key === "waiting_on_others" ? "waiting on others" : key;
+      const label = key === "awaiting_release" ? "awaiting release" : key === "waiting_on_others" ? "waiting on" : key;
       return count ? `${count} ${label}` : undefined;
     })
     .filter(Boolean)

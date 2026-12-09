@@ -846,11 +846,11 @@ export type FederationStewardHiveObservation = {
   hive_id: string;
   ready_swarm_task_count: number;
   active_swarm_task_count: number;
-  /** The Blocked lane only (ADR 0210). */
+  /** The Blocked lane only: waits on another task (ADR 0210, ADR 0240). */
   blocked_swarm_task_count: number;
   /** Waiting on a date. Absent from a Keeper before ADR 0210; one before ADR 0219 counted waits on others here too. */
   scheduled_swarm_task_count?: number;
-  /** Waiting on someone off the board (ADR 0219). Absent from a Keeper before that. */
+  /** Waiting on a person: Queen, the operator, a decision or someone off the board (ADR 0219, ADR 0240). Absent from a Keeper before ADR 0219. */
   waiting_on_others_swarm_task_count?: number;
   review_swarm_task_count: number;
   active_jira_claim_count: number;

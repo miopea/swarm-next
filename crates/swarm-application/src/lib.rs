@@ -4535,7 +4535,9 @@ impl TaskService {
     /// The blocker must be a LINK — a decision or a prerequisite — because the
     /// board can compute what unblocks when a link resolves and cannot act on a
     /// sentence. Only 6 of 32 blocked tasks carried either when this was
-    /// written, which is the measure of how little the old state meant.
+    /// written, which is the measure of how little the old state meant. And
+    /// it must still hold: a finished task or an answered decision names
+    /// nothing it waits on, and no tab could say who or what (ADR 0240).
     ///
     /// # Errors
     /// Refuses with the missing half named, and how to supply it.
@@ -4596,13 +4598,15 @@ impl TaskService {
             Ok(None) => {}
             Err(error) => return Err(ApplicationError::TransitionNotPermitted(error.to_string())),
         }
-        if !self.store.task_has_structured_blocker(task_id)? {
+        if !self.store.task_has_live_blocker(task_id)? {
             return Err(ApplicationError::TransitionNotPermitted(format!(
-                "Blocked work has to name what it waits for, not only describe it. Pass \
-                 prerequisite_id for the task it waits on, or decision_id for the operator \
-                 decision it needs, on this same call. Or name the wait in the note, and the \
-                 task comes back to you by itself when it clears. Prose alone is how work \
-                 comes to rest here forever.\n\n{}",
+                "Blocked work has to name what it waits for, not only describe it: a task, \
+                 a person or a date. Pass prerequisite_id for the unfinished task it waits \
+                 on, or decision_id for the pending operator decision it needs, on this same \
+                 call. A task already finished or a decision already answered is not \
+                 something it waits on. Or name the wait in the note, and the task comes \
+                 back to you by itself when it clears. Prose alone is how work comes to rest \
+                 here forever.\n\n{}",
                 swarm_domain::TASK_WAIT_FORMAT
             )));
         }
@@ -7159,7 +7163,7 @@ mod tests {
     ///
     /// `swarm_request_decision` raises a decision FROM a task, which records the
     /// gate as `decision_requests.task_id` — primary membership — and writes no
-    /// row in `task_decision_links`. `task_has_structured_blocker` read only the
+    /// row in `task_decision_links`. `task_has_live_blocker` read only the
     /// link table, so the commonest gating in the system was invisible to it and
     /// the block was refused as "under-specified".
     ///
@@ -7711,7 +7715,7 @@ mod tests {
 
         assert_eq!(blocked.state, TaskState::Blocked);
         assert!(
-            service.store.task_has_structured_blocker(task.id).unwrap(),
+            service.store.task_has_live_blocker(task.id).unwrap(),
             "the link must actually be recorded, not merely accepted"
         );
     }
@@ -7766,6 +7770,84 @@ mod tests {
             ),
             other => panic!("a block naming nothing must still be refused, got {other:?}"),
         }
+    }
+
+    /// A link that no longer holds names nothing (ADR 0240). Any link used
+    /// to let a block through, so one naming only finished work sat in
+    /// Blocked with no wait, and no tab could say what it waited on.
+    #[test]
+    fn a_block_naming_only_finished_work_is_refused() {
+        let (service, queen, worker) = setup();
+        let queen_principal = AgentPrincipal::from(&queen);
+        let (task, worker_principal) =
+            worker_active_on(&service, &queen, &worker, "Follows the old work");
+        let finished = service
+            .create_task(
+                queen_principal,
+                "Done already",
+                "",
+                TaskPriority::Normal,
+                &worker.workspace,
+            )
+            .unwrap();
+        service
+            .store
+            .add_task_prerequisite(
+                task,
+                finished.id,
+                "older",
+                &TaskActivityActor::operator(),
+                1,
+            )
+            .unwrap();
+        for state in [
+            TaskState::Ready,
+            TaskState::Active,
+            TaskState::Review,
+            TaskState::Completed,
+        ] {
+            service.store.transition_task(finished.id, state).unwrap();
+        }
+
+        match service.transition_task_naming_blocker(
+            worker_principal,
+            task,
+            TaskState::Blocked,
+            "Waiting on the old work",
+            None,
+            2,
+        ) {
+            Err(ApplicationError::TransitionNotPermitted(reason)) => assert!(
+                reason.contains("already finished"),
+                "the refusal says why the link does not count: {reason}"
+            ),
+            other => panic!("a block on finished work must be refused, got {other:?}"),
+        }
+        assert_eq!(
+            service.store.get_task(task).unwrap().state,
+            TaskState::Active
+        );
+
+        let open = service
+            .create_task(
+                queen_principal,
+                "Still to do",
+                "",
+                TaskPriority::Normal,
+                &worker.workspace,
+            )
+            .unwrap();
+        let blocked = service
+            .transition_task_naming_blocker(
+                worker_principal,
+                task,
+                TaskState::Blocked,
+                "Waiting on the new work",
+                Some(BlockerLink::Prerequisite(open.id)),
+                3,
+            )
+            .expect("unfinished work still names what it waits on");
+        assert_eq!(blocked.state, TaskState::Blocked);
     }
 
     /// A worker with an Active task, for the part-2 tests (ADR 0119).
@@ -8597,7 +8679,7 @@ mod tests {
             "a worker removing its own prerequisite must be refused, got {refused:?}"
         );
         assert!(
-            service.store.task_has_structured_blocker(task.id).unwrap(),
+            service.store.task_has_live_blocker(task.id).unwrap(),
             "and the blocker must survive the attempt"
         );
     }
@@ -8654,7 +8736,7 @@ mod tests {
             "a worker must not touch a task it does not hold, got {refused:?}"
         );
         assert!(
-            !service.store.task_has_structured_blocker(other.id).unwrap(),
+            !service.store.task_has_live_blocker(other.id).unwrap(),
             "and the refusal must leave NOTHING written behind"
         );
     }
