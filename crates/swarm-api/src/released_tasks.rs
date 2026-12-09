@@ -198,6 +198,11 @@ fn carry_squashed_commits(
     }
     let (unreleased, released): (Vec<usize>, Vec<usize>) = (0..commits.len())
         .partition(|&index| !tags_by_commit[index].iter().any(|tag| is_release_tag(tag)));
+    // Before any diff: a task with nothing to lend, or nothing to lend it to,
+    // costs no git process while it stays parked.
+    if unreleased.is_empty() || released.is_empty() {
+        return Vec::new();
+    }
     let squash_changes = released
         .iter()
         .filter_map(|&squash| {
@@ -205,7 +210,7 @@ fn carry_squashed_commits(
             change_id(workspace, &format!("{sha}^"), sha).map(|id| (squash, id))
         })
         .collect::<Vec<_>>();
-    if unreleased.is_empty() || squash_changes.is_empty() {
+    if squash_changes.is_empty() {
         return Vec::new();
     }
     let is_ancestor = |older: &str, newer: &str| {
