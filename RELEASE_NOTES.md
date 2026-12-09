@@ -34,6 +34,7 @@ else the release carries.
 - A Check task now comes back when its window has actually closed. Its clock counted from when someone recorded the deployment, so a deployment recorded a day late held its Check a day too long. A worker recording late now gives the time the change went live, and recording again with an earlier time moves a running Check back to it.
 
 - A worker stopped at a permission dialog that one of its helpers (a subagent) opened now names the tool in Needs you. Swarm had dropped that name, so 5 of the first day's 43 prompts named no tool. An Artifact dialog also says what it asks for, as in "Artifact (read)" or "Artifact (publish)", so a read can be told from a publish. (after the worker engine update)
+- A dialog from a helper working in the background now keeps its tool, and stays in Needs you, when the worker's own turn ends before you answer it. Swarm had dropped the name and could drop the card, and the first such prompt after the last engine update was recorded with no tool. (after the worker engine update)
 
 ## 1.31.0
 

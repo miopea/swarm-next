@@ -26,6 +26,8 @@ const MAX_PERMISSION_ACTION_CHARS: usize = 24;
 const MAX_DENIAL_REASON_CHARS: usize = 160;
 const MAX_TOOL_CALL_ID_CHARS: usize = 64;
 const MAX_PROMPT_ID_CHARS: usize = 64;
+/// The longest subagent id kept, to match a dialog to its batch (ADR 0237).
+const MAX_AGENT_ID_CHARS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,6 +133,11 @@ pub struct ProviderTurn {
     /// never read. Absent from an engine that predates the hook.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_tool: Option<String>,
+    /// The subagent whose dialog that is, when a subagent asked. Its dialog is
+    /// not the main session's, so the main session's turn does not end it; its
+    /// own call resolving does (ADR 0237). Kept by the host and never sent on.
+    #[serde(skip)]
+    pub permission_agent: Option<String>,
 }
 
 impl Default for ProviderTurn {
@@ -143,6 +150,7 @@ impl Default for ProviderTurn {
             background: None,
             denial: None,
             permission_tool: None,
+            permission_agent: None,
         }
     }
 }
@@ -167,10 +175,17 @@ pub enum ProviderTurnEvent {
     },
     /// `PermissionDenied`.
     Denied(ProviderDenial),
-    /// `PermissionRequest`: a permission dialog opened for this tool. It is
-    /// not yet a wait; Claude's notification about six seconds later is.
+    /// `PermissionRequest`: a permission dialog opened for this tool, asked by
+    /// the main session or by the subagent named. It is not yet a wait;
+    /// Claude's notification about six seconds later is.
     PermissionAsked {
         tool: String,
+        agent: Option<String>,
+    },
+    /// A subagent's `PostToolBatch`: every call in that subagent's batch
+    /// resolved, so a dialog it opened is answered (ADR 0237).
+    SubagentBatchResolved {
+        agent: String,
     },
 }
 
@@ -199,29 +214,32 @@ impl ProviderTurn {
                 // running prompt, and must not wipe what that turn recorded.
                 if self.phase != ProviderTurnPhase::Working {
                     self.failure = None;
-                    self.waiting = None;
                     self.denial = None;
-                    self.permission_tool = None;
+                    self.end_main_waits();
                 }
                 self.phase = ProviderTurnPhase::Working;
             }
             ProviderTurnEvent::Ended { background } => {
                 self.phase = ProviderTurnPhase::Ended;
                 self.failure = None;
-                self.waiting = None;
-                self.permission_tool = None;
+                self.end_main_waits();
+                // Claude lists every subagent still running, as "others". A
+                // Stop that lists none proves no subagent's dialog is open,
+                // which bounds one whose own batch never came.
+                if background.is_some_and(|tasks| tasks.others == 0 && tasks.workflows == 0) {
+                    self.end_subagent_dialog();
+                }
                 self.background = *background;
             }
             ProviderTurnEvent::Failed(failure) => {
                 self.phase = ProviderTurnPhase::Failed;
                 self.failure = Some(*failure);
-                self.waiting = None;
-                self.permission_tool = None;
+                self.end_main_waits();
             }
             ProviderTurnEvent::Waiting(wait) => self.waiting = Some(*wait),
-            ProviderTurnEvent::Resolved => self.resolve_wait(),
+            ProviderTurnEvent::Resolved => self.resolve_main_wait(),
             ProviderTurnEvent::BatchResolved { calls } => {
-                self.resolve_wait();
+                self.resolve_main_wait();
                 // Measured on 2.1.310: the refused call's own batch resolves
                 // right after the refusal and names it. A batch without it
                 // means Claude ran something else, so it has moved on. One it
@@ -236,20 +254,53 @@ impl ProviderTurn {
                 }
             }
             ProviderTurnEvent::Denied(denial) => self.denial = Some(denial.clone()),
-            ProviderTurnEvent::PermissionAsked { tool } => {
+            ProviderTurnEvent::PermissionAsked { tool, agent } => {
                 self.permission_tool = Some(tool.clone());
+                self.permission_agent.clone_from(agent);
+            }
+            ProviderTurnEvent::SubagentBatchResolved { agent } => {
+                if self.permission_agent.as_ref() == Some(agent) {
+                    self.end_subagent_dialog();
+                }
             }
         }
     }
 
-    fn resolve_wait(&mut self) {
-        // The dialog's call resolved, allowed or not, so it asks nothing now.
-        self.permission_tool = None;
-        if matches!(
-            self.waiting,
-            Some(ProviderTurnWait::Question | ProviderTurnWait::Permission)
-        ) {
+    /// The main session's turn ended or moved on. A background subagent's
+    /// dialog is still open whatever the main session does, with its tool
+    /// named and Claude's wait on it, until that subagent's call resolves
+    /// (measured on 2.1.340, ADR 0237).
+    fn end_main_waits(&mut self) {
+        if self.permission_agent.is_none() {
             self.waiting = None;
+            self.permission_tool = None;
+        } else if self.waiting != Some(ProviderTurnWait::Permission) {
+            self.waiting = None;
+        }
+    }
+
+    /// A main-session call resolved, allowed or not, so its dialog or question
+    /// asks nothing now. A subagent's dialog is not among its calls.
+    fn resolve_main_wait(&mut self) {
+        if self.permission_agent.is_none() {
+            self.permission_tool = None;
+            if matches!(
+                self.waiting,
+                Some(ProviderTurnWait::Question | ProviderTurnWait::Permission)
+            ) {
+                self.waiting = None;
+            }
+        } else if self.waiting == Some(ProviderTurnWait::Question) {
+            self.waiting = None;
+        }
+    }
+
+    fn end_subagent_dialog(&mut self) {
+        if self.permission_agent.take().is_some() {
+            self.permission_tool = None;
+            if self.waiting == Some(ProviderTurnWait::Permission) {
+                self.waiting = None;
+            }
         }
     }
 }
@@ -260,8 +311,8 @@ struct ClaudeHook<'a> {
     hook_event_name: Cow<'a, str>,
     #[serde(borrow)]
     session_id: Cow<'a, str>,
-    #[serde(default)]
-    agent_id: Option<serde::de::IgnoredAny>,
+    #[serde(default, borrow)]
+    agent_id: Option<Cow<'a, str>>,
     #[serde(default, borrow)]
     tool_name: Option<Cow<'a, str>>,
     #[serde(default)]
@@ -383,8 +434,9 @@ struct ClaudeToolCall<'a> {
 
 /// Reads one Claude hook payload for what it says about the turn.
 ///
-/// Returns nothing for hooks that say nothing about it, for subagent hooks, and
-/// for malformed input. Accepts both Claude's own payload and the compact form
+/// Returns nothing for hooks that say nothing about it, for subagent hooks
+/// other than a permission dialog and the batch that answers it, and for
+/// malformed input. Accepts both Claude's own payload and the compact form
 /// [`compact_turn_payload`] writes from it.
 #[must_use]
 pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
@@ -395,10 +447,16 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
     // A subagent's permission dialog opens in the main session, under the main
     // session's id, and Claude's notification that it waits comes from the main
     // session with no agent_id (measured on 2.1.339, ADR 0236). So that
-    // dialog's tool names the main session's wait. Every other subagent hook
-    // says nothing about the main session's turn.
-    let subagent = hook.agent_id.is_some() && hook.hook_event_name != "PermissionRequest";
-    if subagent || hook.session_id.len() != 36 {
+    // dialog's tool names the main session's wait, and that subagent's own
+    // batch, allowed or denied, is what answers it (measured on 2.1.340, ADR
+    // 0237). Every other subagent hook says nothing about the main session's
+    // turn.
+    let agent = hook.agent_id.as_deref().map(agent_key);
+    let subagent_hook = matches!(
+        hook.hook_event_name.as_ref(),
+        "PermissionRequest" | "PostToolBatch"
+    );
+    if (agent.is_some() && !subagent_hook) || hook.session_id.len() != 36 {
         return None;
     }
     let conversation = hook.session_id.parse().ok()?;
@@ -446,6 +504,7 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
                     },
                     MAX_PERMISSION_TOOL_CHARS,
                 ),
+                agent,
             },
             false,
         ),
@@ -453,6 +512,13 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
             (ProviderTurnEvent::Waiting(ProviderTurnWait::Question), true)
         }
         "PostToolUse" if tool == Some("AskUserQuestion") => (ProviderTurnEvent::Resolved, true),
+        // Native interview capture still sees it, as it did before it was read.
+        "PostToolBatch" if agent.is_some() => (
+            ProviderTurnEvent::SubagentBatchResolved {
+                agent: agent.unwrap_or_default(),
+            },
+            true,
+        ),
         "PostToolBatch" => (
             ProviderTurnEvent::BatchResolved {
                 calls: hook
@@ -540,13 +606,21 @@ pub fn compact_turn_payload(observation: &ProviderTurnObservation) -> Option<Str
             "tool_use_id": denial.call,
             "reason": denial.reason,
         }),
-        ProviderTurnEvent::PermissionAsked { tool } => serde_json::json!({
-            "hook_event_name": "PermissionRequest",
-            "session_id": session_id,
-            "tool_name": tool,
-        }),
+        ProviderTurnEvent::PermissionAsked { tool, agent } => {
+            let mut payload = serde_json::json!({
+                "hook_event_name": "PermissionRequest",
+                "session_id": session_id,
+                "tool_name": tool,
+            });
+            if let Some(agent) = agent {
+                payload["agent_id"] = agent.as_str().into();
+            }
+            payload
+        }
         // These reach the host through the interview hook, unchanged.
-        ProviderTurnEvent::Resolved | ProviderTurnEvent::BatchResolved { .. } => return None,
+        ProviderTurnEvent::Resolved
+        | ProviderTurnEvent::BatchResolved { .. }
+        | ProviderTurnEvent::SubagentBatchResolved { .. } => return None,
     };
     if let Some(prompt) = &observation.prompt {
         payload["prompt_id"] = prompt.as_str().into();
@@ -613,6 +687,12 @@ fn call_id(id: &str) -> String {
 /// helper and the host, so a submit and its `Stop` still match.
 fn prompt_key(id: &str) -> String {
     bounded(id, MAX_PROMPT_ID_CHARS)
+}
+
+/// Cut the same way on the helper and the host, so a subagent's dialog and its
+/// batch still match (ADR 0237).
+fn agent_key(id: &str) -> String {
+    bounded(id, MAX_AGENT_ID_CHARS)
 }
 
 fn bounded(text: &str, limit: usize) -> String {
@@ -784,7 +864,8 @@ mod tests {
         assert_eq!(
             observation.event,
             ProviderTurnEvent::PermissionAsked {
-                tool: "Artifact".into()
+                tool: "Artifact".into(),
+                agent: None,
             }
         );
         assert!(!observation.interview);
@@ -797,7 +878,7 @@ mod tests {
         );
 
         asked["tool_name"] = "x".repeat(500).into();
-        let Some(ProviderTurnEvent::PermissionAsked { tool }) = event(&asked) else {
+        let Some(ProviderTurnEvent::PermissionAsked { tool, .. }) = event(&asked) else {
             panic!("expected a permission dialog");
         };
         assert_eq!(tool.chars().count(), MAX_PERMISSION_TOOL_CHARS);
@@ -820,18 +901,23 @@ mod tests {
         assert_eq!(
             observation.event,
             ProviderTurnEvent::PermissionAsked {
-                tool: "Bash".into()
+                tool: "Bash".into(),
+                agent: Some("a1".into()),
             }
         );
         assert!(!format!("{observation:?}").contains("private-file"));
         let compact = compact_turn_payload(&observation).unwrap();
-        assert!(!compact.contains("agent"), "{compact}");
+        assert!(
+            !compact.contains("private-file") && !compact.contains("general-purpose"),
+            "{compact}"
+        );
         assert_eq!(
             read_claude_turn_event(compact.as_bytes()).unwrap().event,
             observation.event
         );
 
-        // Nothing else a subagent does is the main session's turn.
+        // Nothing else a subagent does is the main session's turn, apart from
+        // the batch that answers its dialog (ADR 0237).
         for (name, tool) in [
             ("Stop", None),
             ("StopFailure", None),
@@ -839,7 +925,8 @@ mod tests {
             ("PermissionDenied", Some("Bash")),
             ("PreToolUse", Some("AskUserQuestion")),
             ("PostToolUse", Some("AskUserQuestion")),
-            ("PostToolBatch", None),
+            ("PostToolUse", Some("Bash")),
+            ("SubagentStop", None),
         ] {
             let mut child = hook(name);
             child["agent_id"] = "a1".into();
@@ -847,8 +934,10 @@ mod tests {
                 child["tool_name"] = tool.into();
             }
             assert!(read(&child.clone()).is_none(), "{name}");
-            child.as_object_mut().unwrap().remove("agent_id");
-            assert!(read(&child).is_some(), "{name} from the main session");
+            if name != "SubagentStop" && tool != Some("Bash") {
+                child.as_object_mut().unwrap().remove("agent_id");
+                assert!(read(&child).is_some(), "{name} from the main session");
+            }
         }
         let mut notified = hook("Notification");
         notified["notification_type"] = "permission_prompt".into();
@@ -865,7 +954,7 @@ mod tests {
             asked["tool_name"] = "Artifact".into();
             asked["tool_input"] = input;
             match event(&asked) {
-                Some(ProviderTurnEvent::PermissionAsked { tool }) => tool,
+                Some(ProviderTurnEvent::PermissionAsked { tool, .. }) => tool,
                 other => panic!("expected a permission dialog, got {other:?}"),
             }
         };
@@ -904,7 +993,7 @@ mod tests {
         let mut long = hook("PermissionRequest");
         long["tool_name"] = "x".repeat(60).into();
         long["tool_input"] = serde_json::json!({"action": "publish"});
-        let Some(ProviderTurnEvent::PermissionAsked { tool }) = event(&long) else {
+        let Some(ProviderTurnEvent::PermissionAsked { tool, .. }) = event(&long) else {
             panic!("expected a permission dialog");
         };
         assert_eq!(tool.chars().count(), MAX_PERMISSION_TOOL_CHARS);
@@ -923,6 +1012,7 @@ mod tests {
     fn a_permission_dialogs_tool_lasts_until_its_call_resolves_or_the_turn_ends() {
         let asked = ProviderTurnEvent::PermissionAsked {
             tool: "Artifact".into(),
+            agent: None,
         };
         let mut turn = ProviderTurn::default();
         turn.apply(&ProviderTurnEvent::Submitted);
@@ -950,6 +1040,170 @@ mod tests {
             turn.apply(&end);
             assert_eq!(turn.permission_tool, None, "{end:?} ends the dialog");
         }
+    }
+
+    /// ADR 0237, measured on 2.1.340: a background subagent's dialog opens,
+    /// the main session's turn ends, and only then does Claude say it waits.
+    /// The main session's Stop is not that dialog's answer; the subagent's own
+    /// batch is, allowed or denied.
+    #[test]
+    fn a_subagents_dialog_outlives_the_main_sessions_turn_until_its_batch() {
+        let mut turn = ProviderTurn::default();
+        let mut apply = |value: &serde_json::Value| {
+            let observation = read(value).expect("a turn hook");
+            turn.apply(&observation.event);
+            turn.clone()
+        };
+        let mut launched = hook("PostToolBatch");
+        launched["tool_calls"] = serde_json::json!([{"tool_use_id": "toolu_agent"}]);
+        let mut asked = hook("PermissionRequest");
+        asked["agent_id"] = "a1".into();
+        asked["tool_name"] = "Artifact".into();
+        asked["tool_input"] =
+            serde_json::json!({"action": "read", "url": "https://private.example/x"});
+        let mut stopped = hook("Stop");
+        stopped["background_tasks"] = serde_json::json!([{"type": "subagent"}]);
+        let mut notified = hook("Notification");
+        notified["notification_type"] = "permission_prompt".into();
+        let mut answered = hook("PostToolBatch");
+        answered["agent_id"] = "a1".into();
+        answered["tool_calls"] = serde_json::json!([{"tool_use_id": "toolu_read"}]);
+
+        apply(&hook("UserPromptSubmit"));
+        apply(&launched);
+        apply(&asked);
+        let after_stop = apply(&stopped);
+        assert_eq!(
+            after_stop.permission_tool.as_deref(),
+            Some("Artifact (read)")
+        );
+        let waiting = apply(&notified);
+        assert_eq!(waiting.waiting, Some(ProviderTurnWait::Permission));
+        assert_eq!(
+            waiting.permission_tool.as_deref(),
+            Some("Artifact (read)"),
+            "the wait Claude reports after the main Stop is the subagent's dialog"
+        );
+
+        // Nothing the main session does next answers it, nor another
+        // subagent's batch.
+        let mut other = answered.clone();
+        other["agent_id"] = "a2".into();
+        for main in [
+            hook("UserPromptSubmit"),
+            launched.clone(),
+            stopped.clone(),
+            hook("StopFailure"),
+            other,
+        ] {
+            let held = apply(&main);
+            assert_eq!(held.waiting, Some(ProviderTurnWait::Permission), "{main}");
+            assert_eq!(
+                held.permission_tool.as_deref(),
+                Some("Artifact (read)"),
+                "{main}"
+            );
+        }
+
+        // A question the main session asks takes the one wait, as before, and
+        // answering it ends that question without ending the dialog's name.
+        let mut question = hook("PreToolUse");
+        question["tool_name"] = "AskUserQuestion".into();
+        assert_eq!(apply(&question).waiting, Some(ProviderTurnWait::Question));
+        question["hook_event_name"] = "PostToolUse".into();
+        let after_question = apply(&question);
+        assert_eq!(after_question.waiting, None, "the question was answered");
+        assert_eq!(
+            after_question.permission_tool.as_deref(),
+            Some("Artifact (read)")
+        );
+        apply(&notified);
+
+        let resolved = apply(&answered);
+        assert_eq!(resolved.waiting, None, "its own batch answers it");
+        assert_eq!(resolved.permission_tool, None);
+        assert_eq!(resolved.permission_agent, None);
+    }
+
+    /// ADR 0237: Claude lists every subagent it still runs on a Stop, so one
+    /// that lists none proves no subagent's dialog is open. A Stop that could
+    /// not list, or still lists one, proves nothing.
+    #[test]
+    fn a_stop_that_lists_no_subagent_ends_a_subagents_dialog() {
+        let asked = ProviderTurnEvent::PermissionAsked {
+            tool: "Bash".into(),
+            agent: Some("a1".into()),
+        };
+        let running = |others, workflows| {
+            Some(ProviderTurnBackground {
+                shells: 1,
+                watches: 0,
+                workflows,
+                others,
+            })
+        };
+        for (background, kept) in [
+            (None, true),
+            (running(1, 0), true),
+            (running(0, 1), true),
+            (running(0, 0), false),
+            (Some(ProviderTurnBackground::default()), false),
+        ] {
+            let mut turn = ProviderTurn::default();
+            turn.apply(&ProviderTurnEvent::Submitted);
+            turn.apply(&asked);
+            turn.apply(&ProviderTurnEvent::Waiting(ProviderTurnWait::Permission));
+            turn.apply(&ProviderTurnEvent::Ended { background });
+            assert_eq!(turn.permission_tool.is_some(), kept, "{background:?}");
+            assert_eq!(
+                turn.waiting == Some(ProviderTurnWait::Permission),
+                kept,
+                "{background:?}"
+            );
+        }
+
+        // A later dialog of the main session's own is the main session's again.
+        let mut turn = ProviderTurn::default();
+        turn.apply(&ProviderTurnEvent::Submitted);
+        turn.apply(&asked);
+        turn.apply(&ProviderTurnEvent::PermissionAsked {
+            tool: "Edit".into(),
+            agent: None,
+        });
+        turn.apply(&ProviderTurnEvent::Ended { background: None });
+        assert_eq!(turn.permission_tool, None);
+    }
+
+    #[test]
+    fn a_subagents_batch_names_only_its_agent_and_still_goes_to_capture() {
+        let mut answered = hook("PostToolBatch");
+        answered["agent_id"] = "a".repeat(MAX_AGENT_ID_CHARS + 10).into();
+        answered["tool_calls"] =
+            serde_json::json!([{"tool_use_id": "toolu_1", "tool_response": "private-output"}]);
+        let observation = read(&answered).unwrap();
+        assert_eq!(
+            observation.event,
+            ProviderTurnEvent::SubagentBatchResolved {
+                agent: "a".repeat(MAX_AGENT_ID_CHARS)
+            }
+        );
+        assert!(
+            observation.interview,
+            "native interview capture still sees it"
+        );
+        assert_eq!(compact_turn_payload(&observation), None);
+
+        let mut asked = hook("PermissionRequest");
+        asked["agent_id"] = answered["agent_id"].clone();
+        asked["tool_name"] = "Bash".into();
+        let Some(ProviderTurnEvent::PermissionAsked { agent, .. }) = event(&asked) else {
+            panic!("expected a permission dialog");
+        };
+        assert_eq!(
+            agent.as_deref(),
+            Some("a".repeat(MAX_AGENT_ID_CHARS).as_str()),
+            "bounded the same way, so the dialog and its batch still match"
+        );
     }
 
     #[test]
