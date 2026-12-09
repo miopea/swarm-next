@@ -224,6 +224,24 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .hive-context-role.keeper { color: var(--blocked); background: var(--blocked-soft); }
 .hive-context-role.member { color: var(--good); background: var(--good-soft); }
 .hive-context-indicator.compact { display: none; }
+/* The plan's usage beside the heading (ADR 0238). The details anchor to the
+   whole header rather than to the chip, so they fit the rail at its narrowest
+   (220px) wherever the chip wraps to, and a transparent bridge over the gap
+   keeps them open while the pointer moves down onto them (WCAG 1.4.13). */
+.brand-title { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.plan-usage { display: inline-flex; min-width: 0; }
+.plan-usage-chip { display: inline-flex; min-height: 0; align-items: center; gap: 7px; padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: transparent; font-size: .65rem; font-weight: 500; line-height: 1.3; font-variant-numeric: tabular-nums; cursor: default; }
+.plan-usage-chip:hover, .plan-usage-chip[aria-expanded="true"] { border-color: var(--line-strong); }
+.plan-usage-window { display: inline-flex; gap: 3px; white-space: nowrap; }
+.plan-usage-value { color: var(--text); font-weight: 700; }
+.plan-usage-window[data-level="raised"] .plan-usage-value { color: var(--warn-strong); }
+.plan-usage-window[data-level="high"] .plan-usage-value { color: var(--bad-strong); }
+.plan-usage-tooltip { position: absolute; z-index: 30; top: calc(100% - 10px); right: 0; left: 0; display: grid; gap: 9px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--panel-raised); box-shadow: var(--shadow); font-size: .72rem; font-weight: 400; line-height: 1.35; text-align: left; }
+.plan-usage-tooltip::before { position: absolute; right: 0; bottom: 100%; left: 0; height: 40px; content: ""; }
+.plan-usage-tooltip[hidden] { display: none; }
+.plan-usage-detail { display: grid; gap: 2px; }
+.plan-usage-detail strong { font-weight: 600; overflow-wrap: anywhere; }
+.plan-usage-detail span, .plan-usage-age { color: var(--muted); }
 
 .surface-nav { display: grid; gap: 5px; padding-bottom: 17px; border-bottom: 1px solid var(--line); }
 /* Detaching sits beside the surface it detaches, in the list of surfaces. The

@@ -23,6 +23,7 @@ import {
   type Worker,
   type WorkspaceChoice,
 } from "../api";
+import { fetchPlanUsage, type PlanReading } from "../api/usage";
 
 export type ControlRoomSnapshot = {
   hiveIdentity: HiveIdentity | undefined;
@@ -33,6 +34,8 @@ export type ControlRoomSnapshot = {
   jiraTaskLinks: JiraTaskLink[];
   decisions: DecisionRequest[];
   stewardAssists?: FederationStewardAssistLocalState;
+  /** The newest reading of the plan's usage, or null before any (ADR 0238). */
+  planUsage?: PlanReading | null;
 };
 
 const emptySnapshot: ControlRoomSnapshot = {
@@ -44,6 +47,7 @@ const emptySnapshot: ControlRoomSnapshot = {
   jiraTaskLinks: [],
   decisions: [],
   stewardAssists: { incoming: [], sent: [], outbox: [] },
+  planUsage: null,
 };
 
 type Dependencies = {
@@ -55,7 +59,7 @@ type Dependencies = {
 export type ControlRoomPart = keyof ControlRoomSnapshot;
 
 const EVERY_PART: readonly ControlRoomPart[] = [
-  "hiveIdentity", "sessions", "workers", "workspaces", "tasks", "jiraTaskLinks", "decisions", "stewardAssists",
+  "hiveIdentity", "sessions", "workers", "workspaces", "tasks", "jiraTaskLinks", "decisions", "stewardAssists", "planUsage",
 ];
 
 /** What each event kind can change, read from what each endpoint is built from
@@ -67,12 +71,14 @@ const EVERY_PART: readonly ControlRoomPart[] = [
  * The decision inbox is read only for decision and task changes: every write
  * to its tables records one or the other, and task-decision links record
  * tasks_changed. Jira links and steward assists move with tasks. Workspaces
- * come from worker profiles and the workspace folders. Runtime replacement,
+ * come from worker profiles and the workspace folders. The plan's usage is
+ * read from the workers' sessions, and a change to it records workers_changed
+ * (ADR 0238). Runtime replacement,
  * a reset and any kind this table does not name reload everything.
  */
 const PARTS_BY_KIND: Partial<Record<ControlRoomEventKind, readonly ControlRoomPart[]>> = {
   tasks_changed: ["hiveIdentity", "sessions", "workers", "tasks", "jiraTaskLinks", "decisions", "stewardAssists"],
-  workers_changed: ["hiveIdentity", "sessions", "workers", "workspaces", "tasks"],
+  workers_changed: ["hiveIdentity", "sessions", "workers", "workspaces", "tasks", "planUsage"],
   sessions_changed: ["hiveIdentity", "sessions", "workers", "workspaces", "tasks"],
   decisions_changed: ["hiveIdentity", "sessions", "workers", "tasks", "decisions"],
   presence_changed: [],
@@ -95,7 +101,7 @@ export async function loadControlRoomParts(
   signal?: AbortSignal,
 ): Promise<Partial<ControlRoomSnapshot>> {
   const read = <T,>(part: ControlRoomPart, fetch: () => Promise<T>) => (parts.has(part) ? fetch() : Promise.resolve(undefined));
-  const [hiveIdentity, sessions, workers, workspaces, tasks, decisions, jiraTaskLinks] = await Promise.all([
+  const [hiveIdentity, sessions, workers, workspaces, tasks, decisions, jiraTaskLinks, planUsage] = await Promise.all([
     // Steward assists exist only inside an Apiary, which the hive identity says.
     parts.has("hiveIdentity") || parts.has("stewardAssists") ? fetchHive(operatorToken, signal) : Promise.resolve(undefined),
     read("sessions", () => fetchSessions(operatorToken, signal)),
@@ -104,6 +110,9 @@ export async function loadControlRoomParts(
     read("tasks", () => fetchTasks(operatorToken, signal)),
     read("decisions", () => fetchDecisions(operatorToken, signal)),
     read("jiraTaskLinks", () => fetchJiraTaskLinks(operatorToken, signal).catch(() => [])),
+    // A header figure is not worth failing the control room for: a failed
+    // read keeps the reading the page already has.
+    read("planUsage", () => fetchPlanUsage(operatorToken, signal).catch(() => undefined)),
   ]);
   const loaded: Partial<ControlRoomSnapshot> = {};
   if (hiveIdentity) loaded.hiveIdentity = hiveIdentity;
@@ -113,6 +122,7 @@ export async function loadControlRoomParts(
   if (tasks) loaded.tasks = tasks;
   if (decisions) loaded.decisions = decisions;
   if (jiraTaskLinks) loaded.jiraTaskLinks = jiraTaskLinks;
+  if (planUsage !== undefined) loaded.planUsage = planUsage;
   if (parts.has("stewardAssists")) {
     loaded.stewardAssists = hiveIdentity?.hive.apiary_id
       ? await fetchFederationStewardAssists(operatorToken, signal).catch(() => ({ incoming: [], sent: [], outbox: [] }))
@@ -132,6 +142,7 @@ export async function loadControlRoomSnapshot(operatorToken: string, signal?: Ab
     jiraTaskLinks: loaded.jiraTaskLinks ?? [],
     decisions: loaded.decisions ?? [],
     stewardAssists: loaded.stewardAssists,
+    planUsage: loaded.planUsage ?? null,
   };
 }
 

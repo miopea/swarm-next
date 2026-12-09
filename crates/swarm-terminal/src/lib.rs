@@ -6,6 +6,7 @@ mod ipc;
 mod journal;
 mod maintenance;
 mod native_interview_capture;
+mod plan_usage;
 mod process;
 mod provider;
 mod provider_activity;
@@ -69,6 +70,10 @@ pub use ipc::{
 pub use journal::{JournalLimits, SequencedFrame};
 pub use maintenance::{MaintenanceOutcome, MaintenanceRefusal, SessionRefusal};
 pub use native_interview_capture::NativeInterviewEvidence;
+pub use plan_usage::{
+    ClaudeAccount, MAX_CLAUDE_CONFIG_BYTES, MAX_STATUS_LINE_INPUT_BYTES, PlanUsage,
+    PlanUsageWindow, read_claude_account, read_claude_status_line,
+};
 pub use process::{
     ContinuationRecoveryOutcome, FreshRecoveryLaunch, MAX_TERMINAL_CELLS, MAX_TERMINAL_COLUMNS,
     MAX_TERMINAL_ROWS, MIN_TERMINAL_COLUMNS, MIN_TERMINAL_ROWS, ProcessTerminalSession,

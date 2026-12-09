@@ -295,6 +295,24 @@ fn add_turn_hooks(hooks: &mut Value, executable: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Claude's status line, which is how the plan's usage reaches Swarm (ADR
+/// 0238). The helper prints nothing, so the line stays empty. A status line
+/// the operator's worker settings already name is kept: Swarm never replaces
+/// one, and that worker simply reports no reading.
+fn add_status_line(document: &mut Value, executable: &Path) -> Result<(), String> {
+    let executable = executable.to_str().ok_or("helper path is not UTF-8")?;
+    let command = format!(
+        "'{}' provider-status-line",
+        executable.replace('\'', "'\\''")
+    );
+    document
+        .as_object_mut()
+        .ok_or("settings are not an object")?
+        .entry("statusLine")
+        .or_insert_with(|| json!({"type": "command", "command": command}));
+    Ok(())
+}
+
 pub(super) fn read_settings(path: &Path) -> Result<Value, String> {
     let mut bytes = Vec::new();
     File::open(path)
@@ -322,6 +340,7 @@ pub(super) fn startup_settings(
         json!({})
     };
     add_hook(&mut document, executable)?;
+    add_status_line(&mut document, executable)?;
     // The operator's Remote Control choice for workers (ADR 0122), written
     // explicitly either way. Left to Claude's own default, a worker connects to
     // Remote Control, and Claude refuses `/restart` while it is connected.
@@ -910,6 +929,37 @@ console.log(JSON.stringify(results))
         );
         assert_eq!(fs::read(&target).unwrap(), before);
         assert_eq!(fs::read_to_string(invalid).unwrap(), "{broken");
+    }
+
+    /// Claude's status line is how the plan's usage reaches Swarm (ADR 0238).
+    /// One the operator's worker settings already name is kept as it is.
+    #[test]
+    fn worker_settings_install_the_status_line_and_keep_one_already_named() {
+        let root = tempfile::tempdir().unwrap();
+        let mcp = root.path().join("worker.json");
+        let executable = std::env::current_exe().unwrap();
+        let target =
+            startup_settings(None, &mcp, &executable, None, OperatorAuthority::default()).unwrap();
+        let written: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+        assert_eq!(written["statusLine"]["type"], "command");
+        assert_eq!(
+            written["statusLine"]["command"],
+            format!("'{}' provider-status-line", executable.display())
+        );
+
+        let base = root.path().join("operator.json");
+        let own = json!({"type": "command", "command": "~/bin/my-line"});
+        fs::write(&base, json!({"statusLine": own}).to_string()).unwrap();
+        let target = startup_settings(
+            Some(&base),
+            &mcp,
+            &executable,
+            None,
+            OperatorAuthority::default(),
+        )
+        .unwrap();
+        let written: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+        assert_eq!(written["statusLine"], own);
     }
 
     /// Claude refuses `/restart` while Remote Control is connected, so the

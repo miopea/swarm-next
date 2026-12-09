@@ -172,7 +172,10 @@ async fn observe(
     state: &AppState,
     profiles: &[WorkerProfile],
     live: &HashSet<WorkerSessionId>,
-) -> HashMap<WorkerSessionId, ProviderSignals> {
+) -> (
+    HashMap<WorkerSessionId, ProviderSignals>,
+    Option<swarm_terminal::PlanUsage>,
+) {
     let observations = profiles
         .iter()
         .filter_map(|profile| {
@@ -201,18 +204,21 @@ async fn observe(
         .map(|(session_id, provider, last)| async move {
             observe_screen(state, session_id, provider, last)
                 .await
-                .map(|(signals, reading)| (session_id, signals, reading))
+                .map(|(signals, reading, plan)| (session_id, signals, reading, plan))
         })
         .buffer_unordered(8)
         .filter_map(async move |observation| observation)
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(|(session_id, signals, reading)| {
-            screens.insert(session_id, reading);
-            (session_id, signals)
-        })
-        .collect()
+        .fold(
+            (HashMap::new(), None),
+            |(mut observed, newest), (session_id, signals, reading, plan)| {
+                screens.insert(session_id, reading);
+                observed.insert(session_id, signals);
+                (observed, crate::plan_usage::newer(newest, plan))
+            },
+        )
 }
 
 /// What one whole read of a session's screen said, kept so that a later look
@@ -277,7 +283,11 @@ async fn observe_screen(
     session_id: WorkerSessionId,
     provider: ProviderKind,
     last: Option<ScreenReading>,
-) -> Option<(ProviderSignals, ScreenReading)> {
+) -> Option<(
+    ProviderSignals,
+    ScreenReading,
+    Option<swarm_terminal::PlanUsage>,
+)> {
     let after_sequence = last.as_ref().map(|reading| reading.sequence);
     let (resume, turn, last_output_at) = read_session(state, session_id, after_sequence).await?;
     let (reading, turn, last_output_at) = match resume {
@@ -300,7 +310,8 @@ async fn observe_screen(
         },
     };
     let signals = reading.signals(turn.as_ref(), last_output_at, crate::unix_timestamp());
-    Some((signals, reading))
+    let plan = turn.and_then(|turn| turn.plan_usage);
+    Some((signals, reading, plan))
 }
 
 /// One read of a running session: what the host returned, its turn report and
@@ -821,8 +832,12 @@ pub(super) async fn refresh(
     profiles: &[WorkerProfile],
     live: &HashSet<WorkerSessionId>,
 ) -> HashMap<WorkerSessionId, ProviderSignals> {
-    let observed = observe(state, profiles, live).await;
+    let (observed, plan) = observe(state, profiles, live).await;
     record_permission_prompts(state, profiles, live, &observed);
+    // What the header shows changing is published like a worker change: the
+    // reading comes from the workers, and the page already follows that kind
+    // (ADR 0238). A look with no reading keeps the one held.
+    let plan_changed = crate::plan_usage::record(&mut *state.plan_usage.write().await, plan);
     let (changed, busy) = {
         let mut previous = state.provider_activity.write().await;
         // The time since the last look goes to whoever was busy AT that look.
@@ -839,7 +854,7 @@ pub(super) async fn refresh(
         }
     };
     crate::apiary_usage::record_busy_time(state, profiles, &busy, crate::unix_timestamp());
-    if changed {
+    if changed || plan_changed {
         // A worker's activity is part of its roster row and nothing else the
         // browser reads, so it is a worker change. It used to be a runtime
         // change, which made every open page reload everything, settings and

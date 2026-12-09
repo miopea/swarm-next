@@ -177,6 +177,7 @@ import WhatsNewModal from "./runtime/WhatsNewModal";
 import { readSeenVersion, storeSeenVersion, whatsNewFor } from "./runtime/whatsNew";
 import type { RuntimeUpdateSummary } from "./runtime/runtimeUpdates";
 import HiveContextIndicator from "./controlRoom/HiveContextIndicator";
+import PlanUsageIndicator from "./controlRoom/PlanUsageIndicator";
 import { useControlRoomModel } from "./controlRoom/useControlRoomModel";
 import { fetchNotices, markNoticeRead, type NoticeList } from "./api/notices";
 import NoticesPage from "./notices/NoticesPage";
@@ -283,7 +284,7 @@ export function App() {
   const [sessionRestoreAttempt, setSessionRestoreAttempt] = useState(0);
   const controlRoomModel = useControlRoomModel();
   const {
-    hiveIdentity, sessions, workers, workspaces, tasks, jiraTaskLinks, decisions, stewardAssists, recentEvents,
+    hiveIdentity, sessions, workers, workspaces, tasks, jiraTaskLinks, decisions, stewardAssists, planUsage, recentEvents,
     setHiveIdentity, setWorkers, setWorkspaces, setTasks,
     setJiraTaskLinks, setDecisions,
   } = controlRoomModel;
@@ -2264,7 +2265,7 @@ export function App() {
               — and every worker avatar below it is the same drawing, which is what
               made the header read as just another bee. */}
           <div className="brand-mark"><BeeMascot role="queen" expression="available" /></div>
-          <div className="brand-copy"><p className="eyebrow">Swarm</p><h1>Control room</h1><HiveContextIndicator identity={hiveIdentity} /></div>
+          <div className="brand-copy"><p className="eyebrow">Swarm</p><div className="brand-title"><h1>Control room</h1><PlanUsageIndicator reading={planUsage} /></div><HiveContextIndicator identity={hiveIdentity} /></div>
         </div>}
 
         {operatorToken ? (

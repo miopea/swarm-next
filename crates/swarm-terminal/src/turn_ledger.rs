@@ -145,7 +145,8 @@ impl TurnLedger {
             | ProviderTurnEvent::BatchResolved { .. }
             | ProviderTurnEvent::Denied(_)
             | ProviderTurnEvent::PermissionAsked { .. }
-            | ProviderTurnEvent::SubagentBatchResolved { .. } => {}
+            | ProviderTurnEvent::SubagentBatchResolved { .. }
+            | ProviderTurnEvent::PlanUsage(_) => {}
         }
         None
     }
