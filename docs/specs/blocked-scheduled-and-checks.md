@@ -1,8 +1,9 @@
 # Blocked, Scheduled, Waiting on others, and Check tasks
 
-Status: Agreed in the operator interviews of 2026-12-08. Partly built. Amends
-ADR 0210 (lanes) and ADR 0211 (tabs) when built; each numbered decision
-below needs its ADR then.
+Status: Agreed in the operator interviews of 2026-12-08 and 2026-12-09.
+Partly built. Amends ADR 0210 (lanes) and ADR 0211 (tabs) when built; each
+numbered decision below needs its ADR then. The fourth interview, on
+2026-12-09, replaces decisions 5 and 6 and amends ADR 0219.
 
 ## What the states mean, in the operator's words
 
@@ -109,6 +110,9 @@ Check line.
 
 ### 5. Three tabs where there were two
 
+> Replaced by decisions 16 to 22. What each tab holds changed: Blocked is
+> only a wait on another task, and Waiting on holds every person.
+
 - **Blocked** means someone on the board has to act: another task, a
   decision, Queen, the operator, or nothing named.
 - **Scheduled** holds assigned dates and Check tasks only. It is sorted
@@ -122,6 +126,9 @@ three apart. The pulse gains a field for Waiting on others. As in ADR 0210, an
 older reader ignores the field and an older Keeper reads as 0.
 
 ### 6. A chained wait takes the lane its chain ends in
+
+> Replaced by decision 16. A wait on another task is Blocked, wherever that
+> task's own wait ends.
 
 A task that waits on other tasks follows them to where they end:
 
@@ -231,19 +238,87 @@ resolved that card, and the note quotes their answer.
 
 ## Edge cases settled
 
-- **A Check whose deployment never comes** stays in Scheduled, saying what it
-  waits for. Its original in Awaiting release is where the release is
+- **A Check whose deployment never comes** stays Blocked by its original
+  (decision 19). Its original in Awaiting release is where the release is
   chased.
 - **A Check line without a Pass when** is refused at handoff, with the form.
-- **A task with prerequisites in several lanes** is Blocked if any of them
-  needs someone on the board to act. Otherwise it follows decision 6.
+- **A task with prerequisites in several lanes** is Blocked (decision 16).
 - **The operator returns a Scheduled task early** by moving it to Ready, as
   today. Nothing in this spec changes that.
 
 ## Not decided
 
-- What the dated lane is called. "Scheduled" no longer fits what it holds.
-  The operator set it aside to settle Swarm's own tasks first.
 - What a Check task's title says. A start: "Check: <original title>".
 - Whether the worker card counts Check tasks apart from other Scheduled work.
 - The exact refusal texts.
+
+## Settled in the fourth interview, 2026-12-09
+
+The operator asked why a task waiting on another task was listed under
+Scheduled. Decision 6 had put it there: its chain ended at the Dec 15
+go-live date. The operator's words: "A task that waits on another task is
+blocked. Standard task management system." They asked to be interviewed on
+the statuses as a whole.
+
+At 16:16Z on 2026-12-09, 83 open tasks were in the Blocked state, in three
+tabs: Scheduled 60, Waiting on others 17 and Blocked 6. Under the decisions
+below they become Blocked 23, Waiting on 19 and Scheduled 41.
+
+### 16. Blocked means another task has to finish first
+
+In the operator's words: "Blocked means another TASK needs to be done to
+have this task finished."
+
+- **A wait on another task is Blocked,** wherever that task's own wait ends.
+  The row names the task, and its date when it has one.
+- **Nothing else is Blocked.** A decision, Queen, the operator and parties
+  off the board are Waiting on (decision 17).
+- **A Blocked task is not chased itself.** The task it waits on is.
+
+### 17. Waiting on holds every wait on a person or party
+
+- **The tab is renamed "Waiting on".** It holds waits on the operator (a
+  decision card or a Needs you item), on Queen, and on anyone off the board.
+  Each row says who.
+- **Nothing else changes for those waits.** The operator's still show in
+  Needs you and Queen's in her queue. Rechecks and decision 7 still apply to
+  parties off the board.
+
+### 18. Scheduled holds only dates
+
+- **What it holds:** a date assigned to the task itself, which cites its
+  source (decision 4), and a Check task whose deployment is recorded.
+- **The name stays Scheduled.** It was left open on 2026-12-08 because the
+  tab also held chains and outside waits. Now everything in it has a date.
+- **On its date** a task returns to Ready, as before.
+
+### 19. A Check is Blocked by its original until it ships
+
+A Check task cannot start until its original task's deployment is recorded.
+Until then it is Blocked by that task. Once the deployment is recorded, it
+moves to Scheduled with its due date. Scheduled never shows a row without a
+date.
+
+### 20. A wait on a task and a person is Blocked
+
+A task that waits on another task and on a person is Blocked, and its row
+names both. Chasing the person starts once the task clears.
+
+### 21. A finished blocker returns the task to Ready
+
+- **Every task it waits on Completed:** it moves to Ready by itself.
+- **Any of them Abandoned:** it moves to Waiting on Queen, since what it
+  needed never came.
+
+### 22. A block must name what it waits on
+
+Blocking is refused unless it names another task, someone to wait on, or an
+assigned date. The refusal says which to give, so every waiting task lands
+in exactly one tab. No open task was blocked with nothing named on
+2026-12-09, so nothing needs converting.
+
+### Unchanged
+
+Draft, Ready, Active, Review, Awaiting release, Completed and Abandoned stay
+as they are. The operator: "All three make sense", of Draft, Review and
+Awaiting release.
