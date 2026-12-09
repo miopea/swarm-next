@@ -19,6 +19,9 @@ else the release carries.
 
 ## Next release
 
+### Fixes
+- A task whose pull request was squash-merged leaves Awaiting Release by itself once a release carries the squash. Before, if its worker had also recorded the branch commits, which no release tag ever holds, it waited there for good and someone had to record the release by hand. Its record names the branch commits the squash carried.
+
 ## 1.32.1
 
 You can change a task's status from the task itself, and the board's lanes now say what a blocked task waits on: Blocked is a wait on another task, Waiting on names the person, and Scheduled holds only a task's own date. A development Hive whose branch was squashed into main can reload from main again.

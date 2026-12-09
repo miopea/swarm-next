@@ -17,7 +17,9 @@
 //!   Review does not close it -- that work has not been accepted yet -- and a
 //!   sweep reaching into Review would be asserting acceptance nobody gave.
 //! - **Only when the tag carries EVERY recorded commit.** Half-shipped work
-//!   stays where a reader expects to find it.
+//!   stays where a reader expects to find it. A branch commit a squash
+//!   replaced counts as carried when the tag holds that squash and the two
+//!   changes match (`carry_squashed_commits`); the record names it apart.
 //! - **Only when the tagged commit is on a remote branch.** A tag that exists
 //!   solely on this machine is not a release; it is somebody's afternoon.
 //! - **It never says "running".** A tag proves the work was released. Whether a
@@ -27,10 +29,10 @@
 use std::path::Path;
 
 use swarm_application::{release_carrying_every_commit, release_deployment_reference};
-use swarm_domain::TaskCommitReport;
+use swarm_domain::{TaskCommit, TaskCommitReport};
 
 use crate::AppState;
-use crate::runtime::git_output;
+use crate::runtime::{git_output, patch_ids};
 
 /// Where an automatic record says the work is.
 ///
@@ -65,7 +67,7 @@ impl AppState {
         };
         let now = chrono::Utc::now().timestamp();
         for report in reports {
-            let Some(tag) = release_carrying(&report) else {
+            let Some(Carried { tag, squashed }) = release_carrying(&report) else {
                 continue;
             };
             let shas = report
@@ -73,7 +75,7 @@ impl AppState {
                 .iter()
                 .map(|commit| commit.sha.clone())
                 .collect::<Vec<_>>();
-            let reference = release_deployment_reference(&tag, &shas, &report.workspace);
+            let reference = release_deployment_reference(&tag, &shas, &squashed, &report.workspace);
             match store.record_task_deployment(report.task_id, RELEASE_ENVIRONMENT, &reference, now)
             {
                 Ok(_) => {
@@ -88,13 +90,22 @@ impl AppState {
     }
 }
 
+/// The release that carries all of a task's work.
+#[derive(Debug, Eq, PartialEq)]
+struct Carried {
+    tag: String,
+    /// Recorded branch commits no tag holds, which the release carries through
+    /// the squash that replaced them on the default branch.
+    squashed: Vec<String>,
+}
+
 /// The tag that carries all of this task's work, if one does.
 ///
 /// Answers `None` the moment anything is unreadable. A workspace that has moved,
 /// a commit that was rebased away, a git that failed -- none of those are
 /// evidence of a release, and the cost of being wrong here is a ticket closed
 /// against a release that does not contain it.
-fn release_carrying(report: &TaskCommitReport) -> Option<String> {
+fn release_carrying(report: &TaskCommitReport) -> Option<Carried> {
     let workspace = Path::new(report.workspace.as_str());
     let mut tags_by_commit = Vec::with_capacity(report.commits.len());
     for commit in &report.commits {
@@ -124,8 +135,101 @@ fn release_carrying(report: &TaskCommitReport) -> Option<String> {
                 .collect::<Vec<_>>(),
         );
     }
+    let squashed = carry_squashed_commits(workspace, &report.commits, &mut tags_by_commit);
     let tag = release_carrying_every_commit(&tags_by_commit)?;
-    is_pushed(workspace, &tag).then_some(tag)
+    is_pushed(workspace, &tag).then_some(Carried { tag, squashed })
+}
+
+/// The most recorded commits whose squash one pass reads.
+///
+/// Each pair of a commit no tag holds and one a tag holds costs a merge-base
+/// and two diffs, every five minutes while the task stays parked. Past this,
+/// the every-commit rule alone answers, and the task waits as it always did.
+const MAX_SQUASH_READ_COMMITS: usize = 32;
+
+/// Lends a squash's tags to the recorded branch commits it replaced, and names
+/// them.
+///
+/// ⚠️ A SQUASH LEAVES THE BRANCH COMMITS OFF THE DEFAULT BRANCH FOR GOOD. A
+/// worker records its branch commits at handoff and the squash after the
+/// merge, and `git tag --contains` will never list a release for the branch
+/// commits. So the task waited for ever: on 2026-12-09, 16 of 46 parked tasks
+/// recorded both, and one released in v1.32.1 had to be recorded by hand.
+///
+/// A commit no tag holds is carried by a recorded commit a tag holds, `squash`,
+/// when it is, or is an ancestor of, a recorded `tip` whose whole change since
+/// `merge-base squash tip` has the same `git patch-id --stable` as `squash`'s
+/// own change. Both sides are read with NO CONTEXT LINES (`-U0`): main moving
+/// between the branch's last join and the squash changes the lines around a
+/// hunk and nothing else, and with context one such squash of 4 identical files
+/// read as different. The reload guard compares squashes the same way
+/// (`deployed_changes_squashed_upstream`), with context.
+///
+/// Fails closed. A branch commit whose change the squash did not carry, such as
+/// one pushed after the squash, matches no `tip` and still holds the task back,
+/// and so does any git failure. Commits a tag already holds are left as they
+/// are.
+fn carry_squashed_commits(
+    workspace: &Path,
+    commits: &[TaskCommit],
+    tags_by_commit: &mut [Vec<String>],
+) -> Vec<String> {
+    if commits.len() > MAX_SQUASH_READ_COMMITS {
+        return Vec::new();
+    }
+    let (untagged, tagged): (Vec<usize>, Vec<usize>) =
+        (0..commits.len()).partition(|&index| tags_by_commit[index].is_empty());
+    if untagged.is_empty() || tagged.is_empty() {
+        return Vec::new();
+    }
+    let squash_changes = tagged
+        .iter()
+        .filter_map(|&squash| {
+            let sha = commits[squash].sha.as_str();
+            change_id(workspace, &format!("{sha}^"), sha).map(|id| (squash, id))
+        })
+        .collect::<Vec<_>>();
+    let carried_tips = untagged
+        .iter()
+        .filter_map(|&tip| {
+            let tip_sha = commits[tip].sha.as_str();
+            squash_changes
+                .iter()
+                .find(|(squash, id)| {
+                    git_output(workspace, &["merge-base", &commits[*squash].sha, tip_sha])
+                        .and_then(|base| change_id(workspace, &base, tip_sha))
+                        .is_some_and(|tip_id| tip_id == *id)
+                })
+                .map(|(squash, _)| (tip, *squash))
+        })
+        .collect::<Vec<_>>();
+    let mut squashed = Vec::new();
+    for &commit in &untagged {
+        let sha = commits[commit].sha.as_str();
+        let Some(&(_, squash)) = carried_tips.iter().find(|(tip, _)| {
+            *tip == commit
+                || git_output(
+                    workspace,
+                    &["merge-base", "--is-ancestor", sha, &commits[*tip].sha],
+                )
+                .is_some()
+        }) else {
+            continue;
+        };
+        // Its squash's own tags, never another lent list: only tagged commits
+        // are squashes, and only untagged ones are written here.
+        let lent = tags_by_commit[squash].clone();
+        tags_by_commit[commit] = lent;
+        squashed.push(sha.to_owned());
+    }
+    squashed
+}
+
+/// The patch id of everything `to` changed since `from`, read with no context
+/// lines. `None` when git fails or the change is empty.
+fn change_id(workspace: &Path, from: &str, to: &str) -> Option<String> {
+    patch_ids(workspace, &["diff", "-U0", from, to])
+        .and_then(|listing| listing.split_whitespace().next().map(ToOwned::to_owned))
 }
 
 /// Whether the tagged commit has left this machine.
@@ -158,7 +262,7 @@ mod tests {
         CommitRepositoryState, CommitVerdict, TaskCommit, TaskCommitReport, TaskId,
     };
 
-    use super::release_carrying;
+    use super::{Carried, release_carrying};
 
     /// A real repository, because the question is what git says.
     ///
@@ -189,11 +293,40 @@ mod tests {
         }
 
         fn commit(&self, message: &str) -> String {
-            std::fs::write(self.checkout.join("file"), message).unwrap();
-            self.git(&["add", "file"]);
+            self.commit_file("file", message, message)
+        }
+
+        fn commit_file(&self, path: &str, contents: &str, message: &str) -> String {
+            std::fs::write(self.checkout.join(path), contents).unwrap();
+            self.git(&["add", path]);
             self.git(&["commit", "--quiet", "-m", message]);
             self.git(&["rev-parse", "--short=12", "HEAD"])
         }
+
+        /// Squashes `branch` onto `main` as one new commit, as a squash merge
+        /// on GitHub does, and answers that commit.
+        fn squash_onto_main(&self, branch: &str) -> String {
+            self.git(&["switch", "--quiet", "main"]);
+            self.git(&["merge", "--squash", "--quiet", branch]);
+            self.git(&["commit", "--quiet", "-m", "squash"]);
+            self.git(&["rev-parse", "--short=12", "HEAD"])
+        }
+
+        fn release(&self, tag: &str) {
+            self.git(&["switch", "--quiet", "main"]);
+            self.git(&["tag", tag]);
+            self.git(&["push", "--quiet", "origin", "main", "--tags"]);
+            self.git(&["fetch", "--quiet", "origin"]);
+        }
+    }
+
+    fn carried_tag(report: &TaskCommitReport) -> Option<String> {
+        release_carrying(report).map(|carried| carried.tag)
+    }
+
+    /// Eight lines, so a change on line 3 sits inside line 6's diff context.
+    fn notes(line_three: &str, line_six: &str) -> String {
+        format!("1\n2\n{line_three}\n4\n5\n{line_six}\n7\n8\n")
     }
 
     /// A checkout with an `origin` it can actually push to, so "is this pushed"
@@ -242,6 +375,66 @@ mod tests {
         }
     }
 
+    /// THE CASE BEHIND IT: a worker records its branch commits at handoff and
+    /// the squash after the merge. No tag will ever hold the branch commits, so
+    /// the task waited in Awaiting Release for ever.
+    #[test]
+    fn branch_commits_a_squash_replaced_are_released_with_their_squash() {
+        let repository = repository();
+        repository.commit_file("notes", &notes("3", "6"), "base");
+        repository.git(&["switch", "--quiet", "-c", "feature"]);
+        let first = repository.commit_file("notes", &notes("3", "6 changed"), "first");
+        let second = repository.commit_file("added", "new\n", "second");
+        // Main moves after the branch left it, inside the branch hunk's context
+        // but not in it: the squash then differs from the branch only there.
+        repository.git(&["switch", "--quiet", "main"]);
+        repository.commit_file("notes", &notes("3 moved", "6"), "main moves");
+        let squash = repository.squash_onto_main("feature");
+        let recorded = report(&repository.checkout, &[&first, &second, &squash]);
+
+        assert_eq!(
+            release_carrying(&recorded),
+            None,
+            "no release holds the squash yet"
+        );
+
+        repository.release("v1.0.0");
+        assert_eq!(
+            release_carrying(&recorded),
+            Some(Carried {
+                tag: "v1.0.0".to_owned(),
+                squashed: vec![first, second],
+            })
+        );
+    }
+
+    #[test]
+    fn a_branch_commit_its_squash_did_not_carry_still_waits() {
+        let repository = repository();
+        repository.commit_file("notes", &notes("3", "6"), "base");
+        repository.git(&["switch", "--quiet", "-c", "feature"]);
+        let merged = repository.commit_file("notes", &notes("3", "6 changed"), "merged");
+        let squash = repository.squash_onto_main("feature");
+        // Pushed to the branch after the squash: it never reached main.
+        repository.git(&["switch", "--quiet", "feature"]);
+        let late = repository.commit_file("added", "late\n", "late");
+        repository.release("v1.0.0");
+
+        assert_eq!(
+            release_carrying(&report(&repository.checkout, &[&merged, &late, &squash])),
+            None,
+            "the late commit is in no release"
+        );
+        assert_eq!(
+            release_carrying(&report(&repository.checkout, &[&merged, &squash])),
+            Some(Carried {
+                tag: "v1.0.0".to_owned(),
+                squashed: vec![merged],
+            }),
+            "and without it the squash carries the rest"
+        );
+    }
+
     #[test]
     fn the_release_that_first_carried_every_commit_is_the_one_reported() {
         let repository = repository();
@@ -254,7 +447,7 @@ mod tests {
         repository.git(&["fetch", "--quiet", "origin"]);
 
         assert_eq!(
-            release_carrying(&report(&repository.checkout, &[&first, &second])).as_deref(),
+            carried_tag(&report(&repository.checkout, &[&first, &second])).as_deref(),
             Some("v1.7.1"),
             "v1.7.1 carries both, and it shipped first"
         );
@@ -271,7 +464,7 @@ mod tests {
 
         // The later commit is in no tag at all yet, so nothing carries the task.
         assert_eq!(
-            release_carrying(&report(&repository.checkout, &[&early, &late])),
+            carried_tag(&report(&repository.checkout, &[&early, &late])),
             None
         );
 
@@ -279,7 +472,7 @@ mod tests {
         repository.git(&["push", "--quiet", "origin", "main", "--tags"]);
         repository.git(&["fetch", "--quiet", "origin"]);
         assert_eq!(
-            release_carrying(&report(&repository.checkout, &[&early, &late])).as_deref(),
+            carried_tag(&report(&repository.checkout, &[&early, &late])).as_deref(),
             Some("v1.8.0")
         );
     }
@@ -294,7 +487,7 @@ mod tests {
         repository.git(&["tag", "v9.9.9"]);
 
         assert_eq!(
-            release_carrying(&report(&repository.checkout, &[&only])),
+            carried_tag(&report(&repository.checkout, &[&only])),
             None,
             "an unpushed tag must not close anything"
         );
@@ -302,7 +495,7 @@ mod tests {
         repository.git(&["push", "--quiet", "origin", "main", "--tags"]);
         repository.git(&["fetch", "--quiet", "origin"]);
         assert_eq!(
-            release_carrying(&report(&repository.checkout, &[&only])).as_deref(),
+            carried_tag(&report(&repository.checkout, &[&only])).as_deref(),
             Some("v9.9.9"),
             "and pushing it is exactly what changes the answer"
         );
@@ -319,7 +512,7 @@ mod tests {
         repository.git(&["fetch", "--quiet", "origin"]);
 
         assert_eq!(
-            release_carrying(&report(&repository.checkout, &[&only])),
+            carried_tag(&report(&repository.checkout, &[&only])),
             None,
             "a package tag must not close app work"
         );
@@ -328,7 +521,7 @@ mod tests {
         repository.git(&["push", "--quiet", "origin", "main", "--tags"]);
         repository.git(&["fetch", "--quiet", "origin"]);
         assert_eq!(
-            release_carrying(&report(&repository.checkout, &[&only])).as_deref(),
+            carried_tag(&report(&repository.checkout, &[&only])).as_deref(),
             Some("v6.3.0")
         );
     }
@@ -341,7 +534,7 @@ mod tests {
         repository.git(&["push", "--quiet", "origin", "main", "--tags"]);
         repository.git(&["fetch", "--quiet", "origin"]);
 
-        assert_eq!(release_carrying(&report(&repository.checkout, &[])), None);
+        assert_eq!(carried_tag(&report(&repository.checkout, &[])), None);
     }
 
     /// A stored SHA git cannot resolve reports no release, not every release.
@@ -361,7 +554,7 @@ mod tests {
 
         for stored in ["--sort=creatordate", "-v1.0.0", "not-a-sha", ""] {
             assert_eq!(
-                release_carrying(&report(&repository.checkout, &[stored])),
+                carried_tag(&report(&repository.checkout, &[stored])),
                 None,
                 "{stored:?} must carry nothing"
             );
@@ -371,9 +564,6 @@ mod tests {
     #[test]
     fn a_workspace_that_is_not_a_repository_carries_nothing() {
         let elsewhere = tempfile::tempdir().unwrap();
-        assert_eq!(
-            release_carrying(&report(elsewhere.path(), &["246e98ba"])),
-            None
-        );
+        assert_eq!(carried_tag(&report(elsewhere.path(), &["246e98ba"])), None);
     }
 }

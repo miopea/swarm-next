@@ -638,7 +638,8 @@ fn deployed_changes_squashed_upstream(checkout: &FilePath, deployed: &str) -> bo
 /// never held in memory here. Rename detection and colour are fixed off, so
 /// the deployed side and `HEAD`'s commits are read with the same options
 /// whatever the checkout's config says. `None` when either command fails.
-fn patch_ids(checkout: &FilePath, diff_arguments: &[&str]) -> Option<String> {
+/// The release sweep reads squashes with it too (`released_tasks`).
+pub(super) fn patch_ids(checkout: &FilePath, diff_arguments: &[&str]) -> Option<String> {
     let (command, rest) = diff_arguments.split_first()?;
     let mut diff = Command::new("git")
         .arg("-C")
