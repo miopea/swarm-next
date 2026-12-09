@@ -41,3 +41,21 @@ regularly.
   (for example "six remotes on main, one on staging") reads as staging. Its
   recorder can reword it.
 - The rule lives in `swarm-domain`, so it is part of the worker engine build.
+
+## Amendment, 2026-12-09: a squash carries the branch commits it replaced
+
+A worker records its pull request's branch commits at handoff and, after a
+squash merge, the squash on the default branch. No tag ever holds those branch
+commits, so such a task waited in Awaiting release for good (#262). A recorded
+commit no release tag holds now counts as carried by a recorded commit one
+does hold, the squash, when a recorded commit (the tip) changed, from some
+base, exactly what the squash changed. The two changes must have the same
+`git patch-id --stable`, read with no context lines. The base is the tip's
+merge-base with the squash, or the point just before a recorded commit under
+the tip. The commit must also lie between that base and the tip. A commit
+pushed after the squash, a recorded commit below what the squash carried, and
+any git read that cannot answer all still hold the task. Rule 1 is unchanged:
+only a release tag that holds the squash completes the task. Its record names
+the squashed commits apart from those `git tag --contains` listed. The rule
+lives in the release sweep (`crates/swarm-api/src/released_tasks.rs`), beside
+the git reads.
