@@ -13890,6 +13890,103 @@ mod tests {
         );
     }
 
+    /// ⚠️ THE SAME TRAP THROUGH A SQUASH. A squash folds a branch's commits into
+    /// one, so `git cherry`, which matches one commit at a time, reads every
+    /// one of them as missing although main holds all of it.
+    ///
+    /// Observed on this Hive 2026-12-09: it ran a release branch's head, the
+    /// branch was squashed into main with an identical tree, and every reload
+    /// from main was refused, the control room's button included.
+    #[test]
+    fn a_squashed_deployment_counts_as_contained_but_a_partly_missing_one_does_not() {
+        let checkout = TempDir::new().unwrap();
+        let checkout_path = checkout.path();
+        std::fs::create_dir_all(checkout_path.join("crates")).unwrap();
+        std::fs::write(checkout_path.join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(checkout_path.join("crates/lib.rs"), "fn base() {}\n").unwrap();
+        // Hermetic for the reason the rebased case gives: every git call,
+        // including the ones that commit implicitly, gets its identity here and
+        // no global or system config.
+        let git = |arguments: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(checkout_path)
+                .args(arguments)
+                .env("GIT_AUTHOR_NAME", "Swarm Test")
+                .env("GIT_AUTHOR_EMAIL", "swarm-test@example.com")
+                .env("GIT_COMMITTER_NAME", "Swarm Test")
+                .env("GIT_COMMITTER_EMAIL", "swarm-test@example.com")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {arguments:?} failed");
+        };
+        let commit = |message: &str| {
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "-m", message]);
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        commit("base");
+
+        // A branch of TWO commits, reloaded from while it was unmerged. One
+        // commit would let `git cherry` match the squash by itself.
+        git(&["checkout", "--quiet", "-b", "release"]);
+        std::fs::write(checkout_path.join("Cargo.toml"), "[workspace]\n# 1.1.0\n").unwrap();
+        commit("bump");
+        std::fs::write(checkout_path.join("crates/manifest.rs"), "fn offer() {}\n").unwrap();
+        commit("offer it");
+        let deployed = git_output(checkout_path, &["rev-parse", "HEAD"]).unwrap();
+        let first_half = git_output(checkout_path, &["rev-parse", "HEAD~1"]).unwrap();
+
+        // main moves on, then the branch lands as ONE squashed commit.
+        git(&["checkout", "--quiet", "main"]);
+        std::fs::write(checkout_path.join("crates/other.rs"), "fn other() {}\n").unwrap();
+        commit("unrelated main work");
+        git(&["merge", "--quiet", "--squash", "release"]);
+        commit("release (squashed)");
+        std::fs::write(checkout_path.join("crates/later.rs"), "fn later() {}\n").unwrap();
+        commit("work after the squash");
+
+        assert!(
+            !Command::new("git")
+                .arg("-C")
+                .arg(checkout_path)
+                .args(["merge-base", "--is-ancestor", &deployed, "HEAD"])
+                .status()
+                .unwrap()
+                .success(),
+            "the fixture must orphan the deployment, or it proves nothing"
+        );
+        assert!(
+            git_output(checkout_path, &["cherry", "HEAD", &deployed])
+                .unwrap()
+                .lines()
+                .any(|line| line.starts_with('+')),
+            "and git cherry must miss it, or this only re-tests the rebased case"
+        );
+        let squashed = development_source_status_for(checkout_path, Some(&deployed)).unwrap();
+        assert!(
+            squashed.aligned,
+            "a checkout that carries the deployed work as one squash must not be refused"
+        );
+        assert!(
+            squashed.reload_available,
+            "and dev must be able to catch up"
+        );
+
+        // A deployment whose second half never reached main is still refused:
+        // main took only the first commit, so the deployed work as a whole is
+        // not on it.
+        git(&["checkout", "--quiet", "-b", "half", "HEAD~2"]);
+        git(&["cherry-pick", "--quiet", &first_half]);
+        let partly_missing = development_source_status_for(checkout_path, Some(&deployed)).unwrap();
+        assert!(
+            !partly_missing.aligned,
+            "a checkout missing part of the deployed work must still be refused"
+        );
+    }
+
     #[tokio::test]
     async fn development_reload_fails_closed_when_not_enabled() {
         let app = router(

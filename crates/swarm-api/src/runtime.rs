@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::Path as FilePath, process::Command, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path as FilePath,
+    process::{Command, Stdio},
+    sync::Arc,
+};
 
 use axum::{
     Json,
@@ -583,10 +588,79 @@ pub(super) fn git_output(checkout: &FilePath, arguments: &[&str]) -> Option<Stri
 /// missing — and every one of those means we CANNOT show containment, so the
 /// answer is no. Only an actual listing with no `+` lines proves it.
 fn deployed_changes_already_upstream(checkout: &FilePath, deployed: &str) -> bool {
-    git_output(checkout, &["cherry", "HEAD", deployed]).is_some_and(|listing| {
+    let rebased = git_output(checkout, &["cherry", "HEAD", deployed]).is_some_and(|listing| {
         // `-` is already upstream, `+` is not. Empty means nothing to carry.
         !listing.lines().any(|line| line.starts_with('+'))
+    });
+    rebased || deployed_changes_squashed_upstream(checkout, deployed)
+}
+
+/// Whether the deployed commits, taken together, landed on `HEAD` as one
+/// commit: the containment ADR 0055's reload guard asks about, for a squash.
+///
+/// `git cherry` matches one commit at a time, so it sees a rebase and misses a
+/// squash: a squash folds several commits into one patch, and each of them
+/// then reads as missing. Observed 2026-12-09: this Hive ran a release
+/// branch's head, the branch was squashed into main with an identical tree,
+/// and every reload from main was refused, the control room's button included.
+///
+/// So the deployed side is read as ONE patch, everything it changed since it
+/// left `HEAD`'s history, and compared with each commit `HEAD` gained since.
+/// Both sides use `git patch-id --stable` over the same diff options, so a
+/// squash of exactly the deployed work matches. Fails closed: a failed command,
+/// an empty change, or a squash that also carried other work reads as not
+/// contained, and the reload is refused as before.
+fn deployed_changes_squashed_upstream(checkout: &FilePath, deployed: &str) -> bool {
+    let Some(base) = git_output(checkout, &["merge-base", "HEAD", deployed]) else {
+        return false;
+    };
+    let Some(combined) = patch_ids(checkout, &["diff", &base, deployed])
+        .and_then(|listing| listing.split_whitespace().next().map(ToOwned::to_owned))
+    else {
+        return false;
+    };
+    let range = format!("{base}..HEAD");
+    patch_ids(
+        checkout,
+        &["log", "--no-merges", "--format=commit %H", "-p", &range],
+    )
+    .is_some_and(|listing| {
+        listing
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .any(|id| id == combined)
     })
+}
+
+/// `git patch-id --stable` over what a git command prints as a diff.
+///
+/// The diff streams from one process into the other, so a large change is
+/// never held in memory here. Rename detection and colour are fixed off, so
+/// the deployed side and `HEAD`'s commits are read with the same options
+/// whatever the checkout's config says. `None` when either command fails.
+fn patch_ids(checkout: &FilePath, diff_arguments: &[&str]) -> Option<String> {
+    let (command, rest) = diff_arguments.split_first()?;
+    let mut diff = Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .arg(command)
+        .args(["--no-color", "--no-ext-diff", "--no-renames"])
+        .args(rest)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let patch_id = Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(["patch-id", "--stable"])
+        .stdin(diff.stdout.take()?)
+        .stderr(Stdio::null())
+        .output();
+    let diff_succeeded = diff.wait().is_ok_and(|status| status.success());
+    let patch_id = patch_id.ok()?;
+    (diff_succeeded && patch_id.status.success())
+        .then(|| String::from_utf8_lossy(&patch_id.stdout).trim().to_owned())
 }
 
 fn git_output_with_paths(

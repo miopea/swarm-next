@@ -64,7 +64,9 @@ test("a scheduled task offers every move its state allows, and its wait in place
   expect(form.getAllByRole("option").map((option) => option.textContent)).toEqual([
     "Choose a change", "Change what it waits on", "Move to Ready", "Move to In progress", "Move to Abandoned",
   ]);
-  expect(form.getByLabelText("Change")).toHaveFocus();
+  // Focus moves in an effect after the moves arrive, so it is awaited: a
+  // loaded CI runner showed the form a moment before the effect ran.
+  await waitFor(() => expect(form.getByLabelText("Change")).toHaveFocus());
   expect(form.getByRole("button", { name: "Choose a change" })).toBeDisabled();
   // While a change is open, the brief's Save cannot be mistaken for sending it.
   expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
@@ -88,7 +90,7 @@ test("moves a scheduled task to a new date in place, starting from its own", asy
   expect(onMove).not.toHaveBeenCalled();
   // The view returns to the brief, and focus to the control that opened it.
   await waitFor(() => expect(screen.queryByRole("form", { name: /^Change the status of / })).not.toBeInTheDocument());
-  expect(screen.getByRole("button", { name: "Change status" })).toHaveFocus();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Change status" })).toHaveFocus());
   expect(screen.getByRole("button", { name: "Save changes" })).toBeInTheDocument();
 });
 
@@ -180,7 +182,7 @@ test("a finished task says nothing moves it, and offers the way back", async () 
   expect(await screen.findByText("Completed is final: nothing moves it from here.")).toBeVisible();
   expect(screen.queryByRole("form", { name: /^Change the status of / })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
-  expect(screen.getByRole("button", { name: "Change status" })).toHaveFocus();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Change status" })).toHaveFocus());
 });
 
 test("the moves that cannot be read change nothing and can be read again", async () => {

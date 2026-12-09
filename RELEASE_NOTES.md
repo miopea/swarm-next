@@ -22,6 +22,9 @@ else the release carries.
 ### New features
 - Change a task's status from the task itself. Edit, then Change status, offers every move its state allows, so a Scheduled task can go back to Ready early. On a blocked task you can also change its date, or what it waits on, without waking its worker. Each change is kept in the task's history under your name.
 
+### Fixes
+- A development Hive running a branch that was later squashed into main can reload from main again. Before, Reload refused with "the configured development checkout does not contain the deployed source", although main held all of that work.
+
 ## 1.32.0
 
 The sidebar shows how much of your Claude plan is used. A Check comes back as soon as its bar can be read, and one that has already failed is handed in at once. Merged work leaves Review by itself, and a task split into pieces closes with links to them.
