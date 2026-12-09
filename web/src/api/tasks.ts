@@ -108,7 +108,7 @@ export type SharedTaskMark = SharedRepository & {
   workers: { id: string; name: string }[];
 };
 
-/** The board lanes of blocked work (ADR 0210, ADR 0219). */
+/** The board lanes of blocked work (ADR 0210, ADR 0240). "waiting_on_others" is the Waiting on tab. */
 export type TaskLane = "blocked" | "scheduled" | "waiting_on_others";
 
 /**
@@ -188,16 +188,16 @@ export type Task = {
    */
   wait?: TaskWait | null;
   /**
-   * The board lane of a blocked task, read by the server from its wait (ADR
-   * 0210, ADR 0219): "scheduled" waits on a date, "waiting_on_others" on a
-   * party off the board, and both come back by themselves; "blocked" waits on
-   * someone on the board. A wait on other tasks takes the lane its chain ends
-   * in. Absent when not blocked.
+   * The board lane of a blocked task, read by the server (ADR 0210, ADR 0240):
+   * "blocked" waits on another task, wherever that task waits; "scheduled" on
+   * its own date or a Check's time; "waiting_on_others" on a person: the
+   * operator, Queen, a decision or someone off the board. Absent when not
+   * blocked.
    */
   lane?: TaskLane;
   /**
-   * The task a chained wait goes through, and when its chain comes back by
-   * itself (ADR 0219). Absent unless the lane came from the chain.
+   * The task a Blocked task waits on, for its row, and that task's own date
+   * when it has one (ADR 0240). Absent unless it is Blocked by a task.
    */
   lane_through?: { task_id: string; title: string; returns_at?: number | null } | null;
   /** What a Check task checks (ADR 0222). Absent on every other task. */

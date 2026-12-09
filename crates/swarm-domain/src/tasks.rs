@@ -714,14 +714,13 @@ pub struct Task {
     /// Blocked, with nothing to clear.
     #[serde(default)]
     pub wait: Option<crate::TaskWaitView>,
-    /// The board lane of a blocked task, read from its wait (ADR 0210). Left
-    /// out when the task is not blocked, so every other task serializes
-    /// exactly as before.
+    /// The board lane of a blocked task, read from what holds it (ADR 0210,
+    /// ADR 0240). Left out when the task is not blocked, so every other task
+    /// serializes exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<crate::BlockedLane>,
-    /// The task a blocked task's wait on other tasks goes through, and when
-    /// its chain comes back by itself, when the lane came from the chain
-    /// (ADR 0219). Left out otherwise.
+    /// The task a Blocked task waits on, for its row, and that task's own
+    /// date when it has one (ADR 0240). Left out otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane_through: Option<crate::LaneThrough>,
     /// What a Check task checks, and where it stands (ADR 0222). Left out

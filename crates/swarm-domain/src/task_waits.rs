@@ -260,28 +260,25 @@ pub fn party_is_the_operator(party: &str) -> bool {
     })
 }
 
-/// The lane a blocked task sits in on the board (ADR 0210, ADR 0219). One
+/// The lane a blocked task sits in on the board (ADR 0210, ADR 0240). One
 /// Blocked state in the model; the lane is read from what the block waits on,
 /// so nothing is stored and nothing has to move when a wait changes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockedLane {
-    /// Someone on the board owes the next move: another task that is not
-    /// itself only waiting, a decision, Queen, the operator, or nothing named.
+    /// Another task has to finish first (ADR 0240). The task it waits on is
+    /// the one chased, not this one.
     Blocked,
-    /// Waits on a date, and comes back by itself when it arrives.
+    /// Waits on a date assigned to it, or on a Check's time, and comes back by
+    /// itself when it arrives.
     Scheduled,
-    /// Waits on a party off the board, and comes back at its Recheck
-    /// (ADR 0219).
+    /// Waits on a person or party: the operator, Queen, or someone off the
+    /// board (ADR 0240). The board's tab reads "Waiting on". The wire name is
+    /// kept, so a Keeper and its members still read each other's counts.
     WaitingOnOthers,
 }
 
-/// The most distinct tasks one lane reading walks through. Each is walked
-/// once, however many chains reach it. A chain past this, or one that loops,
-/// reads as Blocked: somebody has to look at it.
-const MAX_LANE_STEPS: usize = 256;
-
-/// One task as the lane walk reads it (ADR 0219).
+/// One task as the lane reading sees it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LaneStep {
     pub state: crate::TaskState,
@@ -294,50 +291,45 @@ pub struct LaneStep {
     /// A Check task's check that still holds it: no result yet, and its
     /// time not yet come (ADR 0222).
     pub check_holds: bool,
+    /// The task a Check task checks. Until its deployment is recorded the
+    /// Check is Blocked by it (ADR 0240).
+    pub checks: Option<crate::TaskId>,
 }
 
-/// The task a chained wait goes through, for its row: "back after <title>
-/// (<date>)" (ADR 0219).
+/// The task a Blocked task waits on, for its row: "Blocked by <title>"
+/// (ADR 0240).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LaneThrough {
     pub task_id: crate::TaskId,
     pub title: String,
-    /// When the chain comes back by itself: the latest date for Scheduled,
-    /// the soonest Recheck for Waiting on others.
+    /// When that task comes back by itself, when it has a date of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns_at: Option<i64>,
 }
 
-/// A blocked task's lane, and the task it goes through when it waits on one.
+/// A blocked task's lane, and the task it waits on when it is Blocked by one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LaneReading {
     pub lane: BlockedLane,
     pub through: Option<LaneThrough>,
 }
 
-/// What one walk found: the lane, when it comes back by itself, and the
-/// direct prerequisite it goes through.
-type LaneWalk = (BlockedLane, Option<i64>, Option<LaneThrough>);
-
-/// One reading's state: the chain being walked, for loops, and each task
-/// already walked, with its lane, when it comes back and its title.
-#[derive(Default)]
-struct LaneWalker {
-    path: Vec<crate::TaskId>,
-    walked: std::collections::HashMap<crate::TaskId, (BlockedLane, Option<i64>, String)>,
-}
-
 impl BlockedLane {
     /// The lane of a task in `state` from its own wait alone, or none when it
-    /// is not blocked. A wait on another task reads as Blocked here;
-    /// [`BlockedLane::read`] follows it.
+    /// is not blocked. [`BlockedLane::read`] adds its prerequisites, which
+    /// make it Blocked whatever its wait says.
     ///
-    /// A block with no typed wait and a `blocked_until` is a date hold
-    /// recorded before typed waits, or one past their 30-day range, so it is
-    /// Scheduled too. So is a Check task whose check still holds it
-    /// (ADR 0222), while the check is its own wait: before its deployment it
-    /// has no wait yet, and after, the date wait the deployment wrote. A wait
-    /// on someone set on top of it says who must act, and decides.
+    /// - A wait on a person or party (a decision, an operator action, Queen,
+    ///   someone off the board) is Waiting on.
+    /// - A date is Scheduled. So is a block with no typed wait and a
+    ///   `blocked_until`: a date hold recorded before typed waits, or one past
+    ///   their 30-day range.
+    /// - A Check task whose check still holds is Scheduled once its
+    ///   deployment wrote its date wait, and Blocked before that, by the task
+    ///   it checks (ADR 0222, ADR 0240). A wait on someone set on top of it
+    ///   says who, and decides.
+    /// - A wait on a task is Blocked, and so is a block that names nothing,
+    ///   which is refused now and only reads from before.
     #[must_use]
     pub fn of(
         state: crate::TaskState,
@@ -349,163 +341,69 @@ impl BlockedLane {
             return None;
         }
         let kind = wait.map(|wait| wait.kind);
-        if check_holds && matches!(kind, None | Some(TaskWaitKind::Date)) {
-            return Some(Self::Scheduled);
+        if check_holds && kind.is_none() {
+            return Some(Self::Blocked);
         }
         Some(match kind {
             Some(TaskWaitKind::Date) => Self::Scheduled,
-            Some(TaskWaitKind::Outside) => Self::WaitingOnOthers,
-            None if blocked_until.is_some() => Self::Scheduled,
             Some(
-                TaskWaitKind::Task
-                | TaskWaitKind::Decision
+                TaskWaitKind::Decision
                 | TaskWaitKind::OperatorAction
-                | TaskWaitKind::Queen,
-            )
-            | None => Self::Blocked,
+                | TaskWaitKind::Queen
+                | TaskWaitKind::Outside,
+            ) => Self::WaitingOnOthers,
+            None if blocked_until.is_some() => Self::Scheduled,
+            Some(TaskWaitKind::Task) | None => Self::Blocked,
         })
     }
 
-    /// The lane of a blocked task, following a wait on other tasks to where
-    /// its chain ends (ADR 0219):
+    /// The lane of a blocked task (ADR 0240). Any prerequisite that can still
+    /// finish makes it Blocked, wherever that task's own wait ends, and its
+    /// row names the first of them, with that task's own date when it has
+    /// one. Otherwise its own wait decides, as [`BlockedLane::of`] reads it,
+    /// and a Check waiting for its deployment names the task it checks.
     ///
-    /// - any prerequisite that is not itself blocked, or whose chain needs
-    ///   someone on the board, makes it Blocked;
-    /// - otherwise any chain that ends off the board makes it Waiting on
-    ///   others;
-    /// - otherwise every chain ends at a date, and it is Scheduled.
-    ///
-    /// A loop, a prerequisite `lookup` cannot find, or a chain past
-    /// [`MAX_LANE_STEPS`] reads as Blocked. None when `step` is not blocked.
+    /// `lookup` is asked for the named prerequisite only, so a reading costs
+    /// one look however long the chain behind it. A prerequisite it cannot
+    /// find is still waited on: the row names nothing. None when `step` is
+    /// not blocked.
     #[must_use]
     pub fn read(
         step: &LaneStep,
         mut lookup: impl FnMut(crate::TaskId) -> Option<LaneStep>,
     ) -> Option<LaneReading> {
-        if step.state != crate::TaskState::Blocked {
-            return None;
-        }
-        let (lane, _, through) = LaneWalker::default().walk(step, &mut lookup);
-        Some(LaneReading { lane, through })
-    }
-}
-
-impl LaneWalker {
-    fn walk(
-        &mut self,
-        step: &LaneStep,
-        lookup: &mut impl FnMut(crate::TaskId) -> Option<LaneStep>,
-    ) -> LaneWalk {
-        let follows = match step.wait.as_ref() {
-            Some(wait) if wait.kind == TaskWaitKind::Task => true,
-            // Answered, and still held: by its prerequisites when it has any.
-            Some(wait) if wait.done_at.is_some() => !step.waits_on.is_empty(),
-            None => !step.check_holds && step.blocked_until.is_none() && !step.waits_on.is_empty(),
-            Some(_) => false,
+        let lane = Self::of(
+            step.state,
+            step.wait.as_ref(),
+            step.blocked_until,
+            step.check_holds,
+        )?;
+        let waiting_for_its_deployment = step.check_holds && step.wait.is_none();
+        let Some(first) = step
+            .waits_on
+            .first()
+            .copied()
+            .or(step.checks.filter(|_| waiting_for_its_deployment))
+        else {
+            return Some(LaneReading {
+                lane,
+                through: None,
+            });
         };
-        if !follows {
-            let lane = BlockedLane::of(
-                step.state,
-                step.wait.as_ref(),
-                step.blocked_until,
-                step.check_holds,
-            )
-            .unwrap_or(BlockedLane::Blocked);
-            let returns_at = step
+        let through = lookup(first).map(|prerequisite| LaneThrough {
+            task_id: first,
+            returns_at: prerequisite
                 .wait
                 .as_ref()
                 .and_then(|wait| wait.resume_at)
-                .or(step.blocked_until);
-            return (lane, returns_at, None);
-        }
-        // A wait on tasks that have all finished is stale: somebody has to look.
-        if step.waits_on.is_empty() {
-            return (BlockedLane::Blocked, None, None);
-        }
-        let mut waiting: Option<(Option<i64>, LaneThrough)> = None;
-        let mut scheduled: Option<(Option<i64>, LaneThrough)> = None;
-        for &id in &step.waits_on {
-            if self.path.contains(&id) {
-                return (BlockedLane::Blocked, None, None);
-            }
-            let (lane, returns_at, title) = if let Some(walked) = self.walked.get(&id) {
-                walked.clone()
-            } else {
-                // Tasks still being walked count as well as finished ones.
-                if self.walked.len() + self.path.len() >= MAX_LANE_STEPS {
-                    return (BlockedLane::Blocked, None, None);
-                }
-                let Some(next) = lookup(id) else {
-                    return (BlockedLane::Blocked, None, None);
-                };
-                let (lane, returns_at) = if next.state == crate::TaskState::Blocked {
-                    self.path.push(id);
-                    let (lane, returns_at, _) = self.walk(&next, lookup);
-                    self.path.pop();
-                    (lane, returns_at)
-                } else {
-                    (BlockedLane::Blocked, None)
-                };
-                self.walked
-                    .insert(id, (lane, returns_at, next.title.clone()));
-                (lane, returns_at, next.title)
-            };
-            let through = LaneThrough {
-                task_id: id,
-                title,
-                returns_at,
-            };
-            match lane {
-                BlockedLane::Blocked => return (BlockedLane::Blocked, None, None),
-                // The soonest Recheck is the next chance of an answer.
-                BlockedLane::WaitingOnOthers => {
-                    if waiting
-                        .as_ref()
-                        .is_none_or(|(soonest, _)| earlier(returns_at, *soonest))
-                    {
-                        waiting = Some((returns_at, through));
-                    }
-                }
-                // Nothing comes back before the latest date.
-                BlockedLane::Scheduled => {
-                    if scheduled
-                        .as_ref()
-                        .is_none_or(|(latest, _)| later(returns_at, *latest))
-                    {
-                        scheduled = Some((returns_at, through));
-                    }
-                }
-            }
-        }
-        match (waiting, scheduled) {
-            (Some((returns_at, through)), _) => {
-                (BlockedLane::WaitingOnOthers, returns_at, Some(through))
-            }
-            (None, Some((returns_at, through))) => {
-                (BlockedLane::Scheduled, returns_at, Some(through))
-            }
-            (None, None) => (BlockedLane::Blocked, None, None),
-        }
-    }
-}
-
-/// Whether `candidate` comes back before `current`. An unknown time is
-/// never sooner than a known one.
-fn earlier(candidate: Option<i64>, current: Option<i64>) -> bool {
-    match (candidate, current) {
-        (Some(candidate), Some(current)) => candidate < current,
-        (Some(_), None) => true,
-        (None, _) => false,
-    }
-}
-
-/// Whether `candidate` comes back after `current`. An unknown time is later
-/// than any known one, since nothing says when it ends.
-fn later(candidate: Option<i64>, current: Option<i64>) -> bool {
-    match (candidate, current) {
-        (Some(candidate), Some(current)) => candidate > current,
-        (None, Some(_)) => true,
-        (_, None) => false,
+                .or(prerequisite.blocked_until)
+                .filter(|_| prerequisite.state == crate::TaskState::Blocked),
+            title: prerequisite.title,
+        });
+        Some(LaneReading {
+            lane: Self::Blocked,
+            through,
+        })
     }
 }
 
@@ -1049,30 +947,35 @@ mod tests {
                 wait: Some(wait.clone()),
                 ..lane_step(blocked, Some(kind), None, waits_on)
             };
+            let blocked_by_dated = Some(LaneReading {
+                lane: BlockedLane::Blocked,
+                through: Some(LaneThrough {
+                    task_id: dated,
+                    title: "Some(Date)".into(),
+                    returns_at: Some(NOW + 10),
+                }),
+            });
             assert_eq!(
                 read_with(&step(&[dated], &answered), &board),
-                Some(LaneReading {
-                    lane: BlockedLane::Scheduled,
-                    through: Some(LaneThrough {
-                        task_id: dated,
-                        title: "Some(Date)".into(),
-                        returns_at: Some(NOW + 10),
-                    }),
-                }),
-                "answered {kind:?}: the row names the task it waits on"
+                blocked_by_dated,
+                "answered {kind:?}: Blocked, naming the task it waits on"
             );
             assert_eq!(
                 read_with(&step(&[active], &answered), &board).map(|reading| reading.lane),
                 Some(BlockedLane::Blocked),
                 "answered {kind:?} behind work someone is moving"
             );
+            // Unanswered, it waits on a task and a person: Blocked, naming the
+            // task, while the next move stays its answerer's (ADR 0240).
             assert_eq!(
                 read_with(&step(&[dated], &unanswered), &board),
-                Some(LaneReading {
-                    lane: BlockedLane::Blocked,
-                    through: None,
-                }),
-                "unanswered {kind:?} stays on its answerer"
+                blocked_by_dated,
+                "unanswered {kind:?} behind a task"
+            );
+            assert_eq!(
+                read_with(&step(&[], &unanswered), &board).map(|reading| reading.lane),
+                Some(BlockedLane::WaitingOnOthers),
+                "unanswered {kind:?} alone waits on its answerer"
             );
         }
     }
@@ -1202,11 +1105,13 @@ mod tests {
             entered_from_draft: false,
         };
         let blocked = crate::TaskState::Blocked;
+        // Blocked is only a wait on another task; every person is Waiting on
+        // (ADR 0240).
         for (kind, lane) in [
             (TaskWaitKind::Task, BlockedLane::Blocked),
-            (TaskWaitKind::Decision, BlockedLane::Blocked),
-            (TaskWaitKind::OperatorAction, BlockedLane::Blocked),
-            (TaskWaitKind::Queen, BlockedLane::Blocked),
+            (TaskWaitKind::Decision, BlockedLane::WaitingOnOthers),
+            (TaskWaitKind::OperatorAction, BlockedLane::WaitingOnOthers),
+            (TaskWaitKind::Queen, BlockedLane::WaitingOnOthers),
             (TaskWaitKind::Outside, BlockedLane::WaitingOnOthers),
             (TaskWaitKind::Date, BlockedLane::Scheduled),
         ] {
@@ -1231,12 +1136,12 @@ mod tests {
             Some(BlockedLane::Scheduled),
             "a date hold with no typed wait"
         );
-        // A Check task waiting for its deployment has no date yet, and one
-        // waiting for its time has the date wait its deployment wrote
-        // (ADR 0222).
+        // A Check task waiting for its deployment has no date yet: it is
+        // Blocked by the task it checks. One waiting for its time has the
+        // date wait its deployment wrote (ADR 0222, ADR 0240).
         assert_eq!(
             BlockedLane::of(blocked, None, None, true),
-            Some(BlockedLane::Scheduled),
+            Some(BlockedLane::Blocked),
             "a check waiting for its deployment"
         );
         assert_eq!(
@@ -1246,9 +1151,9 @@ mod tests {
         );
         // A wait on someone set on top of a check says who must act.
         for (kind, lane) in [
-            (TaskWaitKind::OperatorAction, BlockedLane::Blocked),
-            (TaskWaitKind::Queen, BlockedLane::Blocked),
-            (TaskWaitKind::Decision, BlockedLane::Blocked),
+            (TaskWaitKind::OperatorAction, BlockedLane::WaitingOnOthers),
+            (TaskWaitKind::Queen, BlockedLane::WaitingOnOthers),
+            (TaskWaitKind::Decision, BlockedLane::WaitingOnOthers),
             (TaskWaitKind::Outside, BlockedLane::WaitingOnOthers),
         ] {
             assert_eq!(
@@ -1289,6 +1194,7 @@ mod tests {
             blocked_until: None,
             waits_on: waits_on.to_vec(),
             check_holds: false,
+            checks: None,
         }
     }
 
@@ -1302,101 +1208,159 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_on_a_task_takes_the_lane_its_chain_ends_in() {
+    fn a_wait_on_a_task_is_blocked_wherever_that_task_waits() {
         use crate::TaskState::{Active, Blocked, Ready, Review};
         let dated = crate::TaskId::new();
-        let later = crate::TaskId::new();
         let outside = crate::TaskId::new();
+        let on_queen = crate::TaskId::new();
+        let moving = crate::TaskId::new();
         let board = [
             (
                 dated,
                 lane_step(Blocked, Some(TaskWaitKind::Date), Some(NOW + 10), &[]),
             ),
             (
-                later,
-                lane_step(Blocked, Some(TaskWaitKind::Date), Some(NOW + 50), &[]),
-            ),
-            (
                 outside,
                 lane_step(Blocked, Some(TaskWaitKind::Outside), Some(NOW + 30), &[]),
             ),
+            (
+                on_queen,
+                lane_step(Blocked, Some(TaskWaitKind::Queen), None, &[]),
+            ),
+            (moving, lane_step(Active, None, None, &[])),
         ];
 
-        let on_dates = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[dated, later]);
+        // The case that started it: the task it waits on only waits on a
+        // date, which used to file this one under Scheduled.
+        let on_dated = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[dated]);
         assert_eq!(
-            read_with(&on_dates, &board),
+            read_with(&on_dated, &board),
             Some(LaneReading {
-                lane: BlockedLane::Scheduled,
+                lane: BlockedLane::Blocked,
                 through: Some(LaneThrough {
-                    task_id: later,
+                    task_id: dated,
                     title: "Some(Date)".into(),
-                    returns_at: Some(NOW + 50),
+                    returns_at: Some(NOW + 10),
                 }),
             }),
-            "nothing comes back before the latest date"
+            "Blocked, naming the task and its own date"
         );
-
-        let with_outside = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[dated, outside]);
-        let reading = read_with(&with_outside, &board).unwrap();
-        assert_eq!(reading.lane, BlockedLane::WaitingOnOthers);
-        assert_eq!(reading.through.unwrap().task_id, outside);
-
-        // Untyped blocks that only name prerequisites follow them too.
-        let untyped = lane_step(Blocked, None, None, &[dated]);
-        assert_eq!(
-            read_with(&untyped, &board).unwrap().lane,
-            BlockedLane::Scheduled
-        );
-
-        // Two levels: a wait on a task that waits on a dated task.
-        let middle = crate::TaskId::new();
-        let mut deep = board.to_vec();
-        deep.push((
-            middle,
-            lane_step(Blocked, Some(TaskWaitKind::Task), None, &[dated]),
-        ));
-        let top = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[middle]);
-        assert_eq!(
-            read_with(&top, &deep).unwrap().through,
-            Some(LaneThrough {
-                task_id: middle,
-                title: "Some(Task)".into(),
-                returns_at: Some(NOW + 10),
-            }),
-            "the row names the task it waits on, with when the chain ends"
-        );
-
-        // Any prerequisite someone on the board must move makes it Blocked.
-        for state in [Ready, Active, Review] {
-            let moving = crate::TaskId::new();
-            let mut board = board.to_vec();
-            board.push((moving, lane_step(state, None, None, &[])));
-            let step = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[dated, moving]);
+        for upstream in [outside, on_queen] {
             assert_eq!(
-                read_with(&step, &board),
-                Some(LaneReading {
-                    lane: BlockedLane::Blocked,
-                    through: None
-                }),
-                "{state:?}"
+                read_with(
+                    &lane_step(Blocked, Some(TaskWaitKind::Task), None, &[upstream]),
+                    &board
+                )
+                .unwrap()
+                .lane,
+                BlockedLane::Blocked,
+                "whoever that task waits on"
             );
         }
-        let on_queen = crate::TaskId::new();
-        let mut queen_board = board.to_vec();
-        queen_board.push((
-            on_queen,
-            lane_step(Blocked, Some(TaskWaitKind::Queen), None, &[]),
-        ));
-        let step = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[on_queen]);
+        // A task that is moving has no date to name.
+        let on_moving = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[moving]);
         assert_eq!(
-            read_with(&step, &queen_board).unwrap().lane,
-            BlockedLane::Blocked
+            read_with(&on_moving, &board)
+                .unwrap()
+                .through
+                .unwrap()
+                .returns_at,
+            None
         );
+        // Its own wait does not take it out of Blocked while a task holds it:
+        // a person, a date, or an answer already given (ADR 0240).
+        for kind in [
+            Some(TaskWaitKind::Outside),
+            Some(TaskWaitKind::Date),
+            Some(TaskWaitKind::Queen),
+            Some(TaskWaitKind::Decision),
+            None,
+        ] {
+            let step = lane_step(Blocked, kind, Some(NOW + 99), &[dated]);
+            assert_eq!(
+                read_with(&step, &board).unwrap().lane,
+                BlockedLane::Blocked,
+                "{kind:?} behind a task"
+            );
+        }
+        // With nothing left to finish, its own wait decides again.
+        let answered = lane_step(Blocked, Some(TaskWaitKind::Outside), Some(NOW), &[]);
+        assert_eq!(
+            read_with(&answered, &board),
+            Some(LaneReading {
+                lane: BlockedLane::WaitingOnOthers,
+                through: None
+            })
+        );
+        for state in [Ready, Active, Review] {
+            assert_eq!(
+                read_with(&lane_step(state, None, None, &[dated]), &board),
+                None
+            );
+        }
     }
 
     #[test]
-    fn a_chain_that_loops_runs_too_long_or_is_lost_reads_as_blocked() {
+    fn a_lost_or_finished_prerequisite_still_reads_as_blocked() {
         use crate::TaskState::Blocked;
+        let lost = lane_step(
+            Blocked,
+            Some(TaskWaitKind::Task),
+            None,
+            &[crate::TaskId::new()],
+        );
+        assert_eq!(
+            read_with(&lost, &[]),
+            Some(LaneReading {
+                lane: BlockedLane::Blocked,
+                through: None
+            }),
+            "still waited on, though the row cannot name it"
+        );
+        let stale = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[]);
+        assert_eq!(
+            read_with(&stale, &[]).unwrap().lane,
+            BlockedLane::Blocked,
+            "every prerequisite finished: the next pass moves it on"
+        );
+        // A Check waiting for its deployment is Blocked by the task it
+        // checks; once the deployment writes its date wait it is Scheduled.
+        let original = crate::TaskId::new();
+        let checked = [(
+            original,
+            lane_step(crate::TaskState::AwaitingRelease, None, None, &[]),
+        )];
+        let check = LaneStep {
+            check_holds: true,
+            checks: Some(original),
+            ..lane_step(Blocked, None, None, &[])
+        };
+        assert_eq!(
+            read_with(&check, &checked),
+            Some(LaneReading {
+                lane: BlockedLane::Blocked,
+                through: Some(LaneThrough {
+                    task_id: original,
+                    title: "None".into(),
+                    returns_at: None,
+                }),
+            }),
+            "named, with no date of its own while it is not blocked"
+        );
+        let deployed = LaneStep {
+            check_holds: true,
+            checks: Some(original),
+            ..lane_step(Blocked, Some(TaskWaitKind::Date), Some(NOW), &[])
+        };
+        assert_eq!(
+            read_with(&deployed, &checked),
+            Some(LaneReading {
+                lane: BlockedLane::Scheduled,
+                through: None
+            })
+        );
+        // Two tasks that wait on each other are both Blocked, and reading
+        // one looks at the other once, not round the loop.
         let first = crate::TaskId::new();
         let second = crate::TaskId::new();
         let looped = [
@@ -1409,9 +1373,8 @@ mod tests {
                 lane_step(Blocked, Some(TaskWaitKind::Task), None, &[first]),
             ),
         ];
-        let step = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[first]);
         let mut reads = 0;
-        let reading = BlockedLane::read(&step, |id| {
+        let reading = BlockedLane::read(&looped[0].1, |id| {
             reads += 1;
             looped
                 .iter()
@@ -1419,103 +1382,28 @@ mod tests {
                 .map(|(_, step)| step.clone())
         });
         assert_eq!(reading.unwrap().lane, BlockedLane::Blocked);
-        assert_eq!(
-            reads, 2,
-            "the loop is seen when it closes, not at the budget"
-        );
-
-        let lost = lane_step(
-            Blocked,
-            Some(TaskWaitKind::Task),
-            None,
-            &[crate::TaskId::new()],
-        );
-        assert_eq!(read_with(&lost, &[]).unwrap().lane, BlockedLane::Blocked);
-
-        let stale = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[]);
-        assert_eq!(
-            read_with(&stale, &[]).unwrap().lane,
-            BlockedLane::Blocked,
-            "every prerequisite finished, so somebody has to look"
-        );
-
-        // A straight chain past the step limit, ending at a date.
-        let ids = (0..=MAX_LANE_STEPS)
-            .map(|_| crate::TaskId::new())
-            .collect::<Vec<_>>();
-        let mut long = ids
-            .windows(2)
-            .map(|pair| {
-                (
-                    pair[0],
-                    lane_step(Blocked, Some(TaskWaitKind::Task), None, &[pair[1]]),
-                )
-            })
-            .collect::<Vec<_>>();
-        long.push((
-            ids[MAX_LANE_STEPS],
-            lane_step(Blocked, Some(TaskWaitKind::Date), Some(NOW), &[]),
-        ));
-        let step = lane_step(Blocked, Some(TaskWaitKind::Task), None, &[ids[0]]);
-        assert_eq!(read_with(&step, &long).unwrap().lane, BlockedLane::Blocked);
-        let short = lane_step(
-            Blocked,
-            Some(TaskWaitKind::Task),
-            None,
-            &[ids[MAX_LANE_STEPS - 1]],
-        );
-        assert_eq!(
-            read_with(&short, &long).unwrap().lane,
-            BlockedLane::Scheduled,
-            "a chain inside the limit is followed to its end"
-        );
-
-        assert_eq!(
-            read_with(&lane_step(crate::TaskState::Ready, None, None, &[]), &[]),
-            None
-        );
+        assert_eq!(reads, 1);
     }
 
-    /// Thirty-two prerequisites, each waiting on thirty-two dated tasks they
-    /// share, are well inside the walk: each task is walked once.
+    /// The most prerequisites a task may have cost one look: the row names
+    /// the first, and the rest are on the task.
     #[test]
-    fn a_wide_chain_is_walked_once_per_task() {
+    fn a_reading_looks_up_only_the_task_it_names() {
         use crate::TaskState::Blocked;
-        let width = i64::try_from(crate::MAX_TASK_PREREQUISITES).unwrap();
-        let dated = (0..width)
-            .map(|index| {
-                (
-                    crate::TaskId::new(),
-                    lane_step(Blocked, Some(TaskWaitKind::Date), Some(NOW + index), &[]),
-                )
-            })
+        let prerequisites = (0..crate::MAX_TASK_PREREQUISITES)
+            .map(|_| crate::TaskId::new())
             .collect::<Vec<_>>();
-        let dated_ids = dated.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        let middle = (0..crate::MAX_TASK_PREREQUISITES)
-            .map(|_| {
-                (
-                    crate::TaskId::new(),
-                    lane_step(Blocked, Some(TaskWaitKind::Task), None, &dated_ids),
-                )
-            })
-            .collect::<Vec<_>>();
-        let middle_ids = middle.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        let board = [dated, middle].concat();
-        let mut reads = 0;
+        let mut asked = Vec::new();
         let reading = BlockedLane::read(
-            &lane_step(Blocked, Some(TaskWaitKind::Task), None, &middle_ids),
+            &lane_step(Blocked, Some(TaskWaitKind::Task), None, &prerequisites),
             |id| {
-                reads += 1;
-                board
-                    .iter()
-                    .find(|(known, _)| *known == id)
-                    .map(|(_, step)| step.clone())
+                asked.push(id);
+                Some(lane_step(Blocked, Some(TaskWaitKind::Date), Some(NOW), &[]))
             },
         )
         .unwrap();
-        assert_eq!(reading.lane, BlockedLane::Scheduled);
-        assert_eq!(reading.through.unwrap().returns_at, Some(NOW + width - 1));
-        assert_eq!(reads, 2 * crate::MAX_TASK_PREREQUISITES);
+        assert_eq!(asked, [prerequisites[0]]);
+        assert_eq!(reading.through.unwrap().task_id, prerequisites[0]);
     }
 
     #[test]

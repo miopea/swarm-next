@@ -1,5 +1,4 @@
-//! Each blocked task's board lane, with a wait on other tasks followed to
-//! where its chain ends (ADR 0219).
+//! Each blocked task's board lane, and the task it is Blocked by (ADR 0240).
 //!
 //! The rule is the domain's [`BlockedLane::read`]. This module only feeds it:
 //! from the tasks a listing already holds, and for a prerequisite outside the
@@ -12,7 +11,7 @@ use swarm_domain::{BlockedLane, LaneStep, Task, TaskId, TaskState};
 
 use crate::{TaskStore, TaskStoreError, task_from_row};
 
-/// A task as the lane walk reads it.
+/// A task as the lane reading sees it.
 fn step_of(task: &Task) -> LaneStep {
     LaneStep {
         state: task.state,
@@ -26,15 +25,16 @@ fn step_of(task: &Task) -> LaneStep {
             .map(|prerequisite| prerequisite.prerequisite_id)
             .collect(),
         check_holds: task.check.as_ref().is_some_and(|check| check.holding),
+        checks: task.check.as_ref().map(|check| check.checks_task_id),
     }
 }
 
-/// Sets the lane of every blocked task in `tasks` that waits on other tasks
-/// to the lane its chain ends in, with the task it goes through.
+/// Sets the lane of every blocked task in `tasks`: Blocked, naming the task
+/// it waits on, while any prerequisite can still finish.
 ///
 /// # Errors
 /// Returns a failure to read a prerequisite outside `tasks`.
-pub(crate) fn follow_chains(
+pub(crate) fn name_blockers(
     connection: &rusqlite::Connection,
     tasks: &mut [Task],
 ) -> Result<(), TaskStoreError> {

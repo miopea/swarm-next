@@ -517,7 +517,7 @@ mod tests {
                 wait.needs
             );
             assert_eq!(converted.blocked_until, None);
-            assert_eq!(converted.lane, Some(BlockedLane::Blocked));
+            assert_eq!(converted.lane, Some(BlockedLane::WaitingOnOthers));
             assert_eq!(converted.next_move_owner, NextMoveOwner::Queen);
         }
         assert!(

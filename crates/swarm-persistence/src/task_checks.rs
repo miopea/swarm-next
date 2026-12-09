@@ -1038,7 +1038,13 @@ mod tests {
             Some(worker),
             "the worker who did the work"
         );
-        assert_eq!(filed.lane, Some(BlockedLane::Scheduled));
+        // Blocked by the task it checks until that is deployed (ADR 0240).
+        assert_eq!(filed.lane, Some(BlockedLane::Blocked));
+        let through = filed.lane_through.as_ref().expect("names its original");
+        assert_eq!(
+            (through.task_id, through.title.as_str()),
+            (task, "Stop the refusal storm")
+        );
         assert_eq!(
             filed.next_move_owner,
             NextMoveOwner::Blocked,
@@ -1738,7 +1744,11 @@ mod tests {
             theirs.check.as_ref().unwrap().holding,
             "still before its time"
         );
-        assert_eq!(theirs.lane, Some(BlockedLane::Blocked));
+        assert_eq!(theirs.lane, Some(BlockedLane::WaitingOnOthers));
+        assert_eq!(
+            theirs.lane_through, None,
+            "no task to name: it waits on them"
+        );
         let listed = store
             .list_tasks()
             .unwrap()
@@ -1747,8 +1757,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             listed.lane,
-            Some(BlockedLane::Blocked),
-            "the board's walk too"
+            Some(BlockedLane::WaitingOnOthers),
+            "the board's listing too"
         );
 
         let (store, _, _, check) = started_check(25 * 3600);

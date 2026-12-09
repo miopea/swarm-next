@@ -86,11 +86,10 @@ const GROUP_MEANINGS: Record<Group["owner"], string> = {
 
 /** Presentation of a recorded hold, never an instruction to resume a task. */
 function displayOwner(task: Task, now: number): Group["owner"] {
-  // The board's Scheduled and Waiting on others lanes (ADR 0210, ADR 0219): a
-  // date or a party off the board, read from the wait or from the chain it
-  // waits through, so an outside wait's Recheck counts as well as a "Blocked
-  // until:" line. A hold whose time has passed stays in Blocked, where it is
-  // seen to be overdue.
+  // The board's Scheduled and Waiting on lanes (ADR 0210, ADR 0240) where no
+  // one on the board owes a move: a date or a party off the board, so an
+  // outside wait's Recheck counts as well as a "Blocked until:" line. A hold
+  // whose time has passed stays in Blocked, where it is seen to be overdue.
   const back = returnsAt(task);
   if (task.next_move_owner === "blocked" && comesBackByItself(task)
     && (back === null || (Number.isFinite(new Date(back * 1000).getTime()) && back * 1000 > now))) return "scheduled";

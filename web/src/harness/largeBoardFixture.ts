@@ -118,25 +118,29 @@ export function largeBoardTasks(now: number): Task[] {
 }
 
 /**
- * Of the blocked work, about half waits on a date or someone off the board, as
- * on a live board, and some waits on a task that itself only waits on a date
- * (ADR 0219).
+ * Of the blocked work, some waits on a date, some on a person, and some on a
+ * task, one of which itself only waits on a date and one of which also waits
+ * on Queen (ADR 0240).
  */
 function blockedShape(within: number, now: number): Partial<Task> {
   const back = now + ((within * 5) % 14 + 1) * DAY + (within % 6) * HOUR;
   switch (within % 6) {
     case 0:
-      return { lane: "blocked", next_move_owner: "operator", wait: wait("operator_action", ASKS[within % ASKS.length], null, null) };
+      return { lane: "waiting_on_others", next_move_owner: "operator", wait: wait("operator_action", ASKS[within % ASKS.length], null, null) };
     case 1:
-      return { lane: "blocked", next_move_owner: "queen", wait: wait("queen", "a ruling on which release this belongs in", null, null) };
+      return { lane: "waiting_on_others", next_move_owner: "queen", wait: wait("queen", "a ruling on which release this belongs in", null, null) };
     case 2: {
       const [party, needs] = PARTIES[within % PARTIES.length];
       return { lane: "waiting_on_others", next_move_owner: "blocked", wait: wait("outside", needs, party, back) };
     }
     case 3:
-      return within % 12 === 9
-        ? { lane: "scheduled", next_move_owner: "blocked", wait: wait("task", "the pacing change to settle first", null, null), lane_through: { task_id: "pacing", title: "Measure the pacing change", returns_at: back } }
-        : { lane: "blocked", next_move_owner: "blocked", wait: wait("task", "the API contract to land first", null, null) };
+      if (within % 12 === 9) {
+        return { lane: "blocked", next_move_owner: "blocked", wait: wait("task", "the pacing change to settle first", null, null), lane_through: { task_id: "pacing", title: "Measure the pacing change", returns_at: back } };
+      }
+      // A task and a person: the row names both.
+      return within % 24 === 3
+        ? { lane: "blocked", next_move_owner: "queen", wait: wait("queen", "which contract version this follows", null, null), lane_through: { task_id: "contract", title: "Land the API contract", returns_at: null } }
+        : { lane: "blocked", next_move_owner: "blocked", wait: wait("task", "the API contract to land first", null, null), lane_through: { task_id: "contract", title: "Land the API contract", returns_at: null } };
     default: {
       // Check tasks (ADR 0222): one waiting for its deployment, one started.
       const check = {
@@ -144,7 +148,7 @@ function blockedShape(within: number, now: number): Partial<Task> {
         after_seconds: 86_400, environment: "production" as const, pass_when: "every export finishes inside 30 seconds",
         holding: true,
       };
-      if (within % 12 === 4) return { lane: "scheduled", next_move_owner: "blocked", wait: null, check };
+      if (within % 12 === 4) return { lane: "blocked", next_move_owner: "blocked", wait: null, check, lane_through: { task_id: "pacing", title: "Measure the pacing change", returns_at: null } };
       if (within % 12 === 10) {
         return { lane: "scheduled", next_move_owner: "blocked", blocked_until: back, wait: wait("date", "The check is due: the export timings in the API log", null, back),
           check: { ...check, started_at: back - 86_400, due_at: back } };
