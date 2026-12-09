@@ -57,7 +57,8 @@ pub fn release_carrying_every_commit(tags_by_commit: &[Vec<String>]) -> Option<S
 /// and an upstream project's bare versions (`1.13.1`) release nothing a task
 /// is about. A pre-release such as `v2.0.0-rc.1` does not count either: it
 /// is not the release.
-fn is_release_tag(tag: &str) -> bool {
+#[must_use]
+pub fn is_release_tag(tag: &str) -> bool {
     tag.strip_prefix('v').is_some_and(|version| {
         version
             .split('.')
@@ -98,23 +99,33 @@ pub fn release_deployment_reference(
     squashed: &[String],
     workspace: &str,
 ) -> String {
-    let tagged = shas
-        .iter()
-        .filter(|sha| !squashed.contains(sha))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut named = named_commits(&tagged);
-    if !squashed.is_empty() {
-        let _ = write!(
-            named,
-            ", and {} through the squash that replaced them, read as the same git patch-id \
-             with no context lines",
+    let checked = if squashed.is_empty() {
+        format!(
+            "git tag --contains reports this release carries every commit recorded here ({}), \
+             and",
+            named_commits(shas)
+        )
+    } else {
+        let listed = shas
+            .iter()
+            .filter(|sha| !squashed.contains(sha))
+            .cloned()
+            .collect::<Vec<_>>();
+        let (verb, them) = if squashed.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        format!(
+            "this release carries every commit recorded here. git tag --contains lists {}, \
+             and {} {verb} carried by the squash that replaced {them}, read as the same git \
+             patch-id with no context lines;",
+            named_commits(&listed),
             named_commits(squashed)
-        );
-    }
+        )
+    };
     let reference = format!(
-        "{tag}: git tag --contains reports this release carries every commit recorded here \
-         ({named}), and the tagged commit is on a remote branch, so the tag is pushed rather \
+        "{tag}: {checked} the tagged commit is on a remote branch, so the tag is pushed rather \
          than local only. Recorded automatically when the tag appeared in {workspace}. No \
          running version was read: this is evidence the work was RELEASED, not that a \
          particular machine is running it."
@@ -245,9 +256,15 @@ mod tests {
             &[],
             "/home/operator/projects/swarm-next",
         );
-        assert!(reference.starts_with("v1.8.1:"), "{reference}");
-        assert!(reference.contains("5d0b76bb"), "{reference}");
-        assert!(reference.contains("44203afe"), "{reference}");
+        // Word for word what it said before squashes were read: the reference
+        // keys a recorded deployment, so a new wording would record again.
+        assert!(
+            reference.starts_with(
+                "v1.8.1: git tag --contains reports this release carries every commit recorded \
+                 here (5d0b76bb, 44203afe), and the tagged commit is on a remote branch"
+            ),
+            "{reference}"
+        );
         assert!(
             reference.contains("/home/operator/projects/swarm-next"),
             "{reference}"
@@ -272,12 +289,27 @@ mod tests {
             "/home/operator/projects/an-app-2",
         );
         assert!(
-            reference.contains("(a2f389c96c2f, and e07a8bac29ac through the squash"),
+            reference.contains(
+                "git tag --contains lists a2f389c96c2f, and e07a8bac29ac is carried by the \
+                 squash that replaced it,"
+            ),
             "{reference}"
         );
+        assert!(!reference.contains("reports"), "{reference}");
         assert_eq!(reference.matches("e07a8bac29ac").count(), 1, "{reference}");
         assert!(reference.contains("not that a"), "{reference}");
         assert!(reference.len() <= MAX_DEPLOYMENT_FIELD_BYTES, "{reference}");
+
+        let two = release_deployment_reference(
+            "v1.32.1",
+            &["aa".to_owned(), "bb".to_owned(), "cc".to_owned()],
+            &["aa".to_owned(), "bb".to_owned()],
+            "/w",
+        );
+        assert!(
+            two.contains("lists cc, and aa, bb are carried by the squash that replaced them,"),
+            "{two}"
+        );
     }
 
     #[test]
