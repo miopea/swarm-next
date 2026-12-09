@@ -325,6 +325,20 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
     // fixture with tidy round numbers would render a panel nobody has seen.
     case "/api/v1/usage":
       return usageFixture();
+    // The plan's usage beside the heading (ADR 0238). By default the shape
+    // measured on an Ultra plan, which has no five-hour window; ?plan=five adds
+    // one near its limit, and ?plan=none is a Hive no worker has read it on.
+    case "/api/v1/usage/plan": {
+      const plan = new URLSearchParams(window.location.search).get("plan");
+      if (plan === "none") return { reading: null };
+      return { reading: {
+        read_at: now - 180,
+        seven_day: { used_percent: 19, resets_at: now + 6 * 86_400 + 3_600 },
+        ...(plan === "five" ? { five_hour: { used_percent: 91, resets_at: now + 7_800 } } : {}),
+        account: "you@example.com",
+        plan: plan === "five" ? "Max" : "Ultra",
+      } };
+    }
     case "/api/v1/workers/conversations":
       return { workers: new URLSearchParams(window.location.search).get("history") === "unknown"
         ? [{ worker_id: "demo-history-worker", name: "Petal", freshness: { state: "unknown", reason: "No readable conversation entry in this synthetic workspace" } }]

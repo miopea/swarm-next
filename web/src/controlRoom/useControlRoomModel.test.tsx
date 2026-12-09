@@ -17,7 +17,7 @@ const populated = {
 } as unknown as ControlRoomSnapshot;
 
 const EVERY_PART: readonly ControlRoomPart[] = [
-  "hiveIdentity", "sessions", "workers", "workspaces", "tasks", "jiraTaskLinks", "decisions", "stewardAssists",
+  "hiveIdentity", "sessions", "workers", "workspaces", "tasks", "jiraTaskLinks", "decisions", "stewardAssists", "planUsage",
 ];
 
 test("replaces and clears the complete control-room snapshot as one ownership boundary", () => {
@@ -174,7 +174,7 @@ test("snapshot reads propagate their owner cancellation to every endpoint", asyn
   try {
     const controller = new AbortController();
     await loadControlRoomSnapshot("operator", controller.signal);
-    expect(fetch).toHaveBeenCalledTimes(8);
+    expect(fetch).toHaveBeenCalledTimes(9);
     for (const [, init] of fetch.mock.calls) expect(init?.signal).toBe(controller.signal);
   } finally { fetch.mockRestore(); }
 });
@@ -189,7 +189,7 @@ test("a worker change reloads the roster, sessions, board and workspaces, and ke
   await act(async () => { await result.current.refreshFromEvents("operator", eventPage(6, false, "workers_changed")); });
 
   expect(loadSnapshot).not.toHaveBeenCalled();
-  expect([...loadParts.mock.calls[0][1]].sort()).toEqual(["hiveIdentity", "sessions", "tasks", "workers", "workspaces"]);
+  expect([...loadParts.mock.calls[0][1]].sort()).toEqual(["hiveIdentity", "planUsage", "sessions", "tasks", "workers", "workspaces"]);
   expect(result.current.workers).toEqual(workers);
   expect(result.current.decisions).toBe(populated.decisions);
   expect(result.current.jiraTaskLinks).toBe(populated.jiraTaskLinks);
@@ -198,7 +198,7 @@ test("a worker change reloads the roster, sessions, board and workspaces, and ke
 
 test.each([
   ["tasks_changed", ["decisions", "hiveIdentity", "jiraTaskLinks", "sessions", "stewardAssists", "tasks", "workers"]],
-  ["workers_changed", ["hiveIdentity", "sessions", "tasks", "workers", "workspaces"]],
+  ["workers_changed", ["hiveIdentity", "planUsage", "sessions", "tasks", "workers", "workspaces"]],
   ["sessions_changed", ["hiveIdentity", "sessions", "tasks", "workers", "workspaces"]],
   ["decisions_changed", ["decisions", "hiveIdentity", "sessions", "tasks", "workers"]],
   ["presence_changed", []],
@@ -214,7 +214,7 @@ test.each([
 test("a page carrying several kinds reloads what any of them can change", () => {
   const page = eventPage(8, false, "workers_changed");
   page.events.push({ ...page.events[0], sequence: 9, kind: "decisions_changed" });
-  expect([...partsChangedBy(page)].sort()).toEqual(["decisions", "hiveIdentity", "sessions", "tasks", "workers", "workspaces"]);
+  expect([...partsChangedBy(page)].sort()).toEqual(["decisions", "hiveIdentity", "planUsage", "sessions", "tasks", "workers", "workspaces"]);
 });
 
 test("a partial read asks only the endpoints for its parts", async () => {
@@ -226,8 +226,8 @@ test("a partial read asks only the endpoints for its parts", async () => {
   try {
     const loaded = await loadControlRoomParts("operator", partsChangedBy(eventPage(10, false, "workers_changed")));
     const paths = fetch.mock.calls.map(([input]) => new URL(String(input), "http://hive").pathname).sort();
-    expect(paths).toEqual(["/api/v1/hive", "/api/v1/tasks", "/api/v1/terminal/sessions", "/api/v1/workers", "/api/v1/workspaces"]);
-    expect(Object.keys(loaded).sort()).toEqual(["hiveIdentity", "sessions", "tasks", "workers", "workspaces"]);
+    expect(paths).toEqual(["/api/v1/hive", "/api/v1/tasks", "/api/v1/terminal/sessions", "/api/v1/usage/plan", "/api/v1/workers", "/api/v1/workspaces"]);
+    expect(Object.keys(loaded).sort()).toEqual(["hiveIdentity", "planUsage", "sessions", "tasks", "workers", "workspaces"]);
   } finally { fetch.mockRestore(); }
 });
 
@@ -271,3 +271,17 @@ function eventPage(sequence: number, resetRequired: boolean, kind: ControlRoomEv
     reset_required: resetRequired,
   };
 }
+
+test("a failed plan usage read keeps the reading the page has, and fails nothing else", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/usage/plan")) return new Response("gone", { status: 502 });
+    const payload = path.endsWith("/hive") ? populated.hiveIdentity : path.endsWith("/sessions") ? { sessions: [] } : [];
+    return new Response(JSON.stringify(payload), { status: 200 });
+  });
+  try {
+    const loaded = await loadControlRoomParts("operator", partsChangedBy(eventPage(11, false, "workers_changed")));
+    expect("planUsage" in loaded).toBe(false);
+    expect(loaded.workers).toEqual([]);
+  } finally { fetch.mockRestore(); }
+});

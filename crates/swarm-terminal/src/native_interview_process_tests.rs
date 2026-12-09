@@ -651,3 +651,46 @@ fn a_session_without_a_provider_gate_takes_no_turn_reports() {
     );
     assert_eq!(session.provider_turn().unwrap(), None);
 }
+
+/// A plan reading rides the turn report and never starts one, because a
+/// report's presence is what makes the API read the hooks rather than the
+/// screen (ADR 0238). Once a turn exists, the reading is kept beside it and the
+/// turn itself is unchanged.
+#[test]
+fn a_plan_reading_never_starts_a_turn_report_and_rides_an_existing_one() {
+    let (_registry, session, conversation, _grant) = fixture();
+    let reading = crate::PlanUsage {
+        read_at: 10,
+        five_hour: None,
+        seven_day: Some(crate::PlanUsageWindow {
+            used_percent: 18,
+            resets_at: 1_797_357_600,
+        }),
+        account: Some("operator@example.com".into()),
+        plan: Some("Ultra".into()),
+    };
+    let plan = crate::ProviderTurnEvent::PlanUsage(reading.clone());
+    assert!(
+        session
+            .observe_provider_turn(&CAPABILITY, &turn(conversation, plan.clone()))
+            .unwrap()
+    );
+    assert_eq!(session.provider_turn().unwrap(), None);
+
+    assert!(
+        session
+            .observe_provider_turn(
+                &CAPABILITY,
+                &turn(conversation, crate::ProviderTurnEvent::Submitted)
+            )
+            .unwrap()
+    );
+    assert!(
+        session
+            .observe_provider_turn(&CAPABILITY, &turn(conversation, plan))
+            .unwrap()
+    );
+    let report = session.provider_turn().unwrap().unwrap();
+    assert_eq!(report.phase, crate::ProviderTurnPhase::Working);
+    assert_eq!(report.plan_usage, Some(reading));
+}

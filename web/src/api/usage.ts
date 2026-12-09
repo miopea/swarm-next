@@ -89,3 +89,63 @@ export function normalizeUsage(body: unknown, days: number): UsageReport {
       typeof source.total_weighted_previous === "number" ? source.total_weighted_previous : 0,
   };
 }
+
+/** One limit window of the plan (ADR 0238). */
+export type PlanUsageWindow = {
+  /** Whole percent used, 0 to 100, rounded down. */
+  used_percent: number;
+  /** When the window resets, Unix seconds. */
+  resets_at: number;
+};
+
+/**
+ * The newest reading of the plan's usage any worker's status line gave.
+ *
+ * A window is absent on a plan that does not have it (an Ultra plan has no
+ * five-hour window) and once it has reset.
+ */
+export type PlanReading = {
+  /** When the status line ran, Unix seconds. */
+  read_at: number;
+  five_hour?: PlanUsageWindow;
+  seven_day?: PlanUsageWindow;
+  /** The signed-in account's email address when it ran. */
+  account?: string;
+  /** That account's plan, as Claude names it. */
+  plan?: string;
+};
+
+/** Reads the plan's usage for the header, or null when no worker has read it. */
+export async function fetchPlanUsage(operatorToken: string, signal?: AbortSignal): Promise<PlanReading | null> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/usage/plan", { signal });
+  return normalizePlanUsage(await response.json());
+}
+
+/**
+ * Held to the shape the header can draw, for the reason `normalizeUsage`
+ * gives: a body from an API one reload behind, or an error page, must not take
+ * the sidebar down. A window that does not read is left out, and a reading
+ * with no window left is no reading.
+ */
+export function normalizePlanUsage(body: unknown): PlanReading | null {
+  const reading = (body as { reading?: unknown } | null)?.reading as Record<string, unknown> | null | undefined;
+  if (!reading || typeof reading !== "object" || !Number.isFinite(reading.read_at)) return null;
+  const window = (value: unknown): PlanUsageWindow | undefined => {
+    const candidate = value as Partial<PlanUsageWindow> | null | undefined;
+    return candidate && Number.isFinite(candidate.used_percent) && Number.isFinite(candidate.resets_at)
+      ? { used_percent: Math.min(100, Math.max(0, Math.floor(candidate.used_percent as number))), resets_at: candidate.resets_at as number }
+      : undefined;
+  };
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+  const normalized: PlanReading = { read_at: reading.read_at as number };
+  const fiveHour = window(reading.five_hour);
+  const sevenDay = window(reading.seven_day);
+  if (fiveHour) normalized.five_hour = fiveHour;
+  if (sevenDay) normalized.seven_day = sevenDay;
+  if (!fiveHour && !sevenDay) return null;
+  const account = text(reading.account);
+  const plan = text(reading.plan);
+  if (account) normalized.account = account;
+  if (plan) normalized.plan = plan;
+  return normalized;
+}

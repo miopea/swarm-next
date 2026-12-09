@@ -10,6 +10,8 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 use swarm_domain::ProviderConversationId;
 
+use crate::PlanUsage;
+
 /// The largest hook input the turn helper reads.
 ///
 /// Larger than the lifecycle limit on purpose. A Stop carries Claude's whole
@@ -138,6 +140,11 @@ pub struct ProviderTurn {
     /// own call resolving does (ADR 0237). Kept by the host and never sent on.
     #[serde(skip)]
     pub permission_agent: Option<String>,
+    /// The newest reading of the plan's usage from this session's status line
+    /// (ADR 0238). It says nothing about the turn: it rides here because this
+    /// report is what the API already reads from every session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_usage: Option<PlanUsage>,
 }
 
 impl Default for ProviderTurn {
@@ -151,6 +158,7 @@ impl Default for ProviderTurn {
             denial: None,
             permission_tool: None,
             permission_agent: None,
+            plan_usage: None,
         }
     }
 }
@@ -187,6 +195,9 @@ pub enum ProviderTurnEvent {
     SubagentBatchResolved {
         agent: String,
     },
+    /// The session's status line read the plan's usage (ADR 0238). Not a hook,
+    /// and nothing about the turn.
+    PlanUsage(PlanUsage),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -263,6 +274,17 @@ impl ProviderTurn {
                     self.end_subagent_dialog();
                 }
             }
+            // Two status line runs can finish out of order, so an older
+            // reading never replaces a newer one.
+            ProviderTurnEvent::PlanUsage(usage) => {
+                if self
+                    .plan_usage
+                    .as_ref()
+                    .is_none_or(|held| held.read_at <= usage.read_at)
+                {
+                    self.plan_usage = Some(usage.clone());
+                }
+            }
         }
     }
 
@@ -333,6 +355,10 @@ struct ClaudeHook<'a> {
     prompt_id: Option<Cow<'a, str>>,
     #[serde(default)]
     session_crons: Option<Vec<serde::de::IgnoredAny>>,
+    /// Swarm's own status line reading, under Swarm's own event name: no
+    /// Claude hook carries it (ADR 0238). Held to its bounds as it is read.
+    #[serde(default, deserialize_with = "crate::plan_usage::bounded_on_read")]
+    plan_usage: Option<PlanUsage>,
     // Prompts, messages, tool inputs and responses, paths and every future
     // field are skipped unread.
 }
@@ -530,6 +556,7 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
             },
             true,
         ),
+        "SwarmPlanUsage" => (ProviderTurnEvent::PlanUsage(hook.plan_usage?), false),
         _ => return None,
     };
     let scheduled = matches!(event, ProviderTurnEvent::Ended { .. })
@@ -617,6 +644,11 @@ pub fn compact_turn_payload(observation: &ProviderTurnObservation) -> Option<Str
             }
             payload
         }
+        ProviderTurnEvent::PlanUsage(usage) => serde_json::json!({
+            "hook_event_name": "SwarmPlanUsage",
+            "session_id": session_id,
+            "plan_usage": usage,
+        }),
         // These reach the host through the interview hook, unchanged.
         ProviderTurnEvent::Resolved
         | ProviderTurnEvent::BatchResolved { .. }
@@ -695,7 +727,7 @@ fn agent_key(id: &str) -> String {
     bounded(id, MAX_AGENT_ID_CHARS)
 }
 
-fn bounded(text: &str, limit: usize) -> String {
+pub(crate) fn bounded(text: &str, limit: usize) -> String {
     text.chars()
         .filter(|character| !character.is_control())
         .take(limit)
@@ -1565,5 +1597,68 @@ mod tests {
         unnamed.apply(&event(&denied).unwrap());
         unnamed.apply(&batch("toolu_01Vo3NLY2X", "carried-on"));
         assert!(unnamed.denial.is_some());
+    }
+
+    #[test]
+    fn a_plan_reading_is_kept_newest_first_and_changes_nothing_about_the_turn() {
+        let reading = |read_at: i64, used_percent: u8| {
+            ProviderTurnEvent::PlanUsage(PlanUsage {
+                read_at,
+                five_hour: None,
+                seven_day: Some(crate::PlanUsageWindow {
+                    used_percent,
+                    resets_at: 1_797_357_600,
+                }),
+                account: None,
+                plan: None,
+            })
+        };
+        let mut turn = ProviderTurn::default();
+        turn.apply(&ProviderTurnEvent::Submitted);
+        turn.apply(&ProviderTurnEvent::Waiting(ProviderTurnWait::Permission));
+        turn.apply(&ProviderTurnEvent::PermissionAsked {
+            tool: "Bash".into(),
+            agent: None,
+        });
+        let before = turn.clone();
+        turn.apply(&reading(20, 18));
+        assert_eq!(
+            ProviderTurn {
+                sequence: before.sequence,
+                plan_usage: None,
+                ..turn.clone()
+            },
+            before,
+            "the turn is as it was"
+        );
+        // A run that finished late does not replace a newer reading.
+        turn.apply(&reading(10, 17));
+        assert_eq!(turn.plan_usage.as_ref().unwrap().read_at, 20);
+        turn.apply(&reading(30, 19));
+        assert_eq!(
+            turn.plan_usage
+                .as_ref()
+                .unwrap()
+                .seven_day
+                .unwrap()
+                .used_percent,
+            19
+        );
+        // It crosses to the API with the rest of the report, and an engine
+        // that predates it sends a report the API still reads.
+        let wire = serde_json::to_string(&turn).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ProviderTurn>(&wire)
+                .unwrap()
+                .plan_usage,
+            turn.plan_usage
+        );
+        let old = serde_json::json!({"sequence": 1, "phase": "ended"});
+        assert_eq!(
+            serde_json::from_value::<ProviderTurn>(old)
+                .unwrap()
+                .plan_usage,
+            None
+        );
     }
 }

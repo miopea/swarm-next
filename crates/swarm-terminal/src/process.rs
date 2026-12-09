@@ -713,6 +713,13 @@ impl ProcessTerminalSession {
             return Ok(false);
         }
         let mut turn = lock(&self.provider_turn)?;
+        // A plan reading never starts a turn report: a report's presence is
+        // what makes the API trust the hooks over the screen. Claude has no
+        // reading before an API response, so a prompt has been taken by then
+        // and the report exists (ADR 0238).
+        if matches!(observation.event, crate::ProviderTurnEvent::PlanUsage(_)) && turn.is_none() {
+            return Ok(true);
+        }
         turn.get_or_insert_with(crate::ProviderTurn::default)
             .apply(&observation.event);
         if let Some(lost) = lock(&self.turn_ledger)?.observe(

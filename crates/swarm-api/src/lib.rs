@@ -70,6 +70,7 @@ mod notifications;
 mod orchestration;
 mod outlook;
 mod passkeys;
+mod plan_usage;
 mod presence;
 mod presentation;
 mod private_store;
@@ -471,6 +472,10 @@ pub struct AppState {
     /// the whole snapshot again (ADR 0139). Holds only sessions live at the
     /// last look; only the roster refresh reads or writes it.
     provider_screens: Arc<Mutex<HashMap<WorkerSessionId, provider_activity::ScreenReading>>>,
+    /// The newest reading of the plan's usage any worker's status line gave
+    /// (ADR 0238). In memory only: after a restart the next look finds it
+    /// again in the sessions' turn reports.
+    plan_usage: Arc<RwLock<Option<swarm_terminal::PlanUsage>>>,
     /// The `/restart` requests Swarm has typed into Claude workers (ADR 0122),
     /// and the workers it stopped and started instead (ADR 0197).
     provider_updates: Arc<provider_updates::ProviderUpdates>,
@@ -690,6 +695,7 @@ impl AppState {
             provider_activity: Arc::new(RwLock::new(HashMap::new())),
             agent_tool_costs: Arc::default(),
             provider_screens: Arc::default(),
+            plan_usage: Arc::default(),
             provider_updates: Arc::default(),
             tool_reconnects: Arc::default(),
             queen_compactions: Arc::default(),
@@ -5710,6 +5716,7 @@ fn api_router(state: AppState) -> Router {
             get(workers::conversation_freshness),
         )
         .route("/api/v1/usage", get(provider_usage::usage_report))
+        .route("/api/v1/usage/plan", get(plan_usage::plan_usage))
         .route("/api/v1/providers", get(provider_activity::capabilities))
         .route("/api/v1/integrations/jira/readiness", get(jira_readiness))
         .route(

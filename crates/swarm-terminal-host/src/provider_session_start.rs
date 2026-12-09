@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     os::fd::AsFd,
     path::PathBuf,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -118,6 +118,71 @@ pub async fn run_turn() -> io::Result<()> {
         payload: swarm_terminal::NativeInterviewPayload(payload),
     };
     send_until(&HostClient::new(socket), &request, deadline).await
+}
+
+/// Forwards the plan's usage from Claude's status line (ADR 0238).
+///
+/// Claude runs this after each assistant message. Prints nothing, so the
+/// worker's status line stays empty, and forwards only the compact reading:
+/// the windows, and the signed-in account's email and plan name. An input
+/// with no `rate_limits` yet is not an error; there is nothing to deliver.
+pub async fn run_status_line() -> io::Result<()> {
+    let deadline = Instant::now() + DEADLINE;
+    let (session_id, capability) = identity(
+        &env::var("SWARM_PROVIDER_SESSION").map_err(|_| unavailable())?,
+        &env::var("SWARM_PROVIDER_START_CAPABILITY").map_err(|_| unavailable())?,
+    )?;
+    let descriptor = io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|_| unavailable())?;
+    let input = read_input(
+        &mut std::fs::File::from(descriptor),
+        deadline,
+        swarm_terminal::MAX_STATUS_LINE_INPUT_BYTES,
+    )?;
+    let read_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .ok_or_else(unavailable)?;
+    let Some(payload) = swarm_terminal::read_claude_status_line(&input, read_at, claude_account())
+        .as_ref()
+        .and_then(swarm_terminal::compact_turn_payload)
+    else {
+        return Ok(());
+    };
+    let socket = env::var_os("SWARM_TERMINAL_SOCKET")
+        .map_or_else(default_terminal_socket_path, PathBuf::from);
+    let request = HostRequest::ProviderInterview {
+        session_id,
+        capability,
+        ticket: None,
+        payload: swarm_terminal::NativeInterviewPayload(payload),
+    };
+    send_until(&HostClient::new(socket), &request, deadline).await
+}
+
+/// The account Claude is signed in to, from Claude's own config file where
+/// Claude keeps it: in `CLAUDE_CONFIG_DIR` when that is set, else in the home
+/// directory. This runs as Claude's child, so it sees the file Claude does.
+/// An unreadable or oversized file leaves the account unnamed.
+fn claude_account() -> swarm_terminal::ClaudeAccount {
+    let path = env::var_os("CLAUDE_CONFIG_DIR")
+        .or_else(|| env::var_os("HOME"))
+        .map(|directory| PathBuf::from(directory).join(".claude.json"));
+    let mut bytes = Vec::new();
+    let read = path.map(|path| {
+        std::fs::File::open(path).and_then(|file| {
+            file.take(swarm_terminal::MAX_CLAUDE_CONFIG_BYTES + 1)
+                .read_to_end(&mut bytes)
+        })
+    });
+    if !matches!(read, Some(Ok(_))) || bytes.len() as u64 > swarm_terminal::MAX_CLAUDE_CONFIG_BYTES
+    {
+        return swarm_terminal::ClaudeAccount::default();
+    }
+    swarm_terminal::read_claude_account(&bytes)
 }
 
 async fn run_mode(resume_end: bool, interview: bool) -> io::Result<()> {

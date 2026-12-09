@@ -26,6 +26,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::args().nth(1).as_deref() == Some("provider-turn") {
         return provider_session_start::run_turn().await.map_err(Into::into);
     }
+    if env::args().nth(1).as_deref() == Some("provider-status-line") {
+        return provider_session_start::run_status_line()
+            .await
+            .map_err(Into::into);
+    }
     if env::args().nth(1).as_deref() == Some("provider-session-start") {
         return provider_session_start::run(false).await.map_err(Into::into);
     }
