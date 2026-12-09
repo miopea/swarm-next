@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-08
 - Amends: ADR 0206, decision 1; ADR 0218
+- Amended by: ADR 0237. A subagent's dialog keeps its tool and its wait
+  through the main session's turn, until that subagent's own batch answers it
+  or a Stop lists no subagent running.
 
 ## Context
 
