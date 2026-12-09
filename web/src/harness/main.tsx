@@ -14,7 +14,7 @@ import { SURFACES } from "./surfaces";
 import { supportFixtureResponse } from "./SupportFeedbackFixture";
 import { taskPreviewFixtureResponse } from "./TaskPreviewFixture";
 import { sessionRecoveryResponse } from "./SessionRecoveryFixture";
-import type { PresentationPreferences } from "../api";
+import type { PresentationPreferences, Task, TaskState } from "../api";
 
 /**
  * A place to LOOK at the interface, with no Hive and no credential.
@@ -101,6 +101,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   // The engine card's switch (ADR 0156) echoes what it was set to.
   if (path === "/api/v1/runtime/worker-engine-auto-update" && init?.method === "PUT" && typeof init.body === "string") {
     return json(JSON.parse(init.body));
+  }
+  // A move or a wait change from the task view (ADR 0239) lands on the
+  // fixture's own task, so the dialog can be seen after a change as well as
+  // before it. The wait is the note's text only: parsing it is the store's.
+  const taskChange = /^\/api\/v1\/tasks\/([^/]+)\/(state|wait)$/.exec(path);
+  if (taskChange && (init?.method === "PATCH" || init?.method === "PUT") && typeof init.body === "string") {
+    const tasks = hiveFixture("/api/v1/tasks", new URLSearchParams(url.split("?")[1] ?? "")) as Task[];
+    const task = tasks.find((candidate) => candidate.id === decodeURIComponent(taskChange[1]));
+    const body = JSON.parse(init.body) as { state?: TaskState; note: string };
+    if (task) return json(body.state ? { ...task, state: body.state, lane: undefined, wait: null, blocked_until: null } : { ...task, blocked_note: body.note });
   }
   const recovery = sessionRecoveryResponse(path);
   if (recovery) return recovery;

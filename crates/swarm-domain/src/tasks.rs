@@ -71,6 +71,30 @@ pub enum TaskState {
 }
 
 impl TaskState {
+    /// Every state, in lifecycle order.
+    pub const ALL: [Self; 8] = [
+        Self::Draft,
+        Self::Ready,
+        Self::Active,
+        Self::Blocked,
+        Self::Review,
+        Self::AwaitingRelease,
+        Self::Completed,
+        Self::Abandoned,
+    ];
+
+    /// The states this one may move to, in lifecycle order (ADR 0239).
+    ///
+    /// The operator's task view lists these, so the page offers exactly the
+    /// moves the store accepts instead of keeping its own copy of the rule.
+    #[must_use]
+    pub fn moves(self) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|target| self.can_transition_to(*target))
+            .collect()
+    }
+
     #[must_use]
     pub const fn can_transition_to(self, target: Self) -> bool {
         matches!(

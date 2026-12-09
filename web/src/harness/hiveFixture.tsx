@@ -343,6 +343,22 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
       return { workers: new URLSearchParams(window.location.search).get("history") === "unknown"
         ? [{ worker_id: "demo-history-worker", name: "Petal", freshness: { state: "unknown", reason: "No readable conversation entry in this synthetic workspace" } }]
         : [] };
+    // The lifecycle's moves (ADR 0239), as the API serves them from
+    // TaskState::moves.
+    case "/api/v1/tasks/moves":
+      return {
+        moves: {
+          draft: ["ready", "blocked", "abandoned"],
+          ready: ["active", "blocked", "abandoned"],
+          active: ["blocked", "review", "abandoned"],
+          blocked: ["ready", "active", "abandoned"],
+          review: ["ready", "active", "awaiting_release", "completed", "abandoned"],
+          awaiting_release: ["active", "completed", "abandoned"],
+          completed: [],
+          abandoned: [],
+        },
+        wait_seconds: { min: 3_600, max: 30 * 86_400 },
+      };
     case "/api/v1/tasks":
       if (new URLSearchParams(window.location.search).get("board") === "large") return largeBoardTasks(now);
       if (new URLSearchParams(window.location.search).get("workerLines") === "all") return [...demoTasks, {

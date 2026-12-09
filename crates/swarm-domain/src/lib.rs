@@ -1142,6 +1142,28 @@ mod tests {
         assert!(!TaskState::Blocked.can_transition_to(TaskState::Draft));
     }
 
+    /// The operator's task view lists `moves()` (ADR 0239): it must name each
+    /// move the lifecycle accepts and no other, in lifecycle order.
+    #[test]
+    fn each_state_lists_exactly_the_moves_it_accepts() {
+        for from in TaskState::ALL {
+            let moves = from.moves();
+            for to in TaskState::ALL {
+                assert_eq!(
+                    moves.contains(&to),
+                    from.can_transition_to(to),
+                    "{from} -> {to}"
+                );
+            }
+        }
+        assert_eq!(
+            TaskState::Blocked.moves(),
+            [TaskState::Ready, TaskState::Active, TaskState::Abandoned]
+        );
+        assert!(TaskState::Completed.moves().is_empty());
+        assert!(TaskState::Abandoned.moves().is_empty());
+    }
+
     #[test]
     fn hive_membership_is_exclusive_and_requires_leaving_first() {
         let operator_id = OperatorId::new();

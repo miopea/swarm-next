@@ -2212,6 +2212,26 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 .task-detail-editor section:first-child { display: grid; gap: 7px; }
 .task-detail-editor textarea { min-height: 8rem; resize: vertical; }
 .task-detail-editor select { max-width: 16rem; }
+/* The task view's status control (ADR 0239). Closed, it is a row between the
+   summary and the brief, which keeps the row that scrolls. Open, it takes that
+   row and the brief and its footer step aside until it closes. */
+.task-detail-dialog:has(> .task-status-editor) { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+.task-detail-dialog:has(> .task-status-editor[data-open]) { grid-template-rows: auto auto minmax(0, 1fr); }
+.task-status-editor { display: grid; align-content: start; gap: 10px; min-height: 0; padding: 12px 22px; border-bottom: 1px solid var(--line); }
+.task-status-editor[data-open] { padding-bottom: 0; overflow-y: auto; overscroll-behavior: contain; border-bottom: 0; }
+.task-status-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.task-status-editor-head h3 { margin: 0; font-size: .92rem; }
+.task-status-form { display: grid; gap: 7px; max-width: 36rem; }
+.task-status-form > label, .task-wait-editor > label { font-size: .78rem; font-weight: 700; }
+.task-status-form select { max-width: 20rem; }
+.task-status-form textarea { min-height: 4.5rem; resize: vertical; }
+.task-wait-editor { display: grid; gap: 7px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-soft); }
+.task-wait-editor legend { padding: 0 4px; font-size: .78rem; font-weight: 700; }
+.task-wait-editor input[type="datetime-local"] { max-width: 16rem; }
+.task-wait-kinds { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.task-wait-kinds label { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; }
+/* Kept in view while the section scrolls, so the change can always be sent. */
+.task-status-actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 8px 0 12px; background: var(--panel-raised); }
 .development-build-landed { margin: 0; font-size: .78rem; color: var(--good); font-weight: 500; }
 /* Written with paragraphs in it, so it is shown with them. */
 .task-state.unverified { color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent); }
@@ -3004,6 +3024,9 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .task-detail-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .task-detail-summary > span:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .task-detail-content { padding: 16px 15px 22px; }
+  .task-status-editor { padding: 12px 15px; }
+  .task-status-actions button { flex: 1; }
+  .task-status-actions button, .task-status-editor-head button { min-height: 44px; }
   .task-detail-gallery { grid-template-columns: minmax(0, 1fr); }
   .task-detail-attachments li, .task-detail-error { align-items: stretch; flex-direction: column; }
   .feedback-dialog { width: 100%; max-height: calc(100dvh - 20px); padding: 17px; border-radius: var(--radius-md); }

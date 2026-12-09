@@ -5662,6 +5662,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/v1/tasks/activity", get(tasks::recent_task_activity))
         .route("/api/v1/tasks/removed", get(tasks::list_removed_tasks))
         .route("/api/v1/tasks/settled", get(tasks::list_settled_tasks))
+        .route("/api/v1/tasks/moves", get(tasks::task_moves))
         .route(
             "/api/v1/tasks/{task_id}",
             patch(tasks::update_task).delete(tasks::remove_task),
@@ -5699,6 +5700,7 @@ fn api_router(state: AppState) -> Router {
             "/api/v1/tasks/{task_id}/state",
             patch(tasks::transition_task),
         )
+        .route("/api/v1/tasks/{task_id}/wait", put(tasks::change_task_wait))
         .route(
             "/api/v1/tasks/{task_id}/assignment",
             put(tasks::assign_task),
@@ -25930,6 +25932,106 @@ mod tests {
             response_json(response).await["code"],
             "task_transition_rejected"
         );
+    }
+
+    /// The task view reads each state's moves and the wait range from the API,
+    /// and changes a Blocked task's wait in place (ADR 0239).
+    #[tokio::test]
+    async fn the_task_view_reads_its_moves_and_changes_a_wait_in_place() {
+        let store = TaskStore::in_memory().unwrap();
+        let task = store.create_task("Scheduled work", "/workspace").unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
+        store
+            .transition_task_with_note(
+                task.id,
+                TaskState::Blocked,
+                &format!(
+                    "Blocked until: {}",
+                    swarm_domain::format_rfc3339_seconds(now + 86_400)
+                ),
+            )
+            .unwrap();
+        let app = router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(store.clone()),
+        );
+        let request = |method: &str, uri: String, body: Option<String>| {
+            let builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("authorization", "Bearer secret")
+                .header("content-type", "application/json");
+            builder
+                .body(body.map_or_else(Body::empty, Body::from))
+                .unwrap()
+        };
+
+        let unauthorized = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/tasks/moves")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let moves = app
+            .clone()
+            .oneshot(request("GET", "/api/v1/tasks/moves".into(), None))
+            .await
+            .unwrap();
+        assert_eq!(moves.status(), StatusCode::OK);
+        let moves = response_json(moves).await;
+        assert_eq!(
+            moves["moves"]["blocked"],
+            serde_json::json!(["ready", "active", "abandoned"])
+        );
+        assert_eq!(moves["moves"]["completed"], serde_json::json!([]));
+        assert_eq!(moves["wait_seconds"]["min"], 3_600);
+        assert_eq!(moves["wait_seconds"]["max"], 30 * 86_400);
+
+        let later = now + 3 * 86_400;
+        let changed = app
+            .clone()
+            .oneshot(request(
+                "PUT",
+                format!("/api/v1/tasks/{}/wait", task.id),
+                Some(
+                    serde_json::json!({
+                        "note": format!("Blocked until: {}", swarm_domain::format_rfc3339_seconds(later)),
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(changed.status(), StatusCode::OK);
+        let changed = response_json(changed).await;
+        assert_eq!(changed["state"], "blocked");
+        assert_eq!(changed["blocked_until"], later);
+        assert_eq!(store.get_task(task.id).unwrap().blocked_until, Some(later));
+
+        let refused = app
+            .oneshot(request(
+                "PUT",
+                format!("/api/v1/tasks/{}/wait", task.id),
+                Some(r#"{"note":"No wait named here."}"#.into()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(refused).await["code"], "invalid_task_wait");
+        assert_eq!(store.get_task(task.id).unwrap().blocked_until, Some(later));
     }
 
     #[tokio::test]

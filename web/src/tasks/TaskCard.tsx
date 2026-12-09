@@ -35,6 +35,10 @@ export type TaskCardProps = {
   onUpdate: (task: Task, input: TaskUpdateInput) => Promise<void>;
   onRemove: (task: Task) => Promise<void>;
   onTransition: (task: Task, state: TaskState, note?: string) => Promise<void>;
+  /** From the task view: moves it and rejects with the server's reason (ADR 0239). */
+  onMove?: (task: Task, state: TaskState, note: string) => Promise<void>;
+  /** From the task view: changes what a Blocked task waits on, in place (ADR 0239). */
+  onChangeWait?: (task: Task, note: string) => Promise<void>;
   onAssign: (task: Task, workerId: string) => Promise<void>;
   onStartWorker: (task: Task) => Promise<void>;
   onOpenWorker: (sessionId: string) => void;
@@ -59,7 +63,7 @@ export type TaskCardProps = {
   onDragEnd: () => void;
 };
 
-export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, operatorToken, workers, busy, onUpdate, onRemove, onTransition, onAssign, onStartWorker, onOpenWorker, onOpenTask, onOpenNeedsYou, prerequisiteCandidates = [], onPrerequisiteChanged, onFetchActivity, onFetchJiraComments, onAddJiraComment, onRetryJira, canMoveEarlier, canMoveLater, onMoveEarlier, onMoveLater, onDropBefore, dropTarget, onDragTarget, onDragLeave, onDragStart, onDragEnd }: TaskCardProps) {
+export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, operatorToken, workers, busy, onUpdate, onRemove, onTransition, onMove, onChangeWait, onAssign, onStartWorker, onOpenWorker, onOpenTask, onOpenNeedsYou, prerequisiteCandidates = [], onPrerequisiteChanged, onFetchActivity, onFetchJiraComments, onAddJiraComment, onRetryJira, canMoveEarlier, canMoveLater, onMoveEarlier, onMoveLater, onDropBefore, dropTarget, onDragTarget, onDragLeave, onDragStart, onDragEnd }: TaskCardProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [activity, setActivity] = useState<TaskActivityPage>();
   const [historyError, setHistoryError] = useState(false);
@@ -186,7 +190,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
           top of the assignment cell. */}
       {discussionMounted && jiraLink && <div className="task-card-panel" hidden={!discussionOpen}><JiraDiscussion taskId={task.id} issueKey={jiraLink.issue_key} onFetch={onFetchJiraComments} onAdd={onAddJiraComment} /></div>}
       {emailDetailsMounted && emailSources.length > 0 && <div className="task-card-panel" hidden={!emailDetailsOpen}><EmailResolutionPanel operatorToken={operatorToken} task={task} sources={emailSources} /></div>}
-      {detailsOpen && <TaskDetailDialog task={task} jiraLink={jiraLink} emailSources={emailSources} operatorToken={operatorToken} busy={busy} onClose={() => setDetailsOpen(false)} onSave={(input) => onUpdate(task, input)} onRemove={() => onRemove(task)} />}
+      {detailsOpen && <TaskDetailDialog task={task} jiraLink={jiraLink} emailSources={emailSources} operatorToken={operatorToken} busy={busy} onClose={() => setDetailsOpen(false)} onSave={(input) => onUpdate(task, input)} onRemove={() => onRemove(task)} onMove={onMove && ((state, note) => onMove(task, state, note))} onChangeWait={onChangeWait && ((note) => onChangeWait(task, note))} />}
       {prerequisitesOpen && onPrerequisiteChanged && <TaskPrerequisiteDialog task={task} candidates={prerequisiteCandidates} operatorToken={operatorToken} onChanged={onPrerequisiteChanged} onClose={() => setPrerequisitesOpen(false)} />}
     </article>
   );

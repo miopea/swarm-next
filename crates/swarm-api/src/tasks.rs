@@ -426,6 +426,56 @@ pub(super) async fn transition_task(
     Ok(Json(task).into_response())
 }
 
+#[derive(Debug, Deserialize)]
+pub(super) struct ChangeTaskWaitRequest {
+    note: String,
+}
+
+/// The moves each state allows, and the range a wait's time must fall in, so
+/// the task view offers what the store accepts without a copy of either rule
+/// (ADR 0239).
+pub(super) async fn task_moves(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let moves: serde_json::Map<String, serde_json::Value> = TaskState::ALL
+        .into_iter()
+        .map(|from| {
+            let to = from
+                .moves()
+                .iter()
+                .map(|to| to.to_string().into())
+                .collect();
+            (from.to_string(), serde_json::Value::Array(to))
+        })
+        .collect();
+    Ok(Json(serde_json::json!({
+        "moves": moves,
+        "wait_seconds": {
+            "min": swarm_domain::MIN_WAIT_SECONDS,
+            "max": swarm_domain::MAX_WAIT_SECONDS,
+        },
+    }))
+    .into_response())
+}
+
+/// The operator changes what a Blocked task waits on, in place (ADR 0239).
+pub(super) async fn change_task_wait(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(request): Json<ChangeTaskWaitRequest>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let task_id = parse_task_id(&task_id)?;
+    let task = task_service(&state)?
+        .change_operator_task_wait(task_id, &request.note)
+        .map_err(application_error)?;
+    state.control_room_notify.notify_waiters();
+    Ok(Json(task).into_response())
+}
+
 pub(super) async fn assign_task(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
