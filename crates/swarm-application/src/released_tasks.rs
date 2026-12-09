@@ -57,7 +57,8 @@ pub fn release_carrying_every_commit(tags_by_commit: &[Vec<String>]) -> Option<S
 /// and an upstream project's bare versions (`1.13.1`) release nothing a task
 /// is about. A pre-release such as `v2.0.0-rc.1` does not count either: it
 /// is not the release.
-fn is_release_tag(tag: &str) -> bool {
+#[must_use]
+pub fn is_release_tag(tag: &str) -> bool {
     tag.strip_prefix('v').is_some_and(|version| {
         version
             .split('.')
@@ -86,8 +87,54 @@ const NAMED_COMMITS: usize = 5;
 /// SAYS WHAT WAS CHECKED AND WHAT WAS NOT. A tag proves the work was released,
 /// not that any particular machine is running it, and a reader six weeks from
 /// now cannot tell those apart from a version number alone.
+///
+/// `squashed` names the recorded branch commits no tag holds, which the release
+/// carries through the squash that replaced them on the default branch. They
+/// are named apart, because for them `git tag --contains` said nothing and a
+/// patch comparison said yes.
 #[must_use]
-pub fn release_deployment_reference(tag: &str, shas: &[String], workspace: &str) -> String {
+pub fn release_deployment_reference(
+    tag: &str,
+    shas: &[String],
+    squashed: &[String],
+    workspace: &str,
+) -> String {
+    let checked = if squashed.is_empty() {
+        format!(
+            "git tag --contains reports this release carries every commit recorded here ({}), \
+             and",
+            named_commits(shas)
+        )
+    } else {
+        let listed = shas
+            .iter()
+            .filter(|sha| !squashed.contains(sha))
+            .cloned()
+            .collect::<Vec<_>>();
+        let (verb, them) = if squashed.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        format!(
+            "this release carries every commit recorded here. git tag --contains lists {}, \
+             and {} {verb} carried by the squash that replaced {them}, read as the same git \
+             patch-id with no context lines;",
+            named_commits(&listed),
+            named_commits(squashed)
+        )
+    };
+    let reference = format!(
+        "{tag}: {checked} the tagged commit is on a remote branch, so the tag is pushed rather \
+         than local only. Recorded automatically when the tag appeared in {workspace}. No \
+         running version was read: this is evidence the work was RELEASED, not that a \
+         particular machine is running it."
+    );
+    truncate_to_budget(reference)
+}
+
+/// The first [`NAMED_COMMITS`] commits, shortened, and how many more there are.
+fn named_commits(shas: &[String]) -> String {
     let mut named = shas
         .iter()
         .take(NAMED_COMMITS)
@@ -97,14 +144,7 @@ pub fn release_deployment_reference(tag: &str, shas: &[String], workspace: &str)
     if shas.len() > NAMED_COMMITS {
         let _ = write!(named, " and {} more", shas.len() - NAMED_COMMITS);
     }
-    let reference = format!(
-        "{tag}: git tag --contains reports this release carries every commit recorded here \
-         ({named}), and the tagged commit is on a remote branch, so the tag is pushed rather \
-         than local only. Recorded automatically when the tag appeared in {workspace}. No \
-         running version was read: this is evidence the work was RELEASED, not that a \
-         particular machine is running it."
-    );
-    truncate_to_budget(reference)
+    named
 }
 
 /// Keeps a reference inside the store's limit on a character boundary.
@@ -213,18 +253,63 @@ mod tests {
         let reference = release_deployment_reference(
             "v1.8.1",
             &["5d0b76bb".to_owned(), "44203afe".to_owned()],
+            &[],
             "/home/operator/projects/swarm-next",
         );
-        assert!(reference.starts_with("v1.8.1:"), "{reference}");
-        assert!(reference.contains("5d0b76bb"), "{reference}");
-        assert!(reference.contains("44203afe"), "{reference}");
+        // Word for word what it said before squashes were read: the reference
+        // keys a recorded deployment, so a new wording would record again.
+        assert!(
+            reference.starts_with(
+                "v1.8.1: git tag --contains reports this release carries every commit recorded \
+                 here (5d0b76bb, 44203afe), and the tagged commit is on a remote branch"
+            ),
+            "{reference}"
+        );
         assert!(
             reference.contains("/home/operator/projects/swarm-next"),
             "{reference}"
         );
         // The claim this record must never be mistaken for.
         assert!(reference.contains("not that a"), "{reference}");
+        assert!(!reference.contains("squash"), "{reference}");
         assert!(reference.len() <= MAX_DEPLOYMENT_FIELD_BYTES, "{reference}");
+    }
+
+    #[test]
+    fn a_branch_commit_carried_by_its_squash_is_named_apart() {
+        // `git tag --contains` said nothing about the branch commit; a patch
+        // comparison said its squash carries it. The record says which is which.
+        let reference = release_deployment_reference(
+            "v1.32.1",
+            &[
+                "e07a8bac29acbd4e73c58386b59486fda4553a3f".to_owned(),
+                "a2f389c96c2fb51e3aa3ce010436eeef2dda2235".to_owned(),
+            ],
+            &["e07a8bac29acbd4e73c58386b59486fda4553a3f".to_owned()],
+            "/home/operator/projects/an-app-2",
+        );
+        assert!(
+            reference.contains(
+                "git tag --contains lists a2f389c96c2f, and e07a8bac29ac is carried by the \
+                 squash that replaced it,"
+            ),
+            "{reference}"
+        );
+        assert!(!reference.contains("reports"), "{reference}");
+        assert_eq!(reference.matches("e07a8bac29ac").count(), 1, "{reference}");
+        assert!(reference.contains("not that a"), "{reference}");
+        assert!(reference.len() <= MAX_DEPLOYMENT_FIELD_BYTES, "{reference}");
+
+        let two = release_deployment_reference(
+            "v1.32.1",
+            &["aa".to_owned(), "bb".to_owned(), "cc".to_owned()],
+            &["aa".to_owned(), "bb".to_owned()],
+            "/w",
+        );
+        assert!(
+            two.contains("lists cc, and aa, bb are carried by the squash that replaced them,"),
+            "{two}"
+        );
     }
 
     #[test]
@@ -235,17 +320,21 @@ mod tests {
         let shas = (0..200)
             .map(|index| format!("{index:040x}"))
             .collect::<Vec<_>>();
-        let reference = release_deployment_reference(
-            &"v1.8.1-with-an-unreasonable-name".repeat(20),
-            &shas,
-            &"/home/operator/a/very/deeply/nested/workspace".repeat(20),
-        );
-        assert!(
-            reference.len() <= MAX_DEPLOYMENT_FIELD_BYTES,
-            "{} bytes",
-            reference.len()
-        );
-        assert!(reference.ends_with("..."), "an elision must be visible");
+        // Both wordings: none squashed, and half of them squashed.
+        for squashed in [&[][..], &shas[..100]] {
+            let reference = release_deployment_reference(
+                &"v1.8.1-with-an-unreasonable-name".repeat(20),
+                &shas,
+                squashed,
+                &"/home/operator/a/very/deeply/nested/workspace".repeat(20),
+            );
+            assert!(
+                reference.len() <= MAX_DEPLOYMENT_FIELD_BYTES,
+                "{} bytes",
+                reference.len()
+            );
+            assert!(reference.ends_with("..."), "an elision must be visible");
+        }
     }
 
     #[test]
@@ -253,7 +342,7 @@ mod tests {
         let shas = (0..9)
             .map(|index| format!("{index:012x}"))
             .collect::<Vec<_>>();
-        let reference = release_deployment_reference("v2.0.0", &shas, "/w");
+        let reference = release_deployment_reference("v2.0.0", &shas, &[], "/w");
         assert!(reference.contains("and 4 more"), "{reference}");
     }
 }
