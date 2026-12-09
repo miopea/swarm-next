@@ -19,9 +19,14 @@ else the release carries.
 
 ## Next release
 
+## 1.32.1
+
+You can change a task's status from the task itself, and the board's lanes now say what a blocked task waits on: Blocked is a wait on another task, Waiting on names the person, and Scheduled holds only a task's own date. A development Hive whose branch was squashed into main can reload from main again.
+
+This release has no database update. It brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update. Engine protocol 19, unchanged: install with `swarm-package update`.
+
 ### New features
 - Change a task's status from the task itself. Edit, then Change status, offers every move its state allows, so a Scheduled task can go back to Ready early. On a blocked task you can also change its date, or what it waits on, without waking its worker. Each change is kept in the task's history under your name.
-
 - Blocked now means waiting on another task. A task waiting on a dated task is Blocked, not Scheduled, and its row says "Blocked by" that task, with its date. Waits on you, Queen, a decision or someone outside are under Waiting on, which names who. Scheduled is only a task's own date, and a Check is Blocked by the work it checks until that is deployed.
 - A task whose blocking work was abandoned goes to Queen to decide, instead of staying Blocked for good. A block has to name a task, a person or a date that is still current.
 
