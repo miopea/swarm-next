@@ -320,18 +320,21 @@ mod tests {
         let shas = (0..200)
             .map(|index| format!("{index:040x}"))
             .collect::<Vec<_>>();
-        let reference = release_deployment_reference(
-            &"v1.8.1-with-an-unreasonable-name".repeat(20),
-            &shas,
-            &shas[..100],
-            &"/home/operator/a/very/deeply/nested/workspace".repeat(20),
-        );
-        assert!(
-            reference.len() <= MAX_DEPLOYMENT_FIELD_BYTES,
-            "{} bytes",
-            reference.len()
-        );
-        assert!(reference.ends_with("..."), "an elision must be visible");
+        // Both wordings: none squashed, and half of them squashed.
+        for squashed in [&[][..], &shas[..100]] {
+            let reference = release_deployment_reference(
+                &"v1.8.1-with-an-unreasonable-name".repeat(20),
+                &shas,
+                squashed,
+                &"/home/operator/a/very/deeply/nested/workspace".repeat(20),
+            );
+            assert!(
+                reference.len() <= MAX_DEPLOYMENT_FIELD_BYTES,
+                "{} bytes",
+                reference.len()
+            );
+            assert!(reference.ends_with("..."), "an elision must be visible");
+        }
     }
 
     #[test]

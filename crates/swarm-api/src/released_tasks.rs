@@ -27,6 +27,7 @@
 //!   and the reference says so in as many words.
 
 use std::path::Path;
+use std::process::Command;
 
 use swarm_application::{
     is_release_tag, release_carrying_every_commit, release_deployment_reference,
@@ -213,9 +214,7 @@ fn carry_squashed_commits(
     if squash_changes.is_empty() {
         return Vec::new();
     }
-    let is_ancestor = |older: &str, newer: &str| {
-        git_output(workspace, &["merge-base", "--is-ancestor", older, newer]).is_some()
-    };
+    let is_ancestor = |older: &str, newer: &str| ancestry(workspace, older, newer) == Some(true);
     let mut carried = Vec::new();
     for &tip in &unreleased {
         let tip_sha = commits[tip].sha.as_str();
@@ -247,8 +246,10 @@ fn carry_squashed_commits(
         let Some(squash) = carried
             .iter()
             .find(|carried| {
+                // Below the base only on git's own "no": a failed read lends
+                // nothing.
                 (carried.tip == commit || is_ancestor(sha, &commits[carried.tip].sha))
-                    && !is_ancestor(sha, &carried.base)
+                    && ancestry(workspace, sha, &carried.base) == Some(false)
             })
             .map(|carried| carried.squash)
         else {
@@ -261,6 +262,26 @@ fn carry_squashed_commits(
         squashed.push(sha.to_owned());
     }
     squashed
+}
+
+/// Whether `older` is `newer` or one of its ancestors, or `None` when git
+/// cannot say.
+///
+/// ⚠️ NOT `git_output(...).is_some()`. `merge-base --is-ancestor` answers no
+/// with exit 1 and fails with 128, and that reads both as `None`. Where a "no"
+/// lends a release, a failed read would lend it too.
+fn ancestry(workspace: &Path, older: &str, newer: &str) -> Option<bool> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args(["merge-base", "--is-ancestor", older, newer])
+        .output()
+        .ok()?;
+    match output.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 /// The patch id of everything `to` changed since `from`, read with no context
@@ -300,7 +321,7 @@ mod tests {
         CommitRepositoryState, CommitVerdict, TaskCommit, TaskCommitReport, TaskId,
     };
 
-    use super::{Carried, release_carrying};
+    use super::{Carried, ancestry, release_carrying};
 
     /// A real repository, because the question is what git says.
     ///
@@ -675,5 +696,28 @@ mod tests {
     fn a_workspace_that_is_not_a_repository_carries_nothing() {
         let elsewhere = tempfile::tempdir().unwrap();
         assert_eq!(carried_tag(&report(elsewhere.path(), &["246e98ba"])), None);
+    }
+
+    /// A "no" from git lends a release below a squash's base, so a failed read
+    /// must never look like one.
+    #[test]
+    fn ancestry_tells_a_no_from_a_failed_read() {
+        let repository = repository();
+        let root = repository.commit("root");
+        let first = repository.commit("first");
+        let second = repository.commit("second");
+        let checkout = repository.checkout.as_path();
+
+        assert_eq!(ancestry(checkout, &first, &second), Some(true));
+        assert_eq!(ancestry(checkout, &second, &first), Some(false));
+        assert_eq!(
+            ancestry(checkout, &format!("{first}^"), &second),
+            Some(true)
+        );
+        // A base just before a root commit names nothing, so git cannot say.
+        assert_eq!(ancestry(checkout, &first, &format!("{root}^")), None);
+        assert_eq!(ancestry(checkout, &"0".repeat(40), &second), None);
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert_eq!(ancestry(elsewhere.path(), &first, &second), None);
     }
 }
