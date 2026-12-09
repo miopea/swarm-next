@@ -1213,6 +1213,21 @@ test("task metadata resumes its ordinary status after delivery and respects late
   expect(within(screen.getByRole("region", { name: "Swarm details" })).getByText("Blocked")).toBeVisible();
 });
 
+test("the task view stays open over its task when a move takes the task to another tab (ADR 0239)", () => {
+  const scheduled = { ...task, state: "blocked" as const, assigned_worker_id: worker.id, lane: "scheduled" as const, blocked_until: 4_000_000_000,
+    wait: { kind: "date" as const, needs: "", party: null, resume_at: 4_000_000_000, done_at: null, cleared: false } };
+  const { props, rerender } = renderBoard({ tasks: [scheduled], onMove: vi.fn(), onChangeWait: vi.fn() });
+  const card = openCard(scheduled);
+  fireEvent.click(card.getByRole("button", { name: "Edit" }));
+  fireEvent.change(screen.getByLabelText("Work brief"), { target: { value: "An edit not yet saved" } });
+
+  rerender(<Board {...props} tasks={[{ ...scheduled, state: "ready", lane: undefined, wait: null, blocked_until: null }]} />);
+  const dialog = within(screen.getByRole("dialog", { name: "Review and edit task" }));
+  expect(dialog.getByLabelText("Task summary")).toHaveTextContent("Assigned");
+  expect(dialog.getByLabelText("Work brief")).toHaveValue("An edit not yet saved");
+  expect(screen.getByRole("tab", { name: /^Ready / })).toHaveAttribute("aria-selected", "true");
+});
+
 test("shows the shared queue hold reason and drops stale delivery or ownership evidence", () => {
   const queued = { ...task, state: "ready" as const, assigned_worker_id: worker.id, dispatch_state: "queued" as const };
   const heldBriefings = [{ task_id: task.id, title: task.title, worker_id: worker.id,

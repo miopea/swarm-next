@@ -9,6 +9,7 @@ import {
   type JiraTaskLink,
   type Task,
   type TaskPriority,
+  type TaskState,
   type TaskUpdateInput,
 } from "../api";
 import { useModalFocus } from "../shared/useModalFocus";
@@ -18,6 +19,7 @@ import ImageViewer from "../shared/ImageViewer";
 import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
 import { priorityLabels, taskStateLabel } from "./TaskMetadata";
 import { waitLabel } from "./taskWait";
+import TaskStatusEditor from "./TaskStatusEditor";
 
 type LoadedImage = JiraTaskAttachment & { url: string };
 const noEmailSources: EmailTaskSource[] = [];
@@ -26,7 +28,7 @@ const nextMoveLabels = {
   release: "Shipping", nobody: "No next move",
 };
 
-export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, operatorToken, busy, onClose, onSave, onRemove }: {
+export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, operatorToken, busy, onClose, onSave, onRemove, onMove, onChangeWait }: {
   task: Task;
   jiraLink?: JiraTaskLink;
   emailSources?: EmailTaskSource[];
@@ -35,6 +37,10 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
   onClose: () => void;
   onSave: (input: TaskUpdateInput) => Promise<void>;
   onRemove: () => Promise<void>;
+  /** Moves the task to another state; rejects with the server's reason (ADR 0239). */
+  onMove?: (state: TaskState, note: string) => Promise<void>;
+  /** Changes what a Blocked task waits on, in place (ADR 0239). */
+  onChangeWait?: (note: string) => Promise<void>;
 }) {
   const titleId = useId();
   const formId = useId();
@@ -52,6 +58,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
   const [removeConfirm, setRemoveConfirm] = useState(false);
   const [removeFailed, setRemoveFailed] = useState(false);
   const [closeConfirm, setCloseConfirm] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const titleInput = useRef<HTMLInputElement>(null);
   const keepTaskButton = useRef<HTMLButtonElement>(null);
@@ -70,6 +77,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
     || instruction !== (task.operator_instruction ?? "")
     || priority !== task.priority;
   function requestClose() {
+    if (statusOpen) return setStatusOpen(false);
     if (removeConfirm) return setRemoveConfirm(false);
     if (closeConfirm) return setCloseConfirm(false);
     if (dirty) return setCloseConfirm(true);
@@ -179,7 +187,19 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
           {jiraLink && <span><small>Project</small><strong>{jiraLink.project_name}</strong></span>}
           {jiraLink && <span><small>Jira assignee</small><strong>{jiraLink.jira_assignee_name || "Unassigned"}</strong></span>}
         </div>
-        <form id={formId} className="task-detail-content task-detail-editor" onSubmit={(event) => void submit(event)}>
+        {onMove && onChangeWait && (
+          <TaskStatusEditor
+            task={task}
+            operatorToken={operatorToken}
+            busy={busy}
+            open={statusOpen}
+            onOpen={() => { setStatusOpen(true); setCloseConfirm(false); setRemoveConfirm(false); }}
+            onClose={() => setStatusOpen(false)}
+            onMove={onMove}
+            onChangeWait={onChangeWait}
+          />
+        )}
+        {!statusOpen && <><form id={formId} className="task-detail-content task-detail-editor" onSubmit={(event) => void submit(event)}>
           <section>
             <label htmlFor={`detail-title-${task.id}`}>Title</label>
             <input ref={titleInput} id={`detail-title-${task.id}`} value={title} onChange={(event) => setTitle(event.target.value)} aria-invalid={titleTooLong || undefined} />
@@ -244,7 +264,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
             {removeFailed && <small className="task-detail-save-error" role="alert">The task was not removed. Nothing changed—try again when the connection is ready.</small>}
           </div>
           <button form={formId} disabled={busy || !title.trim() || titleTooLong}>{busy ? "Saving…" : "Save changes"}</button></>}
-        </footer>
+        </footer></>}
       </section>
     </div></ModalPortal>
   );

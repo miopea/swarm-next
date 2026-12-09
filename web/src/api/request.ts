@@ -14,8 +14,11 @@ export class RuntimeRequestError extends Error {
    * Carried so a caller can act on WHICH refusal this was without matching the
    * prose, which is written for people and may change. Optional because some
    * failures (a proxy, an empty body) have none.
+   *
+   * `reason` is the server's own sentence, for a page that shows a person why
+   * the request was refused without the status line in front of it.
    */
-  constructor(public readonly status: number, message: string, public readonly code?: string) {
+  constructor(public readonly status: number, message: string, public readonly code?: string, public readonly reason?: string) {
     super(message);
     this.name = "RuntimeRequestError";
   }
@@ -30,16 +33,16 @@ export async function authenticatedFetch(
   if (operatorToken !== BROWSER_SESSION_AUTH) headers.set("Authorization", `Bearer ${operatorToken}`);
   const response = await fetch(url, { ...init, headers, cache: "no-store", credentials: "same-origin" });
   if (!response.ok) {
-    let detail = "";
+    let reason: string | undefined;
     let code: string | undefined;
     try {
       const body = (await response.json()) as { message?: string; code?: string };
-      detail = body.message ? `: ${body.message}` : "";
+      reason = body.message || undefined;
       code = typeof body.code === "string" ? body.code : undefined;
     } catch {
       // Some infrastructure failures return an empty or non-JSON response.
     }
-    throw new RuntimeRequestError(response.status, `Runtime request returned ${response.status}${detail}`, code);
+    throw new RuntimeRequestError(response.status, `Runtime request returned ${response.status}${reason ? `: ${reason}` : ""}`, code, reason);
   }
   return response;
 }

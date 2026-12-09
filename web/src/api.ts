@@ -62,6 +62,8 @@ export {
   restoreTask,
   completeTaskWait,
   answerTaskWait,
+  changeTaskWait,
+  fetchTaskMoves,
   transitionTask,
   updateTask,
 } from "./api/tasks";
@@ -187,6 +189,7 @@ export type {
   TaskCreateInput,
   TaskDraftInput,
   TaskLane,
+  TaskMoves,
   TaskPriority,
   TaskState,
   TaskUpdateInput,

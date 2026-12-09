@@ -394,6 +394,35 @@ export async function transitionTask(operatorToken: string, taskId: string, stat
   return response.json() as Promise<Task>;
 }
 
+/** The moves each state allows, and the range a wait's time must fall in (ADR 0239). */
+export type TaskMoves = {
+  moves: Record<TaskState, TaskState[]>;
+  /** A date or a Recheck is this many seconds ahead, at least and at most. */
+  wait_seconds: { min: number; max: number };
+};
+
+/**
+ * Reads the lifecycle's moves from the server, so the task view offers what
+ * the store accepts rather than keeping its own copy of the rule (ADR 0239).
+ */
+export async function fetchTaskMoves(operatorToken: string, signal?: AbortSignal): Promise<TaskMoves> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/tasks/moves", { signal });
+  return response.json() as Promise<TaskMoves>;
+}
+
+/**
+ * Changes what a Blocked task waits on, in place, from the same note lines a
+ * block takes (ADR 0239). The task stays Blocked and its worker is not woken.
+ */
+export async function changeTaskWait(operatorToken: string, taskId: string, note: string): Promise<Task> {
+  const response = await authenticatedFetch(operatorToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/wait`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ note }),
+  });
+  return response.json() as Promise<Task>;
+}
+
 /**
  * Assigns a task to a worker. `shared` routes it to that worker's repository
  * instead, where two or more workers share it; without it, a worker in a

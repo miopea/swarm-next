@@ -5,7 +5,7 @@ import TaskCiStatus from "./TaskCiStatus";
 import { taskAge, taskAgeTitle, taskCreatedOn } from "./taskAge";
 import { repositoryOf } from "./taskBoardModel";
 
-const stateLabels: Record<TaskState, string> = {
+export const stateLabels: Record<TaskState, string> = {
   draft: "Draft",
   ready: "Ready",
   active: "In progress",

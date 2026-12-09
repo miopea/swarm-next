@@ -66,6 +66,10 @@ type Props = {
   onRemove: (task: Task) => Promise<void>;
   onRestore: (task: Task) => Promise<void>;
   onTransition: (task: Task, state: TaskState, note?: string) => Promise<void>;
+  /** From the task view: moves it and rejects with the server's reason (ADR 0239). */
+  onMove?: (task: Task, state: TaskState, note: string) => Promise<void>;
+  /** From the task view: changes what a Blocked task waits on, in place (ADR 0239). */
+  onChangeWait?: (task: Task, note: string) => Promise<void>;
   onAssign: (task: Task, workerId: string) => Promise<void>;
   onStartWorker: (task: Task) => Promise<void>;
   onOpenWorker: (sessionId: string) => void;
@@ -141,6 +145,8 @@ export default function TaskBoard({
   onRemove,
   onRestore,
   onTransition,
+  onMove,
+  onChangeWait,
   onAssign,
   onStartWorker,
   onOpenWorker,
@@ -326,7 +332,14 @@ export default function TaskBoard({
     projectTaskQueues(tasks, heldBriefings ?? [], []).heldBriefings.map(briefing => [briefing.task_id, briefing]),
   ), [tasks, heldBriefings]);
   const now = Date.now();
-  const taskView = buildTaskBoardView(tasks, jiraTaskLinks, workers, view, new Set(emailTaskSources.map((item) => item.task_id)), now);
+  // An open card follows its task to its new state, so a move made from the
+  // card, or by a worker while the operator reads it, does not lose the card.
+  // The rows come from the task's new tab in the same render: a render without
+  // it would unmount the card, and the task view open over it (ADR 0239).
+  const openTask = view.open ? tasks.find((task) => task.id === view.open) : undefined;
+  const openTab = openTask ? tabOf(openTask) : null;
+  const shownView = openTab && openTab !== view.tab ? { ...view, tab: openTab } : view;
+  const taskView = buildTaskBoardView(tasks, jiraTaskLinks, workers, shownView, new Set(emailTaskSources.map((item) => item.task_id)), now);
   const repositories = useMemo(() => repositoryChoices(tasks), [tasks]);
   useEffect(() => {
     let cancelled = false;
@@ -379,10 +392,7 @@ export default function TaskBoard({
   const taskReorder = useReorderDrag(rows.map((task) => task.id), (taskIds) => void onReorder(withOthersInPlace(taskView.queueOrder, taskIds)));
   const draggedTask = tasks.find((task) => task.id === taskReorder.draggedId);
 
-  // An open card follows its task to its new state, so a move made from the
-  // card, or by a worker while the operator reads it, does not lose the card.
-  const openTask = view.open ? tasks.find((task) => task.id === view.open) : undefined;
-  const openTab = openTask ? tabOf(openTask) : null;
+  // The view itself takes the tab, so the selected tab says where the card is.
   useEffect(() => {
     if (openTab && openTab !== view.tab) onViewChange?.({ tab: openTab });
   }, [openTab]);
@@ -451,6 +461,8 @@ export default function TaskBoard({
         onUpdate={onUpdate}
         onRemove={onRemove}
         onTransition={onTransition}
+        onMove={onMove}
+        onChangeWait={onChangeWait}
         onAssign={onAssign}
         onStartWorker={onStartWorker}
         onOpenWorker={onOpenWorker}
@@ -752,6 +764,8 @@ export default function TaskBoard({
                 onUpdate={onUpdate}
                 onRemove={onRemove}
                 onTransition={onTransition}
+                onMove={onMove}
+                onChangeWait={onChangeWait}
                 onAssign={onAssign}
                 onStartWorker={onStartWorker}
                 onOpenWorker={onOpenWorker}
@@ -846,6 +860,8 @@ export default function TaskBoard({
                 onUpdate={onUpdate}
                 onRemove={onRemove}
                 onTransition={onTransition}
+                onMove={onMove}
+                onChangeWait={onChangeWait}
                 onAssign={onAssign}
                 onStartWorker={onStartWorker}
                 onOpenWorker={onOpenWorker}

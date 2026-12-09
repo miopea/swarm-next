@@ -9,7 +9,7 @@
 use std::str::FromStr;
 
 use rusqlite::{OptionalExtension, params};
-use swarm_domain::{TaskActivityActor, TaskId, TaskState, TaskWait, TaskWaitKind};
+use swarm_domain::{Task, TaskActivityActor, TaskId, TaskState, TaskWait, TaskWaitKind};
 
 use crate::{ControlRoomEventKind, TaskStore, TaskStoreError, insert_control_room_event};
 
@@ -696,6 +696,89 @@ impl TaskStore {
             });
         }
         Ok(waits)
+    }
+
+    /// Changes what a Blocked task waits on, in place (ADR 0239).
+    ///
+    /// Blocked to Blocked is not a lifecycle move, so a new date or party could
+    /// only be given by sending the task through Ready, which hands it back to
+    /// its worker for a moment nobody meant it to have. This replaces the wait
+    /// on the current block instead, read from the same note lines a block
+    /// takes: the date it comes back, or who it waits on, what they must do and
+    /// when to look again. The block keeps its entry, so how long it has been
+    /// blocked does not reset, and the history gets one note naming who
+    /// changed it.
+    ///
+    /// # Errors
+    /// Refuses a task that is not Blocked, a note too long for the history,
+    /// and a note that names no wait or names one wrongly, with the reason.
+    pub fn change_block_wait(
+        &self,
+        task_id: TaskId,
+        note: &str,
+        actor: &TaskActivityActor,
+    ) -> Result<Task, TaskStoreError> {
+        if note.len() > crate::MAX_TASK_ACTIVITY_NOTE_BYTES {
+            return Err(TaskStoreError::InvalidTaskActivityNote);
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let now: i64 = transaction.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+        let (state, block): (String, Option<i64>) = transaction
+            .query_row(
+                &format!(
+                    "SELECT t.state, {BLOCK_ENTRY} FROM tasks t
+                     WHERE t.id = ?1 AND t.removed_at IS NULL"
+                ),
+                [task_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(TaskStoreError::NotFound)?;
+        let block = block.filter(|_| state == "blocked").ok_or_else(|| {
+            TaskStoreError::InvalidTaskWait(format!(
+                "Only a blocked task's wait can be changed, and this one is {state}. Move it \
+                 to Blocked with the wait instead."
+            ))
+        })?;
+        let wait = swarm_domain::parse_block_wait(note, now)
+            .map_err(|error| TaskStoreError::InvalidTaskWait(error.to_string()))?
+            .ok_or_else(|| {
+                TaskStoreError::InvalidTaskWait(
+                    "Name what it waits on: \"Blocked until: <time>\", or \"Waiting on: <who>\" \
+                     with \"Needs: <what>\" and \"Recheck: <time>\". A time is 1 hour to 30 days \
+                     ahead."
+                        .into(),
+                )
+            })?;
+        crate::date_sources::ensure_date_source(&transaction, task_id, note, actor, false)?;
+        // The old wait's silent-Recheck item goes with it (ON DELETE CASCADE).
+        transaction.execute(
+            "DELETE FROM task_waits WHERE task_id = ?1 AND block_sequence = ?2",
+            params![task_id.to_string(), block],
+        )?;
+        record_block_wait(&transaction, task_id, block, Some(&wait), actor)?;
+        transaction.execute(
+            "UPDATE tasks SET blocked_until = ?2, updated_at = unixepoch() WHERE id = ?1",
+            params![
+                task_id.to_string(),
+                crate::block_deadline_for(TaskState::Blocked, note)
+            ],
+        )?;
+        transaction.execute(
+            "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+             VALUES (?1, 'noted', ?2, ?3, ?4)",
+            params![
+                task_id.to_string(),
+                format!("Changed what this waits on:\n{}", note.trim()),
+                actor.kind.to_string(),
+                actor.id.as_deref(),
+            ],
+        )?;
+        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        transaction.commit()?;
+        drop(connection);
+        self.get_task(task_id)
     }
 
     /// The operator has done what a task was waiting on them for.
@@ -2314,5 +2397,155 @@ mod tests {
                 .all(|resumed| *resumed != relayed),
             "it no longer comes back at its old Recheck"
         );
+    }
+
+    fn block_entries(store: &TaskStore, task: TaskId) -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM task_activity WHERE task_id = ?1 AND kind = 'state_changed'",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The operator opened a Scheduled task and could not change it (ADR
+    /// 0239). A new date now replaces the old one in place: the task stays
+    /// Blocked, its block is not re-entered, and it comes back at the new
+    /// time, not the old one.
+    #[test]
+    fn the_operator_moves_a_scheduled_task_to_a_new_date_in_place() {
+        let (store, task) = active_task("Read the export timings");
+        let first = now(&store) + 86_400;
+        let later = now(&store) + 3 * 86_400;
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Blocked until: {}",
+                    swarm_domain::format_rfc3339_seconds(first)
+                ),
+            )
+            .unwrap();
+        let entries = block_entries(&store, task);
+
+        let moved = store
+            .change_block_wait(
+                task,
+                &format!(
+                    "Blocked until: {}",
+                    swarm_domain::format_rfc3339_seconds(later)
+                ),
+                &TaskActivityActor::operator(),
+            )
+            .unwrap();
+        assert_eq!(moved.state, TaskState::Blocked);
+        assert_eq!(moved.blocked_until, Some(later));
+        let wait = moved.wait.expect("the new date is the wait");
+        assert_eq!(wait.kind, TaskWaitKind::Date);
+        assert_eq!(wait.resume_at, Some(later));
+        assert_eq!(
+            block_entries(&store, task),
+            entries,
+            "the block is not re-entered"
+        );
+        let (note, actor): (String, String) = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note, actor_kind FROM task_activity WHERE task_id = ?1
+                 ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(note.starts_with("Changed what this waits on:"), "{note}");
+        assert_eq!(actor, "operator");
+
+        assert!(
+            store
+                .resume_cleared_waits(first)
+                .unwrap()
+                .resumed
+                .is_empty(),
+            "the old date no longer brings it back"
+        );
+        assert_eq!(store.resume_cleared_waits(later).unwrap().resumed, [task]);
+    }
+
+    /// A date becomes a wait on someone off the board, with its Recheck, and
+    /// the date it had is gone.
+    #[test]
+    fn the_operator_turns_a_date_into_a_wait_on_someone_off_the_board() {
+        let (store, task) = active_task("Ship the phone build");
+        let first = now(&store) + 86_400;
+        let recheck = now(&store) + 2 * 86_400;
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Blocked until: {}",
+                    swarm_domain::format_rfc3339_seconds(first)
+                ),
+            )
+            .unwrap();
+
+        let moved = store
+            .change_block_wait(
+                task,
+                &format!(
+                    "Waiting on: App Review\nNeeds: the build approved\nRecheck: {}",
+                    swarm_domain::format_rfc3339_seconds(recheck)
+                ),
+                &TaskActivityActor::operator(),
+            )
+            .unwrap();
+        let wait = moved.wait.expect("it waits on App Review");
+        assert_eq!(wait.kind, TaskWaitKind::Outside);
+        assert_eq!(wait.party.as_deref(), Some("App Review"));
+        assert_eq!(wait.resume_at, Some(recheck));
+        assert_eq!(moved.blocked_until, None, "the old date is gone");
+    }
+
+    /// Only a Blocked task has a wait to change, and the change has to name
+    /// one. Each refusal says what works and changes nothing.
+    #[test]
+    fn a_wait_change_is_refused_off_blocked_and_without_a_wait() {
+        let (store, task) = active_task("Spectrum outage");
+        let at = swarm_domain::format_rfc3339_seconds(now(&store) + 86_400);
+        let operator = TaskActivityActor::operator();
+        let refused = store
+            .change_block_wait(task, &format!("Blocked until: {at}"), &operator)
+            .unwrap_err();
+        assert!(
+            matches!(&refused, TaskStoreError::InvalidTaskWait(why) if why.contains("is active")),
+            "{refused}"
+        );
+
+        store
+            .transition_task_with_note(task, TaskState::Blocked, &format!("Blocked until: {at}"))
+            .unwrap();
+        let before = store.get_task(task).unwrap();
+        for note in [
+            "Just a reason, no wait.".to_owned(),
+            format!(
+                "Blocked until: {}",
+                swarm_domain::format_rfc3339_seconds(now(&store) + 60 * 86_400)
+            ),
+            "Waiting on: App Review\nNeeds: the build approved".to_owned(),
+        ] {
+            let refused = store.change_block_wait(task, &note, &operator).unwrap_err();
+            assert!(
+                matches!(refused, TaskStoreError::InvalidTaskWait(_)),
+                "{note}: {refused}"
+            );
+        }
+        let after = store.get_task(task).unwrap();
+        assert_eq!(after.wait, before.wait);
+        assert_eq!(after.blocked_until, before.blocked_until);
     }
 }

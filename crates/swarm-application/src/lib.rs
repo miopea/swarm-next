@@ -3780,6 +3780,20 @@ impl TaskService {
             .transition_task_with_note_as(task_id, target, note, &TaskActivityActor::operator())
             .map_err(Into::into)
     }
+    /// The operator changes what a Blocked task waits on, in place (ADR 0239).
+    ///
+    /// # Errors
+    /// Refuses a task that is not Blocked and a note that names no wait, and
+    /// propagates persistence failures.
+    pub fn change_operator_task_wait(
+        &self,
+        task_id: TaskId,
+        note: &str,
+    ) -> Result<Task, ApplicationError> {
+        self.store
+            .change_block_wait(task_id, note, &TaskActivityActor::operator())
+            .map_err(Into::into)
+    }
     /// Lists the work visible to an agent. Queen sees the Hive queue; workers see only their
     /// current session assignment.
     ///
