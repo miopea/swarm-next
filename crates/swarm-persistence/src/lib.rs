@@ -213,6 +213,7 @@ mod conversation_recovery;
 mod dogfood_evidence;
 mod message_delivery;
 mod native_operator_interviews;
+mod operator_orders;
 mod operator_statements;
 mod operator_submissions;
 mod review_answers;
@@ -223,6 +224,7 @@ pub use message_delivery::{
     UnconfirmedWriteSettlement,
 };
 pub use native_operator_interviews::{NativeInterviewStoreError, StoredNativeInterview};
+pub use operator_orders::OperatorOrders;
 pub use operator_statements::{OperatorStatementError, VerifiedOperatorStatement};
 pub use operator_submissions::{AuthoredOperatorSubmission, OperatorSubmissionIndexEntry};
 pub use review_answers::ReturnedReviewRequest;
@@ -618,7 +620,9 @@ const RELEASE_CARD_TASKS_SCHEMA_MARKER: i64 = 252;
 /// A Check whose bar is a count is due at its deployment: "After: at once"
 /// (ADR 0233).
 const CHECK_AT_ONCE_SCHEMA_MARKER: i64 = 253;
-const CURRENT_SCHEMA_VERSION: i64 = CHECK_AT_ONCE_SCHEMA_MARKER;
+/// The operator's recorded orders and the cards that record them (ADR 0247).
+const OPERATOR_ORDERS_SCHEMA_MARKER: i64 = 254;
+const CURRENT_SCHEMA_VERSION: i64 = OPERATOR_ORDERS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -924,6 +928,10 @@ pub enum TaskStoreError {
     /// carry the work (ADR 0227).
     #[error("{0}")]
     InvalidSplit(String),
+    /// An order the operator's board, or an agent's order card, cannot
+    /// record or lift (ADR 0247). The message says what works instead.
+    #[error(transparent)]
+    OperatorOrder(#[from] swarm_domain::OrderError),
     #[error(transparent)]
     TaskPrerequisite(#[from] swarm_domain::TaskPrerequisiteError),
     #[error(transparent)]
@@ -5483,6 +5491,13 @@ fn migrate_worker_skill_schema_steps(
     if schema_version < CHECK_AT_ONCE_SCHEMA_MARKER {
         // A rebuild that keeps every row: only the After range widens.
         crate::task_checks::migrate_check_at_once(transaction, CHECK_AT_ONCE_SCHEMA_MARKER)?;
+    }
+    if schema_version < OPERATOR_ORDERS_SCHEMA_MARKER {
+        // Empty: no order was recorded before this step.
+        crate::operator_orders::migrate_operator_orders(
+            transaction,
+            OPERATOR_ORDERS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -12401,6 +12416,16 @@ mod tests {
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'task_checks'
                    AND sql LIKE '%after_seconds = 0%')",
+        },
+        // The operator's recorded orders and their cards (ADR 0247): two
+        // tables, so the undo drops both and the probe needs both.
+        SchemaStep {
+            table: "operator_orders",
+            artifact: "",
+            undo_sql: "DROP TABLE operator_orders; DROP TABLE operator_order_cards;",
+            probe_sql: "SELECT (SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table'
+                   AND name IN ('operator_orders', 'operator_order_cards')) = 2",
         },
     ];
 

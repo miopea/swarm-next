@@ -139,6 +139,12 @@ pub(super) async fn resolve_decision(
     Json(request): Json<ResolveDecisionRequest>,
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers)?;
+    // ADR 0247: a recorded order binds Queen, so the press that records one
+    // takes the operator's own credential, never the loopback trust a local
+    // agent shares. Otherwise the agent that filed the card could press it.
+    if request.action == swarm_domain::RECORD_ORDER_ACTION {
+        crate::auth::authorize_operator_credential(&state, &headers)?;
+    }
     let decision_id = parse_decision_id(&decision_id)?;
     let service = task_service(&state)?;
     let written =

@@ -67,6 +67,7 @@ mod migration;
 mod native_operator_sources;
 mod notices;
 mod notifications;
+mod operator_orders;
 mod orchestration;
 mod outlook;
 mod passkeys;
@@ -5578,6 +5579,16 @@ fn api_router(state: AppState) -> Router {
             get(queen_run_history::list),
         )
         .route("/api/v1/notices", get(notices::list))
+        .route(
+            "/api/v1/operator-orders",
+            get(operator_orders::list)
+                .post(operator_orders::record)
+                .layer(DefaultBodyLimit::max(4_096)),
+        )
+        .route(
+            "/api/v1/operator-orders/{id}/lift",
+            post(operator_orders::lift),
+        )
         .route("/api/v1/notices/{id}/read", post(notices::mark_read))
         .route(
             "/api/v1/runtime/coordination-passes",
@@ -12180,6 +12191,37 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         // work (ADR 0227). The message says which, with the form.
         TaskStoreError::InvalidSplit(_) => {
             ApiError::new(StatusCode::BAD_REQUEST, "invalid_split", error.to_string())
+        }
+        // An order the board or an order card cannot record or lift (ADR
+        // 0247). The message says what works instead.
+        TaskStoreError::OperatorOrder(order) => {
+            let (status, code) = match order {
+                swarm_domain::OrderError::NotFound => {
+                    (StatusCode::NOT_FOUND, "operator_order_not_found")
+                }
+                swarm_domain::OrderError::NotInForce => {
+                    (StatusCode::CONFLICT, "operator_order_not_in_force")
+                }
+                swarm_domain::OrderError::TooManyInForce => {
+                    (StatusCode::CONFLICT, "operator_orders_full")
+                }
+                swarm_domain::OrderError::TooManyPendingCards => {
+                    (StatusCode::CONFLICT, "operator_order_cards_full")
+                }
+                swarm_domain::OrderError::Unreadable => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operator_order_unreadable",
+                ),
+                swarm_domain::OrderError::Empty
+                | swarm_domain::OrderError::TooLong
+                | swarm_domain::OrderError::ControlCharacter
+                | swarm_domain::OrderError::EndPassed
+                | swarm_domain::OrderError::EndTooFar
+                | swarm_domain::OrderError::NoMorning => {
+                    (StatusCode::BAD_REQUEST, "invalid_operator_order")
+                }
+            };
+            ApiError::new(status, code, error.to_string())
         }
         // ITS OWN CODE for the same reason as the refusal below: the approver
         // did nothing wrong, and the remedy is not in their hands. Reported as
