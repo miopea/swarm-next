@@ -306,6 +306,16 @@ Schema 205 adds `apiary_tasks.wait_json` and
 - Not covered: a wait that clears on something Swarm cannot observe. Those stay
   `outside` and rely on the worker's recheck.
 
+## Amendment: a named wait needs no link (2026-12-11)
+
+One line of the transition tool was never updated when this decision
+shipped. The `prerequisite_id` text still said that a block with no task or
+decision linked was under-specified work and belonged in Review. On
+2026-12-11 a worker waiting on an outside party followed it and sent its task
+to Review, and Queen had to move it out, because Review cannot hold a wait.
+That text now says a wait named in the note needs no link, and that waiting
+work never goes to Review.
+
 ## Related decisions
 
 0037, 0047, 0067, 0076, 0081, 0084, 0106, 0111, 0113.

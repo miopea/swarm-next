@@ -7030,7 +7030,7 @@ fn transition_task_tool() -> Tool {
             "properties": {
                 "task_id": { "type": "string", "format": "uuid" },
                 "state": { "type": "string", "enum": ["draft", "ready", "active", "blocked", "review", "awaiting_release", "completed", "abandoned"] },
-                "prerequisite_id": { "type": "string", "format": "uuid", "description": "WHEN BLOCKING: the task this one waits on. Blocked has to name what it waits for as a link rather than a sentence, and this is how you name it in the same call that blocks — the board can compute what unblocks when a link resolves and can do nothing with prose. Use this or decision_id, whichever the blocker actually is. If you have neither, the work is under-specified rather than waiting on something: send it to Review and say so instead of parking it." },
+                "prerequisite_id": { "type": "string", "format": "uuid", "description": "WHEN BLOCKING ON ANOTHER TASK: the task this one waits on, linked in the same call that blocks, so the board sees when it finishes; a task named only in prose is invisible to it. Use this or decision_id when the blocker is a task or an operator decision. A wait on someone off the board, on Queen, on the operator or on a date needs neither: name it in the note as this tool's description says, and leave both out. Review cannot hold a wait, so never send waiting work there." },
                 "decision_id": { "type": "string", "format": "uuid", "description": "WHEN BLOCKING: the operator decision this one waits on, as an alternative to prerequisite_id. Name the decision you are actually waiting on; a link the board cannot resolve is prose with extra steps." },
                 "release_worker_id": { "type": "string", "format": "uuid", "description": "QUEEN ONLY, WHEN PARKING IN awaiting_release: the worker who will release this task, when that is not its assignee. Swarm reminds that worker once if the merged work waits too long, lets them tell you on this task what the release waits on, and does not hold your messages about it behind their own Active work. It authorises nothing; your go still does. Leave it out when the assignee releases. It lasts this stay only." },
                 "note": { "type": "string", "maxLength": 4000, "description": "Concise blocker reason, review handoff, or completion verification evidence. Required for Completed. THIS GOES TO THE RECORD, NOT TO A WORKER: it lands in the task history and is never part of the brief a worker is handed, so an instruction written here reaches nobody unless they call swarm_read_task_history. To steer the worker that picks this up, correct the task with swarm_amend_task_facts — an amendment travels beside the task and is delivered by swarm_list_tasks. If the work itself needs to change rather than a fact about it, say so in a new task or ask the operator; nothing an agent can write redirects work that is already described." }
@@ -9389,6 +9389,23 @@ mod tests {
         assert!(described.contains("<who> is someone OFF the board"));
         assert!(described.contains("Another worker on the board is never"));
         assert!(described.contains("prerequisite_id"));
+    }
+
+    /// A worker waiting on an outside party sent its task to Review, because
+    /// this text said a block with no link belonged there. Named waits had made
+    /// that untrue a month before (ADR 0119), and Review cannot hold a wait, so
+    /// Queen had to move it out again (2026-12-11).
+    #[test]
+    fn a_wait_named_in_the_note_needs_no_link_and_never_goes_to_review() {
+        let tool = transition_task_tool();
+        let schema = serde_json::Value::Object((*tool.input_schema).clone());
+        let link = schema["properties"]["prerequisite_id"]["description"]
+            .as_str()
+            .expect("prerequisite_id is described");
+        assert!(!link.contains("send it to Review"), "{link}");
+        assert!(link.contains("someone off the board"), "{link}");
+        assert!(link.contains("needs neither"), "{link}");
+        assert!(link.contains("never send waiting work there"), "{link}");
     }
 
     /// THE FACT TWO PEOPLE GOT WRONG IN WRITING, pinned so a third does not.
