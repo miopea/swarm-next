@@ -56,6 +56,17 @@ worker limits (schema 255). Nothing already stored changes.
   every spare worker asleep until the order ends or you lift it. A held wake
   says why on the board.
 
+### Fixes
+
+- Work in Awaiting release no longer piles up out of sight. A pull request
+  merged by squash now counts as merged once its worker has recorded the
+  squash commit, so merged work waiting on a release is named to Queen and
+  to whoever releases it, and can reach you as a Release it card, as it
+  always did for other merges. When Queen holds the task at the front of a
+  repository's queue because it waits on something else, the next task
+  behind it becomes hers, so no repository's queue sits with nobody moving
+  it.
+
 ## 1.33.0
 
 Swarm now installs on ARM machines, including WSL on a Windows laptop with an ARM processor. Queen grants the cards that are hers again, takes over work that has stopped moving, and is told how each item on her list can leave it. A reply Claude could not draft now says why.

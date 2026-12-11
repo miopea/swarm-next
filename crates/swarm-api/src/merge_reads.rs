@@ -11,8 +11,11 @@
 //!   remote-tracking ref carried the merge within 15 minutes in 90% of stays.
 //! - **It does not guess.** A workspace git cannot read, or a commit it cannot
 //!   place, records nothing, so the next sweep asks again.
-//! - **It does not see squash or rebase merges.** Their recorded commits never
-//!   reach the default branch, so such a stay reads as not merged.
+//! - **It sees a squash only through the commit that landed.** A squash
+//!   leaves the branch commits off the default branch for good. A stay whose
+//!   off-branch commits a recorded landed commit carries reads as merged, by
+//!   the release sweep's own rule (`squash_carriers`, ADR 0251). A stay that
+//!   recorded only its branch commits still reads as not merged.
 //! - **It does not trust a deployment's words.** A stay is serving only when a
 //!   production record names a commit git places after its merge (ADR 0216).
 //!
@@ -27,6 +30,7 @@ use std::process::Command;
 use swarm_persistence::{ReleaseWaitDeployment, ReleaseWaitMerge, ReviewMerge};
 
 use crate::AppState;
+use crate::released_tasks::squash_carriers;
 use crate::runtime::git_output;
 
 impl AppState {
@@ -169,16 +173,36 @@ enum CommitMerge {
 
 /// When all of a stay's commits had merged, or that one has not. `None` when
 /// git could not say.
+///
+/// A commit off the default branch has merged when a recorded commit on it
+/// carries it as a squash (ADR 0251). The merge is then that commit's, which
+/// is among the merges read here.
 fn merge_of_stay(workspace: &Path, branch: &str, commits: &[String]) -> Option<ReleaseWaitMerge> {
+    let merges = commits
+        .iter()
+        .map(|commit| merge_of_commit(workspace, branch, commit))
+        .collect::<Option<Vec<_>>>()?;
+    let landed = merges
+        .iter()
+        .map(|merge| matches!(merge, CommitMerge::Merged(..)))
+        .collect::<Vec<_>>();
+    if landed.contains(&false) {
+        let shas = commits.iter().map(String::as_str).collect::<Vec<_>>();
+        let carriers = squash_carriers(workspace, &shas, &landed);
+        if landed
+            .iter()
+            .zip(&carriers)
+            .any(|(landed, carrier)| !landed && carrier.is_none())
+        {
+            return Some(ReleaseWaitMerge::NotMerged);
+        }
+    }
     let mut latest: Option<(i64, String)> = None;
-    for commit in commits {
-        match merge_of_commit(workspace, branch, commit)? {
-            CommitMerge::NotMerged => return Some(ReleaseWaitMerge::NotMerged),
-            CommitMerge::Merged(merged_at, merge_commit) => {
-                if latest.as_ref().is_none_or(|(time, _)| merged_at > *time) {
-                    latest = Some((merged_at, merge_commit));
-                }
-            }
+    for merge in merges {
+        if let CommitMerge::Merged(merged_at, merge_commit) = merge
+            && latest.as_ref().is_none_or(|(time, _)| merged_at > *time)
+        {
+            latest = Some((merged_at, merge_commit));
         }
     }
     let (merged_at, merge_commit) = latest?;
@@ -573,6 +597,54 @@ mod tests {
                 merge_commit: first,
                 served_by: None,
             })
+        );
+    }
+
+    /// A worker records its branch commits at handoff and the squash after the
+    /// merge (ADR 0251). On 2026-12-11, 43 of one repository's 46 live stays
+    /// read as not merged that way, 42 of them with their squash recorded.
+    #[test]
+    fn a_squash_merged_stay_is_merged_through_its_recorded_squash() {
+        let repository = Repository::new();
+        repository.git(&["checkout", "--quiet", "-b", "feature"]);
+        let first = repository.commit("first", 2_000);
+        let second = repository.commit("second", 2_100);
+        repository.git(&["checkout", "--quiet", "main"]);
+        repository.commit("meanwhile", 2_500);
+        repository.git(&["merge", "--quiet", "--squash", "feature"]);
+        repository.git_at(&["commit", "--quiet", "-m", "squash"], 3_000);
+        let squash = repository.git(&["rev-parse", "HEAD"]);
+        repository.commit("after", 4_000);
+        repository.git(&["push", "--quiet", "origin", "main"]);
+        let branch = default_branch(repository.path()).unwrap();
+
+        assert_eq!(
+            merge_of_stay(
+                repository.path(),
+                &branch,
+                &[first.clone(), second.clone(), squash.clone()]
+            ),
+            Some(ReleaseWaitMerge::Merged {
+                merged_at: 3_000,
+                merge_commit: squash.clone(),
+                served_by: None,
+            }),
+            "dated by the squash that landed, not by the branch commits"
+        );
+        assert_eq!(
+            merge_of_stay(repository.path(), &branch, &[first.clone(), second.clone()]),
+            Some(ReleaseWaitMerge::NotMerged),
+            "with no landed commit recorded, nothing on the branch carries them"
+        );
+
+        // Pushed to the branch after the squash: it never reached main.
+        repository.git(&["checkout", "--quiet", "feature"]);
+        let late = repository.commit("late", 5_000);
+        repository.git(&["checkout", "--quiet", "main"]);
+        assert_eq!(
+            merge_of_stay(repository.path(), &branch, &[first, second, late, squash]),
+            Some(ReleaseWaitMerge::NotMerged),
+            "a branch commit the squash did not carry holds the stay back"
         );
     }
 

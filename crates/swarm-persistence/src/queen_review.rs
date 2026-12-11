@@ -3510,6 +3510,97 @@ mod tests {
         ));
     }
 
+    /// A stay she holds stays hers, and the head is read past it (ADR 0251).
+    /// Measured 2026-12-11: one workspace's head was held on an outside
+    /// condition, and the 51 stays behind it named nobody. A hold recorded
+    /// before the stay moved holds nothing.
+    #[test]
+    fn a_release_head_she_holds_hands_her_the_next_stay() {
+        let store = TaskStore::in_memory().unwrap();
+        let day = 86_400;
+        let parked_ago = |task: TaskId, seconds: i64| {
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE task_activity SET occurred_at = unixepoch() - ?2
+                     WHERE task_id = ?1 AND to_state = 'awaiting_release'",
+                    params![task.to_string(), seconds],
+                )
+                .unwrap();
+        };
+        let park = |title: &str, seconds: i64| {
+            let task = in_review(&store, title);
+            store
+                .transition_task(task, TaskState::AwaitingRelease)
+                .unwrap();
+            parked_ago(task, seconds);
+            task
+        };
+        let held = park("Merged, waiting on an outside pass", 3 * day);
+        let next = park("Merged after it", 2 * day);
+        let last = park("Merged last", 2 * day - 60);
+        let owner = |task: TaskId| store.get_task(task).unwrap().next_move_owner;
+        let actionable = || {
+            let now = store
+                .connection()
+                .unwrap()
+                .query_row("SELECT unixepoch()", [], |row| row.get(0))
+                .unwrap();
+            crate::queen_conductor::actionable_count(&store.connection().unwrap(), now).unwrap()
+        };
+        assert_eq!(owner(held), NextMoveOwner::Queen, "the premise: the head");
+        assert_eq!(owner(next), NextMoveOwner::Release);
+        let before = actionable();
+
+        let run_id = start_review(&store, 100);
+        store
+            .record_queen_review_disposition(
+                &QueenReviewDispositionInput {
+                    task_id: held,
+                    run_id,
+                    expected_revision: store
+                        .queen_task_review_evidence(held)
+                        .unwrap()
+                        .evidence_revision,
+                    kind: QueenReviewDispositionKind::ExternalCondition,
+                    condition: "A fictional translation pass has to run first".into(),
+                    evidence: "Read the fictional strings".into(),
+                    source: "Fictional strings endpoint".into(),
+                    operator_activity_sequence: None,
+                    operator_decision_id: None,
+                },
+                &TaskActivityActor::operator(),
+                101,
+            )
+            .unwrap();
+        assert_eq!(
+            owner(held),
+            NextMoveOwner::Queen,
+            "her hold is hers to check"
+        );
+        assert_eq!(owner(next), NextMoveOwner::Queen, "the next stay heads it");
+        assert_eq!(
+            owner(last),
+            NextMoveOwner::Release,
+            "one head, not the pile"
+        );
+        assert_eq!(actionable(), before + 1, "her wake sees the same head");
+
+        // Moved and parked again, the old receipt holds nothing: the task
+        // heads its queue once more, and the stay behind it is not hers.
+        for state in [
+            TaskState::Active,
+            TaskState::Review,
+            TaskState::AwaitingRelease,
+        ] {
+            store.transition_task(held, state).unwrap();
+        }
+        parked_ago(held, 4 * day);
+        assert_eq!(owner(held), NextMoveOwner::Queen);
+        assert_eq!(owner(next), NextMoveOwner::Release, "its hold ended");
+    }
+
     /// Measured 2026-11-04: work waiting on the operator's "I will say when"
     /// sat in Review for six hours behind an operator deferral that covered it
     /// in every run, with no wait shown and nothing that would bring it back

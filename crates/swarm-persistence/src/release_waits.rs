@@ -44,6 +44,10 @@ use crate::{TaskStore, TaskStoreError};
 /// merged-work row (ADR 0181): the operator already has it in Needs you. Only
 /// the head counts, so a workspace's pile is one task on her list.
 ///
+/// A stay Queen holds herself (`queen_holds_release!`) stays hers, and the
+/// head is read past it (ADR 0251). On 2026-12-11 every head she owned was one
+/// she held, and the 51 stays behind one of them named nobody.
+///
 /// The task projection reads this for the next move's owner, and Queen's wake
 /// reads it for her list, so the two cannot disagree.
 macro_rules! awaiting_release_for_queen {
@@ -60,7 +64,10 @@ macro_rules! awaiting_release_for_queen {
             " <= ",
             $now,
             " - 86400
-              AND ",
+              AND (",
+            $crate::release_waits::queen_holds_release!($task),
+            "
+                OR ",
             $task,
             ".id IS (SELECT head.id FROM tasks head
                   WHERE head.workspace = ",
@@ -70,14 +77,41 @@ macro_rules! awaiting_release_for_queen {
                     AND NOT ",
             $crate::release_waits::operator_holds_release!("head"),
             "
+                    AND NOT ",
+            $crate::release_waits::queen_holds_release!("head"),
+            "
                   ORDER BY ",
             $crate::release_waits::release_wait_since!("head"),
             ", head.id
-                  LIMIT 1))"
+                  LIMIT 1)))"
         )
     };
 }
 pub(crate) use awaiting_release_for_queen;
+
+/// Whether Queen holds the task aliased `$task` herself: her review receipt on
+/// it, an operator deferral or an external condition, recorded in the state it
+/// is in now (ADR 0251). The receipts that settle her review
+/// (`queen_review_settled_waits`), read without their repeat count, because
+/// the first hold she records is already a hold. A state change ends it, so
+/// a stay parked again is not held by a receipt from before.
+macro_rules! queen_holds_release {
+    ($task:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM queen_task_review_receipts queen_hold
+                    WHERE queen_hold.task_id = ",
+            $task,
+            ".id
+                      AND queen_hold.kind IN ('operator_deferral', 'external_condition')
+                      AND NOT EXISTS(SELECT 1 FROM task_activity hold_moved
+                          WHERE hold_moved.task_id = ",
+            $task,
+            ".id AND hold_moved.kind = 'state_changed'
+                            AND hold_moved.sequence > queen_hold.recorded_sequence))"
+        )
+    };
+}
+pub(crate) use queen_holds_release;
 
 /// When the Awaiting Release task aliased `$task` began to wait: its last
 /// park, or a later answer to a card on it, read as `card_answered_during_stay`
