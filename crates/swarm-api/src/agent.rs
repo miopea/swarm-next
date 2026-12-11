@@ -929,7 +929,10 @@ struct AgentMcp {
 /// what one of them accepts. So the pin would not have fired, and this bump is
 /// by judgement rather than by the test catching it. Worth knowing before
 /// trusting the pin as complete.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 55;
+/// 56: `swarm_hand_command_to_operator` requires `basis` and takes
+/// `source_decision_id` (ADR 0243). A session holding the older schema hands
+/// a card on without one, and is refused.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 56;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -939,7 +942,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 55;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 54. Update this and the revision together.
+/// The served surface as of revision 56. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -948,7 +951,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 55;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "89674c5c3d8186ce29ffcc96b48d4d9104cd3239163f9b5bb988b5284d366754";
+    "43a426edf1f9e8acac73399d7c8273fdd936518be0f8cb4f29d79c2fcf299f29";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1091,7 +1094,7 @@ pub(super) const WORKER_TASK_READS_GUIDANCE: &str = "READING PRODUCTION FOR YOUR
 /// Queen's half of "Queen grants command cards" (ADR 0158), given only while
 /// the operator has it on. Also put in each review's prompt, because a running
 /// Queen keeps the brief she connected with.
-pub(super) const QUEEN_GRANT_GUIDANCE: &str = "GRANTING COMMAND CARDS. This Hive's operator has turned on \"Queen grants command cards\" (ADR 0158). A worker's command card is yours when the worker said none of the operator's reasons applies; swarm_list_command_cards lists them in full, and a review wakes you while one waits. For each, read the exact command, its script, and the task it belongs to. You answer it (ADR 0203): grant it with swarm_grant_command when it carries out work you have reviewed on that task and does no more than that work needs, and your note says what you checked. That covers production work too: a staging deploy; a production release or slot swap with no migration; an additive migration that only creates tables, columns or indexes; a production data write that is bounded (named records or keys, or a count its script checks) and saves each value it overwrites and each row it adds so it can be put back; an app's own scopes or container access; a delete that saves an undo; a restart or settings change on a production server or device that runs in the window its task names and can be put back; and a read-only check off production that signs in only by minting a session through an application's sanctioned agent-session grant for a test fixture that grant allow-lists, which is not a credentials step. Hand it to the operator with swarm_hand_command_to_operator, with your reason in one line, when any of the operator's kinds applies, whatever the worker said: it sets, rotates, revokes or exposes a password, key, token or secret; it changes a person's access (a licence, a role, a conditional access policy or an account); it deletes something that cannot be restored; it may cost more than $25; it writes something with no undo; it emails or messages people; it is a migration that alters, drops, rewrites or backfills; or you are unsure. A guard you cannot find in the script, such as the record that undoes a write, makes the card the operator's. The worker's claim is not your review. A card you leave waiting holds that worker's task. One card is always the operator's (ADR 0179): a merge of a pull request that the account making it did not open, in that account's own public repository. Your grant does not let it run, so hand it on.";
+pub(super) const QUEEN_GRANT_GUIDANCE: &str = "GRANTING COMMAND CARDS. This Hive's operator has turned on \"Queen grants command cards\" (ADR 0158). A worker's command card is yours when the worker said none of the operator's reasons applies; swarm_list_command_cards lists them in full, and a review wakes you while one waits. For each, read the exact command, its script, and the task it belongs to. You answer it (ADR 0203): grant it with swarm_grant_command when it carries out work you have reviewed on that task and does no more than that work needs, and your note says what you checked. That covers production work too: a staging deploy; a production release or slot swap with no migration; an additive migration that only creates tables, columns or indexes; a production data write that is bounded (named records or keys, or a count its script checks) and saves each value it overwrites and each row it adds so it can be put back; an app's own scopes or container access; a delete that saves an undo; a restart or settings change on a production server or device that runs in the window its task names and can be put back; and a read-only check off production that signs in only by minting a session through an application's sanctioned agent-session grant for a test fixture that grant allow-lists, which is not a credentials step. Hand it to the operator with swarm_hand_command_to_operator, with its basis and your reason in one line, when any of the operator's kinds applies, whatever the worker said: it sets, rotates, revokes or exposes a password, key, token or secret; it changes a person's access (a licence, a role, a conditional access policy or an account); it deletes something that cannot be restored; it may cost more than $25; it writes something with no undo; it emails or messages people; it is a migration that alters, drops, rewrites or backfills; auto mode refused your grant; or you are unsure. A rule only you carry, in your prompt, a scheduled sweep or your memory, keeps no card from you (ADR 0243): a card is the operator's when one of these kinds applies or a resolved operator decision you cite says so, and otherwise it is yours to grant. A guard you cannot find in the script, such as the record that undoes a write, makes the card the operator's. The worker's claim is not your review. A card you leave waiting holds that worker's task. One card is always the operator's (ADR 0179): a merge of a pull request that the account making it did not open, in that account's own public repository. Your grant does not let it run, so hand it on.";
 
 /// A worker's half of "Queen grants command cards" (ADR 0158), given only
 /// while the operator has it on. The reasons themselves, and what is none of
@@ -3884,9 +3887,18 @@ impl AgentMcp {
         let input = parse::<HandCommandInput>(arguments)?;
         let id = DecisionRequestId::from_str(&input.decision_id)
             .map_err(|_| ApplicationError::MalformedIdentifier("decision id"))?;
+        let source = input
+            .source_decision_id
+            .as_deref()
+            .map(DecisionRequestId::from_str)
+            .transpose()
+            .map_err(|_| ApplicationError::MalformedIdentifier("source decision id"))?;
+        let basis = swarm_domain::QueenHandOffBasis::parse(&input.basis, source)
+            .map_err(|why| ApplicationError::Refused(why.to_owned()))?;
         let decision = self.tasks.hand_command_to_operator(
             self.principal,
             id,
+            basis,
             &input.reason,
             crate::unix_timestamp(),
         )?;
@@ -6047,6 +6059,9 @@ struct GrantCommandInput {
 #[derive(Deserialize)]
 struct HandCommandInput {
     decision_id: String,
+    basis: String,
+    #[serde(default)]
+    source_decision_id: Option<String>,
     reason: String,
 }
 
@@ -7578,11 +7593,13 @@ fn grant_command_tool() -> Tool {
 fn hand_command_to_operator_tool() -> Tool {
     tool(
         "swarm_hand_command_to_operator",
-        "Hand a command card from swarm_list_command_cards to the operator instead of granting it, saying why. It joins their Needs you and notifies them as a new card would, and it is theirs from then on: you cannot grant it afterwards. Use it when one of the operator's reasons applies after all, when the command does more than the reviewed work needs, or when you cannot tell.",
+        "Hand a command card from swarm_list_command_cards to the operator instead of granting it, on a basis you name, saying why. It joins their Needs you and notifies them as a new card would, and it is theirs from then on: you cannot grant it afterwards. Use it when one of the operator's reasons applies after all, when the command does more than the reviewed work needs, when auto mode refused your grant, or when you cannot tell. A rule only you carry, in your prompt, a scheduled sweep or your memory, is no basis: a ruling counts when you cite the resolved operator decision that made it, and otherwise the card is yours to grant (ADR 0243).",
         &json!({"type":"object","properties":{
             "decision_id":{"type":"string","format":"uuid","description":"The card's full id. A prefix is refused."},
-            "reason":{"type":"string","minLength":1,"maxLength":2000,"description":"Why the operator should decide this one. They read it on the card."}},
-            "required":["decision_id","reason"],"additionalProperties":false}),
+            "basis":{"type":"string","enum":swarm_domain::QueenHandOffBasis::NAMES,"description":"Why it is the operator's: one of their four reasons (credentials, permissions, spend_over_25_usd, irreversible_delete); no_undo, a write with no undo; messages_people; altering_migration, one that alters, drops, rewrites or backfills; beyond_the_work, more than the reviewed work needs; operators_merge (ADR 0179); auto_mode_refused, auto mode refused your grant; unsure; or operator_ruling with source_decision_id. The operator reads it on the card."},
+            "source_decision_id":{"type":"string","format":"uuid","description":"With basis operator_ruling only: the full id of the resolved operator decision that keeps this kind of card with them."},
+            "reason":{"type":"string","minLength":1,"maxLength":2000,"description":"Why the operator should decide this one. They read it on the card, after the basis."}},
+            "required":["decision_id","basis","reason"],"additionalProperties":false}),
         false,
     )
 }
@@ -10905,11 +10922,20 @@ mod tests {
             handed["result"]["structuredContent"]["awaiting_queen"], true,
             "{handed}"
         );
+        // ADR 0243: a ruling with no decision behind it hands nothing on.
+        let unsourced = call_review_test_tool(
+            bridge.clone(),
+            &queen,
+            "swarm_hand_command_to_operator",
+            json!({"decision_id": handed_id, "basis": "operator_ruling", "reason": "My standing sweep rule."}),
+        )
+        .await;
+        assert_eq!(unsourced["result"]["isError"], true, "{unsourced}");
         let on = call_review_test_tool(
             bridge.clone(),
             &queen,
             "swarm_hand_command_to_operator",
-            json!({"decision_id": handed_id, "reason": "It merges past a required check."}),
+            json!({"decision_id": handed_id, "basis": "beyond_the_work", "reason": "It merges past a required check."}),
         )
         .await;
         assert_eq!(on["result"]["isError"], false, "{on}");
@@ -16515,6 +16541,42 @@ mod tests {
         }
     }
 
+    /// ADR 0243: from 2026-12-09 Queen handed on every production write and
+    /// every deploy under a "standing sweep rule" no operator decision said.
+    /// Each review and the hand-off tool say that a rule only she carries
+    /// keeps no card from her, and the tool takes a basis. Her brief is at
+    /// its length cap, so the rule lives where it is used.
+    #[test]
+    fn a_rule_only_queen_carries_keeps_no_card_from_her() {
+        for said in [
+            "keeps no card from you (ADR 0243)",
+            "a resolved operator decision you cite",
+            "auto mode refused your grant",
+            "with its basis and your reason in one line",
+        ] {
+            assert!(
+                QUEEN_GRANT_GUIDANCE.contains(said),
+                "{said:?}: {QUEEN_GRANT_GUIDANCE}"
+            );
+        }
+        let tool = hand_command_to_operator_tool();
+        let schema = serde_json::Value::Object((*tool.input_schema).clone());
+        assert_eq!(
+            schema["required"],
+            json!(["decision_id", "basis", "reason"]),
+            "{schema}"
+        );
+        assert_eq!(
+            schema["properties"]["basis"]["enum"],
+            json!(swarm_domain::QueenHandOffBasis::NAMES)
+        );
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(
+            description.contains("A rule only you carry"),
+            "{description}"
+        );
+    }
+
     /// ADR 0203: Queen answers every card that names none of the operator's
     /// reasons, production work included, and hands on only the operator's
     /// kinds, each named. Her brief says the same. Her release paragraph says
@@ -16549,7 +16611,7 @@ mod tests {
             "it emails or messages people",
             "a migration that alters, drops, rewrites or backfills",
             "or you are unsure",
-            "with your reason in one line",
+            "with its basis and your reason in one line",
             "A guard you cannot find in the script",
             // ADR 0179: the merge check spends only the operator's own grant,
             // so a card Queen granted here would hold the task for nothing.

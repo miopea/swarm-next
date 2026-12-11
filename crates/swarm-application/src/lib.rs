@@ -5079,22 +5079,24 @@ impl TaskService {
         }
     }
 
-    /// Queen hands a command card she will not grant to the operator.
+    /// Queen hands a command card she will not grant to the operator, on a
+    /// basis she names (ADR 0243).
     ///
     /// # Errors
     /// `NotAuthorized` for anyone but Queen; the store says why a card is not
-    /// hers, or is already answered.
+    /// hers, is already answered, or why the ruling she cites is not one.
     pub fn hand_command_to_operator(
         &self,
         principal: AgentPrincipal,
         id: DecisionRequestId,
+        basis: swarm_domain::QueenHandOffBasis,
         reason: &str,
         now: i64,
     ) -> Result<DecisionRequest, ApplicationError> {
         require_queen(principal)?;
         Ok(self
             .store
-            .hand_command_to_operator(principal.worker_id, id, reason, now)?)
+            .hand_command_to_operator(principal.worker_id, id, basis, reason, now)?)
     }
 
     /// The command cards waiting for Queen, oldest first.
@@ -8351,7 +8353,13 @@ mod tests {
             Err(ApplicationError::NotAuthorized)
         ));
         assert!(matches!(
-            service.hand_command_to_operator(principal, card.id, "Theirs.", 20),
+            service.hand_command_to_operator(
+                principal,
+                card.id,
+                swarm_domain::QueenHandOffBasis::Unsure,
+                "Theirs.",
+                20
+            ),
             Err(ApplicationError::NotAuthorized)
         ));
         assert!(matches!(

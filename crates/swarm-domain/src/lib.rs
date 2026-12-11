@@ -960,6 +960,105 @@ impl OperatorReason {
     }
 }
 
+/// Why Queen hands the operator a command card that is hers to grant
+/// (ADR 0243). Each is a kind her grant guidance sends to the operator.
+///
+/// A rule only she carries is none of them. From 2026-12-09 she handed every
+/// production data write and every deploy to the operator under "my standing
+/// sweep rule", which no operator decision said. So a ruling is a basis only
+/// with the resolved decision that made it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueenHandOffBasis {
+    /// One of the operator's own reasons applies, whatever the worker said.
+    Operator(OperatorReason),
+    /// It writes something with no undo.
+    NoUndo,
+    /// It emails or messages people.
+    MessagesPeople,
+    /// A migration that alters, drops, rewrites or backfills.
+    AlteringMigration,
+    /// It does more than the reviewed work on its task needs.
+    BeyondTheWork,
+    /// A merge only the operator can make (ADR 0179).
+    OperatorsMerge,
+    /// Auto mode refused her grant, so she cannot make it.
+    AutoModeRefused,
+    /// She could not establish whether it is hers.
+    Unsure,
+    /// A resolved operator decision keeps this kind of card with them.
+    OperatorRuling(DecisionRequestId),
+}
+
+impl QueenHandOffBasis {
+    /// The basis names, as Queen's hand-off tool takes them.
+    pub const NAMES: [&'static str; 12] = [
+        "credentials",
+        "permissions",
+        "spend_over_25_usd",
+        "irreversible_delete",
+        "no_undo",
+        "messages_people",
+        "altering_migration",
+        "beyond_the_work",
+        "operators_merge",
+        "auto_mode_refused",
+        "unsure",
+        "operator_ruling",
+    ];
+
+    /// Reads Queen's `basis` and the decision she cites. A ruling needs its
+    /// decision, and nothing else takes one.
+    ///
+    /// # Errors
+    /// Says what is wrong with the pair, for Queen to correct.
+    pub fn parse(name: &str, source: Option<DecisionRequestId>) -> Result<Self, &'static str> {
+        let basis = match name {
+            "no_undo" => Self::NoUndo,
+            "messages_people" => Self::MessagesPeople,
+            "altering_migration" => Self::AlteringMigration,
+            "beyond_the_work" => Self::BeyondTheWork,
+            "operators_merge" => Self::OperatorsMerge,
+            "auto_mode_refused" => Self::AutoModeRefused,
+            "unsure" => Self::Unsure,
+            "operator_ruling" => {
+                return source.map(Self::OperatorRuling).ok_or(
+                    "basis operator_ruling needs source_decision_id: the resolved operator \
+                     decision that keeps this kind of card with them. A rule in your own \
+                     prompt, sweep or memory is not one; grant the card, or ask the operator.",
+                );
+            }
+            other => {
+                Self::Operator(OperatorReason::parse(other).ok_or("basis is not one Swarm knows")?)
+            }
+        };
+        if source.is_some() {
+            return Err("source_decision_id goes only with basis operator_ruling");
+        }
+        Ok(basis)
+    }
+
+    /// What the operator reads before Queen's reason on the card.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Operator(OperatorReason::Credentials) => "Credentials".to_owned(),
+            Self::Operator(OperatorReason::Permissions) => "A person's access".to_owned(),
+            Self::Operator(OperatorReason::SpendOver25Usd) => "May cost over $25".to_owned(),
+            Self::Operator(OperatorReason::IrreversibleDelete) => {
+                "A delete that cannot be restored".to_owned()
+            }
+            Self::NoUndo => "A write with no undo".to_owned(),
+            Self::MessagesPeople => "It messages people".to_owned(),
+            Self::AlteringMigration => "A migration that alters data".to_owned(),
+            Self::BeyondTheWork => "More than the reviewed work needs".to_owned(),
+            Self::OperatorsMerge => "A merge only you can make".to_owned(),
+            Self::AutoModeRefused => "Auto mode refused Queen's grant".to_owned(),
+            Self::Unsure => "Queen is unsure".to_owned(),
+            Self::OperatorRuling(decision) => format!("Your ruling {decision}"),
+        }
+    }
+}
+
 /// Why Swarm filed a command request on a worker's behalf (ADR 0130).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CommandRefusal {
@@ -1051,6 +1150,43 @@ impl std::error::Error for ParseNotificationPolicyError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 0243: every basis Queen's tool offers parses, a ruling needs the
+    /// decision that made it, and nothing else takes one.
+    #[test]
+    fn a_hand_off_basis_names_its_ruling_and_nothing_else_does() {
+        let ruling = DecisionRequestId::new();
+        for name in QueenHandOffBasis::NAMES {
+            let source = (name == "operator_ruling").then_some(ruling);
+            let basis = QueenHandOffBasis::parse(name, source)
+                .unwrap_or_else(|why| panic!("{name}: {why}"));
+            assert!(!basis.label().is_empty(), "{name}");
+        }
+        assert_eq!(
+            QueenHandOffBasis::parse("operator_ruling", Some(ruling)),
+            Ok(QueenHandOffBasis::OperatorRuling(ruling))
+        );
+        assert!(
+            QueenHandOffBasis::parse("operator_ruling", None)
+                .unwrap_err()
+                .contains("not one")
+        );
+        assert!(
+            QueenHandOffBasis::parse("unsure", Some(ruling))
+                .unwrap_err()
+                .contains("only with basis operator_ruling")
+        );
+        assert_eq!(
+            QueenHandOffBasis::parse("credentials", None),
+            Ok(QueenHandOffBasis::Operator(OperatorReason::Credentials))
+        );
+        assert!(QueenHandOffBasis::parse("standing_sweep_rule", None).is_err());
+        assert!(
+            QueenHandOffBasis::OperatorRuling(ruling)
+                .label()
+                .contains(&ruling.to_string())
+        );
+    }
 
     #[test]
     fn night_watch_provider_policy_requires_builder_promotion() {
