@@ -271,7 +271,15 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                            SELECT 1 FROM task_completion_exemptions exemption
                            WHERE exemption.task_id = task.id
                              AND exemption.approved_at IS NOT NULL AND exemption.withdrawn_at IS NULL
-                       ))
+                       )
+                       -- NOT WHILE SOMETHING ELSE HOLDS IT, the holds that keep
+                       -- the same review off Queen's list (ADR 0135, ADR 0241):
+                       -- work that can still finish, a pending ruling, or a
+                       -- returned review its worker owes an answer on. Left
+                       -- out, these rows woke her for work that was not hers.
+                       AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
+                       AND NOT ", crate::task_waits::pending_decision_holds!("task"), "
+                       AND NOT ", crate::task_waits::returned_review_owed!("task"), ")
                    -- Clears itself by the task being CLOSED, which is the
                    -- only act that answers it. Approving the evidence is what
                    -- created this record, so re-checking the evidence here
@@ -286,7 +294,11 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                                SELECT 1 FROM task_completion_exemptions exemption
                                WHERE exemption.task_id = task.id
                                  AND exemption.approved_at IS NOT NULL AND exemption.withdrawn_at IS NULL
-                           )))
+                           ))
+                       -- Work that can still finish, or a pending ruling, holds
+                       -- the close as it holds the review (ADR 0241).
+                       AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
+                       AND NOT ", crate::task_waits::pending_decision_holds!("task"), ")
                    OR (action.kind = 'stale_owned_work_attention'
                        AND task.assigned_worker_id = action.worker_id
                        AND NOT EXISTS (SELECT 1 FROM decision_requests decision
@@ -334,7 +346,15 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                        AND task.assigned_worker_id = action.worker_id
                        AND task.state = 'blocked'
                        -- Nor once its wait names who must act (ADR 0119).
-                       AND NOT ", crate::task_waits::typed_wait_holds!("task", "unixepoch()"), ")
+                       AND NOT ", crate::task_waits::typed_wait_holds!("task", "unixepoch()"), "
+                       -- Nor while a gate holds it: work that can still finish,
+                       -- a pending ruling, or its date (ADR 0241). Queen's wake
+                       -- count already left these out, for the reason it gives
+                       -- (653 runs in a week, all on work that could not move);
+                       -- this row let the same work back in.
+                       AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
+                       AND NOT ", crate::task_waits::pending_decision_holds!("task"), "
+                       AND (task.blocked_until IS NULL OR task.blocked_until <= unixepoch()))
                    -- Merged work waiting for its release (ADR 0180). The
                    -- release clears it, by moving the task on; so does any
                    -- change to the task, which the revision check above sees,

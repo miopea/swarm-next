@@ -1006,21 +1006,16 @@ const ACTIONABLE_TASKS: &str = concat!("task.removed_at IS NULL
                  -- Queen's until it does, the same hold as blocked work below
                  -- (ADR 0135). An abandoned or removed prerequisite holds
                  -- nothing.
+                 -- Nor is a review its worker owes an answer on: Queen handed
+                 -- it back, and the stalled-work alarm follows the worker
+                 -- (ADR 0241).
                  (task.state IN ('draft','review')
-                     AND NOT EXISTS (
-                         SELECT 1 FROM task_prerequisites p JOIN tasks upstream ON upstream.id = p.prerequisite_id
-                         WHERE p.task_id = task.id AND upstream.removed_at IS NULL
-                           AND upstream.state NOT IN ('completed','abandoned')))
+                     AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
+                     AND NOT (task.state = 'review' AND ", crate::task_waits::returned_review_owed!("task"), "))
                  OR (task.state = 'blocked'
                      AND (task.blocked_until IS NULL OR task.blocked_until <= :now)
-                     AND NOT EXISTS (
-                         SELECT 1 FROM task_prerequisites p JOIN tasks upstream ON upstream.id = p.prerequisite_id
-                         WHERE p.task_id = task.id AND upstream.removed_at IS NULL
-                           AND upstream.state NOT IN ('completed','abandoned'))
-                     AND NOT EXISTS (
-                         SELECT 1 FROM task_decision_membership membership
-                         JOIN decision_requests decision ON decision.id = membership.decision_id
-                         WHERE membership.task_id = task.id AND decision.state = 'pending')
+                     AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
+                     AND NOT ", crate::task_waits::pending_decision_holds!("task"), "
                      -- A typed wait names who must act, and it is not Queen
                      -- until it clears (ADR 0119).
                      AND NOT ", crate::task_waits::typed_wait_holds!("task", ":now"), ")
@@ -1028,10 +1023,7 @@ const ACTIONABLE_TASKS: &str = concat!("task.removed_at IS NULL
                  -- its next move says, unless the operator is asked (ADR 0166).
                  OR (task.state = 'blocked'
                      AND ", crate::task_waits::queen_wait_holds!("task"), "
-                     AND NOT EXISTS (
-                         SELECT 1 FROM task_decision_membership membership
-                         JOIN decision_requests decision ON decision.id = membership.decision_id
-                         WHERE membership.task_id = task.id AND decision.state = 'pending'))
+                     AND NOT ", crate::task_waits::pending_decision_holds!("task"), ")
                  OR (task.state = 'active' AND EXISTS (
                      SELECT 1 FROM task_prerequisites p LEFT JOIN tasks upstream ON upstream.id = p.prerequisite_id
                      WHERE p.task_id = task.id AND (upstream.id IS NULL OR upstream.removed_at IS NOT NULL OR upstream.state != 'completed')
@@ -1082,6 +1074,38 @@ pub(crate) fn actionable_count(
         |row| row.get(0),
     )?;
     Ok(task_count + coordination_attention_count + message_attention_count)
+}
+
+/// Attention a run's review need not account for: the three worker-recovery
+/// rows, which `queen_recovery::recovery_coverage` checks itself, and a passed
+/// decision deadline, which only the operator's answer clears.
+const ATTENTION_COVERED_ELSEWHERE: &str = "('stale_owned_work_attention',
+    'assigned_ready_work_not_started_attention','owned_work_never_briefed_attention',
+    'decision_deadline_passed_attention')";
+
+/// The tasks behind a Queen wake, which her review must then account for
+/// (ADR 0241): the actionable tasks, and every task carrying live attention
+/// that no other check covers.
+///
+/// ⚠️ WHAT WOKE HER IS WHAT SHE MUST COVER. Her review was checked only against
+/// the tasks whose next move names her, and the wake counted far more: at
+/// 00:20Z on 2026-12-11 she was woken for 63 records while 0 tasks named her.
+/// Every finish read as covered, "no action" was accepted 508 times on
+/// 2026-12-10, and the work she had been woken for was never named back to
+/// her.
+pub(crate) fn queen_wake_task_ids(
+    connection: &rusqlite::Connection,
+    now: i64,
+) -> Result<std::collections::HashSet<String>, rusqlite::Error> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT task.id FROM tasks task WHERE {ACTIONABLE_TASKS}
+         UNION
+         SELECT task.id {attention} AND action.kind NOT IN {ATTENTION_COVERED_ELSEWHERE}",
+        attention = crate::coordinator::LIVE_ATTENTION_SOURCE,
+    ))?;
+    statement
+        .query_map(rusqlite::named_params! {":now": now}, |row| row.get(0))?
+        .collect()
 }
 
 fn actionable_fingerprint(
@@ -3840,5 +3864,359 @@ mod tests {
         assert!(!at(Some(9), None, None).message_before_review());
         assert!(at(Some(9), Some(10), None).messages_before_outcomes());
         assert!(at(Some(9), None, Some(10)).message_before_review());
+    }
+
+    /// Attention honours the holds Queen's own list does (ADR 0241). At 00:20Z
+    /// on 2026-12-11, 43 of the 52 rows waking her sat on Review or Blocked
+    /// work behind an unfinished prerequisite, and she had finished 508 runs
+    /// the day before with nothing she could do. Once the prerequisite finishes, they are hers.
+    #[test]
+    fn attention_on_work_behind_an_unfinished_prerequisite_waits_with_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker(
+                "Clover",
+                ProviderKind::ClaudeCode,
+                "/workspace/clover",
+                false,
+                1,
+            )
+            .unwrap();
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        let upstream = store
+            .create_task("Write the translations", "/workspace/other")
+            .unwrap();
+        store
+            .transition_task(upstream.id, TaskState::Ready)
+            .unwrap();
+        // Routed, so the prerequisite itself is not Queen's either.
+        store.assign_task(upstream.id, session).unwrap();
+        let held = |title: &str, state: TaskState| {
+            let task = store.create_task(title, "/workspace/clover").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            store.assign_task(task.id, session).unwrap();
+            store.transition_task(task.id, TaskState::Active).unwrap();
+            store
+                .add_task_prerequisite(
+                    task.id,
+                    upstream.id,
+                    "needs the translations",
+                    &TaskActivityActor::operator(),
+                    100,
+                )
+                .unwrap();
+            store.transition_task(task.id, state).unwrap();
+            task.id
+        };
+        let review = held("Show the translated page", TaskState::Review);
+        let blocked = held("Seed the translated rows", TaskState::Blocked);
+        let now = 4_000_000_000;
+        let raise = || {
+            for candidate in store
+                .reviewed_work_without_evidence_candidates(now, 60)
+                .unwrap()
+            {
+                store
+                    .record_reviewed_work_without_evidence_attention(&candidate, now, 60)
+                    .unwrap();
+            }
+            for candidate in store.unattended_block_candidates(now, 60).unwrap() {
+                store
+                    .record_unattended_block_attention(&candidate, now, 60)
+                    .unwrap();
+            }
+        };
+        let live = || {
+            let mut kinds = store
+                .current_coordinator_attention(now)
+                .unwrap()
+                .into_iter()
+                .map(|attention| (attention.task_id.map(|id| id.to_string()), attention.kind))
+                .collect::<Vec<_>>();
+            kinds.sort();
+            kinds
+        };
+        let count = || actionable_count(&store.connection().unwrap(), now).unwrap();
+
+        raise();
+        let raised: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM coordinator_actions WHERE kind IN
+                     ('reviewed_work_without_evidence_attention','blocked_work_unattended_attention')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raised, 2, "the detectors still notice both");
+        assert_eq!(live(), Vec::new(), "neither is live while held");
+        assert_eq!(count(), 0, "so neither wakes Queen");
+
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            store.transition_task(upstream.id, state).unwrap();
+        }
+        raise();
+        let mut expected = vec![
+            (
+                Some(review.to_string()),
+                "reviewed_work_without_evidence_attention".to_owned(),
+            ),
+            (
+                Some(blocked.to_string()),
+                "blocked_work_unattended_attention".to_owned(),
+            ),
+        ];
+        expected.sort();
+        assert_eq!(
+            live(),
+            expected,
+            "with the prerequisite done, both are hers"
+        );
+        assert!(count() >= 2, "and they wake her");
+    }
+
+    /// Blocked work waiting on a pending ruling, or held to a later date, is
+    /// not unattended (ADR 0241). Her wake count already left both out; the
+    /// attention row let them back in.
+    #[test]
+    fn blocked_attention_waits_on_a_pending_ruling_and_a_later_date() {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker(
+                "Clover",
+                ProviderKind::ClaudeCode,
+                "/workspace/clover",
+                false,
+                1,
+            )
+            .unwrap();
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        let blocked = |title: &str| {
+            let task = store.create_task(title, "/workspace/clover").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            store.assign_task(task.id, session).unwrap();
+            store.transition_task(task.id, TaskState::Active).unwrap();
+            store.transition_task(task.id, TaskState::Blocked).unwrap();
+            task.id
+        };
+        let ruled = blocked("Pick the slot");
+        let dated = blocked("Run it after the switch");
+        let actions = vec!["staging".into(), "production".into()];
+        let decision = store
+            .create_decision_request(&crate::decisions::NewDecisionRequest {
+                requesting_worker_id: worker.id,
+                task_id: Some(ruled),
+                kind: swarm_domain::DecisionRequestKind::Input,
+                urgency: swarm_domain::DecisionUrgency::Normal,
+                title: "Which slot?",
+                summary: "Staging or production for the first run.",
+                reason: "Both are plausible.",
+                risk: "The wrong one is visible to customers.",
+                evidence: "Both slots are healthy.",
+                suggested_action: "staging",
+                allowed_actions: &actions,
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: None,
+                requested_script: None,
+            })
+            .unwrap();
+        let now = 4_000_000_000;
+        // The legacy date shape: a date on the row and no typed wait, later
+        // than both this test's clock and the database's.
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET blocked_until = ?2 WHERE id = ?1",
+                rusqlite::params![dated.to_string(), now + 86_400],
+            )
+            .unwrap();
+        let raise = || {
+            for candidate in store.unattended_block_candidates(now, 60).unwrap() {
+                store
+                    .record_unattended_block_attention(&candidate, now, 60)
+                    .unwrap();
+            }
+        };
+        let live = || {
+            let mut ids = store
+                .current_coordinator_attention(now)
+                .unwrap()
+                .into_iter()
+                .filter(|attention| attention.kind == "blocked_work_unattended_attention")
+                .filter_map(|attention| attention.task_id.map(|id| id.to_string()))
+                .collect::<Vec<_>>();
+            ids.sort();
+            ids
+        };
+
+        raise();
+        assert_eq!(live(), Vec::<String>::new(), "neither is live while held");
+        assert_eq!(
+            actionable_count(&store.connection().unwrap(), now).unwrap(),
+            0
+        );
+
+        store
+            .withdraw_decision_request(decision.id, worker.id, "Settled in chat.")
+            .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET blocked_until = unixepoch() - 60 WHERE id = ?1",
+                [dated.to_string()],
+            )
+            .unwrap();
+        raise();
+        let mut expected = vec![ruled.to_string(), dated.to_string()];
+        expected.sort();
+        assert_eq!(live(), expected, "each is unattended once its hold lifts");
+    }
+
+    /// A review Queen handed back is its worker's until the worker answers
+    /// (ADR 0241). At 00:20Z on 2026-12-11 six such reviews woke her through
+    /// the wake count and six more through "reviewed work without evidence",
+    /// all while their next move named the worker.
+    #[test]
+    fn a_returned_review_wakes_her_again_only_once_its_worker_answers() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker(
+                "Clover",
+                ProviderKind::ClaudeCode,
+                "/workspace/clover",
+                false,
+                1,
+            )
+            .unwrap();
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        let task = store
+            .create_task("Show the translated page", "/workspace/clover")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task(task.id, session).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store.transition_task(task.id, TaskState::Review).unwrap();
+        let request = store
+            .return_review_to_worker(task.id, "Which commit carries it?", 100)
+            .unwrap();
+        let now = 4_000_000_000;
+        for candidate in store
+            .reviewed_work_without_evidence_candidates(now, 60)
+            .unwrap()
+        {
+            store
+                .record_reviewed_work_without_evidence_attention(&candidate, now, 60)
+                .unwrap();
+        }
+        let count = || actionable_count(&store.connection().unwrap(), now).unwrap();
+        let reviewed_without_evidence = || {
+            store
+                .current_coordinator_attention(now)
+                .unwrap()
+                .into_iter()
+                .filter(|attention| attention.kind == "reviewed_work_without_evidence_attention")
+                .count()
+        };
+
+        assert_eq!(
+            store.get_task(task.id).unwrap().next_move_owner,
+            swarm_domain::NextMoveOwner::Worker,
+            "the premise: the worker owes the answer"
+        );
+        assert_eq!(
+            reviewed_without_evidence(),
+            0,
+            "no attention while it is owed"
+        );
+        assert_eq!(count(), 0, "so nothing wakes Queen");
+
+        store
+            .message_queen_from_worker(task.id, worker.id, "abc123", Some(&request.id), 101)
+            .unwrap();
+        assert_eq!(
+            store.get_task(task.id).unwrap().next_move_owner,
+            swarm_domain::NextMoveOwner::Queen
+        );
+        assert_eq!(
+            count(),
+            2,
+            "the answered review is hers again, and so is its attention row"
+        );
+    }
+
+    /// What woke her is what her run must cover (ADR 0241). Her finish was
+    /// checked only against tasks whose next move names her: at 00:20Z on
+    /// 2026-12-11 she was woken for 63 records with 0 naming her, and "no
+    /// action" had been accepted 508 times the day before. Ready work on a stopped worker names the worker, and
+    /// it wakes her because only she can get it going.
+    #[test]
+    fn a_run_that_leaves_what_woke_her_untouched_is_incomplete() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker(
+                "Bramble",
+                ProviderKind::ClaudeCode,
+                "/workspace/bramble",
+                false,
+                1,
+            )
+            .unwrap();
+        let worker_session = WorkerSessionId::new();
+        store
+            .bind_worker_session(worker.id, worker_session)
+            .unwrap();
+        let task = store
+            .create_task("Bring the staging slot current", "/workspace/bramble")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task(task.id, worker_session).unwrap();
+        store.release_worker_session(worker_session).unwrap();
+        assert_ne!(
+            store.get_task(task.id).unwrap().next_move_owner,
+            swarm_domain::NextMoveOwner::Queen,
+            "the premise: nothing names her"
+        );
+        store.set_queen_automation_enabled(true, 9).unwrap();
+        let review = |at: i64| {
+            store.request_queen_automation_run(at).unwrap();
+            let run = store.claim_queen_automation(at).unwrap().unwrap();
+            store
+                .complete_queen_automation_delivery(&run.run_id, at + 1)
+                .unwrap();
+            store
+                .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::NoAction, at + 2)
+                .unwrap()
+        };
+
+        assert_eq!(
+            review(100),
+            QueenAutomationFinish::Closed(QueenAutomationOutcome::Incomplete),
+            "the stranded work she was woken for is not covered by saying nothing"
+        );
+
+        // She starts the worker: the work is its own again, and nothing is left.
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        assert_eq!(
+            review(200),
+            QueenAutomationFinish::Closed(QueenAutomationOutcome::NoAction)
+        );
     }
 }
