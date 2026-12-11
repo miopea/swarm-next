@@ -68,6 +68,7 @@ pub use must_not_touch::MustNotTouchChange;
 pub use workspace_correction::WorkspaceCorrection;
 mod permission_prompts;
 mod queen_grants;
+mod queen_limits;
 mod queen_releases;
 pub use permission_prompts::PermissionPrompt;
 mod release_cards;
@@ -137,7 +138,7 @@ pub use task_dispatches::{DispatchHold, HeldTaskDispatch};
 pub use task_outcomes::{
     CompletionEvidence, CompletionExemptionRecord, ReviewedSettlementPage, TaskEvidenceRecord,
 };
-pub use task_waits::{OperatorWait, ResumedWaits};
+pub use task_waits::{OperatorWait, QueenLate, ResumedWaits};
 mod apiary_enrollment;
 mod decisions;
 mod email;

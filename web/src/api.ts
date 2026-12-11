@@ -420,6 +420,12 @@ export type OperatorWait = {
   waiting_since: number;
   /** Present for a silent wait: who has not answered, and in how many Rechecks. */
   silence?: { party: string; rechecks: number };
+  /**
+   * Present for a draft or review Queen has left untouched past her limit
+   * (ADR 0249). `waiting_since` is when it was last hers afresh. Nothing is
+   * owed by the operator: it goes once she touches it or it moves.
+   */
+  queen_late?: { state: "draft" | "review"; due_at: number };
 };
 export type UnsettledReview = {
   task_id: string;

@@ -85,7 +85,29 @@ pub(crate) fn needs_you_subjects(
     subjects.extend(jira_replies_awaiting(transaction)?);
     subjects.extend(github_reviews_owed(transaction)?);
     subjects.extend(permission_prompts(transaction)?);
+    subjects.extend(queen_late_work(transaction, now)?);
     Ok(subjects)
+}
+
+/// Drafts and reviews Queen has left untouched past her limit (ADR 0249).
+///
+/// One item each, keyed by when it was last hers afresh, so a new stall on
+/// the same task is news again and the same one is not. Pushed under the
+/// `queen_automation` kind, which already means Queen needs the operator: a
+/// kind of its own would rebuild the delivery table for no other change.
+fn queen_late_work(
+    transaction: &Transaction<'_>,
+    now: i64,
+) -> Result<Vec<NeedsYouSubject>, TaskStoreError> {
+    Ok(crate::queen_limits::late_queen_work(transaction, now)?
+        .into_iter()
+        .map(|late| NeedsYouSubject {
+            kind: "queen_automation",
+            subject_key: format!("queen-late:{}:{}", late.task_id, late.untouched_since),
+            created_at: late.due_at,
+            urgency: "normal".to_owned(),
+        })
+        .collect())
 }
 
 /// Workers stopped at a permission prompt (ADR 0206).

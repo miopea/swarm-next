@@ -2490,6 +2490,11 @@ impl AppState {
         if let Err(error) = store.observe_queen_automation(unix_timestamp()) {
             tracing::warn!(message = %error, "Queen automation queue could not be observed");
         }
+        // A command card Queen has left past her limit is the operator's
+        // (ADR 0249). Handed on before the sweep, so its push goes this pass.
+        if let Err(error) = store.hand_late_queen_cards_on(unix_timestamp()) {
+            tracing::warn!(message = %error, "Queen's late command cards could not be handed on");
+        }
         // Work that arrives while the operator is ALREADY away. Presence and
         // policy changes sweep the queue, so walking out past waiting work was
         // covered; nothing covered work turning up after they had gone, which
@@ -2502,10 +2507,22 @@ impl AppState {
         }
         // Anything a pacing cooldown held back above goes when the cooldown
         // ends, not whenever the next call or tick happens to come (ADR 0140).
-        match store.next_coordination_cooldown_end(unix_timestamp()) {
-            Ok(at) => self.coordination_deadline.set(at),
-            Err(error) => {
+        // So does the moment Queen's limit passes on a card still hers
+        // (ADR 0249): the hand-on above runs at it, not at the next tick.
+        let now = unix_timestamp();
+        match (
+            store.next_coordination_cooldown_end(now),
+            store.next_queen_card_limit(now),
+        ) {
+            (Ok(cooldown), Ok(limit)) => {
+                self.coordination_deadline
+                    .set(cooldown.into_iter().chain(limit).min());
+            }
+            (Err(error), _) => {
                 tracing::warn!(message = %error, "the next pacing cooldown could not be read");
+            }
+            (_, Err(error)) => {
+                tracing::warn!(message = %error, "Queen's next card limit could not be read");
             }
         }
         true
@@ -23323,7 +23340,7 @@ mod tests {
             response_json(empty).await["code"],
             "invalid_operator_wait_answer"
         );
-        assert_eq!(store.operator_waits().unwrap().len(), 1, "still owed");
+        assert_eq!(store.operator_waits(0).unwrap().len(), 1, "still owed");
 
         let answered = app
             .clone()
@@ -23335,7 +23352,7 @@ mod tests {
             .unwrap();
         assert_eq!(answered.status(), StatusCode::OK);
         assert_eq!(response_json(answered).await["state"], "ready");
-        assert!(store.operator_waits().unwrap().is_empty());
+        assert!(store.operator_waits(0).unwrap().is_empty());
 
         let again = app
             .oneshot(answer(

@@ -8626,7 +8626,7 @@ mod tests {
             blocked.next_move_owner,
             swarm_domain::NextMoveOwner::Operator
         );
-        assert_eq!(service.store.operator_waits().unwrap().len(), 1);
+        assert_eq!(service.store.operator_waits(0).unwrap().len(), 1);
     }
 
     /// ⚠️ NAMING A BLOCKER IS SAFE; UNNAMING ONE IS NOT.

@@ -569,7 +569,7 @@ pub(super) async fn coordinator_status(
             held: held_deliveries(&state)?,
             held_briefings: held_briefings(&state)?,
             operator_waits: task_store(&state)?
-                .operator_waits()
+                .operator_waits(unix_timestamp())
                 .map_err(|error| task_store_error(&error))?,
             blocked_escalations: blocked_escalations(&state)?,
             unsettled_review: unsettled_review(&state)?,
