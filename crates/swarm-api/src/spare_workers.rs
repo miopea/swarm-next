@@ -83,30 +83,57 @@ pub(crate) async fn held_this_pass(
     store: &TaskStore,
     now: i64,
 ) -> Result<Vec<WorkerId>, ApiError> {
-    let limits = store
-        .spare_worker_limits()
-        .map_err(|error| task_store_error(&error))?;
-    let usage = weekly_usage(state).await;
-    let held = store
-        .spare_workers(now)
-        .map_err(|error| task_store_error(&error))?
+    let held = holds(state, store, now)
+        .await?
         .into_iter()
-        .filter_map(|spare| {
-            hold(&spare, usage, limits, now).map(|reason| {
-                (
-                    spare.worker_id,
-                    format!(
-                        "{} is a spare worker, so it is not woken for this work: {reason}. The work waits for it; assigning it to {} has it done sooner.",
-                        spare.name, spare.facts.main_worker
-                    ),
-                )
-            })
+        .map(|(spare, reason)| {
+            (
+                spare.worker_id,
+                format!(
+                    "{} is a spare worker, so it is not woken for this work: {reason}. The work waits for it; assigning it to {} has it done sooner.",
+                    spare.name, spare.facts.main_worker
+                ),
+            )
         })
         .collect::<Vec<_>>();
     store
         .reconcile_held_spare_wakes(&held, now)
         .map_err(|error| task_store_error(&error))?;
     Ok(held.into_iter().map(|(worker, _)| worker).collect())
+}
+
+/// The spare workers Swarm holds at `now`. Reads, and records nothing.
+///
+/// # Errors
+/// Returns the store's failure.
+pub(crate) async fn held_workers(
+    state: &AppState,
+    store: &TaskStore,
+    now: i64,
+) -> Result<Vec<WorkerId>, ApiError> {
+    Ok(holds(state, store, now)
+        .await?
+        .into_iter()
+        .map(|(spare, _)| spare.worker_id)
+        .collect())
+}
+
+/// Every spare worker held at `now`, with why.
+async fn holds(
+    state: &AppState,
+    store: &TaskStore,
+    now: i64,
+) -> Result<Vec<(SpareWorker, String)>, ApiError> {
+    let limits = store
+        .spare_worker_limits()
+        .map_err(|error| task_store_error(&error))?;
+    let usage = weekly_usage(state).await;
+    Ok(store
+        .spare_workers(now)
+        .map_err(|error| task_store_error(&error))?
+        .into_iter()
+        .filter_map(|spare| hold(&spare, usage, limits, now).map(|reason| (spare, reason)))
+        .collect())
 }
 
 /// The resting spare workers to stand down at `now`, and why; empty while a
@@ -546,6 +573,115 @@ mod tests {
                         && refusal.subject == format!("wake:{}", behind.id)
                 ),
             "the wake behind the held one was attempted in the same pass"
+        );
+    }
+
+    /// Answering a card a held spare worker filed does not start it: the
+    /// answer waits for its next run (ADR 0252). The same answer on the main
+    /// worker's card is still a wake. No engine is reachable here, so an
+    /// attempted wake leaves an error on the worker, which is how this test
+    /// sees it was made.
+    #[tokio::test]
+    async fn answering_a_held_spare_workers_card_does_not_wake_it() {
+        use tower::ServiceExt as _;
+        let petal = petal();
+        let state = AppState::default()
+            .with_terminal_host(
+                swarm_terminal::HostClient::new("/unreachable/terminal.sock"),
+                "secret",
+            )
+            .with_task_store(petal.store.clone());
+        let actions = vec!["Go ahead".to_owned()];
+        for worker in [petal.spare, petal.main] {
+            let card = petal
+                .store
+                .create_decision_request(&swarm_persistence::NewDecisionRequest {
+                    requesting_worker_id: worker,
+                    task_id: None,
+                    kind: swarm_domain::DecisionRequestKind::Approval,
+                    urgency: swarm_domain::DecisionUrgency::Normal,
+                    title: "Go ahead?",
+                    summary: "Whether to go ahead with the change.",
+                    reason: "It is ready",
+                    risk: "",
+                    evidence: "",
+                    suggested_action: "Go ahead",
+                    allowed_actions: &actions,
+                    operator_actions: &[],
+                    questions: &[],
+                    deadline: None,
+                    requested_command: None,
+                    requested_script: None,
+                })
+                .unwrap();
+            let answered = crate::router(state.clone())
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("PATCH")
+                        .uri(format!("/api/v1/decisions/{}/resolution", card.id))
+                        .header("authorization", "Bearer secret")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(r#"{"action":"Go ahead","note":""}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(answered.status(), StatusCode::OK);
+        }
+        let errors = state.worker_errors.read().await;
+        assert!(
+            !errors.contains_key(&petal.spare),
+            "the held spare worker was not started"
+        );
+        assert!(
+            errors.contains_key(&petal.main),
+            "the main worker's wake was attempted"
+        );
+    }
+
+    /// A message waiting for a sleeping spare worker Swarm holds does not wake
+    /// it; the same wait for the main worker still does (ADR 0252).
+    #[tokio::test]
+    async fn a_waiting_message_wakes_the_main_worker_and_not_a_held_spare_one() {
+        let petal = petal();
+        let sent_at = unix_timestamp() - 11 * 60;
+        for worker in [petal.main, petal.spare] {
+            let task = petal
+                .store
+                .create_task("Under review", "/projects/petal")
+                .unwrap();
+            petal
+                .store
+                .transition_task(task.id, TaskState::Ready)
+                .unwrap();
+            petal.store.assign_task_to_worker(task.id, worker).unwrap();
+            petal
+                .store
+                .transition_task(task.id, TaskState::Active)
+                .unwrap();
+            petal
+                .store
+                .transition_task(task.id, TaskState::Review)
+                .unwrap();
+            petal
+                .store
+                .send_task_message(
+                    task.id,
+                    swarm_persistence::MessageEnd::queen(),
+                    swarm_persistence::MessageEnd::worker(worker),
+                    "Which SHA?",
+                    sent_at,
+                )
+                .unwrap();
+        }
+        petal
+            .state
+            .observe_workers_owed_a_delivery(&petal.store)
+            .await;
+        assert!(petal.store.worker_revival_pending(petal.main).unwrap());
+        assert!(
+            !petal.store.worker_revival_pending(petal.spare).unwrap(),
+            "held: the message waits for its next run"
         );
     }
 }

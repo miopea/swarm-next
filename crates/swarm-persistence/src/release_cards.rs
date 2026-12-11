@@ -114,6 +114,8 @@ pub struct ReleaseCardDue {
     pub releaser: WorkerId,
     pub releaser_name: String,
     pub releaser_named: bool,
+    /// The spare worker the releaser stands in for, if any (ADR 0252).
+    pub releaser_stands_in_for: Option<String>,
     pub trigger: ReleaseWaitTrigger,
     pub slow_tail_seconds: i64,
     pub slow_tail_measured: bool,
@@ -303,6 +305,7 @@ impl TaskStore {
                 releaser: WorkerId::from_str(&head.releaser).map_err(|_| invalid("worker id"))?,
                 releaser_name: head.releaser_name.clone(),
                 releaser_named: head.releaser_named,
+                releaser_stands_in_for: head.releaser_stands_in_for.clone(),
                 trigger,
                 slow_tail_seconds: tail,
                 slow_tail_measured: measured,
@@ -628,16 +631,23 @@ fn card_reason(due: &ReleaseCardDue) -> String {
             "\nAlso merged here and already on another card of yours: {named}{more}. A release here carries them too.\n"
         );
     }
-    let _ = write!(
-        reason,
-        "\nReleases it: {} ({}).",
-        due.releaser_name,
-        if due.releaser_named {
-            "Queen named them"
-        } else {
-            "its assignee; Queen named nobody else"
-        }
-    );
+    let _ = match &due.releaser_stands_in_for {
+        Some(spare) => write!(
+            reason,
+            "\nReleases it: {} (the main worker here, in place of {spare}, a spare worker).",
+            due.releaser_name
+        ),
+        None => write!(
+            reason,
+            "\nReleases it: {} ({}).",
+            due.releaser_name,
+            if due.releaser_named {
+                "Queen named them"
+            } else {
+                "its assignee; Queen named nobody else"
+            }
+        ),
+    };
     reason
 }
 
@@ -1262,6 +1272,49 @@ mod tests {
         assert!(
             card.reason
                 .contains("Releases it: Lark (Queen named them).")
+        );
+    }
+
+    /// A card for a spare worker's release is filed for its repository's
+    /// main worker, so pressing Release it wakes a worker Swarm wakes (ADR
+    /// 0252). This holds when Queen named the spare worker too.
+    #[test]
+    fn a_spare_releasers_card_is_filed_for_the_main_worker() {
+        let hive = hive();
+        let spare = hive
+            .store
+            .create_worker(
+                "Petal 2",
+                ProviderKind::ClaudeCode,
+                "/workspace/petal-2",
+                false,
+                2,
+            )
+            .unwrap();
+        for worker in [hive.worker, spare.id] {
+            hive.store
+                .set_worker_repository(worker, Some("petal"))
+                .unwrap();
+        }
+        park_merged(
+            &hive,
+            "Ship the fix",
+            "Petal 2 releases this line",
+            Some(spare.id),
+            MERGED,
+        );
+        let now = MERGED + DAY + HOUR + 60;
+        let [card] = file_due(&hive, now)[..] else {
+            panic!("one card is filed");
+        };
+        let card = hive.store.get_decision_request(card).unwrap();
+        assert_eq!(card.requesting_worker_id, hive.worker);
+        assert!(
+            card.reason.contains(
+                "Releases it: Petal (the main worker here, in place of Petal 2, a spare worker)."
+            ),
+            "{}",
+            card.reason
         );
     }
 

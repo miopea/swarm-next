@@ -195,9 +195,10 @@ impl TaskStore {
         };
         if assigned.as_deref() != Some(worker_id.to_string().as_str()) {
             // The worker Queen named to release the task may tell her what its
-            // release waits on (ADR 0180). Swarm's reminder asks exactly that.
+            // release waits on (ADR 0180), and so may the main worker releasing
+            // it for a spare one (ADR 0252). Swarm's reminder asks exactly that.
             let releasing = reply_to.is_none()
-                && crate::release_waits::is_named_releaser(&tx, task_id, worker_id)?;
+                && crate::release_waits::releases_in_place_of_assignee(&tx, task_id, worker_id)?;
             if !releasing && !second_opinion_asked(&tx, task_id, worker_id, reply_to)? {
                 return Err(not_yours);
             }

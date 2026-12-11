@@ -27,6 +27,8 @@ use swarm_domain::{
 use uuid::Uuid;
 
 use crate::messages::MessageEnd;
+use crate::shared_tasks::sharer;
+use crate::spare_workers::{main_of, spare};
 use crate::{TaskStore, TaskStoreError};
 
 /// Whether the Awaiting Release task aliased `$task` is Queen's to move, read
@@ -294,10 +296,13 @@ pub struct MergedWorkWaitingCandidate {
     pub parked_sequence: i64,
     pub task_revision: i64,
     pub workspace: String,
-    /// Who releases it: the worker Queen named, or else the assignee.
+    /// Who releases it: the worker Queen named, or else the assignee. A
+    /// spare one hands it to its repository's main worker (ADR 0252).
     pub releaser: WorkerId,
     pub releaser_name: String,
     pub releaser_named: bool,
+    /// The spare worker the releaser stands in for, if any.
+    pub releaser_stands_in_for: Option<String>,
     /// The releaser's open session, or their latest one.
     pub session_id: WorkerSessionId,
     pub merge_commit: String,
@@ -528,18 +533,30 @@ pub(crate) fn name_releaser(
     Ok(())
 }
 
-/// Whether this worker is named to release this task, which is in Awaiting
-/// Release now.
-pub(crate) fn is_named_releaser(
+/// Whether this worker releases this task, which is in Awaiting Release now,
+/// in its assignee's place: Queen named it, or it is the main worker standing
+/// in for the spare worker who would (ADR 0252).
+pub(crate) fn releases_in_place_of_assignee(
     connection: &rusqlite::Connection,
     task_id: TaskId,
     worker_id: WorkerId,
 ) -> Result<bool, TaskStoreError> {
     Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_releasers releaser
-         JOIN tasks task ON task.id = releaser.task_id
-         WHERE releaser.task_id = ?1 AND releaser.worker_id = ?2
-           AND task.state = 'awaiting_release' AND task.removed_at IS NULL)",
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM tasks task
+             LEFT JOIN task_releasers named ON named.task_id = task.id
+             LEFT JOIN worker_profiles named_worker
+               ON named_worker.id = named.worker_id AND named_worker.archived_at IS NULL
+             JOIN worker_profiles chosen
+               ON chosen.id = COALESCE(named_worker.id, task.assigned_worker_id)
+             WHERE task.id = ?1
+               AND task.state = 'awaiting_release' AND task.removed_at IS NULL
+               AND (named.worker_id = ?2 OR (",
+            spare!("chosen"),
+            " AND ",
+            main_of!("chosen"),
+            " = ?2)))"
+        ),
         params![task_id.to_string(), worker_id.to_string()],
         |row| row.get(0),
     )?)
@@ -811,6 +828,7 @@ impl TaskStore {
                 releaser: WorkerId::from_str(&row.releaser).map_err(|_| invalid("worker id"))?,
                 releaser_name: row.releaser_name,
                 releaser_named: row.releaser_named,
+                releaser_stands_in_for: row.releaser_stands_in_for,
                 session_id: WorkerSessionId::from_str(session)
                     .map_err(|_| invalid("session id"))?,
                 merge_commit: row.merge_commit,
@@ -940,6 +958,8 @@ pub(crate) struct WaitingRow {
     workspace_held_by: Option<String>,
     pub(crate) card: String,
     pub(crate) card_answered_at: Option<i64>,
+    /// The spare worker the main worker releases it for (ADR 0252).
+    pub(crate) releaser_stands_in_for: Option<String>,
 }
 
 /// Each workspace's slow-tail threshold and whether it was measured there.
@@ -1048,14 +1068,23 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
                     ELSE 'none' END,
                 ",
         card_answered_during_stay!("wait"),
-        "
+        ",
+                CASE WHEN releaser.id <> chosen.id THEN chosen.name END
          FROM release_waits wait
          JOIN tasks task ON task.id = wait.task_id
          LEFT JOIN task_releasers named ON named.task_id = task.id
          LEFT JOIN worker_profiles named_worker
            ON named_worker.id = named.worker_id AND named_worker.archived_at IS NULL
+         JOIN worker_profiles chosen
+           ON chosen.id = COALESCE(named_worker.id, task.assigned_worker_id)
+         -- A spare worker's release goes to its repository's main worker,
+         -- whom Swarm wakes (ADR 0252).
          JOIN worker_profiles releaser
-           ON releaser.id = COALESCE(named_worker.id, task.assigned_worker_id)
+           ON releaser.id = CASE WHEN ",
+        spare!("chosen"),
+        " THEN ",
+        main_of!("chosen"),
+        " ELSE chosen.id END
          WHERE wait.left_at IS NULL AND wait.merged_at IS NOT NULL
            -- Merged work already serving in production waits for no release
            -- (ADR 0216).
@@ -1086,6 +1115,7 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
                 workspace_held_by: row.get(14)?,
                 card: row.get(15)?,
                 card_answered_at: row.get(16)?,
+                releaser_stands_in_for: row.get(17)?,
             })
         })?
         .collect()
@@ -1118,16 +1148,7 @@ fn attention_reason(
             "Raised because it has waited more than a day; this repository has too few measured releases to set its own threshold. ",
         ),
     }
-    let _ = write!(
-        reason,
-        "Releases it: {} ({}). ",
-        candidate.releaser_name,
-        if candidate.releaser_named {
-            "you named them"
-        } else {
-            "its assignee; you named nobody else"
-        }
-    );
+    reason.push_str(&releaser_line(candidate));
     reason.push_str(if outcome.reminded {
         "Swarm reminded them once, as Swarm, not as you; the reminder authorises nothing. "
     } else if outcome.reminder_deferred {
@@ -1195,6 +1216,25 @@ fn attention_reason(
     reason
 }
 
+/// Who releases it, as Queen's row says it.
+fn releaser_line(candidate: &MergedWorkWaitingCandidate) -> String {
+    match &candidate.releaser_stands_in_for {
+        Some(spare) => format!(
+            "Releases it: {} (the main worker here, in place of {spare}, a spare worker). ",
+            candidate.releaser_name
+        ),
+        None => format!(
+            "Releases it: {} ({}). ",
+            candidate.releaser_name,
+            if candidate.releaser_named {
+                "you named them"
+            } else {
+                "its assignee; you named nobody else"
+            }
+        ),
+    }
+}
+
 /// Swarm's one reminder to whoever releases the task.
 fn reminder_text(candidate: &MergedWorkWaitingCandidate) -> String {
     format!(
@@ -1203,10 +1243,12 @@ fn reminder_text(candidate: &MergedWorkWaitingCandidate) -> String {
         candidate.task_title,
         short(&candidate.merge_commit),
         release_wait_duration(candidate.waited_seconds),
-        if candidate.releaser_named {
-            "the worker Queen named to release it"
-        } else {
-            "its assignee, and Queen named nobody else to release it"
+        match &candidate.releaser_stands_in_for {
+            Some(spare) => format!(
+                "the main worker of its repository, releasing it in place of {spare}, a spare worker"
+            ),
+            None if candidate.releaser_named => "the worker Queen named to release it".to_owned(),
+            None => "its assignee, and Queen named nobody else to release it".to_owned(),
         },
     )
 }
@@ -2302,6 +2344,61 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM task_releasers", [], |row| row.get(0))
             .unwrap();
         assert_eq!(named, 0);
+    }
+
+    /// A spare worker's release goes to its repository's main worker, whom
+    /// Swarm wakes (ADR 0252): the row names the main worker and says why,
+    /// the reminder is the main worker's, and the main worker may tell Queen
+    /// what the release waits on.
+    #[test]
+    fn a_spare_workers_release_is_reminded_to_the_main_worker_who_may_answer() {
+        let hive = hive();
+        let (spare, spare_session) = another_worker(&hive, "Petal 2", WORKSPACE);
+        for worker in [hive.worker, spare] {
+            hive.store
+                .set_worker_repository(worker, Some("petal"))
+                .unwrap();
+        }
+        let task = reviewed_task_by(&hive, spare_session, "Ship the fix");
+        hive.store
+            .transition_task(task, TaskState::AwaitingRelease)
+            .unwrap();
+        at(&hive, task, PARKED);
+        let waiting = hive.store.create_task("Builds on it", WORKSPACE).unwrap();
+        waits_on(&hive, waiting.id, task);
+        record_merge(&hive, task, MERGED, MERGED + 60);
+
+        let now = MERGED + 3_600;
+        raise_all(&hive, now);
+        let rows = waiting_rows(&hive, now);
+        assert_eq!(rows[0].worker_id, hive.worker);
+        assert!(
+            rows[0].reason.contains(
+                "Releases it: Petal (the main worker here, in place of Petal 2, a spare worker)."
+            ),
+            "{}",
+            rows[0].reason
+        );
+        let reminder = &swarm_messages(&hive, task)[0];
+        assert_eq!(reminder.recipient_worker_id, Some(hive.worker.to_string()));
+        assert!(
+            reminder
+                .body
+                .contains("releasing it in place of Petal 2, a spare worker"),
+            "{}",
+            reminder.body
+        );
+        hive.store
+            .message_queen_from_worker(task, hive.worker, "It waits on the tag build.", None, now)
+            .expect("the main worker releasing it may tell Queen what it waits on");
+
+        hive.store.transition_task(task, TaskState::Active).unwrap();
+        assert!(
+            hive.store
+                .message_queen_from_worker(task, hive.worker, "Still waiting.", None, now)
+                .is_err(),
+            "only while the stay lasts"
+        );
     }
 
     #[test]

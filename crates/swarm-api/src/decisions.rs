@@ -193,24 +193,35 @@ pub(super) async fn resolve_decision(
     // so the durable reply does not sit indefinitely behind a sleeping process.
     // A failed wake remains visible on the worker and the queued reply stays
     // durable for a later retry; the recorded operator decision is never lost.
-    if let Err(error) = worker_runtime::start_worker_process(
+    // A spare worker Swarm holds is not woken for it: the answer waits for its
+    // next run (ADR 0252).
+    match worker_runtime::wake_for_answer(
         &state,
         resolved.requesting_worker_id,
         TerminalSize::default(),
     )
     .await
     {
-        state
-            .worker_errors
-            .write()
-            .await
-            .insert(resolved.requesting_worker_id, error.message.clone());
-        tracing::warn!(
+        Ok(None) => {}
+        Ok(Some(reason)) => tracing::info!(
             decision_id = %decision_id,
             worker_id = %resolved.requesting_worker_id,
-            message = %error.message,
-            "decision requester could not be woken after operator resolution"
-        );
+            reason,
+            "a card's answer waits for a spare worker Swarm does not wake"
+        ),
+        Err(error) => {
+            state
+                .worker_errors
+                .write()
+                .await
+                .insert(resolved.requesting_worker_id, error.message.clone());
+            tracing::warn!(
+                decision_id = %decision_id,
+                worker_id = %resolved.requesting_worker_id,
+                message = %error.message,
+                "decision requester could not be woken after operator resolution"
+            );
+        }
     }
     state.control_room_notify.notify_waiters();
     state.deliver_coordination().await;
