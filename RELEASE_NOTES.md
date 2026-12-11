@@ -17,11 +17,16 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.33.0
+
+Swarm now installs on ARM machines, including WSL on a Windows laptop with an ARM processor. Queen grants the cards that are hers again, takes over work that has stopped moving, and is told how each item on her list can leave it. A reply Claude could not draft now says why.
+
+This release has no database update. It brings a new worker engine build, which applies by itself once every worker is resting, or from Settings with Apply worker engine update. Engine protocol 19, unchanged: install with `swarm-package update`.
 
 ### New features
 - Swarm can be installed on ARM machines, including WSL on a Windows laptop with an ARM processor. The same install command picks the ARM build by itself, and an Intel Hive's updates are unchanged.
 - Open a task's row on the Tasks page to edit it there: its title, brief, how to approach it, priority and status, without opening the full view. A Scheduled task's date is a field of its own, so moving it is one step. Full view is still there for images, attachments and removal.
+- Work that has stopped moving becomes Queen's. In each repository, the oldest shared Ready task becomes hers once it has waited two hours while a worker there sleeps. So does the task that has waited longest in Awaiting release, once it has waited a day since it was parked or since the operator last answered on it. She can record why either one waits, which takes it off her list until it moves.
 
 ### Fixes
 - A task whose pull request was squash-merged leaves Awaiting Release by itself once a release carries the squash. Before, if its worker had also recorded the branch commits, which no release tag ever holds, it waited there for good and someone had to record the release by hand. Its record names the branch commits the squash carried.
@@ -30,6 +35,10 @@ else the release carries.
 - Queen's instructions no longer tell her to re-check every outside wait in every run. She re-checks one when Swarm lists it in her review focus, or names it as left uncovered when she finishes.
 - A message of Queen's that comes back undelivered, because its task closed first, now has to be resent or cleared before her review counts as done. Until then her finish is incomplete and names the task.
 - A worker waiting on someone outside Swarm now blocks the task with a named wait and a recheck date. Before, one line of its instructions sent that work to Review instead, where a wait cannot be held, and Queen had to move it out again.
+- Queen can hand a card she could grant to the operator only with a reason Swarm accepts. That is one of the operator's own kinds of card, auto mode refusing it, her being unsure, or an operator ruling she names. A rule only she carries is refused, so cards that are hers no longer pile up for the operator.
+- Queen's verdict on a worker that is still busy now saves, and holds for the hour. Before, it was refused whenever the worker's terminal drew something between her read and her write, which on a busy worker was every time.
+- When Queen finishes a review with work left, Swarm tells her how each Ready or Awaiting release item can leave her list, as it already did for drafts and reviews.
+- When Claude cannot draft an email reply, the card says why. Before, the reason was lost on the way, and the card showed only "Runtime request returned 502".
 
 ## 1.32.1
 
