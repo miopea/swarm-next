@@ -171,9 +171,15 @@ async fn run_claude(
     prompt: &str,
 ) -> Result<String, ReplyAiError> {
     let mut command = Command::new(executable);
+    // The CLI keeps its temporary files in `$TMPDIR/claude-<uid>` and refuses
+    // to start when that is a symlink ("may be an attacker-planted symlink"):
+    // exit 1, nothing on stdout. A Hive whose `/tmp/claude-<uid>` points at
+    // another disk failed every turn that way. The turn's own scratch
+    // directory is a real one this API just made.
     command
         .args(claude_arguments(mcp_config))
         .current_dir(scratch)
+        .env("CLAUDE_CODE_TMPDIR", scratch)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -572,6 +578,38 @@ mod tests {
         assert_eq!(
             revised,
             "Fixed. The view now includes the household address."
+        );
+    }
+
+    /// A stand-in for the CLI on a Hive whose `/tmp/claude-<uid>` is a
+    /// symlink: it refuses as the real one does unless its temporary
+    /// directory is the turn's own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_gives_the_cli_its_own_temporary_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let executable = scratch.path().join("fake-claude");
+        crate::test_executable::write_executable(
+            &executable,
+            "#!/bin/sh\ncat >/dev/null\n[ -n \"$CLAUDE_CODE_TMPDIR\" ] && [ \"$(cd \"$CLAUDE_CODE_TMPDIR\" && pwd -P)\" = \"$(pwd -P)\" ] || { echo 'Temp directory /tmp/claude-1000 is not a directory (may be an attacker-planted symlink). Refusing to use it.' >&2; exit 1; }\nprintf '%s' '{\"structured_output\":{\"body\":\"Written.\"}}'\n",
+        );
+        let mcp_config = scratch.path().join("mcp.json");
+        tokio::fs::write(&mcp_config, r#"{"mcpServers":{}}"#)
+            .await
+            .unwrap();
+
+        let written = run_claude(
+            executable.into_os_string(),
+            scratch.path(),
+            &mcp_config,
+            "write something",
+        )
+        .await;
+
+        assert_eq!(
+            written.ok().as_deref(),
+            Some("Written."),
+            "the CLI refuses a turn that leaves it the shared temporary directory"
         );
     }
 }

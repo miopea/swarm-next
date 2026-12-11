@@ -57,9 +57,12 @@ async fn run_claude(
     context: &str,
 ) -> Result<String, DescriptionAiError> {
     let mut command = Command::new(executable);
+    // Its own temporary directory, as the email reply turn has: the CLI
+    // refuses a `$TMPDIR/claude-<uid>` that is a symlink.
     command
         .args(claude_arguments(mcp_config))
         .current_dir(scratch)
+        .env("CLAUDE_CODE_TMPDIR", scratch)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -217,5 +220,36 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result, "Clover owns garden coordination.");
+    }
+
+    /// As the email reply turn's test: the stand-in refuses, as the real CLI
+    /// does, unless its temporary directory is the turn's own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bounded_runner_gives_the_cli_its_own_temporary_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let executable = scratch.path().join("fake-claude");
+        crate::test_executable::write_executable(
+            &executable,
+            "#!/bin/sh\ncat >/dev/null\n[ -n \"$CLAUDE_CODE_TMPDIR\" ] && [ \"$(cd \"$CLAUDE_CODE_TMPDIR\" && pwd -P)\" = \"$(pwd -P)\" ] || { echo 'Temp directory /tmp/claude-1000 is not a directory (may be an attacker-planted symlink). Refusing to use it.' >&2; exit 1; }\nprintf '%s' '{\"structured_output\":{\"description\":\"Clover owns garden coordination.\"}}'\n",
+        );
+        let mcp_config = scratch.path().join("mcp.json");
+        tokio::fs::write(&mcp_config, r#"{"mcpServers":{}}"#)
+            .await
+            .unwrap();
+
+        let result = run_claude(
+            executable.into_os_string(),
+            scratch.path(),
+            &mcp_config,
+            "Repository name: Clover",
+        )
+        .await;
+
+        assert_eq!(
+            result.ok().as_deref(),
+            Some("Clover owns garden coordination."),
+            "the CLI refuses a turn that leaves it the shared temporary directory"
+        );
     }
 }
