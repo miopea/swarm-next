@@ -989,7 +989,29 @@ pub(super) fn review_coverage(
         }
         obligations.push(current);
     }
-    Ok(queen_review_coverage(&obligations, &receipts, true))
+    let coverage = queen_review_coverage(&obligations, &receipts, true);
+    // A message exception woke her too, and only reconciling it clears it
+    // (ADR 0241 amendment). Its task is named, open or closed.
+    let messages = crate::queen_conductor::queen_wake_message_task_ids(connection)?
+        .into_iter()
+        .map(|id| {
+            id.parse::<TaskId>()
+                .map_err(|error| TaskStoreError::IntegrityFailure(error.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match coverage {
+        _ if messages.is_empty() => coverage,
+        QueenReviewCoverage::Unavailable => QueenReviewCoverage::Unavailable,
+        QueenReviewCoverage::Covered { .. } => QueenReviewCoverage::Missing { task_ids: messages },
+        QueenReviewCoverage::Missing { mut task_ids } => {
+            for id in messages {
+                if !task_ids.contains(&id) {
+                    task_ids.push(id);
+                }
+            }
+            QueenReviewCoverage::Missing { task_ids }
+        }
+    })
 }
 
 /// Called inside the same transaction as eventual receipt acceptance/completion.

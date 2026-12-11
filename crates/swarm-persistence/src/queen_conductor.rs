@@ -1108,6 +1108,34 @@ pub(crate) fn queen_wake_task_ids(
         .collect()
 }
 
+/// The tasks carrying a message exception that woke her (ADR 0241
+/// amendment): her own message handed back because its task closed (ADR
+/// 0184), or a delivery whose outcome is uncertain.
+///
+/// ⚠️ COUNTED IN HER WAKE, REQUIRED BY NOTHING. Her wake count and fingerprint
+/// have always included these, and her prompt says they are hers to
+/// reconcile, but no finish asked for it. On 2026-12-11 five such messages, all
+/// on closed tasks, sat for up to four hours while she finished "no action"
+/// over them and they went on waking her. A cut list still leaves the run
+/// incomplete.
+pub(crate) fn queen_wake_message_task_ids(
+    connection: &rusqlite::Connection,
+) -> Result<Vec<String>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT message.task_id FROM task_message_deliveries delivery
+         JOIN task_messages message ON message.id = delivery.message_id
+         WHERE delivery.state IN ('uncertain','rejected')
+         ORDER BY message.task_id LIMIT ?1",
+    )?;
+    statement
+        .query_map([MAX_WAKE_MESSAGE_TASKS], |row| row.get(0))?
+        .collect()
+}
+
+/// More than this many tasks with message exceptions still reads incomplete;
+/// only the names are cut.
+const MAX_WAKE_MESSAGE_TASKS: i64 = 64;
+
 fn actionable_fingerprint(
     connection: &rusqlite::Connection,
     now: i64,
@@ -4216,6 +4244,88 @@ mod tests {
             .unwrap();
         assert_eq!(
             review(200),
+            QueenAutomationFinish::Closed(QueenAutomationOutcome::NoAction)
+        );
+    }
+
+    /// A message of hers that came back woke her, and a run over it is not
+    /// covered until she reconciles it (ADR 0241 amendment). On 2026-12-11 five
+    /// sat on closed tasks for up to four hours while "no action" was accepted.
+    #[test]
+    fn a_message_that_came_back_to_her_is_hers_to_reconcile() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker(
+                "Bramble",
+                ProviderKind::ClaudeCode,
+                "/workspace/bramble",
+                false,
+                1,
+            )
+            .unwrap();
+        let task = store
+            .create_task("Tidy the changelog", "/workspace/bramble")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        let message = store
+            .send_task_message(
+                task.id,
+                crate::MessageEnd::queen(),
+                crate::MessageEnd::worker(worker.id),
+                "Go ahead and merge it",
+                10,
+            )
+            .unwrap()
+            .id;
+        store
+            .transition_task(task.id, TaskState::Abandoned)
+            .unwrap();
+        assert!(store.claim_task_messages(20).unwrap().is_empty());
+        store.set_queen_automation_enabled(true, 9).unwrap();
+        let review = |at: i64| {
+            store.request_queen_automation_run(at).unwrap();
+            let run = store.claim_queen_automation(at).unwrap().unwrap();
+            store
+                .complete_queen_automation_delivery(&run.run_id, at + 1)
+                .unwrap();
+            let finish = store
+                .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::NoAction, at + 2)
+                .unwrap();
+            (
+                finish,
+                store.queen_run_review_coverage(&run.run_id).unwrap(),
+            )
+        };
+
+        assert_eq!(
+            review(100),
+            (
+                QueenAutomationFinish::Closed(QueenAutomationOutcome::Incomplete),
+                swarm_domain::QueenReviewCoverage::Missing {
+                    task_ids: vec![task.id]
+                }
+            ),
+            "the message that came back is named by its task"
+        );
+
+        assert!(
+            store
+                .reconcile_task_message(
+                    &message,
+                    None,
+                    false,
+                    "Its task was abandoned; nothing to resend.",
+                    300
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            review(400).0,
             QueenAutomationFinish::Closed(QueenAutomationOutcome::NoAction)
         );
     }

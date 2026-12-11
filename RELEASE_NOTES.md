@@ -24,6 +24,7 @@ else the release carries.
 - Queen is no longer woken over and over for work she cannot act on. Review and Blocked work that waits on another unfinished task, on a pending decision, on its date, or on its worker's answer to a returned review no longer counts as hers; it counts the moment that hold lifts. A Queen review that leaves untouched any task it was woken for now finishes as incomplete and names that task, instead of being accepted as "no action".
 - Queen no longer re-checks the same outside wait in every run. Once she has checked a wait six times with nothing changing, it leaves her review list until someone else writes on the task or a worker messages her about it.
 - Queen's instructions no longer tell her to re-check every outside wait in every run. She re-checks one when Swarm lists it in her review focus, or names it as left uncovered when she finishes.
+- A message of Queen's that comes back undelivered, because its task closed first, now has to be resent or cleared before her review counts as done. Until then her finish is incomplete and names the task.
 
 ## 1.32.1
 
