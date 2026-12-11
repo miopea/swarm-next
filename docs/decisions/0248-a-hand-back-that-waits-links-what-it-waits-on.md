@@ -61,7 +61,7 @@ them said so only in prose.
    as for any hand-back.
 2. **A wait written only in prose is refused.** The request is read for task
    ids, written whole or as the board's short form of at least eight and
-   four characters (`01a2650b-5685`). The hand-back is refused when it names
+   four characters (`0d00d1e5-0042`). The hand-back is refused when it names
    a task in this Hive that:
    - can still finish, so is neither completed nor abandoned;
    - is not the reviewed task;

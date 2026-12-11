@@ -353,7 +353,7 @@ mod tests {
             .unwrap();
         let request = format!(
             "This task {review} waits on {} already. {} is done. Message 0eeeeeee-eeee, \
-             commit 83e23eb1, and an id of no task here: 0fffffff-ffff.",
+             commit c0ffee00, and an id of no task here: 0fffffff-ffff.",
             linked_already.id, done.id
         );
         store
