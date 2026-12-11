@@ -29,6 +29,90 @@ use uuid::Uuid;
 use crate::messages::MessageEnd;
 use crate::{TaskStore, TaskStoreError};
 
+/// Whether the Awaiting Release task aliased `$task` is Queen's to move, read
+/// at `$now` (ADR 0246). It is when it has waited longest of its workspace's
+/// stays and that wait has passed a day, counted from its park or from the
+/// operator's latest answer to a card on it, whichever is later.
+///
+/// The merged-work row above needs git to show the merge. On 2026-12-11 git
+/// showed it for 10 of 92 stays, because squash merges carry none of a task's
+/// recorded commits, so 82 stays could never reach anyone, some for 93 hours.
+/// This reads no git. Its day is `UNMEASURED_TAIL_SECONDS`, the Hive's
+/// measured slow tail.
+///
+/// A pending card that waits on the operator holds it, as it holds the
+/// merged-work row (ADR 0181): the operator already has it in Needs you. Only
+/// the head counts, so a workspace's pile is one task on her list.
+///
+/// The task projection reads this for the next move's owner, and Queen's wake
+/// reads it for her list, so the two cannot disagree.
+macro_rules! awaiting_release_for_queen {
+    ($task:literal, $now:literal) => {
+        concat!(
+            "(",
+            $task,
+            ".state = 'awaiting_release'
+              AND NOT ",
+            $crate::release_waits::operator_holds_release!($task),
+            "
+              AND ",
+            $crate::release_waits::release_wait_since!($task),
+            " <= ",
+            $now,
+            " - 86400
+              AND ",
+            $task,
+            ".id IS (SELECT head.id FROM tasks head
+                  WHERE head.workspace = ",
+            $task,
+            ".workspace
+                    AND head.state = 'awaiting_release' AND head.removed_at IS NULL
+                    AND NOT ",
+            $crate::release_waits::operator_holds_release!("head"),
+            "
+                  ORDER BY ",
+            $crate::release_waits::release_wait_since!("head"),
+            ", head.id
+                  LIMIT 1))"
+        )
+    };
+}
+pub(crate) use awaiting_release_for_queen;
+
+/// When the Awaiting Release task aliased `$task` began to wait: its last
+/// park, or a later answer to a card on it, read as `card_answered_during_stay`
+/// reads one (ADR 0181, ADR 0230). The operator's answer or a withdrawal
+/// starts the clock again; Queen's grant does not.
+macro_rules! release_wait_since {
+    ($task:literal) => {
+        concat!(
+            "max(COALESCE((SELECT max(parked.occurred_at) FROM task_activity parked
+                     WHERE parked.task_id = ",
+            $task,
+            ".id
+                       AND parked.to_state = 'awaiting_release'
+                       AND parked.kind = 'state_changed'), ",
+            $task,
+            ".updated_at),
+                 COALESCE((SELECT max(COALESCE(answered.resolved_at, answered.withdrawn_at))
+                     FROM decision_requests answered
+                     WHERE (answered.id IN (SELECT decision_id FROM task_decision_membership
+                                            WHERE task_id = ",
+            $task,
+            ".id)
+                            OR (answered.state = 'resolved'
+                                AND answered.id IN (SELECT named.decision_id
+                                    FROM release_wait_card_tasks named
+                                    WHERE named.task_id = ",
+            $task,
+            ".id)))
+                       AND ((answered.state = 'resolved' AND answered.granted_by_queen IS NULL)
+                            OR answered.state = 'withdrawn')), 0))"
+        )
+    };
+}
+pub(crate) use release_wait_since;
+
 /// Whether every pending card linked to the task aliased `$task` waits on the
 /// operator: one is pending and none of them is Queen's to grant (ADR 0181).
 /// One definition, read by the pass that raises a stall row and by the rule
@@ -1097,7 +1181,8 @@ fn reminder_text(candidate: &MergedWorkWaitingCandidate) -> String {
 mod tests {
     use swarm_domain::{
         CommitRepositoryState, CommitVerdict, DecisionRequestId, DecisionRequestKind,
-        DecisionUrgency, ProviderKind, TaskActivityActor, TaskCommit, TaskState, WorkerRole,
+        DecisionUrgency, NextMoveOwner, ProviderKind, TaskActivityActor, TaskCommit, TaskState,
+        WorkerRole,
     };
 
     use super::*;
@@ -2239,5 +2324,61 @@ mod tests {
             [task.id.to_string()],
         );
         assert!(refused.is_err(), "the schema refuses it too");
+    }
+    /// ADR 0246: a workspace's longest Awaiting release stay is Queen's once
+    /// it has waited a day, whatever git says of its merge, in her wake and in
+    /// its next move. A pending card holds it, and the operator's answer
+    /// starts its clock again (ADR 0181).
+    #[test]
+    fn the_longest_release_wait_past_a_day_is_queens_without_git() {
+        let hive = hive();
+        let now: i64 = hive
+            .store
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap();
+        let hour = 3_600;
+        let older = park(&hive, "Squashed and parked longest", now - 23 * hour);
+        let newer = park(&hive, "Squashed and parked later", now - 22 * hour);
+        let actionable = || {
+            crate::queen_conductor::actionable_count(&hive.store.connection().unwrap(), now)
+                .unwrap()
+        };
+        let owner = |task: TaskId| hive.store.get_task(task).unwrap().next_move_owner;
+        let within = actionable();
+        assert_eq!(owner(older), NextMoveOwner::Release, "under a day");
+
+        at(&hive, older, now - 30 * hour);
+        at(&hive, newer, now - 25 * hour);
+        assert_eq!(actionable(), within + 1, "the longest wait alone");
+        assert_eq!(owner(older), NextMoveOwner::Queen);
+        assert_eq!(owner(newer), NextMoveOwner::Release);
+
+        let card = operator_card(&hive, older, "Swap it to production");
+        assert_eq!(owner(older), NextMoveOwner::Release, "the card holds it");
+        assert_eq!(owner(newer), NextMoveOwner::Queen, "the next one heads it");
+        assert_eq!(actionable(), within + 1);
+
+        answer(&hive, card, now - hour);
+        let granted = |by: Option<String>| {
+            hive.store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE decision_requests SET granted_by_queen = ?2 WHERE id = ?1",
+                    params![card.to_string(), by],
+                )
+                .unwrap();
+        };
+        granted(Some(hive.worker.to_string()));
+        assert_eq!(owner(older), NextMoveOwner::Queen, "her grant is no answer");
+        granted(None);
+        assert_eq!(
+            owner(older),
+            NextMoveOwner::Release,
+            "its clock started again"
+        );
+        assert_eq!(owner(newer), NextMoveOwner::Queen);
     }
 }

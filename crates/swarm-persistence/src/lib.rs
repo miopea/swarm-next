@@ -2722,7 +2722,11 @@ impl TaskStore {
                    (SELECT json_group_array(json_object(
                        'task_id', s.piece_task_id, 'title', piece.title, 'state', piece.state))
                     FROM task_splits s JOIN tasks piece ON piece.id = s.piece_task_id
-                    WHERE s.task_id = t.id)
+                    WHERE s.task_id = t.id),
+                   -- Whether its release has waited past its limit, which makes
+                   -- the next move Queen's (ADR 0246). Index 34, appended last
+                   -- for the same reason.
+                   ", crate::release_waits::awaiting_release_for_queen!("t", "unixepoch()"), "
             FROM tasks t
             LEFT JOIN task_assignments a
               ON a.task_id = t.id AND a.released_at IS NULL
@@ -7910,7 +7914,9 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
                 wait.as_ref(),
                 has_assignee,
                 &prerequisites,
-            ),
+            )
+            // Index 34 (ADR 0246).
+            .after_release_limit(row.get(34)?),
             row.get(28)?,
             &clarification_waits,
         ),
