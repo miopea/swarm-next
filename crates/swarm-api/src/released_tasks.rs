@@ -145,13 +145,13 @@ fn release_carrying(report: &TaskCommitReport) -> Option<Carried> {
 
 /// The most recorded commits whose squash one pass reads.
 ///
-/// A branch commit no release holds is read against every recorded commit
+/// A branch commit that has not landed is read against every recorded commit
 /// beneath it and every squash, one diff each, every five minutes while the
 /// task stays parked. Past this, the every-commit rule alone answers, and the
 /// task waits as it always did.
 const MAX_SQUASH_READ_COMMITS: usize = 16;
 
-/// A recorded branch commit whose change from `base` is a released squash's.
+/// A recorded branch commit whose change from `base` is a landed squash's.
 struct CarriedTip {
     tip: usize,
     base: String,
@@ -159,7 +159,45 @@ struct CarriedTip {
 }
 
 /// Lends a squash's tags to the recorded branch commits it replaced, and names
-/// them.
+/// them. Which commits a squash replaced is `squash_carriers`, with a commit
+/// that a release tag holds counted as landed. Only release tags split the
+/// commits, so one held by a package tag alone is still read.
+fn carry_squashed_commits(
+    workspace: &Path,
+    commits: &[TaskCommit],
+    tags_by_commit: &mut [Vec<String>],
+) -> Vec<String> {
+    let shas = commits
+        .iter()
+        .map(|commit| commit.sha.as_str())
+        .collect::<Vec<_>>();
+    let released = tags_by_commit
+        .iter()
+        .map(|tags| tags.iter().any(|tag| is_release_tag(tag)))
+        .collect::<Vec<_>>();
+    let mut squashed = Vec::new();
+    for (commit, squash) in squash_carriers(workspace, &shas, &released)
+        .into_iter()
+        .enumerate()
+    {
+        let Some(squash) = squash else {
+            continue;
+        };
+        // Its squash's own tags, never another lent list: only released
+        // commits are squashes, and only unreleased ones are written here.
+        let lent = tags_by_commit[squash].clone();
+        tags_by_commit[commit] = lent;
+        squashed.push(shas[commit].to_owned());
+    }
+    squashed
+}
+
+/// For each recorded commit that has not landed, the recorded commit that has
+/// landed and carries it as a squash; `None` for every other.
+///
+/// "Landed" is the caller's: held by a release tag for the release sweep, on
+/// the default branch for the merge read (ADR 0251). One rule decides both,
+/// so a squash cannot read as released and not merged.
 ///
 /// ⚠️ A SQUASH LEAVES THE BRANCH COMMITS OFF THE DEFAULT BRANCH FOR GOOD. A
 /// worker records its branch commits at handoff and the squash after the
@@ -167,7 +205,7 @@ struct CarriedTip {
 /// commits. So the task waited for ever: on 2026-12-09, 16 of 46 parked tasks
 /// recorded both, and one released in v1.32.1 had to be recorded by hand.
 ///
-/// A commit no release holds is carried by a recorded commit a release holds,
+/// A commit that has not landed is carried by a recorded commit that has,
 /// `squash`, when a recorded `tip` changed from some `base` exactly what
 /// `squash` changed, and the commit lies between them: it is `tip` or an
 /// ancestor of it, and not `base` or an ancestor of that. Two bases are read:
@@ -186,46 +224,46 @@ struct CarriedTip {
 /// the same way (`deployed_changes_squashed_upstream`), with context.
 ///
 /// Fails closed. A branch commit the squash did not carry, pushed after it or
-/// left under it, still holds the task back, and so does any git failure.
-/// Only release tags split the commits, so one held by a package tag alone is
-/// still read.
-fn carry_squashed_commits(
+/// left under it, is not carried, and neither is any commit git cannot read.
+/// It writes nothing to the workspace: every read is a diff or an ancestry.
+pub(crate) fn squash_carriers(
     workspace: &Path,
-    commits: &[TaskCommit],
-    tags_by_commit: &mut [Vec<String>],
-) -> Vec<String> {
-    if commits.len() > MAX_SQUASH_READ_COMMITS {
-        return Vec::new();
+    shas: &[&str],
+    landed: &[bool],
+) -> Vec<Option<usize>> {
+    let mut carriers = vec![None; shas.len()];
+    if shas.len() > MAX_SQUASH_READ_COMMITS || landed.len() != shas.len() {
+        return carriers;
     }
-    let (unreleased, released): (Vec<usize>, Vec<usize>) = (0..commits.len())
-        .partition(|&index| !tags_by_commit[index].iter().any(|tag| is_release_tag(tag)));
-    // Before any diff: a task with nothing to lend, or nothing to lend it to,
+    let (unlanded, squashes): (Vec<usize>, Vec<usize>) =
+        (0..shas.len()).partition(|&index| !landed[index]);
+    // Before any diff: a task with nothing to carry, or nothing to carry it,
     // costs no git process while it stays parked.
-    if unreleased.is_empty() || released.is_empty() {
-        return Vec::new();
+    if unlanded.is_empty() || squashes.is_empty() {
+        return carriers;
     }
-    let squash_changes = released
+    let squash_changes = squashes
         .iter()
         .filter_map(|&squash| {
-            let sha = commits[squash].sha.as_str();
+            let sha = shas[squash];
             change_id(workspace, &format!("{sha}^"), sha).map(|id| (squash, id))
         })
         .collect::<Vec<_>>();
     if squash_changes.is_empty() {
-        return Vec::new();
+        return carriers;
     }
     let is_ancestor = |older: &str, newer: &str| ancestry(workspace, older, newer) == Some(true);
     let mut carried = Vec::new();
-    for &tip in &unreleased {
-        let tip_sha = commits[tip].sha.as_str();
-        let mut bases = unreleased
+    for &tip in &unlanded {
+        let tip_sha = shas[tip];
+        let mut bases = unlanded
             .iter()
-            .map(|&start| commits[start].sha.as_str())
+            .map(|&start| shas[start])
             .filter(|&start| start == tip_sha || is_ancestor(start, tip_sha))
             .map(|start| format!("{start}^"))
             .collect::<Vec<_>>();
         bases.extend(squash_changes.iter().filter_map(|(squash, _)| {
-            git_output(workspace, &["merge-base", &commits[*squash].sha, tip_sha])
+            git_output(workspace, &["merge-base", shas[*squash], tip_sha])
         }));
         for base in bases {
             let Some(change) = change_id(workspace, &base, tip_sha) else {
@@ -240,28 +278,19 @@ fn carry_squashed_commits(
             }
         }
     }
-    let mut squashed = Vec::new();
-    for &commit in &unreleased {
-        let sha = commits[commit].sha.as_str();
-        let Some(squash) = carried
+    for &commit in &unlanded {
+        let sha = shas[commit];
+        carriers[commit] = carried
             .iter()
             .find(|carried| {
-                // Below the base only on git's own "no": a failed read lends
+                // Below the base only on git's own "no": a failed read carries
                 // nothing.
-                (carried.tip == commit || is_ancestor(sha, &commits[carried.tip].sha))
+                (carried.tip == commit || is_ancestor(sha, shas[carried.tip]))
                     && ancestry(workspace, sha, &carried.base) == Some(false)
             })
-            .map(|carried| carried.squash)
-        else {
-            continue;
-        };
-        // Its squash's own tags, never another lent list: only released
-        // commits are squashes, and only unreleased ones are written here.
-        let lent = tags_by_commit[squash].clone();
-        tags_by_commit[commit] = lent;
-        squashed.push(sha.to_owned());
+            .map(|carried| carried.squash);
     }
-    squashed
+    carriers
 }
 
 /// Whether `older` is `newer` or one of its ancestors, or `None` when git
