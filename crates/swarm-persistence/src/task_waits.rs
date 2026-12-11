@@ -338,6 +338,68 @@ macro_rules! queen_wait_holds {
 }
 pub(crate) use queen_wait_holds;
 
+/// Whether work that can still finish holds the task aliased `$task`: a
+/// prerequisite neither completed, abandoned nor removed. One that never will
+/// finish holds nothing, so its dependent comes back to Queen to re-route
+/// (ADR 0135).
+///
+/// ONE DEFINITION for what wakes Queen and what her run must cover (ADR 0241).
+/// The attention rows that wake her once left it out: at 00:20Z on 2026-12-11,
+/// 43 of the 52 rows waking her sat on Review or Blocked work behind an
+/// unfinished prerequisite. She ran 795 times on 2026-12-10 and finished 508
+/// runs with nothing to do, because everything she was shown was rightly not
+/// hers yet.
+macro_rules! unfinished_prerequisite_holds {
+    ($task:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM task_prerequisites gate
+                 JOIN tasks upstream ON upstream.id = gate.prerequisite_id
+                 WHERE gate.task_id = ",
+            $task,
+            ".id AND upstream.removed_at IS NULL
+                   AND upstream.state NOT IN ('completed','abandoned'))"
+        )
+    };
+}
+pub(crate) use unfinished_prerequisite_holds;
+
+/// Whether a decision still waiting for an answer names the task aliased
+/// `$task`. Its answer is the next move, so the task is not Queen's to judge
+/// meanwhile. A command card that is Queen's to grant wakes her by its own rule
+/// (ADR 0158).
+macro_rules! pending_decision_holds {
+    ($task:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM task_decision_membership membership
+                 JOIN decision_requests decision ON decision.id = membership.decision_id
+                 WHERE membership.task_id = ",
+            $task,
+            ".id AND decision.state = 'pending')"
+        )
+    };
+}
+pub(crate) use pending_decision_holds;
+
+/// Whether the worker on the Review task aliased `$task` owes an answer to a
+/// review Queen handed back. The debt is the worker's, and the stalled-work
+/// alarm follows its silence, so Queen is not woken for the task meanwhile.
+/// The same reading names the next move's owner (`NextMoveOwner::derive`).
+macro_rules! returned_review_owed {
+    ($task:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM task_returned_reviews returned
+                 WHERE returned.task_id = ",
+            $task,
+            ".id AND returned.answered_at IS NULL
+                   AND returned.request_message_id IS NOT NULL
+                   AND returned.request_worker_id = ",
+            $task,
+            ".assigned_worker_id)"
+        )
+    };
+}
+pub(crate) use returned_review_owed;
+
 /// Queen has answered a blocked task's worker on it, which is what a wait on
 /// her waits for (ADR 0166). Records her answer on the current wait, in the
 /// transaction that records her message, and says so in the history. The

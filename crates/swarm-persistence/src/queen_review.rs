@@ -866,9 +866,15 @@ pub(super) fn review_coverage(
     let mut statement = connection.prepare(&sql)?;
     let mut obligations = Vec::new();
     let mut receipts = Vec::new();
+    // What woke her counts as well as what names her (ADR 0241): otherwise a
+    // run woken for work Swarm calls actionable finishes "covered" over all of
+    // it whenever no task's next move names her.
+    let now: i64 = connection.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+    let woken_for = crate::queen_conductor::queen_wake_task_ids(connection, now)?;
     for task in statement.query_map([], crate::task_from_row)? {
         let task = task?;
-        if task.next_move_owner != NextMoveOwner::Queen {
+        if task.next_move_owner != NextMoveOwner::Queen && !woken_for.contains(&task.id.to_string())
+        {
             continue;
         }
         if obligations.len() == MAX_QUEEN_REVIEW_OBLIGATIONS {

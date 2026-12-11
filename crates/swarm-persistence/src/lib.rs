@@ -2632,10 +2632,7 @@ impl TaskStore {
                    EXISTS(SELECT 1 FROM task_activity worked
                           WHERE worked.task_id = t.id AND worked.actor_kind = 'worker'),
                    EXISTS(SELECT 1 FROM task_unverifiable_closures u WHERE u.task_id = t.id),
-                   EXISTS(SELECT 1 FROM task_returned_reviews r
-                          WHERE r.task_id = t.id AND r.answered_at IS NULL
-                            AND r.request_message_id IS NOT NULL
-                            AND r.request_worker_id = t.assigned_worker_id),
+                   ", crate::task_waits::returned_review_owed!("t"), ",
                    -- Reviewed work waiting on a ruling is the OPERATOR's, not
                    -- Queen's. Read from the decision rather than stored beside
                    -- it, so it unsets itself the moment they answer.

@@ -21,6 +21,7 @@ else the release carries.
 
 ### Fixes
 - A task whose pull request was squash-merged leaves Awaiting Release by itself once a release carries the squash. Before, if its worker had also recorded the branch commits, which no release tag ever holds, it waited there for good and someone had to record the release by hand. Its record names the branch commits the squash carried.
+- Queen is no longer woken over and over for work she cannot act on. Review and Blocked work that waits on another unfinished task, on a pending decision, on its date, or on its worker's answer to a returned review no longer counts as hers; it counts the moment that hold lifts. A Queen review that leaves untouched any task it was woken for now finishes as incomplete and names that task, instead of being accepted as "no action".
 
 ## 1.32.1
 
