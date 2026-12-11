@@ -116,3 +116,17 @@ These texts did not. Now they say to re-check a wait when her CURRENT REVIEW
 FOCUS lists it or an incomplete finish names it. The status
 `fresh_external_check_required` is unchanged, as is the Review queue in the
 web app that reads it.
+
+## Amendment: a message that came back is hers to reconcile (2026-12-11)
+
+Her wake count and fingerprint have always included message exceptions: her
+own message handed back because its task closed (ADR 0184), and deliveries
+whose outcome is uncertain. Her prompt says they are hers to reconcile. No
+finish asked for it, and on 2026-12-11 five of them sat on closed tasks for up
+to four hours while she finished "no action" over them.
+
+The operator chose to count them. Her run's review coverage now names the
+task of every message exception still open, whether the task is open or
+closed. A run finishes Incomplete until she reconciles them with
+`swarm_reconcile_task_message`. The finish reply says that a Completed or
+Abandoned task in `uncovered` is there for such a message.
