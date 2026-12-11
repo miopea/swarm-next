@@ -147,6 +147,10 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
   }
   // The workers started before a setting changed (ADR 0132).
   if (path === "/api/v1/runtime/settings-restart") return fixtureSettingsRestart();
+  // The defaults the operator chose for spare workers (ADR 0250).
+  if (path === "/api/v1/runtime/spare-workers") {
+    return { run_below_percent: 70, stand_down_above_percent: 85 };
+  }
   // ?queenReleases=on is a Hive where Queen's review releases code (ADR 0131).
   if (path === "/api/v1/runtime/queen-releases") {
     return { enabled: new URLSearchParams(window.location.search).get("queenReleases") === "on" };

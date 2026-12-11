@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use swarm_domain::{OperatorOrderId, OrderEnd};
+use swarm_domain::{OperatorOrderId, OrderEnd, OrderKind};
 
 use crate::{
     ApiError, AppState, auth::authorize_operator_credential, authorize, task_store,
@@ -25,6 +25,9 @@ pub(super) struct RecordOrder {
     words: String,
     /// Absent is "the next morning", the end an order given with none has.
     end: Option<OrderEnd>,
+    /// What Swarm itself holds the order to, if anything (ADR 0250).
+    #[serde(default)]
+    kind: Option<OrderKind>,
 }
 
 pub(super) async fn list(
@@ -48,6 +51,7 @@ pub(super) async fn record(
         .record_operator_order(
             &request.words,
             request.end.unwrap_or(OrderEnd::NextMorning),
+            request.kind,
             unix_timestamp(),
         )
         .map_err(|error| task_store_error(&error))?;
@@ -254,9 +258,14 @@ mod tests {
                 None,
                 "Only main workers tonight",
                 OrderEnd::UntilLifted,
+                Some(OrderKind::NoSpareWorkers),
                 unix_timestamp(),
             )
             .unwrap();
+        assert!(
+            card.reason.contains(OrderKind::NoSpareWorkers.effect()),
+            "the card says what pressing it makes Swarm do"
+        );
         let app = app(store.clone());
         let resolve = format!("/api/v1/decisions/{}/resolution", card.id);
         let press =
@@ -296,5 +305,10 @@ mod tests {
         let orders = store.operator_orders_in_force(unix_timestamp()).unwrap();
         assert_eq!(orders.len(), 1);
         assert_eq!(orders[0].decision_id, Some(card.id));
+        assert_eq!(
+            orders[0].kind,
+            Some(OrderKind::NoSpareWorkers),
+            "the press records the kind the card was filed with (ADR 0250)"
+        );
     }
 }

@@ -19,8 +19,8 @@ use std::str::FromStr;
 use swarm_domain::{
     ControlRoomEventKind, DecisionRequest, DecisionRequestId, DecisionRequestKind, DecisionUrgency,
     MAX_ORDERS_IN_FORCE, MAX_PENDING_ORDER_CARDS, OperatorOrder, OperatorOrderId, OrderEnd,
-    OrderError, OrderSource, RECORD_ORDER_ACTION, TaskId, WorkerId, order_end, order_end_at_press,
-    order_words,
+    OrderError, OrderKind, OrderSource, RECORD_ORDER_ACTION, TaskId, WorkerId, order_end,
+    order_end_at_press, order_words,
 };
 
 use crate::decisions::NewDecisionRequest;
@@ -61,6 +61,18 @@ pub(crate) fn migrate_operator_orders(
          );",
     )?;
     transaction.pragma_update(None, "user_version", version)
+}
+
+/// An order, and the card that records one, can carry a kind Swarm itself
+/// holds it to (ADR 0250). NULL on every order already recorded: each was
+/// words only, and stays words only.
+pub(crate) fn migrate_order_kinds(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    let kind = "TEXT CHECK (kind IS NULL OR kind = 'no_spare_workers')";
+    crate::add_column_once(transaction, "operator_orders", "kind", kind, version)?;
+    crate::add_column_once(transaction, "operator_order_cards", "kind", kind, version)
 }
 
 /// The orders as the board and Queen read them.
@@ -112,7 +124,7 @@ fn next_morning(
     clock.map(|clock| clock.next_end(now)).transpose()
 }
 
-const ORDER_COLUMNS: &str = "id, words, recorded_at, ends_at, source, decision_id, lifted_at";
+const ORDER_COLUMNS: &str = "id, words, recorded_at, ends_at, source, decision_id, lifted_at, kind";
 
 type OrderRow = (
     String,
@@ -122,6 +134,7 @@ type OrderRow = (
     String,
     Option<String>,
     Option<i64>,
+    Option<String>,
 );
 
 fn read_order(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrderRow> {
@@ -133,15 +146,19 @@ fn read_order(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrderRow> {
         row.get(4)?,
         row.get(5)?,
         row.get(6)?,
+        row.get(7)?,
     ))
 }
 
 fn order_from_row(row: OrderRow) -> Result<OperatorOrder, TaskStoreError> {
-    let (id, words, recorded_at, ends_at, source, decision_id, lifted_at) = row;
+    let (id, words, recorded_at, ends_at, source, decision_id, lifted_at, kind) = row;
     let unreadable = || refused(OrderError::Unreadable);
     Ok(OperatorOrder {
         id: OperatorOrderId::from_str(&id).map_err(|_| unreadable())?,
         words,
+        kind: kind
+            .map(|kind| OrderKind::from_str(&kind).map_err(|_| unreadable()))
+            .transpose()?,
         recorded_at,
         ends_at,
         source: OrderSource::from_str(&source).map_err(|_| unreadable())?,
@@ -193,8 +210,8 @@ fn insert_order(
 ) -> Result<(), TaskStoreError> {
     transaction.execute(
         "INSERT INTO operator_orders
-             (id, words, recorded_at, ends_at, source, decision_id, lifted_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+             (id, words, recorded_at, ends_at, source, decision_id, lifted_at, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
         params![
             order.id.to_string(),
             order.words,
@@ -202,6 +219,7 @@ fn insert_order(
             order.ends_at,
             order.source.as_str(),
             order.decision_id.map(|id| id.to_string()),
+            order.kind.map(OrderKind::as_str),
         ],
     )?;
     insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
@@ -249,15 +267,16 @@ pub(crate) fn record_when_pressed(
     if action != RECORD_ORDER_ACTION {
         return Ok(());
     }
-    let Some((words, end_kind, dated_end)) = transaction
+    let Some((words, end_kind, dated_end, kind)) = transaction
         .query_row(
-            "SELECT words, end_kind, end_at FROM operator_order_cards WHERE decision_id = ?1",
+            "SELECT words, end_kind, end_at, kind FROM operator_order_cards WHERE decision_id = ?1",
             [decision_id.to_string()],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             },
         )
@@ -266,6 +285,9 @@ pub(crate) fn record_when_pressed(
         return Ok(());
     };
     let end = end_from_parts(&end_kind, dated_end)?;
+    let kind = kind
+        .map(|kind| OrderKind::from_str(&kind).map_err(refused))
+        .transpose()?;
     let clock = clock(transaction)?;
     let ends_at = order_end_at_press(end, next_morning(clock.as_ref(), now)?).map_err(refused)?;
     if in_force_count(transaction, now)? >= MAX_ORDERS_IN_FORCE {
@@ -276,6 +298,7 @@ pub(crate) fn record_when_pressed(
         &OperatorOrder {
             id: OperatorOrderId::new(),
             words,
+            kind,
             recorded_at: now,
             ends_at,
             source: OrderSource::Card,
@@ -335,6 +358,7 @@ impl TaskStore {
         &self,
         words: &str,
         end: OrderEnd,
+        kind: Option<OrderKind>,
         now: i64,
     ) -> Result<OperatorOrder, TaskStoreError> {
         let words = order_words(words).map_err(refused)?;
@@ -348,6 +372,7 @@ impl TaskStore {
         let order = OperatorOrder {
             id: OperatorOrderId::new(),
             words,
+            kind,
             recorded_at: now,
             ends_at,
             source: OrderSource::Board,
@@ -410,6 +435,7 @@ impl TaskStore {
         task_id: Option<TaskId>,
         words: &str,
         end: OrderEnd,
+        kind: Option<OrderKind>,
         now: i64,
     ) -> Result<DecisionRequest, TaskStoreError> {
         let words = order_words(words).map_err(refused)?;
@@ -439,8 +465,9 @@ impl TaskStore {
                 "Record this order makes it binding until {}. Queen then follows it and the board lists it.",
                 shortened(&until, 120)
             );
+            let effect = kind.map_or_else(String::new, |kind| format!("\n\n{}", kind.effect()));
             let reason = format!(
-                "The order, as the agent quoted you:\n\n\"{words}\"\n\nIt ends: {until}.\n\nPressing Record this order records exactly these words. To record different words, dismiss this card and record the order on the board instead."
+                "The order, as the agent quoted you:\n\n\"{words}\"\n\nIt ends: {until}.{effect}\n\nPressing Record this order records exactly these words. To record different words, dismiss this card and record the order on the board instead."
             );
             let risk = "An order binds Queen until it ends or you lift it. Lifting it is one press on the board, and nothing else changes when it is recorded.";
             let evidence = "Swarm wrote this card. The words are the filing agent's quote of what you said at its prompt; an order given at a prompt binds only once you press here.";
@@ -467,15 +494,16 @@ impl TaskStore {
             let (end_kind, end_at) = end_parts(end);
             transaction.execute(
                 "INSERT INTO operator_order_cards
-                     (decision_id, requested_by, words, end_kind, end_at, filed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                     (decision_id, requested_by, words, end_kind, end_at, filed_at, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     id.to_string(),
                     requester.to_string(),
                     words,
                     end_kind,
                     end_at,
-                    now
+                    now,
+                    kind.map(OrderKind::as_str)
                 ],
             )?;
             transaction.commit()?;
@@ -536,13 +564,14 @@ mod tests {
             .record_operator_order(
                 "  No releases before the demo  ",
                 OrderEnd::At { at: now() + 3600 },
+                None,
                 now(),
             )
             .unwrap();
         assert_eq!(evening.words, "No releases before the demo");
         assert_eq!(evening.source, OrderSource::Board);
         let standing = store
-            .record_operator_order("Only main workers", OrderEnd::UntilLifted, now())
+            .record_operator_order("Only main workers", OrderEnd::UntilLifted, None, now())
             .unwrap();
 
         let read = store.operator_orders(now() + 60).unwrap();
@@ -599,13 +628,18 @@ mod tests {
     fn an_order_with_no_end_lasts_until_the_next_end_of_night_watch() {
         let store = TaskStore::in_memory().unwrap();
         assert_eq!(
-            refusal(store.record_operator_order("Only main workers", OrderEnd::NextMorning, now())),
+            refusal(store.record_operator_order(
+                "Only main workers",
+                OrderEnd::NextMorning,
+                None,
+                now()
+            )),
             OrderError::NoMorning,
             "no Night Watch hours, no invented bedtime"
         );
         new_york_nights(&store);
         let tonight = store
-            .record_operator_order("Only main workers", OrderEnd::NextMorning, now())
+            .record_operator_order("Only main workers", OrderEnd::NextMorning, None, now())
             .unwrap();
         assert_eq!(
             tonight.ends_at,
@@ -658,6 +692,7 @@ mod tests {
                 None,
                 "Only main workers until the system is shown to work",
                 OrderEnd::UntilLifted,
+                None,
                 now(),
             )
             .unwrap();
@@ -674,6 +709,7 @@ mod tests {
                 None,
                 "No releases tonight",
                 OrderEnd::NextMorning,
+                None,
                 now(),
             )
             .unwrap();
@@ -740,6 +776,7 @@ mod tests {
                 None,
                 "No releases tonight",
                 OrderEnd::NextMorning,
+                None,
                 now(),
             )
             .unwrap();
@@ -776,6 +813,7 @@ mod tests {
                     None,
                     &format!("Order {index}"),
                     OrderEnd::UntilLifted,
+                    None,
                     now(),
                 )
                 .unwrap();
@@ -786,6 +824,7 @@ mod tests {
                 None,
                 "One more",
                 OrderEnd::UntilLifted,
+                None,
                 now()
             )),
             OrderError::TooManyPendingCards
@@ -796,6 +835,7 @@ mod tests {
                 None,
                 "Bad end",
                 OrderEnd::At { at: now() - 1 },
+                None,
                 now()
             )),
             OrderError::EndPassed,
@@ -804,11 +844,21 @@ mod tests {
 
         for index in 0..MAX_ORDERS_IN_FORCE {
             store
-                .record_operator_order(&format!("Standing {index}"), OrderEnd::UntilLifted, now())
+                .record_operator_order(
+                    &format!("Standing {index}"),
+                    OrderEnd::UntilLifted,
+                    None,
+                    now(),
+                )
                 .unwrap();
         }
         assert_eq!(
-            refusal(store.record_operator_order("One too many", OrderEnd::UntilLifted, now())),
+            refusal(store.record_operator_order(
+                "One too many",
+                OrderEnd::UntilLifted,
+                None,
+                now()
+            )),
             OrderError::TooManyInForce
         );
         let waiting = store.list_decision_requests().unwrap();

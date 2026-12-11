@@ -3043,6 +3043,23 @@ export async function setQueenReleases(operatorToken: string, enabled: boolean):
   return response.json() as Promise<QueenReleases>;
 }
 
+/** The operator's limits for spare workers, in whole percent of the plan's weekly usage (ADR 0250). */
+export type SpareWorkerLimits = { run_below_percent: number; stand_down_above_percent: number };
+
+export async function fetchSpareWorkerLimits(operatorToken: string, signal?: AbortSignal): Promise<SpareWorkerLimits> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/runtime/spare-workers", { signal });
+  return response.json() as Promise<SpareWorkerLimits>;
+}
+
+export async function setSpareWorkerLimits(operatorToken: string, limits: SpareWorkerLimits): Promise<SpareWorkerLimits> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/runtime/spare-workers", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(limits),
+  });
+  return response.json() as Promise<SpareWorkerLimits>;
+}
+
 /** Whether a waiting worker engine update applies by itself (ADR 0156). */
 export type WorkerEngineAutoUpdate = { enabled: boolean };
 

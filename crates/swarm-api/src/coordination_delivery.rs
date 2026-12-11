@@ -2679,6 +2679,10 @@ fn orders_in_force_section(
             "\n- Order {}: \"{}\" ({until})",
             order.id, order.words
         );
+        // ADR 0250: what Swarm enforces itself, so Queen does not have to.
+        if let Some(kind) = order.kind {
+            let _ = write!(section, " {}", kind.effect());
+        }
     }
     section.push_str("\n\n");
     Ok(section)
@@ -6124,20 +6128,37 @@ mod tests {
             .record_operator_order(
                 "Only main workers tonight",
                 swarm_domain::OrderEnd::UntilLifted,
+                None,
                 unix_timestamp(),
             )
             .unwrap();
         let ordered = review(&store);
         assert!(ordered.contains(&format!(
-            "- Order {}: \"Only main workers tonight\" (until the operator lifts it)",
+            "- Order {}: \"Only main workers tonight\" (until the operator lifts it)\n",
             order.id
         )));
         assert!(!ordered.contains("Recorded orders: none."));
         assert_eq!(ordered.matches('\r').count(), 1, "one submit, at the end");
 
-        store
-            .lift_operator_order(order.id, unix_timestamp())
+        // ADR 0250: an order Swarm holds itself to says so, beside its words.
+        let kinded = store
+            .record_operator_order(
+                "No spare workers",
+                swarm_domain::OrderEnd::UntilLifted,
+                Some(swarm_domain::OrderKind::NoSpareWorkers),
+                unix_timestamp(),
+            )
             .unwrap();
+        let ordered = review(&store);
+        assert!(ordered.contains(&format!(
+            "- Order {}: \"No spare workers\" (until the operator lifts it) {}",
+            kinded.id,
+            swarm_domain::OrderKind::NoSpareWorkers.effect()
+        )));
+
+        for id in [order.id, kinded.id] {
+            store.lift_operator_order(id, unix_timestamp()).unwrap();
+        }
         let lifted = review(&store);
         assert!(
             !lifted.contains(&order.id.to_string()),

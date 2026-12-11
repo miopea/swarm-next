@@ -111,12 +111,54 @@ impl FromStr for OrderSource {
     }
 }
 
+/// What Swarm itself holds an order to, beyond Queen reading its words
+/// (ADR 0250). Most orders have no kind: only Queen reads them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderKind {
+    /// No spare worker is woken while the order is in force, by Queen or by
+    /// work being assigned to it. Main workers are not held.
+    NoSpareWorkers,
+}
+
+impl OrderKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoSpareWorkers => "no_spare_workers",
+        }
+    }
+
+    /// What the order makes Swarm do, as its card and Queen's review say it.
+    #[must_use]
+    pub const fn effect(self) -> &'static str {
+        match self {
+            Self::NoSpareWorkers => {
+                "While it is in force, Swarm wakes no spare worker, whether Queen starts it or work is assigned to it. Main workers still run."
+            }
+        }
+    }
+}
+
+impl FromStr for OrderKind {
+    type Err = OrderError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "no_spare_workers" => Ok(Self::NoSpareWorkers),
+            _ => Err(OrderError::Unreadable),
+        }
+    }
+}
+
 /// One recorded order.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OperatorOrder {
     pub id: OperatorOrderId,
     /// The operator's words, as recorded.
     pub words: String,
+    /// What Swarm itself holds the order to, if anything (ADR 0250).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<OrderKind>,
     pub recorded_at: i64,
     /// `None` is "until the operator lifts it".
     pub ends_at: Option<i64>,
@@ -277,6 +319,7 @@ mod tests {
         OperatorOrder {
             id: OperatorOrderId::new(),
             words: "Only main workers tonight".to_owned(),
+            kind: None,
             recorded_at: NOW,
             ends_at,
             source: OrderSource::Board,
@@ -395,5 +438,23 @@ mod tests {
         assert_eq!(parsed, OrderEnd::At { at: NOW });
         let parsed: OrderEnd = serde_json::from_str(r#"{"kind":"until_lifted"}"#).unwrap();
         assert_eq!(parsed, OrderEnd::UntilLifted);
+    }
+
+    #[test]
+    fn an_order_kind_is_read_back_as_written_and_nothing_else_is_one() {
+        let kind = OrderKind::NoSpareWorkers;
+        assert_eq!(OrderKind::from_str(kind.as_str()), Ok(kind));
+        assert_eq!(
+            serde_json::to_value(kind).unwrap(),
+            serde_json::json!("no_spare_workers")
+        );
+        assert_eq!(
+            OrderKind::from_str("no spare workers"),
+            Err(OrderError::Unreadable)
+        );
+        // An order with no kind says nothing about one, so a reader of an
+        // older order sees exactly what it saw before.
+        let plain = serde_json::to_value(order(None, None)).unwrap();
+        assert!(plain.get("kind").is_none());
     }
 }

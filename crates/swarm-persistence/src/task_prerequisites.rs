@@ -1108,7 +1108,10 @@ mod tests {
         store
             .assign_task_to_worker_as(a, worker.id, &TaskActivityActor::worker(queen.id))
             .unwrap();
-        let wake = store.claim_coordinator_worker_wakes(10).unwrap().remove(0);
+        let wake = store
+            .claim_coordinator_worker_wakes(10, &[])
+            .unwrap()
+            .remove(0);
         assert!(store.coordinator_wake_can_start(&wake).unwrap());
         store.transition_task(a, TaskState::Blocked).unwrap();
         store
@@ -1126,7 +1129,12 @@ mod tests {
                 [a.to_string()],
             )
             .unwrap();
-        assert!(store.claim_coordinator_worker_wakes(13).unwrap().is_empty());
+        assert!(
+            store
+                .claim_coordinator_worker_wakes(13, &[])
+                .unwrap()
+                .is_empty()
+        );
         store
             .remove_task_prerequisite(
                 a,
@@ -1137,7 +1145,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.claim_coordinator_worker_wakes(15).unwrap()[0].action_id,
+            store.claim_coordinator_worker_wakes(15, &[]).unwrap()[0].action_id,
             wake.action_id
         );
     }

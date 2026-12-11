@@ -1,5 +1,18 @@
 # Open product questions
 
+## Whether the operator's own Start holds a spare worker — December 11, 2026
+
+ADR 0250 holds every wake of a spare worker that Queen or Swarm makes while a
+"no spare workers" order is in force. It does not hold the operator pressing
+Start on a spare worker: the order is the operator's own, and the press is the
+operator acting on that worker directly.
+
+Open: should the press be refused too, until the operator lifts the order?
+Refusing it keeps the order absolute; allowing it lets the operator make one
+exception without lifting the order for every worker. Not chosen silently:
+the ruling says Swarm refuses every wake of a spare worker, and whether the
+operator's own press is one is theirs to say.
+
 ## Whether the ARM test job is a required check — December 11, 2026
 
 ADR 0242 runs the Rust tests on a GitHub ARM runner (`rust-arm64`) on every
