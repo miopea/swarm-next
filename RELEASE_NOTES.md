@@ -17,6 +17,8 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
 ## 1.33.0
 
 Swarm now installs on ARM machines, including WSL on a Windows laptop with an ARM processor. Queen grants the cards that are hers again, takes over work that has stopped moving, and is told how each item on her list can leave it. A reply Claude could not draft now says why.
