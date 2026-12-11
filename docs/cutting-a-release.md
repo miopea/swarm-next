@@ -132,6 +132,11 @@ op read --account my "op://BFG/Swarm release signing key/credential" \
 rm -f /run/user/$(id -u)/swarm-signing.key
 ```
 
+An ARM release is signed the same way into `releases-linux-aarch64.json`, from
+the ARM tarball the release tag's GitHub ARM build made; one manifest offers one
+platform (ADR 0242, and the deploy procedure in
+`.claude/skills/deploy/SKILL.md`).
+
 Then upload the tarball to the release, and publish `releases.json` at the URL
 Hives read. Nothing in `docs/install.md` changes: `install.sh` reads the same
 manifest and takes whatever it offers, so the published install command is

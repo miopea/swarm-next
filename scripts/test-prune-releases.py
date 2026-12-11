@@ -83,6 +83,26 @@ class PruneReleases(unittest.TestCase):
             self.assertTrue(self.gone(version), version)
         self.assertIn("removed 2 of 5 releases", out)
 
+    def test_an_arm_build_of_a_version_goes_and_stays_with_its_intel_build(self) -> None:
+        versions = ["1.0.0", "1.0.1", "1.0.2", "1.0.3"]
+        arm: dict[str, list[str]] = {}
+        for version in versions:
+            self.release(version)
+            bundle = os.path.join(self.dist, f"swarm-{version}-linux-aarch64")
+            os.makedirs(bundle)
+            with open(f"{bundle}.tar.gz", "wb") as handle:
+                handle.write(b"x" * 512)
+            arm[version] = [bundle, f"{bundle}.tar.gz"]
+        self.tag(*versions)
+        self.prune(keep=3, built="1.0.3")
+        self.assertTrue(self.gone("1.0.0"))
+        for path in arm["1.0.0"]:
+            self.assertFalse(os.path.lexists(path), path)
+        for version in ["1.0.1", "1.0.2", "1.0.3"]:
+            self.assertTrue(self.present(version), version)
+            for path in arm[version]:
+                self.assertTrue(os.path.lexists(path), path)
+
     def test_versions_are_ordered_as_numbers(self) -> None:
         for version in ["1.9.0", "1.10.0", "1.8.0"]:
             self.release(version)

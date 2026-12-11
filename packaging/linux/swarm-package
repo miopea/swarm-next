@@ -1135,8 +1135,28 @@ validate_roots() {
     || die "health attempts while the API runs must be from 1 through 300"
 }
 
+# The release platform this machine runs, named the way a bundle's PLATFORM
+# file and install.sh name it (ADR 0242).
+machine_platform() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo linux-x86_64;;
+    aarch64|arm64) echo linux-aarch64;;
+    *) echo "linux-$(uname -m)";;
+  esac
+}
+
 validate_bundle() {
   [ -d "$bundle" ] || die "release directory is required"
+  # A BUNDLE BUILT FOR ANOTHER CPU IS REFUSED FIRST, BEFORE ANYTHING IS MADE
+  # OR MOVED (ADR 0242). Its programs cannot run here: installed, the API would
+  # not start, and the rollback would be all that stood between the Hive and
+  # no API at all. A bundle without a PLATFORM file predates ARM builds, and
+  # every one of those was built for linux-x86_64.
+  bundle_platform=linux-x86_64
+  [ ! -f "$bundle/PLATFORM" ] || bundle_platform=$(tr -d '\r\n' < "$bundle/PLATFORM")
+  this_platform=$(machine_platform)
+  [ "$bundle_platform" = "$this_platform" ] \
+    || die "this release is built for $bundle_platform and this machine runs $this_platform; install the $this_platform build of it"
   version=$(cat "$bundle/VERSION")
   protocol=$(cat "$bundle/PROTOCOL")
   case "$version" in *[!0-9A-Za-z._-]*|"") die "invalid release version";; esac

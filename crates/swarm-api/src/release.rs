@@ -41,8 +41,18 @@ use crate::auth::authorize;
 use crate::{ApiError, AppState, build_version, worker_engine_build_id};
 
 /// Where releases are announced unless the operator points elsewhere.
+///
+/// One manifest per platform (ADR 0242). An offer names no platform, and
+/// cannot gain one: every installed Hive verifies the signature over the typed
+/// payload it knows, which drops a field it does not. So an ARM build reads a
+/// manifest of its own, and releases.json stays what every installed Intel
+/// Hive already reads.
+#[cfg(not(target_arch = "aarch64"))]
 const DEFAULT_MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/miopea/swarm-next/main/releases.json";
+#[cfg(target_arch = "aarch64")]
+const DEFAULT_MANIFEST_URL: &str =
+    "https://raw.githubusercontent.com/miopea/swarm-next/main/releases-linux-aarch64.json";
 
 /// A manifest is a small document. Anything larger is not one, and reading it
 /// would be reading whatever the origin decided to send.
@@ -1381,6 +1391,19 @@ mod tests {
 
     use swarm_domain::PresenceMode::{AtHive, NightWatch, Reachable};
     use swarm_persistence::{WorkerEngineUpdateInitiator, WorkerEngineUpdateOutcome};
+
+    /// An Intel build reads exactly the manifest every installed Intel Hive
+    /// reads, and an ARM build reads the ARM one (ADR 0242). CI runs this on
+    /// both CPUs.
+    #[test]
+    fn a_build_reads_the_manifest_for_the_cpu_it_was_compiled_for() {
+        let expected = if cfg!(target_arch = "aarch64") {
+            "https://raw.githubusercontent.com/miopea/swarm-next/main/releases-linux-aarch64.json"
+        } else {
+            "https://raw.githubusercontent.com/miopea/swarm-next/main/releases.json"
+        };
+        assert_eq!(DEFAULT_MANIFEST_URL, expected);
+    }
 
     /// Positional, so each case reads as one line of the rule's inputs.
     #[allow(clippy::fn_params_excessive_bools)]

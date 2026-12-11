@@ -26,13 +26,15 @@ EOF
 chmod +x "$stub"
 : > "$scratch/key"
 
-# bundle VERSION PROTOCOL OLDEST_ENGINE_PROTOCOL — an empty OLDEST leaves the
-# file out, as a release from before app-first installs has none.
+# bundle VERSION PROTOCOL OLDEST_ENGINE_PROTOCOL [PLATFORM] — an empty OLDEST
+# leaves the file out, as a release from before app-first installs has none,
+# and so does a missing PLATFORM, as a release from before ARM builds has none.
 bundle() {
-  name=swarm-$1-linux-x86_64
+  name=swarm-$1-${4:-linux-x86_64}
   root=$scratch/build/$name
   mkdir -p "$root"
   : > "$root/swarm-package"
+  [ -z "${4:-}" ] || printf '%s\n' "$4" > "$root/PLATFORM"
   printf '%s\n' "$1" > "$root/VERSION"
   printf '%s\n' "$2" > "$root/PROTOCOL"
   [ -z "$3" ] || printf '%s\n' "$3" > "$root/OLDEST_ENGINE_PROTOCOL"
@@ -124,6 +126,46 @@ expect_refusal "an oldest engine that is not a number" "OLDEST_ENGINE_PROTOCOL"
 
 publish "$(bundle 9.9.6 nineteen 17)"
 expect_refusal "a release protocol that is not a number" "declares PROTOCOL"
+
+# --- one manifest per platform (ADR 0242) ----------------------------------------
+#
+# ARM Hives read releases-linux-aarch64.json and Intel Hives read releases.json.
+# An ARM build listed in releases.json would be offered to every Intel Hive.
+
+publish "$ranged"
+grep -q "this is the linux-x86_64 manifest; publish it as releases.json" "$scratch/err" \
+  || fail "a release from before PLATFORM files must be published as the Intel manifest"
+
+intel=$(bundle 9.9.7 19 17 linux-x86_64)
+publish "$intel"
+expect_offers "an Intel release" "9.9.7:19,9.9.7:18,9.9.7:17"
+grep -q "publish it as releases.json" "$scratch/err" || fail "an Intel release must be published as releases.json"
+
+# Unchanged for the Hives already installed: they verify the signature over the
+# payload they know, so the document has exactly the fields it always had.
+python3 -I -c '
+import json, sys
+document = json.load(open(sys.argv[1]))
+assert sorted(document) == ["issued_at", "releases", "schema_version"], sorted(document)
+assert document["schema_version"] == 1
+for release in document["releases"]:
+    assert sorted(release) == sorted(["version", "protocol", "artifact_url", "artifact_sha256",
+        "artifact_bytes", "worker_engine_build_id", "notes_url"]), sorted(release)
+' "$scratch/out" || fail "the Intel manifest gained or lost a field an installed Hive verifies over"
+
+arm=$(bundle 9.9.7 19 17 linux-aarch64)
+publish "$arm"
+expect_offers "an ARM release" "9.9.7:19,9.9.7:18,9.9.7:17"
+grep -q "this is the linux-aarch64 manifest; publish it as releases-linux-aarch64.json" "$scratch/err" \
+  || fail "an ARM release must be published as releases-linux-aarch64.json"
+grep -q '"artifact_url":"https://example.invalid/releases/v9/swarm-9.9.7-linux-aarch64.tar.gz"' "$scratch/out" \
+  || fail "an ARM offer must name the ARM tarball"
+
+publish "$intel" "$arm"
+expect_refusal "an Intel and an ARM release in one manifest" "one manifest offers one platform"
+
+publish "$(bundle 9.9.8 19 17 linux-riscv64)"
+expect_refusal "a platform Swarm does not release" "declares PLATFORM"
 
 # --- the hand-typed list is gone, and saying so beats ignoring it ---------------
 #

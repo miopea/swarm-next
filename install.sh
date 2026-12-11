@@ -16,8 +16,6 @@
 # verifying key compiled in, and checks every future update against it.
 set -eu
 
-MANIFEST_URL="${SWARM_RELEASE_MANIFEST_URL:-https://raw.githubusercontent.com/miopea/swarm-next/main/releases.json}"
-
 fail() {
 	echo "install: $1" >&2
 	exit 1
@@ -31,10 +29,16 @@ need curl
 need tar
 need uname
 
+# Each platform has a manifest of its own (ADR 0242): Intel Hives read
+# releases.json, which every installed Intel Hive already reads, and ARM Hives
+# read releases-linux-aarch64.json. WSL on a Windows ARM laptop is Linux/aarch64
+# and cannot run an Intel build at all.
 case "$(uname -s)/$(uname -m)" in
-	Linux/x86_64) platform="linux-x86_64" ;;
-	*) fail "Swarm publishes linux-x86_64 today; this machine is $(uname -s)/$(uname -m)" ;;
+	Linux/x86_64) platform="linux-x86_64" manifest="releases.json" ;;
+	Linux/aarch64 | Linux/arm64) platform="linux-aarch64" manifest="releases-linux-aarch64.json" ;;
+	*) fail "Swarm publishes linux-x86_64 and linux-aarch64; this machine is $(uname -s)/$(uname -m)" ;;
 esac
+MANIFEST_URL="${SWARM_RELEASE_MANIFEST_URL:-https://raw.githubusercontent.com/miopea/swarm-next/main/$manifest}"
 
 [ "$(id -u)" -eq 0 ] && fail "run this as the user who will own the Hive, not as root"
 

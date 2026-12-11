@@ -290,6 +290,34 @@ an older release goes only when its tag can rebuild it (docs/developing.md). It
 says on stderr what it removed. The tarball this step printed is never one of
 them.
 
+### And the ARM build, which the tag started (ADR 0242)
+
+WSL on a Windows ARM laptop is Linux/aarch64 and cannot run the Intel build
+above. Pushing the tag in step 5 started `release-arm64.yml` on a GitHub ARM
+runner. It only builds; signing stays here. Wait for it and download its
+tarball:
+
+```bash
+RUN=$(gh run list --repo miopea/swarm-next --workflow release-arm64.yml --branch vX.Y.Z \
+        --limit 1 --json databaseId --jq '.[0].databaseId')
+[ -n "$RUN" ] || { echo "no ARM build ran for vX.Y.Z" >&2; exit 1; }
+until [ "$(gh run view "$RUN" --repo miopea/swarm-next --json status --jq .status)" = completed ]; do
+  sleep 30
+done
+gh run view "$RUN" --repo miopea/swarm-next --json conclusion --jq .conclusion   # must be success
+ARM_DIR=$(mktemp -d)
+gh run download "$RUN" --repo miopea/swarm-next --name swarm-linux-aarch64 --dir "$ARM_DIR"
+T_ARM=$ARM_DIR/swarm-X.Y.Z-linux-aarch64.tar.gz
+```
+
+**A failed ARM build does not hold the Intel release.** Release the Intel build
+alone, leave `releases-linux-aarch64.json` as it is (ARM Hives stay on the
+release they have), take out of the notes any line that promises an ARM build,
+and say so in the report. A run that failed at "The
+feedback credential is set" needs the operator to set the repository secret
+`SWARM_BUNDLED_FEEDBACK_TOKEN`; that is theirs to do, never this procedure's.
+Re-run it for the tag with `gh workflow run release-arm64.yml -f tag=vX.Y.Z`.
+
 ## 7. Verify the ARTIFACT, not your working tree
 
 The tarball is what a Hive installs. A fix present in your checkout and absent
@@ -303,6 +331,15 @@ tar -xzOf $T --wildcards 'swarm-X.Y.Z-linux-x86_64/web/assets/index-*.js' | grep
 
 The second one matters: without the version baked into the bundle, the
 stale-page notice ships **inert** and looks fine.
+
+The ARM tarball came from a runner, so check it is what it says:
+
+```bash
+tar -xzOf $T_ARM swarm-X.Y.Z-linux-aarch64/VERSION      # X.Y.Z
+tar -xzOf $T_ARM swarm-X.Y.Z-linux-aarch64/PLATFORM     # linux-aarch64
+tar -xzf $T_ARM -C "$ARM_DIR" swarm-X.Y.Z-linux-aarch64/bin/swarm-api
+sh packaging/linux/elf-platform.sh "$ARM_DIR/swarm-X.Y.Z-linux-aarch64/bin/swarm-api"   # linux-aarch64
+```
 
 **Then check whatever this release exists to change.** 0.8.16 existed to ship two
 systemd template lines; verifying them in the working tree would have proved
@@ -324,7 +361,7 @@ input has told you nothing.
 ## 8. GitHub release
 
 ```bash
-gh release create vX.Y.Z $T --title "Swarm X.Y.Z" --notes "..."
+gh release create vX.Y.Z $T $T_ARM --title "Swarm X.Y.Z" --notes "..."
 ```
 
 Notes say what a Hive taking it gets, and name the migration if there is one.
@@ -342,8 +379,17 @@ op read --account my "op://BFG/Swarm release signing key/credential" > "$KEY"
 sh packaging/linux/publish-release-manifest.sh "$KEY" \
   https://github.com/miopea/swarm-next/releases/download/vX.Y.Z \
   $T > releases.json
+sh packaging/linux/publish-release-manifest.sh "$KEY" \
+  https://github.com/miopea/swarm-next/releases/download/vX.Y.Z \
+  $T_ARM > releases-linux-aarch64.json
 rm -f "$KEY"
 ```
+
+**One manifest per platform (ADR 0242).** Intel Hives read `releases.json`,
+ARM Hives read `releases-linux-aarch64.json`, and an offer names no platform.
+An ARM tarball in `releases.json` would be offered to every Intel Hive. Each run
+says on stderr which file its output is ("publish it as …"): read that line,
+and the script refuses tarballs of two platforms in one run.
 
 ### Which engines it is offered to — the release says, not you
 
@@ -390,10 +436,12 @@ the tarballs named, so a release is withdrawn by ceasing to list it.
 ## 10. Fetch the artifact through the manifest's own URL
 
 ```bash
-URL=$(python3 -c "import json;print(json.load(open('releases.json'))['payload']['releases'][0]['artifact_url'])")
-curl -sSL -o /tmp/dl.tar.gz -w '%{http_code}\n' "$URL"
-sha256sum /tmp/dl.tar.gz
-python3 -c "import json;print(json.load(open('releases.json'))['payload']['releases'][0]['artifact_sha256'])"
+for M in releases.json releases-linux-aarch64.json; do
+  URL=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['payload']['releases'][0]['artifact_url'])" "$M")
+  curl -sSL -o /tmp/dl.tar.gz -w "$M %{http_code}\n" "$URL"
+  sha256sum /tmp/dl.tar.gz
+  python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['payload']['releases'][0]['artifact_sha256'])" "$M"
+done
 ```
 
 Expect 200 and identical hashes. This is the step that catches a manifest
@@ -402,8 +450,9 @@ pointing somewhere wrong, and it is the reason 0.8.7 cannot happen again.
 ## 11. Publish
 
 ```bash
-git add releases.json && git commit -m "release: offer X.Y.Z to Hives" && git push origin main
+git add releases.json releases-linux-aarch64.json && git commit -m "release: offer X.Y.Z to Hives" && git push origin main
 gh api repos/miopea/swarm-next/contents/releases.json --jq '.content' | base64 -d | head -8
+gh api repos/miopea/swarm-next/contents/releases-linux-aarch64.json --jq '.content' | base64 -d | head -8
 ```
 
 Publishing the manifest is what makes a release real. A tarball on GitHub and
@@ -412,8 +461,10 @@ absent from the manifest is offered to nobody.
 ## 12. Propagation — published is not live
 
 ```bash
-curl -sS -H 'Cache-Control: no-cache' \
-  https://raw.githubusercontent.com/miopea/swarm-next/main/releases.json | head -6
+for M in releases.json releases-linux-aarch64.json; do
+  curl -sS -H 'Cache-Control: no-cache' \
+    "https://raw.githubusercontent.com/miopea/swarm-next/main/$M" | head -6
+done
 ```
 
 **This tells you about YOUR edge and nobody else's.** On 2026-08-26 this machine

@@ -122,11 +122,51 @@ jobs:
       - run: packaging/linux/test-worker-engine-build-id.sh
       - run: packaging/linux/test-package-lifecycle.sh
       - run: packaging/linux/test-development-builder.sh
+      - run: packaging/linux/test-release-builder.sh
       - run: bash packaging/linux/test-worker-return-preparation.sh
       - run: packaging/linux/test-release-preflight.sh
       - run: packaging/linux/test-publish-release-manifest.sh
+      - run: packaging/linux/test-install-platform.sh
       - run: packaging/linux/test-operator-token-rules.sh
       # The releases a field Hive installs with its OWN older swarm-package.
       # It failed on main unnoticed because nothing ran it. It needs the tags
       # fetched above.
       - run: packaging/linux/test-field-upgrade.sh
+
+  # THE SAME TESTS ON THE CPU OF A WINDOWS ARM LAPTOP (ADR 0242). Its WSL is
+  # Linux/aarch64 and cannot run an Intel build, so Swarm releases an ARM build,
+  # and this is where the C dependencies (OpenSSL, aws-lc, bundled SQLite) and
+  # the suite are proven on ARM before a release tag builds one. Whether it
+  # becomes a required check is the operator's call. Kept out of the span from
+  # `rust:` to `rust-audit:`, which the local verification entrypoint's test
+  # reads as the commands it must also run; it cannot run an ARM job.
+  rust-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      # openssl-sys links the system OpenSSL through pkg-config.
+      - name: Install the C build dependencies
+        run: |
+          dpkg -s libssl-dev pkg-config >/dev/null 2>&1 \
+            || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config; }
+      # Installed only if the ARM image ever comes without it.
+      - name: Ensure rustup
+        run: |
+          command -v rustup >/dev/null 2>&1 && exit 0
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Rust toolchain
+        run: |
+          for attempt in 1 2 3; do
+            rustup toolchain install 1.97.1 --profile minimal && exit 0
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Rust distribution download failed; retrying ($attempt/3)"
+            sleep $((attempt * 5))
+          done
+      - run: rustup override set 1.97.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cargo test --workspace --all-features
