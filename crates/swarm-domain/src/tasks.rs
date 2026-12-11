@@ -720,7 +720,9 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<crate::BlockedLane>,
     /// The task a Blocked task waits on, for its row, and that task's own
-    /// date when it has one (ADR 0240). Left out otherwise.
+    /// date when it has one (ADR 0240). A Review or a Draft behind a
+    /// prerequisite names it too, and each names who moves that task next
+    /// (ADR 0248). Left out otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane_through: Option<crate::LaneThrough>,
     /// What a Check task checks, and where it stands (ADR 0222). Left out

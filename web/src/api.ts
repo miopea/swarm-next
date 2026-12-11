@@ -194,6 +194,7 @@ export type {
   TaskState,
   TaskUpdateInput,
   TaskWait,
+  WaitMover,
 } from "./api/tasks";
 export type {
   CreateWorkerInput,

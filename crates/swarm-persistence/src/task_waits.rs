@@ -1228,6 +1228,17 @@ impl TaskStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who a waiting task names as moving `task`: that task's own next move,
+    /// as its own row reads (ADR 0248).
+    fn mover(store: &TaskStore, task: TaskId) -> swarm_domain::WaitMover {
+        let row = store.get_task(task).unwrap();
+        swarm_domain::WaitMover {
+            owner: row.next_move_owner,
+            worker_id: row.assigned_worker_id,
+            workspace: row.workspace,
+        }
+    }
     use swarm_domain::{NextMoveOwner, ProviderKind, TaskWaitKind, WorkerSessionId};
 
     fn now(store: &TaskStore) -> i64 {
@@ -1546,6 +1557,7 @@ mod tests {
                     task_id: upstream.id,
                     title: "Platform P1".into(),
                     returns_at: Some(back),
+                    moved_by: Some(mover(&store, upstream.id)),
                 })
             ),
             "Blocked by the prerequisite, with its date (ADR 0240)"
@@ -2129,6 +2141,7 @@ mod tests {
             task_id: upstream.id,
             title: "Pacing".into(),
             returns_at: Some(back),
+            moved_by: Some(mover(&store, upstream.id)),
         };
         let through = Some(named.clone());
 
@@ -2162,6 +2175,7 @@ mod tests {
                 Some(swarm_domain::BlockedLane::Blocked),
                 Some(swarm_domain::LaneThrough {
                     returns_at: None,
+                    moved_by: Some(mover(&store, upstream.id)),
                     ..named
                 })
             )

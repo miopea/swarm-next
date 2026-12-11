@@ -39,6 +39,7 @@ pub use decision_images::{
 mod apiary_policy;
 mod apiary_watch;
 mod fleet_version;
+mod hand_back_waits;
 mod hive_capability;
 mod hive_health;
 pub use hive_health::StoredHiveHealth;
@@ -932,6 +933,10 @@ pub enum TaskStoreError {
     /// record or lift (ADR 0247). The message says what works instead.
     #[error(transparent)]
     OperatorOrder(#[from] swarm_domain::OrderError),
+    /// A hand-back that names a task it may wait on without saying so, or
+    /// says it beyond its bounds (ADR 0248). The message says what to add.
+    #[error(transparent)]
+    HandBackWait(#[from] swarm_domain::HandBackWaitError),
     #[error(transparent)]
     TaskPrerequisite(#[from] swarm_domain::TaskPrerequisiteError),
     #[error(transparent)]

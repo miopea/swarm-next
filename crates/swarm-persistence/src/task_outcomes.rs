@@ -1563,6 +1563,25 @@ impl TaskStore {
         }
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
+        let message = Self::return_review_in(&transaction, task_id, request, now, build)?;
+        transaction.commit()?;
+        Ok(message)
+    }
+
+    /// The hand-back itself, inside the caller's transaction: the next-move
+    /// marker, the request message and its history, with the assignee and
+    /// Review state read here. `request` is already trimmed and nonempty.
+    ///
+    /// # Errors
+    /// Refuses unassigned work, work not in review, invalid messages, and
+    /// persistence failures.
+    pub(crate) fn return_review_in(
+        transaction: &rusqlite::Transaction<'_>,
+        task_id: TaskId,
+        request: &str,
+        now: i64,
+        build: Option<&str>,
+    ) -> Result<super::TaskMessage, TaskStoreError> {
         let (state, worker_id): (String, Option<String>) = transaction
             .query_row(
                 "SELECT state, assigned_worker_id FROM tasks WHERE id = ?1 AND removed_at IS NULL",
@@ -1580,7 +1599,7 @@ impl TaskStore {
         let worker_id = worker_id.ok_or(TaskStoreError::WorkerNotFound)?;
         let worker_id = WorkerId::from_str(&worker_id)
             .map_err(|_| TaskStoreError::IntegrityFailure("invalid review assignee".to_owned()))?;
-        crate::message_delivery::cancel_queued_review(&transaction, task_id)?;
+        crate::message_delivery::cancel_queued_review(transaction, task_id)?;
         transaction.execute(
             "INSERT INTO task_returned_reviews (task_id, request, returned_at, answered_at)
              VALUES (?1, ?2, ?3, NULL)
@@ -1591,7 +1610,7 @@ impl TaskStore {
             params![task_id.to_string(), request, now],
         )?;
         let message = Self::insert_task_message(
-            &transaction,
+            transaction,
             task_id,
             super::MessageEnd::queen(),
             super::MessageEnd::worker(worker_id),
@@ -1603,9 +1622,8 @@ impl TaskStore {
                  request_worker_id = ?3, answer_message_id = NULL WHERE task_id = ?1",
             params![task_id.to_string(), message.id, worker_id.to_string()],
         )?;
-        crate::review_return_history::record_return(&transaction, &message.id, build, now)?;
-        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
-        transaction.commit()?;
+        crate::review_return_history::record_return(transaction, &message.id, build, now)?;
+        insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
         Ok(message)
     }
 

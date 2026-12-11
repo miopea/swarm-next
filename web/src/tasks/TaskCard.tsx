@@ -230,7 +230,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
           top of the assignment cell. */}
       {discussionMounted && jiraLink && <div className="task-card-panel" hidden={!discussionOpen}><JiraDiscussion taskId={task.id} issueKey={jiraLink.issue_key} onFetch={onFetchJiraComments} onAdd={onAddJiraComment} /></div>}
       {emailDetailsMounted && emailSources.length > 0 && <div className="task-card-panel" hidden={!emailDetailsOpen}><EmailResolutionPanel operatorToken={operatorToken} task={task} sources={emailSources} /></div>}
-      {detailsOpen && <TaskDetailDialog task={task} jiraLink={jiraLink} emailSources={emailSources} operatorToken={operatorToken} busy={busy} onClose={() => setDetailsOpen(false)} onSave={(input) => onUpdate(task, input)} onRemove={() => onRemove(task)} onMove={onMove && ((state, note) => onMove(task, state, note))} onChangeWait={onChangeWait && ((note) => onChangeWait(task, note))} />}
+      {detailsOpen && <TaskDetailDialog task={task} jiraLink={jiraLink} emailSources={emailSources} workers={workers} operatorToken={operatorToken} busy={busy} onClose={() => setDetailsOpen(false)} onSave={(input) => onUpdate(task, input)} onRemove={() => onRemove(task)} onMove={onMove && ((state, note) => onMove(task, state, note))} onChangeWait={onChangeWait && ((note) => onChangeWait(task, note))} />}
       {prerequisitesOpen && onPrerequisiteChanged && <TaskPrerequisiteDialog task={task} candidates={prerequisiteCandidates} operatorToken={operatorToken} onChanged={onPrerequisiteChanged} onClose={() => setPrerequisitesOpen(false)} />}
     </article>
   );

@@ -45,6 +45,20 @@ test.each([
   expect(summary).toHaveTextContent(`Next move${nextMove}`);
 });
 
+test("a review behind another task names who moves that task, and Queen once its own limit passes (ADR 0248)", () => {
+  const platform = { id: "worker-p", name: "Platform", role: "worker" } as unknown as import("../api").Worker;
+  const behind = (moved_by: import("../api").WaitMover) => ({
+    ...task, state: "review", assigned_worker_id: "worker-1", next_move_owner: "blocked",
+    lane_through: { task_id: "seed", title: "Write the af seed", moved_by },
+  }) as Task;
+  const { rerender } = render(<TaskDetailDialog task={behind({ owner: "worker", workspace: "/home/me/rcg-platform" })} workers={[platform]} operatorToken="token" busy={false} onClose={vi.fn()} onSave={vi.fn()} onRemove={vi.fn()} />);
+  expect(screen.getByLabelText("Task summary")).toHaveTextContent("Next movercg-platform workers, on “Write the af seed”");
+  rerender(<TaskDetailDialog task={behind({ owner: "worker", worker_id: "worker-p", workspace: "/home/me/rcg-platform" })} workers={[platform]} operatorToken="token" busy={false} onClose={vi.fn()} onSave={vi.fn()} onRemove={vi.fn()} />);
+  expect(screen.getByLabelText("Task summary")).toHaveTextContent("Next movePlatform, on “Write the af seed”");
+  rerender(<TaskDetailDialog task={behind({ owner: "queen", workspace: "/home/me/rcg-platform" })} workers={[platform]} operatorToken="token" busy={false} onClose={vi.fn()} onSave={vi.fn()} onRemove={vi.fn()} />);
+  expect(screen.getByLabelText("Task summary")).toHaveTextContent("Next moveQueen, on “Write the af seed”");
+});
+
 test("a task waiting on Queen says so, and says when she has answered (ADR 0166)", () => {
   const wait = { kind: "queen", needs: "her GO on the exact head", party: null, resume_at: null, done_at: null, cleared: false } as const;
   const blocked = { ...task, state: "blocked", assigned_worker_id: "worker-1", next_move_owner: "queen", wait } as Task;

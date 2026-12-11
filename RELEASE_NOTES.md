@@ -32,6 +32,12 @@ operator's recorded orders (schema 254). Nothing already stored changes.
   for you. Queen's every review lists the orders in force, and she cites the
   one she acts on. Swarm does not yet hold her to an order by itself, and the
   board's orders list comes in a later release.
+- A review Queen hands back because its worker must wait for another task
+  now waits on that task, instead of reading as the worker's move. The board
+  says what it waits on and who moves that, for example "rcg-platform
+  workers", or Queen once that task is past its own limit. A hand-back that
+  names such a task without linking it is refused, so the wait cannot be
+  left in the request's text.
 
 ## 1.33.0
 
