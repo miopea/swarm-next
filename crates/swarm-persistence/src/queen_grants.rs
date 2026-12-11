@@ -127,6 +127,8 @@ struct CardFacts {
     command: Option<String>,
     reasons: Option<String>,
     handed_off: bool,
+    /// Swarm handed it on when her limit passed (ADR 0249), not she.
+    limit_passed: bool,
     requester: String,
     urgency: String,
 }
@@ -136,11 +138,12 @@ fn card_facts(connection: &Connection, id: DecisionRequestId) -> Result<CardFact
     connection
         .query_row(
             "SELECT d.state, d.requested_command, d.operator_reasons,
-                    d.queen_handoff_at IS NOT NULL, d.requesting_worker_id, d.urgency
+                    d.queen_handoff_at IS NOT NULL, d.requesting_worker_id, d.urgency,
+                    COALESCE(substr(d.queen_handoff_reason, 1, length(?2)) = ?2, 0)
              FROM decision_requests d
              JOIN local_hive_identity l ON l.hive_id = d.hive_id AND l.singleton = 1
              WHERE d.id = ?1",
-            [id.to_string()],
+            params![id.to_string(), crate::queen_limits::LIMIT_HANDOFF_PREFIX],
             |row| {
                 Ok(CardFacts {
                     state: row.get(0)?,
@@ -149,6 +152,7 @@ fn card_facts(connection: &Connection, id: DecisionRequestId) -> Result<CardFact
                     handed_off: row.get(3)?,
                     requester: row.get(4)?,
                     urgency: row.get(5)?,
+                    limit_passed: row.get(6)?,
                 })
             },
         )
@@ -172,6 +176,11 @@ fn queen_refusal(facts: &CardFacts, queen: WorkerId, on: bool) -> Option<&'stati
     if facts.requester == queen.to_string() {
         return Some(
             "this is your own card; Queen does not grant a command she asked for, so it is the operator's",
+        );
+    }
+    if facts.limit_passed {
+        return Some(
+            "your limit on this card passed before you answered it, so Swarm handed it to the operator (ADR 0249); it is theirs now",
         );
     }
     if facts.handed_off {

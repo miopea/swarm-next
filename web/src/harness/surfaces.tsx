@@ -748,7 +748,7 @@ export const SURFACES: Surface[] = [
   {
     id: "typed-waits",
     title: "Typed waits (ADR 0119)",
-    why: "Invented operator actions in Needs you, and an outside wait in Parked, to check the Done card and the comes-back line",
+    why: "Invented operator actions in Needs you, Queen's work past her limit, and an outside wait in Parked, to check the Done card, the late list and the comes-back line",
     render: () => (
       <div className="attention-workspace">
         <DecisionInbox
@@ -772,6 +772,9 @@ export const SURFACES: Surface[] = [
               { task_id: "typed-wait-2", task_title: "Publish the privacy policy", worker_name: "Watch faces", needs: "Test the build on a second person's watch and say whether it binds", waiting_since: 1 },
               // Three Rechecks found no answer (ADR 0221).
               { task_id: "typed-wait-3", task_title: "Ship the store build", worker_name: "Field Notes", needs: "the build approved for release", waiting_since: Math.floor(Date.now() / 1000) - 9 * 86_400, silence: { party: "App Review", rechecks: 3 } },
+              // Queen's own work, past her limit (ADR 0249): nothing to press.
+              { task_id: "typed-wait-4", task_title: "Afrikaans choir page spells sheet music the Dutch way", worker_name: "Orchard Web", needs: "Queen has left this review untouched past her limit, 2026-12-11 16:05 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.", waiting_since: Math.floor(Date.now() / 1000) - 3 * 3_600, queen_late: { state: "review", due_at: Math.floor(Date.now() / 1000) - 3_600 } },
+              { task_id: "typed-wait-5", task_title: "Route the donate page ticket", worker_name: null, needs: "Queen has left this draft untouched past her limit, 2026-12-12 08:00 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.", waiting_since: Math.floor(Date.now() / 1000) - 11 * 3_600, queen_late: { state: "draft", due_at: Math.floor(Date.now() / 1000) - 3_600 } },
             ]}
             onDone={() => undefined}
             // The second wait's answer fails, so a failed send can be seen too.

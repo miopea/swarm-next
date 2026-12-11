@@ -4717,7 +4717,7 @@ mod tests {
         store
             .resolve_decision_request(created.id, "I will do it", "", "control_room")
             .unwrap();
-        let owed = store.operator_waits().unwrap();
+        let owed = store.operator_waits(0).unwrap();
         assert_eq!(owed.len(), 1, "the park is owed in Needs you");
         assert_eq!(
             owed[0].needs, "Choose the rollout window (you answered \"I will do it\")",
@@ -4810,7 +4810,7 @@ mod tests {
             let parked = store.get_task(task_id).unwrap();
             assert_eq!(parked.state, Blocked, "{parked_from}: the answer parks it");
             assert_eq!(
-                store.operator_waits().unwrap().len(),
+                store.operator_waits(0).unwrap().len(),
                 1,
                 "{parked_from}: the operator still gets their Done"
             );
@@ -4941,7 +4941,7 @@ mod tests {
             Some(swarm_domain::TaskWaitKind::Decision)
         );
         assert!(
-            store.operator_waits().unwrap().is_empty(),
+            store.operator_waits(0).unwrap().is_empty(),
             "the decision is the Needs you item, not a second card beside it"
         );
         store
@@ -5015,7 +5015,7 @@ mod tests {
             .unwrap();
         drop(connection);
 
-        let owed = store.operator_waits().unwrap();
+        let owed = store.operator_waits(0).unwrap();
         assert_eq!(owed.len(), 1);
         assert_eq!(
             owed[0].needs,

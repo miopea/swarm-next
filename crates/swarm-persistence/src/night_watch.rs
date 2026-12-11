@@ -87,6 +87,21 @@ impl NightWatchConfiguration {
         Err(invalid())
     }
 
+    /// Whether `at` falls inside the Night Watch hours, in the configured
+    /// zone, whether or not Night Watch is switched on: Queen's limits follow
+    /// the hours the operator calls the night (ADR 0249).
+    ///
+    /// # Errors
+    /// Rejects unsupported timestamps or invalid persisted configuration.
+    pub fn in_hours(&self, at: i64) -> Result<bool, TaskStoreError> {
+        Self {
+            enabled: true,
+            ..self.clone()
+        }
+        .occurrence(at)
+        .map(|occurrence| occurrence.is_some())
+    }
+
     /// The night's end as a person reads it, such as
     /// `07:00 America/New_York`.
     #[must_use]

@@ -38,6 +38,12 @@ operator's recorded orders (schema 254). Nothing already stored changes.
   workers", or Queen once that task is past its own limit. A hand-back that
   names such a task without linking it is refused, so the wait cannot be
   left in the request's text.
+- Queen has limits of her own. A command card she has not answered within
+  30 minutes by day, or 2 hours when it was filed at night, comes to you in
+  Needs you, saying her limit passed. A draft or review she leaves untouched
+  for 2 hours by day, or past 08:00 after a night, is listed under Waiting on
+  you until she touches it or it moves. Day and night follow your Night Watch
+  hours.
 
 ## 1.33.0
 

@@ -114,3 +114,40 @@ test("a wait three Rechecks found unanswered says who is silent, for how long, a
   fireEvent.click(screen.getByRole("button", { name: "Send this instead" }));
   await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("task-store", "Approved by email."));
 });
+
+test("a draft or review past Queen's limit names her, owes nothing, and only opens the task (ADR 0249)", () => {
+  const onDone = vi.fn();
+  const onOpenTask = vi.fn();
+  const late = {
+    task_id: "task-choir",
+    task_title: "Spell the choir page",
+    worker_name: "Orchard Web",
+    needs: "Queen has left this review untouched past her limit, 2026-12-11 16:05 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.",
+    waiting_since: 1_000,
+    queen_late: { state: "review" as const, due_at: 1_000 + 7_200 },
+  };
+  render(<OperatorWaitCard waits={[wait, late]} onDone={onDone} onOpenTask={onOpenTask} now={(1_000 + 3 * 3_600) * 1_000} />);
+  expect(screen.getByRole("heading", { name: "1 task needs you to do something" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Queen has left 1 task untouched" })).toBeInTheDocument();
+  expect(screen.getByText("Review untouched for 3 hours:")).toBeInTheDocument();
+  expect(screen.getByText(/Orchard Web · Queen has left this review untouched past her limit/)).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Done" })).toHaveLength(1);
+  const opens = screen.getAllByRole("button", { name: "Open the task" });
+  expect(opens).toHaveLength(2);
+  fireEvent.click(opens[1]);
+  expect(onOpenTask).toHaveBeenCalledWith("task-choir");
+  expect(onDone).not.toHaveBeenCalled();
+});
+
+test("with only Queen's late work there is nothing to do, so no Done list shows", () => {
+  render(
+    <OperatorWaitCard
+      waits={[{ ...wait, queen_late: { state: "draft", due_at: 7_201 } }]}
+      onDone={vi.fn()}
+      now={(1 + 3 * 3_600) * 1_000}
+    />,
+  );
+  expect(screen.queryByRole("heading", { name: /needs you to do something/ })).not.toBeInTheDocument();
+  expect(screen.getByText("Draft untouched for 3 hours:")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument();
+});

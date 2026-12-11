@@ -705,6 +705,19 @@ pub struct OperatorWait {
     /// unanswered, rather than an operator action (ADR 0221).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub silence: Option<SilentRecheck>,
+    /// Present when this is a draft or review Queen has left untouched past
+    /// her limit (ADR 0249). Nothing is owed by the operator to clear it: it
+    /// goes when she touches the task, or when it moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queen_late: Option<QueenLate>,
+}
+
+/// Which of Queen's tasks is late, and when her limit passed (ADR 0249).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct QueenLate {
+    /// `draft` or `review`.
+    pub state: String,
+    pub due_at: i64,
 }
 
 /// Who a silent wait is on, and how many Rechecks found no answer.
@@ -715,13 +728,14 @@ pub struct SilentRecheck {
 }
 
 impl TaskStore {
-    /// Every operator action still owed, and every wait off the board that
-    /// three Rechecks found unanswered, oldest first (ADR 0119 Decision 3,
-    /// ADR 0221).
+    /// Every operator action still owed, every wait off the board that three
+    /// Rechecks found unanswered, and every draft or review Queen has left
+    /// untouched past her limit at `now`, oldest first (ADR 0119 Decision 3,
+    /// ADR 0221, ADR 0249).
     ///
     /// # Errors
     /// Returns database failures.
-    pub fn operator_waits(&self) -> Result<Vec<OperatorWait>, TaskStoreError> {
+    pub fn operator_waits(&self, now: i64) -> Result<Vec<OperatorWait>, TaskStoreError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(&format!(
             "SELECT t.id, t.title, worker.name, w.needs, w.created_at, NULL, NULL
@@ -765,8 +779,24 @@ impl TaskStore {
                 silence: party
                     .zip(rechecks)
                     .map(|(party, rechecks)| SilentRecheck { party, rechecks }),
+                queen_late: None,
             });
         }
+        for late in crate::queen_limits::late_queen_work(&connection, now)? {
+            waits.push(OperatorWait {
+                needs: crate::queen_limits::late_work_needs(&connection, &late)?,
+                task_id: late.task_id,
+                task_title: late.title,
+                worker_name: late.worker_name,
+                waiting_since: late.untouched_since,
+                silence: None,
+                queen_late: Some(QueenLate {
+                    state: late.state,
+                    due_at: late.due_at,
+                }),
+            });
+        }
+        waits.sort_by_key(|wait| (wait.waiting_since, wait.task_id.to_string()));
         Ok(waits)
     }
 
@@ -1603,7 +1633,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(blocked.next_move_owner, NextMoveOwner::Operator);
-        let owed = store.operator_waits().unwrap();
+        let owed = store.operator_waits(0).unwrap();
         assert_eq!(owed.len(), 1);
         assert_eq!(owed[0].task_id, task);
         assert_eq!(owed[0].needs, "Sign in to the Entra portal and approve M2");
@@ -1638,7 +1668,7 @@ mod tests {
             "the history names the operator as who acted"
         );
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
-        assert!(store.operator_waits().unwrap().is_empty());
+        assert!(store.operator_waits(0).unwrap().is_empty());
         assert!(matches!(
             store.complete_operator_wait(task, now(&store)),
             Err(TaskStoreError::NotFound)
@@ -1703,7 +1733,7 @@ mod tests {
             1,
             "its worker is briefed again"
         );
-        assert!(store.operator_waits().unwrap().is_empty());
+        assert!(store.operator_waits(0).unwrap().is_empty());
         assert!(matches!(
             store.answer_operator_wait(task, "Again", now(&store)),
             Err(TaskStoreError::NotFound)
@@ -1733,7 +1763,7 @@ mod tests {
                 store.answer_operator_wait(task, refused, now(&store)),
                 Err(TaskStoreError::InvalidOperatorWaitAnswer)
             ));
-            assert_eq!(store.operator_waits().unwrap().len(), 1, "still owed");
+            assert_eq!(store.operator_waits(0).unwrap().len(), 1, "still owed");
             assert_eq!(store.get_task(task).unwrap().state, TaskState::Blocked);
         }
         store
@@ -1934,7 +1964,7 @@ mod tests {
 
     fn silences(store: &TaskStore) -> Vec<(TaskId, String, i64)> {
         store
-            .operator_waits()
+            .operator_waits(0)
             .unwrap()
             .into_iter()
             .filter_map(|wait| {
@@ -1963,7 +1993,7 @@ mod tests {
         block_on_app_review(&store, task, "the build approved");
         assert_eq!(silences(&store), vec![(task, "App Review".to_owned(), 3)]);
         let item = store
-            .operator_waits()
+            .operator_waits(0)
             .unwrap()
             .into_iter()
             .find(|wait| wait.silence.is_some())
@@ -2389,7 +2419,7 @@ mod tests {
             .transition_task_with_note(task, TaskState::Blocked, "Something else entirely.")
             .unwrap();
         assert_eq!(again.wait, None);
-        assert!(store.operator_waits().unwrap().is_empty());
+        assert!(store.operator_waits(0).unwrap().is_empty());
     }
 
     /// Assigning Active work used to skip the one-Active rule that starting
@@ -2599,7 +2629,7 @@ mod tests {
             Some(swarm_domain::BlockedLane::WaitingOnOthers)
         );
         assert!(
-            store.operator_waits().unwrap().is_empty(),
+            store.operator_waits(0).unwrap().is_empty(),
             "nobody asked them"
         );
         let worker = before.assigned_worker_id.unwrap();
@@ -2656,7 +2686,7 @@ mod tests {
             "its words are unchanged"
         );
         let asked: Vec<TaskId> = store
-            .operator_waits()
+            .operator_waits(0)
             .unwrap()
             .iter()
             .map(|wait| wait.task_id)
