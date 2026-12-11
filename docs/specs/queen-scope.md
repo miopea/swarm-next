@@ -1,9 +1,10 @@
 # What Queen does on her own
 
-Status: Accepted from the operator interview of 2026-12-11, pending the
-operator's confirmation on a decision card. That card will be the ruling of
-record, as the card was for ADR 0203: the interview ran at a worker's prompt,
-and Swarm does not record a worker's prompt as the operator's own words.
+Status: Accepted. The operator gave these answers in an interview on
+2026-12-11 and confirmed them as written on a decision card the same day. That
+card is the ruling of record, as one was for ADR 0203: the interview ran at a
+worker's prompt, and Swarm does not record a worker's prompt as the operator's
+own words.
 
 The operator's brief: **the whole point of Queen is to keep things moving in
 a safe manner.**
