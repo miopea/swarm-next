@@ -102,3 +102,17 @@ coverage does, and only in a state its kind covers. Anything someone other
 than Queen writes on the task after her last receipt unsettles it, and so does
 a worker's message about it. The task is then offered again. The task stays on
 her board list, because its next move still names her.
+
+That alone did not stop it. Three texts in her prompt still said to re-check
+every external condition every run:
+
+- her review-coverage guidance;
+- the `swarm_read_review_evidence` description;
+- the `swarm_record_review_disposition` description.
+
+All three were written on 2026-09-06 and 07. On 2026-09-18 the operator ruled
+that an unchanged checked wait is a hold, and coverage changed the next day.
+These texts did not. Now they say to re-check a wait when her CURRENT REVIEW
+FOCUS lists it or an incomplete finish names it. The status
+`fresh_external_check_required` is unchanged, as is the Review queue in the
+web app that reads it.
