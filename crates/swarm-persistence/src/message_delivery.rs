@@ -587,6 +587,12 @@ impl TaskStore {
              WHERE message_id = ?1
                AND ((claim_id IS ?2 AND state IN ('uncertain','rejected')
                      AND (?3 != 'queued' OR superseded = 0))
+                 -- Her message handed back because its task closed is
+                 -- cleared with no claim id, as her tool says (ADR 0184).
+                 -- One tried before the task closed still carries its
+                 -- last deferred claim, and matched nothing (ADR 0253).
+                 OR (?2 IS NULL AND ?3 = 'resolved' AND state = 'rejected'
+                     AND resolution_reason = ?6)
                  OR (?3 = 'resolved' AND state = 'queued'
                      AND EXISTS(SELECT 1 FROM task_messages m
                          WHERE m.id = ?1 AND m.sender = 'queen' AND m.recipient = 'worker')))",
@@ -595,7 +601,8 @@ impl TaskStore {
                 observed_claim_id,
                 if retry { "queued" } else { "resolved" },
                 reason,
-                now
+                now,
+                QUEEN_MESSAGE_TASK_CLOSED_REASON
             ],
         )?;
         if changed == 1 {
@@ -926,6 +933,55 @@ mod tests {
         assert!(store.claim_task_messages(40).unwrap().is_empty());
         assert_eq!(delivery(&hers).0, "resolved", "a later pass leaves it");
         assert_eq!(store.task_message_attention(41, i64::MAX).unwrap().total, 1);
+    }
+
+    /// ⚠️ HER CLEAR MATCHED NOTHING (ADR 0253). A message tried while its
+    /// worker was busy goes back to the queue still carrying that try's
+    /// claim. When its task closed it was handed back with the claim, and her
+    /// clear, sent with no claim id as her tool says, changed nothing. On
+    /// 2026-12-11 four such messages kept two completed tasks on her list
+    /// from 18:31Z, and every review run she finished came back incomplete.
+    #[test]
+    fn a_handed_back_message_tried_before_its_task_closed_clears_without_a_claim() {
+        let (store, review, worker) = fixture();
+        let hers = send(&store, review, worker);
+        let tried = store.claim_task_messages(11).unwrap();
+        assert_eq!(tried.len(), 1);
+        store
+            .finish_task_message(&tried[0], TaskMessageResult::Deferred, 12)
+            .unwrap();
+        store.transition_task(review, TaskState::Completed).unwrap();
+        assert!(store.claim_task_messages(20).unwrap().is_empty());
+
+        let listed = store.task_message_attention(21, i64::MAX).unwrap();
+        assert_eq!(listed.total, 1);
+        assert_eq!(listed.items[0].message_id, hers);
+        assert_eq!(listed.items[0].state, "rejected");
+        assert_eq!(
+            listed.items[0].claim_id.as_deref(),
+            Some(tried[0].claim_id.as_str()),
+            "the hand-back keeps the claim of the try that was put back"
+        );
+
+        assert!(
+            !store
+                .reconcile_task_message(&hers, Some("wrong"), false, "Sent on 7cae", 22)
+                .unwrap(),
+            "a claim it never had still does not match"
+        );
+        assert!(
+            store
+                .reconcile_task_message(&hers, None, false, "Already handled", 23)
+                .unwrap(),
+            "her clear with no claim id resolves it"
+        );
+        assert_eq!(store.task_message_attention(24, i64::MAX).unwrap().total, 0);
+        assert!(
+            !store
+                .reconcile_task_message(&hers, None, false, "Again", 25)
+                .unwrap(),
+            "a second clear finds nothing left to clear"
+        );
     }
 
     /// Four messages to the removed My RCG worker, on tasks closed in
