@@ -20,6 +20,7 @@ else the release carries.
 ## Next release
 
 ### New features
+- Swarm can be installed on ARM machines, including WSL on a Windows laptop with an ARM processor. The same install command picks the ARM build by itself, and an Intel Hive's updates are unchanged.
 - Open a task's row on the Tasks page to edit it there: its title, brief, how to approach it, priority and status, without opening the full view. A Scheduled task's date is a field of its own, so moving it is one step. Full view is still there for images, attachments and removal.
 
 ### Fixes

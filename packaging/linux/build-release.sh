@@ -113,9 +113,6 @@ git -C "$repo_root" diff --quiet && git -C "$repo_root" diff --cached --quiet ||
 }
 
 output=${1:-"$repo_root/dist"}
-bundle="$output/swarm-$version-linux-x86_64"
-rm -rf -- "$bundle"
-mkdir -p "$bundle/bin" "$bundle/web" "$bundle/systemd-user"
 
 # THE FEEDBACK CREDENTIAL THIS ARTEFACT WILL CARRY.
 #
@@ -166,9 +163,19 @@ mkdir -p "$bundle/bin" "$bundle/web" "$bundle/systemd-user"
 # SWARM_SKIP_BUNDLED_FEEDBACK_TOKEN=1 remains the way to build without one, and
 # it is now the ONLY way: deliberate, named, and visible in the command that did
 # it rather than in a line of output nobody kept.
+#
+# THE ARM BUILD RUNS ON A GITHUB RUNNER, WHICH HAS NO 1PASSWORD (ADR 0242). Its
+# workflow hands the credential over from a repository secret in
+# SWARM_BUNDLED_FEEDBACK_TOKEN, the variable cargo reads, and it is taken from
+# there. The line below says which source a build used, so a stale value left
+# in a shell on this host is visible rather than silently preferred.
 bundled_feedback_token=""
 if [ "${SWARM_SKIP_BUNDLED_FEEDBACK_TOKEN:-0}" = "1" ]; then
   echo "swarm-package: building WITHOUT a bundled feedback token (asked to skip)" >&2
+elif [ -n "${SWARM_BUNDLED_FEEDBACK_TOKEN:-}" ]; then
+  bundled_feedback_token=$SWARM_BUNDLED_FEEDBACK_TOKEN
+  # Its LENGTH, never any part of its value.
+  echo "swarm-package: bundling a feedback token from the environment (${#bundled_feedback_token} characters)" >&2
 elif command -v op >/dev/null 2>&1; then
   # The exit status is checked and the value asserted non-empty before it is
   # believed. Discarding either is how an empty credential becomes a downstream
@@ -234,6 +241,15 @@ if [ -n "$bundled_feedback_token" ]; then
     exit 1
   fi
 fi
+
+# THE PLATFORM IS WHAT THE BUILD MADE, read from the compiled program itself
+# (ADR 0242), so the same script names an Intel build on this host and an ARM
+# build on the ARM runner. The bundle records it, and swarm-package refuses a
+# bundle whose PLATFORM is not the machine it is installing on.
+platform=$(sh "$repo_root/packaging/linux/elf-platform.sh" "$repo_root/target/release/swarm-api")
+bundle="$output/swarm-$version-$platform"
+rm -rf -- "$bundle"
+mkdir -p "$bundle/bin" "$bundle/web" "$bundle/systemd-user"
 if [ "${SWARM_SKIP_WEB_BUILD:-0}" != "1" ]; then
   (cd "$repo_root" && VITE_SWARM_BUILD_VERSION="$version" "${SWARM_PNPM_BIN:-pnpm}" --dir web build)
 fi
@@ -263,6 +279,7 @@ cp "$repo_root/packaging/systemd-user/"*.in "$bundle/systemd-user/"
 cp "$repo_root/packaging/linux/swarm-package" "$bundle/"
 chmod 0755 "$bundle/swarm-package"
 printf '%s\n' "$version" > "$bundle/VERSION"
+printf '%s\n' "$platform" > "$bundle/PLATFORM"
 printf '%s\n' "$source_revision" > "$bundle/SOURCE_REVISION"
 printf '%s\n' "$protocol" > "$bundle/PROTOCOL"
 # The oldest engine this API drives. swarm-package installs this app alone in
@@ -293,7 +310,7 @@ printf '%s\n' "$worker_engine_build_id" > "$bundle/WORKER_ENGINE_BUILD_ID"
   find bin web systemd-user -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
   sha256sum swarm-package >> SHA256SUMS
 )
-tar -C "$output" -czf "$output/swarm-$version-linux-x86_64.tar.gz" "$(basename "$bundle")"
+tar -C "$output" -czf "$output/swarm-$version-$platform.tar.gz" "$(basename "$bundle")"
 # Keep dist/ bounded now that this release is in it (docs/developing.md): the
 # newest releases stay, and an older one goes only when its tag can rebuild it.
 # Only the repository's own dist/; an output named on the command line is the
@@ -302,4 +319,4 @@ if [ "$output" = "$repo_root/dist" ]; then
   python3 "$repo_root/scripts/prune-releases.py" --dist "$output" --built "$version" >&2 \
     || echo "prune-releases: exited $?; dist/ was not pruned" >&2
 fi
-printf '%s\n' "$output/swarm-$version-linux-x86_64.tar.gz"
+printf '%s\n' "$output/swarm-$version-$platform.tar.gz"

@@ -4,6 +4,10 @@ Swarm runs as a set of systemd **user** services on one Linux machine. It is not
 a server you administer and not a container you orchestrate: it installs under
 your home directory, runs as you, and listens only on localhost.
 
+It runs on Intel and AMD machines (linux-x86_64) and on ARM machines
+(linux-aarch64), which includes WSL on a Windows laptop with an ARM processor.
+The install command below picks the right build for the machine it runs on.
+
 ## Install it
 
 One command, and it always takes the current release:
@@ -36,7 +40,8 @@ update against a key that never travelled alongside the manifest.
 
 Every release is listed at
 **https://github.com/miopea/swarm-next/releases** if you would rather pick one
-by hand. To install an exact version:
+by hand. To install an exact version (on an ARM machine, write `linux-aarch64`
+for `linux-x86_64` throughout; `uname -m` prints `aarch64` on one):
 
 ```
 curl -fsSLO https://github.com/miopea/swarm-next/releases/download/vX.Y.Z/swarm-X.Y.Z-linux-x86_64.tar.gz
@@ -319,7 +324,8 @@ or an update:
 curl -fsSL https://raw.githubusercontent.com/miopea/swarm-next/main/install.sh | sh
 ```
 
-To move to an exact version rather than the current one:
+To move to an exact version rather than the current one (`linux-aarch64` on an
+ARM machine):
 
 ```
 curl -fsSLO https://github.com/miopea/swarm-next/releases/download/vX.Y.Z/swarm-X.Y.Z-linux-x86_64.tar.gz

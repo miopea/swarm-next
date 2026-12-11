@@ -1,0 +1,102 @@
+name: Release build (linux-aarch64)
+
+# Builds the linux-aarch64 release tarball from a release tag on a GitHub ARM
+# runner (ADR 0242). WSL on a Windows ARM laptop is Linux/aarch64 and cannot run
+# the Intel build the Keeper makes, and the Keeper has no ARM toolchain.
+#
+# IT ONLY BUILDS. Signing stays on the Keeper: the deploy procedure downloads
+# this run's artifact, checks it, attaches it to the GitHub release, and signs
+# releases-linux-aarch64.json over it. Nothing here can offer a release to a
+# Hive, and no signing key is ever on a runner.
+#
+# The one secret is the feedback credential every release carries, the same
+# value the Keeper reads from 1Password. Without it the build fails, as it
+# does on the Keeper: a release that cannot file feedback is refused, not
+# shipped quietly.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build, such as v1.33.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      # build-release.sh refuses an untagged commit and reads the release notes
+      # from the history, so the tag and every earlier tag are fetched.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - name: The feedback credential is set
+        env:
+          SWARM_BUNDLED_FEEDBACK_TOKEN: ${{ secrets.SWARM_BUNDLED_FEEDBACK_TOKEN }}
+        run: |
+          [ -n "$SWARM_BUNDLED_FEEDBACK_TOKEN" ] || {
+            echo "::error::The repository secret SWARM_BUNDLED_FEEDBACK_TOKEN is not set. It holds the feedback credential every release carries; the operator sets it."
+            exit 1
+          }
+      # openssl-sys links the system OpenSSL through pkg-config.
+      - name: Install the C build dependencies
+        run: |
+          dpkg -s libssl-dev pkg-config >/dev/null 2>&1 \
+            || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config; }
+      - name: Ensure rustup
+        run: |
+          command -v rustup >/dev/null 2>&1 && exit 0
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Rust toolchain
+        run: |
+          for attempt in 1 2 3; do
+            rustup toolchain install 1.97.1 --profile minimal && exit 0
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Rust distribution download failed; retrying ($attempt/3)"
+            sleep $((attempt * 5))
+          done
+      - run: rustup override set 1.97.1
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.16.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the release
+        id: build
+        env:
+          SWARM_BUNDLED_FEEDBACK_TOKEN: ${{ secrets.SWARM_BUNDLED_FEEDBACK_TOKEN }}
+        run: |
+          tarball=$(sh packaging/linux/build-release.sh "$RUNNER_TEMP/dist")
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      # The artifact, not the working tree: the tarball says it is an ARM build,
+      # and the program inside it is one.
+      - name: The tarball is an ARM build
+        env:
+          TARBALL: ${{ steps.build.outputs.tarball }}
+        run: |
+          name=$(basename "$TARBALL" .tar.gz)
+          case "$name" in *-linux-aarch64) ;; *) echo "::error::$name is not named for linux-aarch64"; exit 1;; esac
+          [ "$(tar -xzOf "$TARBALL" "$name/PLATFORM")" = linux-aarch64 ] \
+            || { echo "::error::$name does not record PLATFORM linux-aarch64"; exit 1; }
+          tar -xzf "$TARBALL" -C "$RUNNER_TEMP" "$name/bin/swarm-api"
+          [ "$(sh packaging/linux/elf-platform.sh "$RUNNER_TEMP/$name/bin/swarm-api")" = linux-aarch64 ] \
+            || { echo "::error::$name carries a swarm-api that is not an ARM program"; exit 1; }
+          sha256sum "$TARBALL"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swarm-linux-aarch64
+          path: ${{ steps.build.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 30

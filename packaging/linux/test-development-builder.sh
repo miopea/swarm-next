@@ -22,7 +22,7 @@ mkdir -p "$checkout/packaging/linux" "$checkout/packaging/systemd-user" \
 cp "$repo_root/Cargo.toml" "$checkout/"
 cp "$repo_root/crates/swarm-terminal/src/ipc.rs" "$checkout/crates/swarm-terminal/src/"
 cp "$repo_root/packaging/linux/build-development-release.sh" "$repo_root/packaging/linux/swarm-package" \
-  "$checkout/packaging/linux/"
+  "$repo_root/packaging/linux/elf-platform.sh" "$checkout/packaging/linux/"
 cp "$repo_root/packaging/systemd-user/"*.in "$checkout/packaging/systemd-user/"
 cp "$repo_root/scripts/prune-target.py" "$checkout/scripts/"
 # The engine fingerprint runs the real `cargo tree`; it has its own test.
@@ -41,8 +41,11 @@ if [ -n "${SWARM_TEST_CARGO_EXIT:-}" ]; then
   exit "$SWARM_TEST_CARGO_EXIT"
 fi
 mkdir -p target/release
+# A real program of this machine, because the builder reads the platform from
+# the compiled program's own header (ADR 0242). Not cp: the stub cp below
+# fails the copy a test names, and this is compiling, not copying.
 for binary in swarm-api swarm-terminal-host swarmctl; do
-  printf 'binary\n' > "target/release/$binary"
+  cat "$SWARM_TEST_PROGRAM" > "target/release/$binary"
 done
 EOF
 cat > "$stubs/pnpm" <<'EOF'
@@ -66,11 +69,13 @@ EOF
 chmod +x "$stubs/cargo" "$stubs/pnpm" "$stubs/cp"
 
 marks="$scratch/marks"
+program=$(command -v env)
+platform=$(sh "$repo_root/packaging/linux/elf-platform.sh" "$program")
 build() {
   rm -rf -- "$marks"
   mkdir -p "$marks"
   build_status=0
-  PATH="$stubs:$PATH" SWARM_PNPM_BIN="$stubs/pnpm" SWARM_TEST_MARKS="$marks" \
+  PATH="$stubs:$PATH" SWARM_PNPM_BIN="$stubs/pnpm" SWARM_TEST_MARKS="$marks" SWARM_TEST_PROGRAM="$program" \
     sh "$checkout/packaging/linux/build-development-release.sh" "$1" \
     > "$scratch/stdout" 2> "$scratch/stderr" || build_status=$?
 }
@@ -88,6 +93,11 @@ for part in bin/swarmctl SHA256SUMS swarm-package; do
   [ -f "$bundle/$part" ] || fail "a healthy build returned a bundle without $part: $bundle"
 done
 ! grep -q '^swarm-build:' "$scratch/stderr" || fail "a healthy build reported a failure"
+# Named and recorded for the platform its programs were built for (ADR 0242).
+[ "$(basename "$bundle")" = "swarm-$(cat "$bundle/VERSION")-$platform" ] \
+  || fail "a healthy build was not named for its platform $platform: $bundle"
+[ "$(cat "$bundle/PLATFORM")" = "$platform" ] || fail "a healthy build did not record its platform $platform"
+! ls -d "$scratch/out/"*.partial >/dev/null 2>&1 || fail "a healthy build left its unfinished folder behind"
 
 # 2. THE CASE THE OPERATOR HIT: compiled, then the disk filled while copying.
 SWARM_TEST_FULL_DISK_ON=swarmctl
@@ -147,5 +157,6 @@ grep -q '^prune-target: exited 3; target/ was not pruned$' "$scratch/stderr" \
   || fail "a failed prune did not say so"
 ! grep -q '^swarm-build:' "$scratch/stderr" || fail "a failed prune was reported as a build failure"
 
+echo "development builder names and records the platform its build is for"
 echo "development builder tells a write failure from a compile failure"
 echo "development builder prunes target/, and a prune that fails does not fail it"

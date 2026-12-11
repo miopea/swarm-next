@@ -8,6 +8,13 @@
 # Usage:
 #   publish-release-manifest.sh SIGNING_KEY BASE_URL TARBALL [TARBALL...] > releases.json
 #
+# ONE MANIFEST PER PLATFORM (ADR 0242). Intel Hives read releases.json and ARM
+# Hives read releases-linux-aarch64.json, so a run takes the tarballs of one
+# platform, refuses a mix, and says on stderr which of the two files its output
+# is. The documents carry no platform field: every Hive verifies its signature
+# over the typed payload it knows, and a field an installed Hive does not know
+# fails that check for the whole document.
+#
 # SIGNING_KEY is the private key from `swarm-release keygen`, which lives in
 # 1Password and should be written to a temporary file only for the duration of
 # this command. BASE_URL is where the tarballs are served from.
@@ -38,6 +45,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 offers=""
+manifest_platform=""
 for tarball in "$@"; do
   [ -f "$tarball" ] || die "$tarball is not there"
   name=$(basename "$tarball")
@@ -53,6 +61,16 @@ for tarball in "$@"; do
   [ -n "$bundle" ] || die "$name is not a Swarm release"
   version=$(tr -d '\r\n' < "$bundle/VERSION")
   protocol=$(tr -d '\r\n' < "$bundle/PROTOCOL")
+  # A bundle without PLATFORM predates ARM builds, and all of those are Intel.
+  platform=linux-x86_64
+  [ ! -f "$bundle/PLATFORM" ] || platform=$(tr -d '\r\n' < "$bundle/PLATFORM")
+  case "$platform" in
+    linux-x86_64|linux-aarch64) ;;
+    *) die "$name declares PLATFORM '$platform', which is not a platform Swarm releases";;
+  esac
+  [ -n "$manifest_platform" ] || manifest_platform=$platform
+  [ "$platform" = "$manifest_platform" ] \
+    || die "$name is a $platform build and an earlier tarball is $manifest_platform; one manifest offers one platform, so publish each platform's tarballs in a run of its own"
   case "$protocol" in
     *[!0-9]*|"") die "$name declares PROTOCOL '$protocol', which is not a protocol number";;
   esac
@@ -129,5 +147,10 @@ for tarball in "$@"; do
   if [ -z "$offers" ]; then offers=$offer; else offers="$offers,$offer"; fi
 done
 
+case "$manifest_platform" in
+  linux-x86_64) manifest_file=releases.json;;
+  *) manifest_file=releases-$manifest_platform.json;;
+esac
+printf 'publish-release-manifest: this is the %s manifest; publish it as %s\n' "$manifest_platform" "$manifest_file" >&2
 printf '{"schema_version":1,"issued_at":%s,"releases":[%s]}' "$(date -u +%s)" "$offers" \
   | "$release_tool" sign "$signing_key"

@@ -9,7 +9,8 @@ held about 110 of them, 8.5 GiB, on a disk that was filling. Once a release is
 published its tarball is on GitHub, and its tag rebuilds it.
 
 WHAT IT REMOVES. Only a release build-release.sh made: a directory named
-swarm-X.Y.Z-linux-x86_64 and its .tar.gz, X, Y and Z whole numbers. Among those,
+swarm-X.Y.Z-linux-x86_64 or swarm-X.Y.Z-linux-aarch64 and its .tar.gz, X, Y and
+Z whole numbers. A version's builds for both platforms are one release. Among those,
 the newest --keep versions stay, and so does --built, the one just made even
 when it is older. An older version goes only if its tag vX.Y.Z is in this
 repository, so a tag can build it again. Anything else in dist/ is not this
@@ -32,7 +33,7 @@ import sys
 from dataclasses import dataclass, field
 
 DEFAULT_KEEP = 3
-RELEASE = re.compile(r"^swarm-([0-9]+)\.([0-9]+)\.([0-9]+)-linux-x86_64(\.tar\.gz)?$")
+RELEASE = re.compile(r"^swarm-([0-9]+)\.([0-9]+)\.([0-9]+)-linux-(?:x86_64|aarch64)(\.tar\.gz)?$")
 MIB = 1024**2
 
 

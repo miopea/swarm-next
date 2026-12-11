@@ -257,6 +257,13 @@ for placeholder in $(grep -ho '@[A-Z_]*@' "$repo_root"/packaging/systemd-user/*.
   }
 done
 
+# The platform swarm-package installs on this machine, and one it must refuse
+# (ADR 0242). Every bundle below is built for this machine.
+case "$(uname -m)" in
+  aarch64|arm64) this_platform=linux-aarch64; other_platform=linux-x86_64;;
+  *) this_platform=linux-x86_64; other_platform=linux-aarch64;;
+esac
+
 make_bundle() {
   version=$1
   protocol=${2:-5}
@@ -346,6 +353,7 @@ EOF
   cp "$repo_root/packaging/linux/swarm-package" "$bundle/"
   chmod +x "$bundle/swarm-package"
   printf '%s\n' "$version" > "$bundle/VERSION"
+  printf '%s\n' "$this_platform" > "$bundle/PLATFORM"
   printf '%s\n' "$protocol" > "$bundle/PROTOCOL"
   [ -z "$oldest_engine" ] || printf '%s\n' "$oldest_engine" > "$bundle/OLDEST_ENGINE_PROTOCOL"
   (cd "$bundle" && find bin web systemd-user -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum swarm-package >> SHA256SUMS)
@@ -361,11 +369,57 @@ make_bundle 7.0.0 7
 make_bundle 8.0.0 8
 package="$repo_root/packaging/linux/swarm-package"
 
+# A BUNDLE BUILT FOR ANOTHER CPU IS REFUSED BEFORE ANYTHING IS MADE (ADR 0242).
+# Its programs cannot run here, so installing it would leave no working API.
+make_bundle 1.5.0
+foreign="$test_root/bundle-1.5.0"
+printf '%s\n' "$other_platform" > "$foreign/PLATFORM"
+if "$package" install "$foreign" 2>"$test_root/foreign.err"; then
+  echo "a bundle built for $other_platform was installed on $this_platform" >&2
+  exit 1
+fi
+grep -q "built for $other_platform and this machine runs $this_platform" "$test_root/foreign.err" \
+  || { echo "the refusal did not name both platforms: $(cat "$test_root/foreign.err")" >&2; exit 1; }
+for untouched in "$SWARM_INSTALL_ROOT" "$SWARM_CONFIG_ROOT/swarm.env" "$SWARM_SYSTEMD_USER_ROOT/swarm-api.service"; do
+  [ ! -e "$untouched" ] || { echo "a refused foreign bundle still made $untouched" >&2; exit 1; }
+done
+# A bundle with no PLATFORM file predates ARM builds and is an Intel build. Its
+# checksums are broken here so that getting past the platform check is visible
+# as the next refusal, with nothing installed either way.
+rm -f "$foreign/PLATFORM"
+cp "$foreign/SHA256SUMS" "$test_root/foreign.sums"
+printf '%064d  bin/swarm-api\n' 0 >> "$foreign/SHA256SUMS"
+if "$package" install "$foreign" 2>"$test_root/foreign.err"; then
+  echo "a bundle with broken checksums was installed" >&2
+  exit 1
+fi
+if [ "$this_platform" = linux-x86_64 ]; then
+  if ! grep -q 'checksum verification failed' "$test_root/foreign.err" || grep -q 'built for' "$test_root/foreign.err"; then
+    echo "a bundle from before PLATFORM files was not taken as an Intel build: $(cat "$test_root/foreign.err")" >&2
+    exit 1
+  fi
+else
+  grep -q "built for linux-x86_64" "$test_root/foreign.err" \
+    || { echo "a bundle from before PLATFORM files was not refused as an Intel build: $(cat "$test_root/foreign.err")" >&2; exit 1; }
+fi
+cp "$test_root/foreign.sums" "$foreign/SHA256SUMS"
+[ ! -e "$SWARM_INSTALL_ROOT" ] || { echo "a refused bundle still made $SWARM_INSTALL_ROOT" >&2; exit 1; }
+
 # Initial install owns both API/browser and terminal-host pointers.
 "$package" install "$test_root/bundle-1.0.0"
 [ "$(cat "$SWARM_INSTALL_ROOT/current/VERSION")" = "1.0.0" ]
 [ "$(cat "$SWARM_INSTALL_ROOT/host-current/VERSION")" = "1.0.0" ]
 [ "$(readlink "$SWARM_BIN_ROOT/swarm-terminal-host")" = "$SWARM_INSTALL_ROOT/host-current/bin/swarm-terminal-host" ]
+# And as an update: the running release stays, and nothing of the foreign one lands.
+printf '%s\n' "$other_platform" > "$foreign/PLATFORM"
+if "$package" update "$foreign" 2>"$test_root/foreign.err"; then
+  echo "an update to a bundle built for $other_platform went through on $this_platform" >&2
+  exit 1
+fi
+grep -q "built for $other_platform" "$test_root/foreign.err" \
+  || { echo "the update refusal did not name the bundle's platform: $(cat "$test_root/foreign.err")" >&2; exit 1; }
+[ "$(cat "$SWARM_INSTALL_ROOT/current/VERSION")" = "1.0.0" ] || { echo "a refused foreign update moved the current release" >&2; exit 1; }
+[ ! -e "$SWARM_INSTALL_ROOT/releases/1.5.0" ] || { echo "a refused foreign update still unpacked its release" >&2; exit 1; }
 [ -f "$SWARM_CONFIG_ROOT/swarm.env" ]
 [ "$(stat -c %a "$SWARM_CONFIG_ROOT/swarm.env")" = "600" ]
 grep -q '127.0.0.1:8766' "$SWARM_CONFIG_ROOT/swarm.env"

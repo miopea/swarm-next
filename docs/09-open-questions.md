@@ -1,5 +1,15 @@
 # Open product questions
 
+## Whether the ARM test job is a required check — December 11, 2026
+
+ADR 0242 runs the Rust tests on a GitHub ARM runner (`rust-arm64`) on every
+pull request. It is not one of the checks main requires.
+
+Open: should it be? Required, a change that breaks the ARM build cannot
+merge. The cost is that every merge also waits on the ARM runner, and an ARM
+runner outage holds every merge. Not chosen silently: the operator said it is
+their call.
+
 ## A Check task returned early — December 8, 2026
 
 ADR 0222 refuses a Check task's result before it is due, because a fix is

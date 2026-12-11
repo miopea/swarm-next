@@ -13,7 +13,11 @@ worker_engine_build_id=$(sh "$repo_root/packaging/linux/worker-engine-build-id.s
 [ -n "$base_version" ] && [ -n "$revision" ] && [ -n "$protocol" ] && [ -n "$oldest_engine_protocol" ] && [ -n "$worker_engine_build_id" ] || { echo "could not determine development package metadata" >&2; exit 1; }
 
 output=${1:?development output directory is required}
-bundle="$output/swarm-$version-linux-x86_64"
+# Written under a name no reader takes for a finished bundle, and renamed for
+# its platform once the compiled program says what that is (ADR 0242). The
+# folder is still made before compiling, so an output that cannot be written is
+# found before a build is spent on it.
+bundle="$output/swarm-$version.partial"
 
 # WRITING THE BUNDLE IS NOT COMPILING IT. On 2026-11-05 the disk under the
 # output filled while the compiled binaries were being copied in, and the
@@ -54,6 +58,7 @@ phase=compile
 (cd "$repo_root" && SWARM_BUILD_VERSION="$version" SWARM_BUILD_SOURCE_REVISION="$revision" SWARM_WORKER_ENGINE_BUILD_ID="$worker_engine_build_id" SWARM_RELEASE_VERIFYING_KEY="$release_verifying_key" cargo build --release --locked --workspace) >&2
 (cd "$repo_root" && VITE_SWARM_BUILD_VERSION="$version" "${SWARM_PNPM_BIN:-pnpm}" --dir web build) >&2
 [ -f "$repo_root/web/dist/index.html" ] || { echo "compiled web assets are missing" >&2; exit 1; }
+platform=$(sh "$repo_root/packaging/linux/elf-platform.sh" "$repo_root/target/release/swarm-api")
 phase='write'
 cp "$repo_root/target/release/swarm-api" "$bundle/bin/"
 cp "$repo_root/target/release/swarm-terminal-host" "$bundle/bin/"
@@ -63,6 +68,7 @@ cp "$repo_root/packaging/systemd-user/"*.in "$bundle/systemd-user/"
 cp "$repo_root/packaging/linux/swarm-package" "$bundle/"
 chmod 0755 "$bundle/swarm-package"
 printf '%s\n' "$version" > "$bundle/VERSION"
+printf '%s\n' "$platform" > "$bundle/PLATFORM"
 printf '%s\n' "$revision" > "$bundle/SOURCE_REVISION"
 printf '%s\n' "$protocol" > "$bundle/PROTOCOL"
 # The oldest engine this API drives. swarm-package installs this app alone in
@@ -76,4 +82,7 @@ printf '%s\n' "$worker_engine_build_id" > "$bundle/WORKER_ENGINE_BUILD_ID"
   find bin web systemd-user -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
   sha256sum swarm-package >> SHA256SUMS
 )
-printf '%s\n' "$bundle"
+finished="$output/swarm-$version-$platform"
+rm -rf -- "$finished"
+mv -- "$bundle" "$finished"
+printf '%s\n' "$finished"
