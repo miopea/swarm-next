@@ -73,6 +73,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # worker-engine-build-id.sh runs `cargo tree --locked --offline`, and a
+      # fresh runner has fetched nothing, so the build refused to fingerprint
+      # the worker engine (v1.33.0's first run). CI fetches first for the same
+      # reason (ci.yml).
+      - run: cargo fetch --locked
       - name: Build the release
         id: build
         env:
