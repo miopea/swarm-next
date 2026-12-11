@@ -136,7 +136,7 @@ impl std::error::Error for HandBackWaitError {}
 
 /// The task ids a request writes: whole, or cut short the way the board
 /// writes them, at least eight characters, a dash and four more
-/// (`01a2650b-5685`). Distinct, lower case, in the order written, at most
+/// (`0d00d1e5-0042`). Distinct, lower case, in the order written, at most
 /// [`MAX_HAND_BACK_REFERENCES`].
 ///
 /// An eight-character token alone is left out: commit SHAs are written that
@@ -175,18 +175,18 @@ mod tests {
 
     #[test]
     fn a_request_names_task_ids_whole_or_as_the_board_writes_them() {
-        let whole = "01a2666c-cc87-70d1-850a-a032ec5b9f89";
+        let whole = "0c0ffee0-1234-7abc-8def-0123456789ab";
         let text = format!(
-            "After Platform runs task {whole}, and 01a26626-35ea, merge (squash 2716cbe5, \
-             head 83e23eb1c2eafeab8674fe31cde9fac3c58fb219). Again: {whole}. 01A26626-35EA."
+            "After Platform runs task {whole}, and 0b1d2c3e-4f5a, merge (squash 5ca1ab1e, \
+             head c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00). Again: {whole}. 0B1D2C3E-4F5A."
         );
         assert_eq!(
             task_references(&text),
-            vec![whole.to_owned(), "01a26626-35ea".to_owned()],
+            vec![whole.to_owned(), "0b1d2c3e-4f5a".to_owned()],
             "whole and short ids once each; commit SHAs and bare hex are not ids"
         );
         assert_eq!(
-            task_references("01a2650b5685 and 01a2650b-56 and 01a2650b-5685-").len(),
+            task_references("0d00d1e50042 and 0d00d1e5-00 and 0d00d1e5-0042-").len(),
             1
         );
         let many = (0..60)
@@ -221,12 +221,12 @@ mod tests {
             Err(HandBackWaitError::TooManyMentions)
         );
         let refused = HandBackWaitError::NamedWithoutLink(vec![NamedTask {
-            written: "01a26626-35ea".into(),
+            written: "0b1d2c3e-4f5a".into(),
             id: one,
             title: "Ingest six strings".into(),
         }])
         .to_string();
-        assert!(refused.contains("01a26626-35ea “Ingest six strings”"));
+        assert!(refused.contains("0b1d2c3e-4f5a “Ingest six strings”"));
         assert!(refused.contains("waits_on") && refused.contains("not_waiting_on"));
         assert!(refused.ends_with("Nothing was handed back."));
     }

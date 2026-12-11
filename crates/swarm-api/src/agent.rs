@@ -15588,7 +15588,7 @@ mod tests {
             bridge.clone(),
             &queen_token,
             "swarm_return_reviewed_work",
-            json!({"task_id": task.id.to_string(), "request": request, "waits_on": ["01a26626-35ea"]}),
+            json!({"task_id": task.id.to_string(), "request": request, "waits_on": ["0b1d2c3e-4f5a"]}),
         )
         .await;
         assert_eq!(
