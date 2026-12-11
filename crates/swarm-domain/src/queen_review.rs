@@ -316,13 +316,14 @@ pub struct UncoveredQueenWork {
     pub state: TaskState,
     pub title: String,
     pub obligation: UncoveredObligation,
-    /// The moves that take a Draft or Review item off Queen's list.
+    /// The moves that take a Draft, Ready, Review or Awaiting release item off
+    /// Queen's list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<&'static str>,
 }
 
-/// What takes an uncovered item off Queen's list, for the two states where she
-/// kept choosing something that does not (ADR 0135).
+/// What takes an uncovered item off Queen's list, for the states where she
+/// kept choosing something that does not (ADR 0135, ADR 0246).
 ///
 /// ⚠️ MEASURED 2026-11-01, after the first ADR 0135 fix: every run for three
 /// hours finished incomplete on the same three items. Two were Review tasks
@@ -331,7 +332,12 @@ pub struct UncoveredQueenWork {
 /// and an `insufficient_evidence` record each run, and neither moves anything.
 /// The list named the tasks but not the way out.
 ///
-/// Other states and recovery items carry no hint here, because why they are
+/// ⚠️ MEASURED 2026-12-11, after ADR 0244 and ADR 0246 made a Ready queue head
+/// and an Awaiting release head hers: every run for two hours finished
+/// incomplete over the same 12 or 13 items. She recorded `insufficient_evidence`
+/// on each Ready head and said no move could cover it, though a hold could.
+///
+/// Blocked and recovery items carry no hint here, because why they are
 /// Queen's depends on facts this list does not hold.
 #[must_use]
 pub const fn moves_off_queens_list(
@@ -341,13 +347,21 @@ pub const fn moves_off_queens_list(
     match (obligation, state) {
         (UncoveredObligation::Review, TaskState::Review) => Some(REVIEW_LEAVES_YOUR_LIST),
         (UncoveredObligation::Review, TaskState::Draft) => Some(DRAFT_LEAVES_YOUR_LIST),
+        (UncoveredObligation::Review, TaskState::Ready) => Some(READY_LEAVES_YOUR_LIST),
+        (UncoveredObligation::Review, TaskState::AwaitingRelease) => {
+            Some(AWAITING_RELEASE_LEAVES_YOUR_LIST)
+        }
         _ => None,
     }
 }
 
 const REVIEW_LEAVES_YOUR_LIST: &str = "It stays yours until one of these happens. Approved and only waiting to ship: move it to awaiting_release. Finished and verified: completed. The worker still owes work or an answer: swarm_return_reviewed_work, which works again after they have answered an earlier return. Waits on another task: add that task as a prerequisite. Needs the operator's judgment: swarm_request_decision. A message or an insufficient_evidence record leaves it yours.";
 
-const DRAFT_LEAVES_YOUR_LIST: &str = "It stays yours until one of these happens. Make it ready and assign it if nobody holds it, or abandoned if it should not be done. Waits on another task: move it to blocked naming that task with prerequisite_id. Waits on the operator: ask once with swarm_request_decision, then act on the answer or cite it as an operator_deferral. An insufficient_evidence record leaves it yours.";
+const DRAFT_LEAVES_YOUR_LIST: &str = "It stays yours until one of these happens. Make it ready and assign it if nobody holds it, or abandoned if it should not be done. Waits on another task: move it to blocked naming that task with prerequisite_id. Not to start before a date: move it to blocked with \"Blocked until: <UTC time>\". Waits on the operator: ask once with swarm_request_decision, then act on the answer or cite it as an operator_deferral. An insufficient_evidence record leaves it yours.";
+
+const READY_LEAVES_YOUR_LIST: &str = "It stays yours until one of these happens. Nobody holds it and it is not shared: assign it. The head of a shared queue whose repository has a sleeping worker: wake one with swarm_start_worker, and Swarm hands it the head. It must not start yet, because the operator keeps its workers asleep or for another reason you checked: record an external_condition with swarm_record_review_disposition, or an operator_deferral citing the operator's words on the task. A hold covers Ready work that names you (ADR 0246). Not before a date, or behind another task: move it to blocked with \"Blocked until: <UTC time>\" or prerequisite_id. An insufficient_evidence record leaves it yours.";
+
+const AWAITING_RELEASE_LEAVES_YOUR_LIST: &str = "It stays yours until it ships or you record why it waits. Tell whoever releases it to ship it with swarm_message_worker, waking them with swarm_start_worker if they sleep and no order of the operator's keeps them asleep. If a production step needs the operator, file that card. If the release waits on something you cannot move, record an external_condition with swarm_record_review_disposition; a hold covers Awaiting release work that names you (ADR 0246). Unfinished after all: move it to active. An insufficient_evidence record leaves it yours.";
 
 /// Said when Queen messages the worker on a Review task that is still hers
 /// (ADR 0135). A message never changes who owes the next move.
@@ -798,6 +812,66 @@ mod tests {
         assert_eq!((covered.total, covered.unavailable), (0, false));
     }
 
+    /// A Ready queue head and an Awaiting release head are hers (ADR 0244,
+    /// ADR 0246), and for two hours she found no move that covered them.
+    #[test]
+    fn each_uncovered_queue_head_says_how_it_leaves_queens_list() {
+        let ready = TaskId::new();
+        let parked = TaskId::new();
+        let uncovered = QueenRunUncovered::from_coverage(
+            [(
+                Some(QueenReviewCoverage::Missing {
+                    task_ids: vec![ready, parked],
+                }),
+                UncoveredObligation::Review,
+            )],
+            |task_id| {
+                let state = if task_id == ready {
+                    TaskState::Ready
+                } else {
+                    TaskState::AwaitingRelease
+                };
+                Some((state, "Fixture".to_owned()))
+            },
+        );
+        let next = |id: TaskId| {
+            uncovered
+                .work
+                .iter()
+                .find(|item| item.task_id == id)
+                .expect("named")
+                .next
+                .expect("a queue head names its exits")
+        };
+        for exit in [
+            "assign it",
+            "swarm_start_worker",
+            "external_condition",
+            "operator_deferral",
+            "Blocked until",
+            "prerequisite_id",
+            "An insufficient_evidence record leaves it yours",
+        ] {
+            assert!(next(ready).contains(exit), "{exit}: {}", next(ready));
+        }
+        for exit in [
+            "swarm_message_worker",
+            "swarm_start_worker",
+            "no order of the operator's",
+            "external_condition",
+            "active",
+            "An insufficient_evidence record leaves it yours",
+        ] {
+            assert!(next(parked).contains(exit), "{exit}: {}", next(parked));
+        }
+        // Each exit it names is one a hold really takes (ADR 0246).
+        for state in [TaskState::Ready, TaskState::AwaitingRelease] {
+            assert!(
+                QueenReviewDispositionKind::ExternalCondition.covers(state, NextMoveOwner::Queen)
+            );
+        }
+    }
+
     /// Queen read three uncovered names every run for three hours and moved
     /// none of them: the list said what was left, not how it leaves (ADR 0135).
     #[test]
@@ -868,7 +942,9 @@ mod tests {
             assert!(draft_moves.contains(exit), "{exit}: {draft_moves}");
         }
         // A draft blocks behind the task it waits on (ADR 0152), and the hint
-        // names the link the move needs.
+        // names the link the move needs, and a date hold for a draft that
+        // must not start yet.
+        assert!(draft_moves.contains("Blocked until"), "{draft_moves}");
         assert!(
             draft_moves.contains("blocked naming that task with prerequisite_id"),
             "{draft_moves}"
