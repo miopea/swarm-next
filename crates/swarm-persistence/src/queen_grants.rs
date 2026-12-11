@@ -188,8 +188,6 @@ fn queen_refusal(facts: &CardFacts, queen: WorkerId, on: bool) -> Option<&'stati
     }
 }
 
-/// Only Queen grants or hands on a card. The service checks the caller's role
-/// first; this holds the store to it too, so no other path can mint her grant.
 /// A ruling Queen cites is one the operator answered in this Hive: not her
 /// own grant, not a pending or withdrawn card, not another Hive's.
 fn require_operator_ruling(
@@ -215,6 +213,8 @@ fn require_operator_ruling(
     }
 }
 
+/// Only Queen grants or hands on a card. The service checks the caller's role
+/// first; this holds the store to it too, so no other path can mint her grant.
 fn require_queen(connection: &Connection, queen: WorkerId) -> Result<(), TaskStoreError> {
     let is_queen: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM worker_profiles

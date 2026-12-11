@@ -55,23 +55,6 @@ macro_rules! sharer {
 }
 pub(crate) use sharer;
 
-/// Whether a repository has a worker with a live session, for the rule that
-/// Shared work nobody live can take is Queen's (ADR 0198, Decision 15).
-macro_rules! live_sharer_exists {
-    ($repository:literal) => {
-        concat!(
-            "EXISTS (SELECT 1 FROM worker_profiles sharer
-               JOIN worker_sessions live ON live.worker_id = sharer.id AND live.ended_at IS NULL
-               WHERE sharer.repository = ",
-            $repository,
-            " AND ",
-            $crate::shared_tasks::sharer!("sharer"),
-            ")"
-        )
-    };
-}
-pub(crate) use live_sharer_exists;
-
 /// Whether shared Ready work aliased `$task` is Queen's to move, read at
 /// `$now` (ADR 0244). Shared work is Swarm's to hand over while one of its
 /// repository's workers is live (ADR 0198), with two exceptions:
@@ -1897,7 +1880,9 @@ mod tests {
         let actionable = |store: &TaskStore| {
             crate::queen_conductor::actionable_count(&store.connection().unwrap(), 1).unwrap()
         };
+        let owner = |store: &TaskStore| store.get_task(task.id).unwrap().next_move_owner;
         let asleep = actionable(&store);
+        assert_eq!(owner(&store), NextMoveOwner::Queen);
         let first = live(&store, &family.first);
         let awake = actionable(&store);
         assert_eq!(
@@ -1905,18 +1890,10 @@ mod tests {
             awake + 1,
             "only while no worker of its repository is live"
         );
-        let live_sharer: bool = store
-            .connection()
-            .unwrap()
-            .query_row(
-                concat!("SELECT ", live_sharer_exists!("?1")),
-                [REPOSITORY],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(live_sharer);
+        assert_eq!(owner(&store), NextMoveOwner::Worker, "Swarm hands it over");
         store.release_worker_session(first).unwrap();
         assert_eq!(actionable(&store), asleep);
+        assert_eq!(owner(&store), NextMoveOwner::Queen);
     }
 
     /// ADR 0244: a queue whose head has waited past its limit while one of
