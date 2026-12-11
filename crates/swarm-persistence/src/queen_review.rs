@@ -437,6 +437,10 @@ impl TaskStore {
                AND t.hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
                AND r.kind IN ('operator_deferral','external_condition')
                AND r.times_seen >= ?1
+               -- Settled in the state it was recorded in, as in coverage (ADR 0246).
+               AND NOT EXISTS (SELECT 1 FROM task_activity moved
+                   WHERE moved.task_id = r.task_id AND moved.kind = 'state_changed'
+                     AND moved.sequence > r.recorded_sequence)
                AND NOT EXISTS (SELECT 1 FROM task_activity a
                    WHERE a.task_id = r.task_id AND a.sequence > r.recorded_sequence
                      AND NOT EXISTS (SELECT 1 FROM worker_profiles queen
@@ -939,10 +943,23 @@ pub(super) fn review_coverage(
             return Ok(QueenReviewCoverage::Unavailable);
         }
         let current = task_review_evidence(connection, task.id)?;
-        let saved: Option<(String, i64, String)> = connection.query_row(
-            "SELECT accepted_revision, times_seen, kind FROM queen_task_review_receipts WHERE task_id=?1 AND kind IN ('operator_deferral','external_condition')",
-            rusqlite::params![task.id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?;
+        let saved: Option<(String, i64, String)> = connection
+            .query_row(
+                // ⚠️ A HOLD COVERS THE STATE IT WAS RECORDED IN. The bound below
+                // accepts the current revision "until the task moves", and
+                // `times_seen` resets only at her next record, so a hold settled on
+                // Blocked went on covering the task once Queen moved it on. Since a
+                // hold covers Ready and Awaiting release too (ADR 0246), that would
+                // hide Ready work she must route.
+                "SELECT accepted_revision, times_seen, kind FROM queen_task_review_receipts r
+             WHERE task_id=?1 AND kind IN ('operator_deferral','external_condition')
+               AND NOT EXISTS (SELECT 1 FROM task_activity moved
+                   WHERE moved.task_id = r.task_id AND moved.kind = 'state_changed'
+                     AND moved.sequence > r.recorded_sequence)",
+                rusqlite::params![task.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
         // ⚠️ A RECEIPT COVERS ONLY A STATE THAT STILL ACCEPTS ITS KIND. Approved
         // work sat in Review behind "waiting on deploy" receipts recorded before
         // ADR 0135 refused them there, and a receipt past the bound below would
@@ -3440,6 +3457,59 @@ mod tests {
         ));
     }
 
+    /// A release past its limit is Queen's (ADR 0246), and when it waits on
+    /// something she cannot do, her hold covers it in the run. Nothing else
+    /// would: the head stays hers until it is released.
+    #[test]
+    fn a_release_past_its_limit_is_covered_by_her_hold() {
+        let store = TaskStore::in_memory().unwrap();
+        let task = in_review(&store, "Merged fixture change");
+        store
+            .transition_task(task, TaskState::AwaitingRelease)
+            .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = unixepoch() - 2 * 86400
+                 WHERE task_id = ?1 AND to_state = 'awaiting_release'",
+                [task.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_task(task).unwrap().next_move_owner,
+            NextMoveOwner::Queen,
+            "the premise: its release is past its limit"
+        );
+        let run_id = start_review(&store, 100);
+        assert_eq!(uncovered(&store, &run_id), vec![task]);
+        let recorded = store
+            .record_queen_review_disposition(
+                &QueenReviewDispositionInput {
+                    task_id: task,
+                    run_id: run_id.clone(),
+                    expected_revision: store
+                        .queen_task_review_evidence(task)
+                        .unwrap()
+                        .evidence_revision,
+                    kind: QueenReviewDispositionKind::ExternalCondition,
+                    condition: "The production swap is the operator's, and is booked".into(),
+                    evidence: "Read the fictional release plan".into(),
+                    source: "Fictional release plan".into(),
+                    operator_activity_sequence: None,
+                    operator_decision_id: None,
+                },
+                &TaskActivityActor::operator(),
+                101,
+            )
+            .unwrap();
+        assert!(recorded.covers_wait);
+        assert!(matches!(
+            store.queen_run_review_coverage(&run_id).unwrap(),
+            QueenReviewCoverage::Covered { .. }
+        ));
+    }
+
     /// Measured 2026-11-04: work waiting on the operator's "I will say when"
     /// sat in Review for six hours behind an operator deferral that covered it
     /// in every run, with no wait shown and nothing that would bring it back
@@ -3566,6 +3636,39 @@ mod tests {
             "it comes back to Queen to triage once the contract is done"
         );
         assert_eq!(uncovered(&store, &run_id), vec![draft.id]);
+    }
+
+    /// A hold covers the state it was recorded in. Settled on Blocked, it does
+    /// not follow the task when Queen herself moves it to Ready, where a hold
+    /// can now cover too (ADR 0246): routing it is hers again.
+    #[test]
+    fn a_settled_wait_does_not_follow_the_task_queen_moves() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        let mut input = external_wait(&store);
+        let task = input.task_id;
+        re_read_without_moving(&store, &mut input, MAX_UNCHANGED_REVIEW_PASSES);
+        assert_eq!(store.queen_review_settled_waits().unwrap().len(), 1);
+        store
+            .finish_queen_automation_run(&input.run_id, QueenAutomationOutcome::NoAction, 250)
+            .unwrap();
+
+        store
+            .transition_task_with_note_as(
+                task,
+                TaskState::Ready,
+                "Its gate opened",
+                &TaskActivityActor::worker(queen.id),
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_task(task).unwrap().next_move_owner,
+            NextMoveOwner::Queen,
+            "the premise: unassigned Ready work is hers to route"
+        );
+        assert_eq!(store.queen_review_settled_waits().unwrap(), Vec::new());
+        let next = start_review(&store, 300);
+        assert_eq!(uncovered(&store, &next), vec![task]);
     }
 
     /// A wait checked past the bound stays settled until someone other than

@@ -485,11 +485,25 @@ impl QueenReviewDispositionKind {
         owner == NextMoveOwner::Queen
             && match self {
                 Self::InsufficientEvidence => false,
-                Self::ExternalCondition => state == TaskState::Blocked,
+                // A queue head past its limit is Queen's in Ready (ADR 0244)
+                // and in Awaiting release (ADR 0246), and its move can be one
+                // she may not make: wake a worker the operator keeps asleep,
+                // or swap a release only the operator swaps. Both are places
+                // work waits, so a hold covers them, as it covers Blocked.
+                Self::ExternalCondition => matches!(
+                    state,
+                    TaskState::Blocked | TaskState::Ready | TaskState::AwaitingRelease
+                ),
                 // NOT REVIEW (ADR 0154). Work left in Review behind the
                 // operator's "I will say when" was counted as handled in every
                 // run, shown no wait, and on nobody's list for six hours.
-                Self::OperatorDeferral => matches!(state, TaskState::Draft | TaskState::Blocked),
+                Self::OperatorDeferral => matches!(
+                    state,
+                    TaskState::Draft
+                        | TaskState::Blocked
+                        | TaskState::Ready
+                        | TaskState::AwaitingRelease
+                ),
             }
     }
 }
@@ -686,6 +700,40 @@ mod tests {
                 NextMoveOwner::Queen
             ),
             QueenReviewAssessmentStatus::NoActiveReview
+        );
+    }
+
+    /// A head past its limit is Queen's, and waking or releasing it may not be
+    /// hers to do, so a hold covers it (ADR 0244, ADR 0246). Review stays a
+    /// place nothing waits, and a hold covers only what names her.
+    #[test]
+    fn a_hold_covers_a_queue_head_but_never_review() {
+        for kind in [
+            QueenReviewDispositionKind::ExternalCondition,
+            QueenReviewDispositionKind::OperatorDeferral,
+        ] {
+            for state in [TaskState::Ready, TaskState::AwaitingRelease] {
+                assert!(
+                    kind.covers(state, NextMoveOwner::Queen),
+                    "{kind:?} {state:?}"
+                );
+                assert!(
+                    !kind.covers(state, NextMoveOwner::Worker),
+                    "{kind:?} {state:?}"
+                );
+                assert!(
+                    !kind.covers(state, NextMoveOwner::Release),
+                    "{kind:?} {state:?}"
+                );
+            }
+            assert!(
+                !kind.covers(TaskState::Review, NextMoveOwner::Queen),
+                "{kind:?}"
+            );
+        }
+        assert!(
+            !QueenReviewDispositionKind::InsufficientEvidence
+                .covers(TaskState::AwaitingRelease, NextMoveOwner::Queen)
         );
     }
 

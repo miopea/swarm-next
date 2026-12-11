@@ -130,9 +130,41 @@ pub fn release_wait_duration(seconds: i64) -> String {
     }
 }
 
+impl crate::NextMoveOwner {
+    /// Awaiting Release names no person, only "the release". The longest stay
+    /// in a workspace that has waited past its limit is Queen's (ADR 0246):
+    /// she tells its releaser to ship it, or records what it waits for.
+    #[must_use]
+    pub const fn after_release_limit(self, past_limit: bool) -> Self {
+        if past_limit && matches!(self, Self::Release) {
+            Self::Queen
+        } else {
+            self
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_past_its_limit_is_queens_and_nothing_else_moves() {
+        use crate::NextMoveOwner;
+        assert_eq!(
+            NextMoveOwner::Release.after_release_limit(true),
+            NextMoveOwner::Queen
+        );
+        assert_eq!(
+            NextMoveOwner::Release.after_release_limit(false),
+            NextMoveOwner::Release
+        );
+        // An operator's card on it already names who moves it.
+        assert_eq!(
+            NextMoveOwner::Operator.after_release_limit(true),
+            NextMoveOwner::Operator
+        );
+    }
 
     #[test]
     fn the_wait_starts_at_the_merge_when_the_task_was_parked_before_it() {

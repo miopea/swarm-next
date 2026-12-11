@@ -719,23 +719,31 @@ mod tests {
     }
 
     /// A settled receipt covers only a state that accepts its kind, as in run
-    /// coverage: an outside wait settled while Blocked does not cover the same
-    /// task once it is Ready.
+    /// coverage: an outside wait never covers Review (ADR 0135). A hold that
+    /// settled in another state no longer reaches this list once its task
+    /// moves (ADR 0246).
     #[test]
     fn a_settled_wait_covers_only_a_state_its_kind_accepts() {
         use swarm_domain::QueenReviewDispositionKind as Kind;
         let store = swarm_persistence::TaskStore::in_memory().unwrap();
-        let task = store.create_task("Route me", "/workspace/demo").unwrap();
-        store.transition_task(task.id, TaskState::Ready).unwrap();
-        let ready = store.get_task(task.id).unwrap();
-        assert_eq!(ready.next_move_owner, NextMoveOwner::Queen);
+        let task = store.create_task("Review me", "/workspace/demo").unwrap();
+        for state in [TaskState::Ready, TaskState::Active, TaskState::Review] {
+            store.transition_task(task.id, state).unwrap();
+        }
+        let review = store.get_task(task.id).unwrap();
+        assert_eq!(review.next_move_owner, NextMoveOwner::Queen);
         let settled = [(task.id, Kind::ExternalCondition)];
-        assert!(settled_waits(std::slice::from_ref(&ready), &settled).is_empty());
-        store
-            .transition_task_with_note(task.id, TaskState::Blocked, "Waiting outside")
+        assert!(settled_waits(std::slice::from_ref(&review), &settled).is_empty());
+        let waiting = store
+            .create_task("Wait outside", "/workspace/demo")
             .unwrap();
-        let blocked = store.get_task(task.id).unwrap();
-        assert!(settled_waits(&[blocked], &settled).contains(&task.id));
+        store.transition_task(waiting.id, TaskState::Ready).unwrap();
+        store
+            .transition_task_with_note(waiting.id, TaskState::Blocked, "Waiting outside")
+            .unwrap();
+        let blocked = store.get_task(waiting.id).unwrap();
+        let settled = [(waiting.id, Kind::ExternalCondition)];
+        assert!(settled_waits(&[blocked], &settled).contains(&waiting.id));
     }
 
     #[test]
