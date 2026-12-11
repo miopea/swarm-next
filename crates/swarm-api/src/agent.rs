@@ -935,7 +935,9 @@ struct AgentMcp {
 /// 57: `swarm_file_order_card`, for workers and Queen (ADR 0247). A session
 /// holding the older list cannot file the card that records an order the
 /// operator gave at its prompt.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 58;
+/// 59: `swarm_file_order_card` takes `kind` (ADR 0250). A session holding the
+/// older schema cannot file an order Swarm holds itself to.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 59;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -954,7 +956,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 58;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "3b98c7005772a05fe83538c7a309ddb6df26393b537e8dbb4a834398f37b82b1";
+    "d7b2c102e5033a8736a6197a184aec6047e9d9ef0a096c34f26fe71eca9be6b8";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -5019,6 +5021,7 @@ swarm_read_task_history before acting on it."
             task_id,
             &input.order,
             end,
+            input.kind,
             crate::unix_timestamp(),
         )?;
         structured(json!({
@@ -5940,6 +5943,8 @@ struct FileOrderCardInput {
     ends: Option<String>,
     ends_at: Option<String>,
     task_id: Option<String>,
+    #[serde(default)]
+    kind: Option<swarm_domain::OrderKind>,
 }
 
 #[derive(Deserialize)]
@@ -6323,7 +6328,7 @@ fn reload_app_tool() -> Tool {
 fn start_worker_tool() -> Tool {
     tool(
         "swarm_start_worker",
-        "Queen only: explicitly start a stopped worker with a reason, preserving its assigned task state and provider. Do not move Active, Blocked or Review work to Ready just to wake its worker. Ready assignment may independently queue a guarded wake; inspect current state before repeating it. Running workers are not restarted by this tool. Startup requires current machine capacity and provider eligibility; experimental providers are refused during Night Watch. A policy hold is not permission to change provider or bypass the hold. Use swarm_sleep_worker for a deliberate stand-down.",
+        "Queen only: explicitly start a stopped worker with a reason, preserving its assigned task state and provider. Do not move Active, Blocked or Review work to Ready just to wake its worker. Ready assignment may independently queue a guarded wake; inspect current state before repeating it. Running workers are not restarted by this tool. Startup requires current machine capacity and provider eligibility; experimental providers are refused during Night Watch. A policy hold is not permission to change provider or bypass the hold. Use swarm_sleep_worker for a deliberate stand-down. A spare worker, any worker of a repository after its oldest, starts only when its repository's queue head has waited Ready two hours, no order in force says no spare workers, and the plan's weekly usage is under the operator's limit; otherwise the start is refused with the reason. A repository's oldest worker is its main worker and is never held this way.",
         &json!({
             "type": "object",
             "properties": {
@@ -7338,7 +7343,7 @@ fn post_notice_tool() -> Tool {
 fn file_order_card_tool() -> Tool {
     tool(
         "swarm_file_order_card",
-        "When the operator gives an ORDER at your prompt (a standing rule for the Hive, such as \"only main workers tonight\" or \"no releases until I say\"), file the card that records it. Swarm writes the card and its one button, Record this order; the operator's press records it, and from then on it binds Queen and is listed on the board until it ends or the operator lifts it. Until that press it binds nothing, so do not act as though it were recorded. Quote the operator's order as they gave it, one line. Not for an instruction about your own task, which you simply follow, and not for a question to the operator: that is swarm_request_decision. You may have three order cards waiting at once.",
+        "When the operator gives an ORDER at your prompt (a standing rule for the Hive, such as \"only main workers tonight\" or \"no releases until I say\"), file the card that records it. Swarm writes the card and its one button, Record this order; the operator's press records it, and from then on it binds Queen and is listed on the board until it ends or the operator lifts it. Until that press it binds nothing, so do not act as though it were recorded. Quote the operator's order as they gave it, one line. Not for an instruction about your own task, which you simply follow, and not for a question to the operator: that is swarm_request_decision. You may have three order cards waiting at once. When the order is that no spare worker run, give kind no_spare_workers: Swarm itself then refuses every wake of a spare worker while it is in force.",
         &json!({
             "type": "object",
             "properties": {
@@ -7358,6 +7363,11 @@ fn file_order_card_tool() -> Tool {
                 "task_id": {
                     "type": "string",
                     "description": "Optional: the task you were working when the operator gave the order. The card links to it."
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["no_spare_workers"],
+                    "description": "Only when the operator's order is that no spare worker run (no worker of a repository besides its oldest). Swarm then refuses every wake of a spare worker while the order is in force, by Queen or by assigned work. Leave it out for every other order: Queen alone reads those."
                 }
             },
             "required": ["order"],

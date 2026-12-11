@@ -1979,12 +1979,19 @@ impl TaskStore {
     /// next action stays queued until a later coordination pass obtains fresh
     /// resource evidence.
     ///
+    /// A wake of a worker in `held` stays queued and is passed over, so a
+    /// spare worker Swarm will not wake never stands in front of a wake it
+    /// will (ADR 0250).
+    ///
     /// # Errors
     /// Returns a persistence or identity-integrity error.
     pub fn claim_coordinator_worker_wakes(
         &self,
         now: i64,
+        held: &[WorkerId],
     ) -> Result<Vec<CoordinatorWorkerWake>, TaskStoreError> {
+        let held = serde_json::to_string(&held.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .map_err(|_| TaskStoreError::IntegrityFailure("held workers did not encode".into()))?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let night_watch = super::presence::operator_presence_from_connection(&transaction, now)?
@@ -2023,11 +2030,12 @@ impl TaskStore {
                        SELECT 1 FROM worker_sessions session
                        WHERE session.worker_id = action.worker_id AND session.ended_at IS NULL
                    )
+                   AND action.worker_id NOT IN (SELECT value FROM json_each(?5))
                  ORDER BY action.created_at, action.id LIMIT ?1",
             )?;
             statement
                 .query_map(
-                    params![MAX_WAKE_CLAIMS, night_watch, approved[0], approved[1]],
+                    params![MAX_WAKE_CLAIMS, night_watch, approved[0], approved[1], held],
                     |row| {
                         Ok(CoordinatorWorkerWake {
                             action_id: row.get(0)?,
@@ -4718,7 +4726,7 @@ mod tests {
         store
             .assign_task_to_worker_as(task.id, worker.id, &TaskActivityActor::worker(queen.id))
             .unwrap();
-        let actions = store.claim_coordinator_worker_wakes(100).unwrap();
+        let actions = store.claim_coordinator_worker_wakes(100, &[]).unwrap();
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].worker_id, worker.id);
         assert_eq!(actions[0].task_id, task.id);
@@ -4765,19 +4773,19 @@ mod tests {
             store
                 .set_manual_presence(Some(swarm_domain::PresenceMode::NightWatch), 100)
                 .unwrap();
-            let admitted = store.claim_coordinator_worker_wakes(100).unwrap();
+            let admitted = store.claim_coordinator_worker_wakes(100, &[]).unwrap();
             assert_eq!(admitted.len(), 1);
             assert_eq!(admitted[0].worker_id, workers[1]);
             assert!(
                 store
-                    .claim_coordinator_worker_wakes(101)
+                    .claim_coordinator_worker_wakes(101, &[])
                     .unwrap()
                     .is_empty()
             );
             store
                 .set_manual_presence(Some(swarm_domain::PresenceMode::AtHive), 102)
                 .unwrap();
-            let resumed = store.claim_coordinator_worker_wakes(102).unwrap();
+            let resumed = store.claim_coordinator_worker_wakes(102, &[]).unwrap();
             assert_eq!(resumed.len(), 1);
             assert_eq!(resumed[0].worker_id, workers[0]);
         }
@@ -4818,7 +4826,7 @@ mod tests {
                 .unwrap();
         }
 
-        let first_pass = store.claim_coordinator_worker_wakes(100).unwrap();
+        let first_pass = store.claim_coordinator_worker_wakes(100, &[]).unwrap();
         assert_eq!(first_pass.len(), usize::from(AUTOMATIC_WAKE_BATCH_LIMIT));
         assert_eq!(store.coordinator_status().unwrap().queued_actions, 2);
         assert!(
@@ -4827,7 +4835,7 @@ mod tests {
                 .unwrap()
         );
 
-        let second_pass = store.claim_coordinator_worker_wakes(130).unwrap();
+        let second_pass = store.claim_coordinator_worker_wakes(130, &[]).unwrap();
         assert_eq!(second_pass.len(), usize::from(AUTOMATIC_WAKE_BATCH_LIMIT));
         assert_ne!(first_pass[0].worker_id, second_pass[0].worker_id);
         assert_eq!(store.coordinator_status().unwrap().queued_actions, 1);
@@ -4854,7 +4862,7 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .claim_coordinator_worker_wakes(100)
+                .claim_coordinator_worker_wakes(100, &[])
                 .unwrap()
                 .is_empty()
         );
@@ -4882,11 +4890,17 @@ mod tests {
         store
             .assign_task_to_worker_as(task.id, worker.id, &TaskActivityActor::worker(queen.id))
             .unwrap();
-        assert_eq!(store.claim_coordinator_worker_wakes(100).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .claim_coordinator_worker_wakes(100, &[])
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(store.recover_inflight_coordinator_actions().unwrap(), 1);
         assert!(
             store
-                .claim_coordinator_worker_wakes(101)
+                .claim_coordinator_worker_wakes(101, &[])
                 .unwrap()
                 .is_empty()
         );
@@ -6346,7 +6360,7 @@ mod tests {
         // worker. So the promise in the tool description is kept up to this
         // point, and what failed was further along — the coordinator declining
         // to start anything and saying nothing about it.
-        let wakes = store.claim_coordinator_worker_wakes(1_000).unwrap();
+        let wakes = store.claim_coordinator_worker_wakes(1_000, &[]).unwrap();
         assert!(
             wakes.iter().any(|wake| wake.worker_id == sleeping.id),
             "assignment must queue a wake for a sleeping worker: {wakes:?}"

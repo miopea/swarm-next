@@ -14,6 +14,7 @@ import EngineAutoUpdateFixture from "./EngineAutoUpdateFixture";
 import ProviderUpdatesFixture from "./ProviderUpdatesFixture";
 import SettingsRestartFixture from "./SettingsRestartFixture";
 import QueenReleasesSettings from "../settings/QueenReleasesSettings";
+import SpareWorkersSettings from "../settings/SpareWorkersSettings";
 import TaskReadsSettings from "../settings/TaskReadsSettings";
 import WorkerSkillsSettings from "../settings/WorkerSkillsSettings";
 import QueenGrantsSettings from "../settings/QueenGrantsSettings";
@@ -331,6 +332,7 @@ export const SURFACES: Surface[] = [
   { id: "terminal-history", title: "Terminal history retention", why: "Fictional 14 days in effect; add ?terminalHistory=locked for a member whose Apiary sets 3 days its host has not taken yet. Nothing is saved.", render: () => <TerminalHistorySettings operatorToken="fixture" /> },
   { id: "worker-model", title: "Worker model", why: "Fictional model with three workers still on another; add ?workerModel=locked for a member whose Apiary sets it. Nothing is saved.", render: () => <WorkerModelSettings operatorToken="fixture" /> },
   { id: "worker-remote-control", title: "Remote Control", why: "Off, as a Hive starts; add ?remoteControl=on for one whose workers connect to it. Nothing is saved.", render: () => <WorkerRemoteControlSettings operatorToken="fixture" /> },
+  { id: "spare-workers", title: "Spare workers", why: "The defaults, 70 and 85. Nothing is saved.", render: () => <SpareWorkersSettings operatorToken="fixture" /> },
   { id: "queen-releases", title: "Queen releases", why: "Off, as a Hive starts; add ?queenReleases=on for one where Queen's review releases code. Nothing is saved.", render: () => <QueenReleasesSettings operatorToken="fixture" /> },
   { id: "queen-grants", title: "Queen grants", why: "Off, as a Hive starts; add ?queenGrants=on for one whose Queen grants command cards for reviewed work. Nothing is saved.", render: () => <QueenGrantsSettings operatorToken="fixture" /> },
   { id: "worker-skills", title: "Swarm skills", why: "Both of Swarm's skills on, as a Hive starts; add ?swarmSkills=off for one whose checkpoint is off. Nothing is saved.", render: () => <WorkerSkillsSettings operatorToken="fixture" /> },

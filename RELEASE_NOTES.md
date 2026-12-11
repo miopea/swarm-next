@@ -19,8 +19,9 @@ else the release carries.
 
 ## Next release
 
-This release has a database update: it adds the tables that hold the
-operator's recorded orders (schema 254). Nothing already stored changes.
+This release has database updates: it adds the tables that hold the
+operator's recorded orders (schema 254), and an order's kind and the spare
+worker limits (schema 255). Nothing already stored changes.
 
 ### New features
 
@@ -44,6 +45,16 @@ operator's recorded orders (schema 254). Nothing already stored changes.
   for 2 hours by day, or past 08:00 after a night, is listed under Waiting on
   you until she touches it or it moves. Day and night follow your Night Watch
   hours.
+- Spare workers wake only when you allow it. Each repository's oldest worker
+  is its main worker and always runs; its other workers are spare. Swarm
+  wakes a spare worker, whether Queen starts it or work is assigned to it,
+  only when the task waiting longest in its repository's queue has waited two
+  hours, no order of yours says no spare workers, and the plan's weekly usage
+  is under 70%. Above 85%, spare workers with no task in progress are stood
+  down. Both numbers are yours to change in Settings, under Spare workers. An
+  order can now say "no spare workers" as its kind, and Swarm then holds
+  every spare worker asleep until the order ends or you lift it. A held wake
+  says why on the board.
 
 ## 1.33.0
 

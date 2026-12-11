@@ -87,6 +87,7 @@ mod runtime;
 mod runtime_storage;
 mod session_history;
 mod session_worktree;
+mod spare_workers;
 mod support_http;
 pub mod support_sender;
 pub mod support_transport;
@@ -1945,6 +1946,8 @@ impl AppState {
         if let Ok(store) = task_store(self) {
             provider_usage::refresh_if_stale(self, store, unix_timestamp());
         }
+        // After the look above, which carries the newest usage reading.
+        spare_workers::stand_down_above_limit(self).await;
         if let Err(error) = worker_runtime::recover_worker_returns_if_idle(self) {
             tracing::warn!(message = %error.message, "interrupted worker returns could not be recovered");
             return;
@@ -2730,7 +2733,16 @@ impl AppState {
             tracing::warn!(message = %error, "could not reconcile recovered start admission");
             return;
         }
-        let actions = match store.claim_coordinator_worker_wakes(unix_timestamp()) {
+        // A spare worker Swarm will not wake is passed over, so its wake
+        // never stands in front of one it will (ADR 0250).
+        let held = match spare_workers::held_this_pass(self, store, now).await {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(message = %error.message, "spare worker holds could not be read; no wake this pass");
+                return;
+            }
+        };
+        let actions = match store.claim_coordinator_worker_wakes(unix_timestamp(), &held) {
             Ok(actions) => actions,
             Err(error) => {
                 tracing::warn!(message = %error, "deterministic coordinator could not claim worker wakes");
@@ -5474,6 +5486,10 @@ fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/runtime/queen-releases",
             get(provider_updates::queen_releases).put(provider_updates::set_queen_releases),
+        )
+        .route(
+            "/api/v1/runtime/spare-workers",
+            get(spare_workers::limits).put(spare_workers::set_limits),
         )
         .route(
             "/api/v1/runtime/worker-skills",
@@ -16908,6 +16924,62 @@ mod tests {
     #[tokio::test]
     async fn only_the_operators_credential_turns_on_queen_releases() {
         only_the_operators_credential_turns_on("/api/v1/runtime/queen-releases").await;
+    }
+
+    /// ADR 0250: the spare worker limits read as 70 and 85 until the operator
+    /// changes them, and only the operator's credential changes them, because
+    /// raising them spends more of the operator's plan.
+    #[tokio::test]
+    async fn only_the_operators_credential_changes_the_spare_worker_limits() {
+        let path = "/api/v1/runtime/spare-workers";
+        let app = router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(TaskStore::in_memory().unwrap()),
+        );
+        let defaults =
+            serde_json::json!({ "run_below_percent": 70, "stand_down_above_percent": 85 });
+        assert_eq!(
+            response_json(authorized_get(app.clone(), path).await).await,
+            defaults
+        );
+
+        let raised = serde_json::json!({ "run_below_percent": 90, "stand_down_above_percent": 95 });
+        let from_this_machine = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(path)
+                    .header("host", "127.0.0.1:8420")
+                    .header("content-type", "application/json")
+                    .body(Body::from(raised.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(from_this_machine.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response_json(authorized_get(app.clone(), path).await).await,
+            defaults
+        );
+
+        let reversed = send_json(
+            app.clone(),
+            "PUT",
+            path,
+            serde_json::json!({ "run_below_percent": 90, "stand_down_above_percent": 60 }),
+        )
+        .await;
+        assert_eq!(reversed.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(reversed).await["code"],
+            "invalid_spare_worker_limits"
+        );
+
+        let set = send_json(app.clone(), "PUT", path, raised.clone()).await;
+        assert_eq!(set.status(), StatusCode::OK);
+        assert_eq!(response_json(authorized_get(app, path).await).await, raised);
     }
 
     /// ADR 0191: Swarm's skills are on until the operator turns one off, only

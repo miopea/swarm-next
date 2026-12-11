@@ -112,6 +112,7 @@ mod queen_go_commands;
 mod ready_routing;
 mod shared_tasks;
 mod silent_rechecks;
+mod spare_workers;
 mod task_block;
 mod task_checks;
 mod task_decision_links;
@@ -230,6 +231,7 @@ pub use operator_orders::OperatorOrders;
 pub use operator_statements::{OperatorStatementError, VerifiedOperatorStatement};
 pub use operator_submissions::{AuthoredOperatorSubmission, OperatorSubmissionIndexEntry};
 pub use review_answers::ReturnedReviewRequest;
+pub use spare_workers::{REFUSAL_SPARE_WAKE_HELD, SpareWorker};
 mod night_watch;
 pub use dogfood_evidence::{EvidenceError, EvidenceWrite};
 mod passkeys;
@@ -624,7 +626,10 @@ const RELEASE_CARD_TASKS_SCHEMA_MARKER: i64 = 252;
 const CHECK_AT_ONCE_SCHEMA_MARKER: i64 = 253;
 /// The operator's recorded orders and the cards that record them (ADR 0247).
 const OPERATOR_ORDERS_SCHEMA_MARKER: i64 = 254;
-const CURRENT_SCHEMA_VERSION: i64 = OPERATOR_ORDERS_SCHEMA_MARKER;
+/// An order can be one Swarm holds itself to, "no spare workers", and the
+/// operator's usage limits for spare workers are kept (ADR 0250).
+const SPARE_WORKERS_SCHEMA_MARKER: i64 = 255;
+const CURRENT_SCHEMA_VERSION: i64 = SPARE_WORKERS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5504,6 +5509,12 @@ fn migrate_worker_skill_schema_steps(
             transaction,
             OPERATOR_ORDERS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < SPARE_WORKERS_SCHEMA_MARKER {
+        // NULL kinds and no settings row: every order recorded so far is words
+        // only, and the limits read as their defaults until the operator sets
+        // them.
+        crate::spare_workers::migrate_spare_workers(transaction, SPARE_WORKERS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12432,6 +12443,20 @@ mod tests {
             probe_sql: "SELECT (SELECT COUNT(*) FROM sqlite_master
                  WHERE type = 'table'
                    AND name IN ('operator_orders', 'operator_order_cards')) = 2",
+        },
+        // An order's kind and the spare worker limits (ADR 0250): a column on
+        // each order table and one new table, so the undo removes all three
+        // and the probe needs all three.
+        SchemaStep {
+            table: "spare_worker_settings",
+            artifact: "",
+            undo_sql: "ALTER TABLE operator_orders DROP COLUMN kind;
+                 ALTER TABLE operator_order_cards DROP COLUMN kind;
+                 DROP TABLE spare_worker_settings;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM pragma_table_info('operator_orders') WHERE name = 'kind')
+                 AND EXISTS(SELECT 1 FROM pragma_table_info('operator_order_cards') WHERE name = 'kind')
+                 AND EXISTS(SELECT 1 FROM sqlite_master
+                     WHERE type = 'table' AND name = 'spare_worker_settings')",
         },
     ];
 

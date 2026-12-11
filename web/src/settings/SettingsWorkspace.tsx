@@ -12,6 +12,7 @@ import type { LockDetectionState } from "../presence/PresenceController";
 import NightWatchSettings from "./NightWatchSettings";
 import CheckGateSettings from "./CheckGateSettings";
 import WorkerModelSettings from "./WorkerModelSettings";
+import SpareWorkersSettings from "./SpareWorkersSettings";
 import QueenReleasesSettings from "./QueenReleasesSettings";
 import TaskReadsSettings from "./TaskReadsSettings";
 import WorkerSkillsSettings from "./WorkerSkillsSettings";
@@ -479,6 +480,7 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
       {shows("settings-worker-access") && (
         <WorkerAccessSettings workers={workers} onShowWorker={(workerId) => { setShownWorker(workerId); onOpenSection("settings-workers"); }} />
       )}
+      {shows("settings-spare-workers") && operatorToken && <SpareWorkersSettings operatorToken={operatorToken} />}
       {shows("settings-worker-model") && operatorToken && <WorkerModelSettings operatorToken={operatorToken} />}
       {shows("settings-worker-skills") && operatorToken && <WorkerSkillsSettings operatorToken={operatorToken} />}
       {shows("settings-worker-remote-control") && operatorToken && <WorkerRemoteControlSettings operatorToken={operatorToken} />}

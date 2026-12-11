@@ -78,6 +78,8 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
   // roster; this is the one place that shows who holds any.
   { id: "settings-worker-access", section: "settings-authority", title: "Worker access",
     keywords: ["worker access", "system access", "commands", "sudo", "without asking", "read the whole board", "board", "privilege", "permissions", "audit"] },
+  { id: "settings-spare-workers", section: "settings-workers", title: "Spare workers",
+    keywords: ["spare workers", "spare", "main worker", "usage", "weekly", "plan", "limit", "70", "85", "stand down", "wake", "cost"] },
   { id: "settings-worker-model", section: "settings-workers", title: "Worker model",
     keywords: ["worker model", "model", "opus", "sonnet", "haiku", "claude", "cost", "cheaper"] },
   { id: "settings-worker-skills", section: "settings-workers", title: "Swarm skills",

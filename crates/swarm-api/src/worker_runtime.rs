@@ -151,6 +151,17 @@ pub(super) async fn start_queen_worker_process(
             "Queen startup is deferred by current provider or presence policy; assigned work is unchanged",
         ));
     }
+    // A running worker is not woken, so nothing holds it (ADR 0250).
+    if profile.active_session_id.is_none()
+        && let Some(reason) =
+            crate::spare_workers::start_refusal(state, task_store(state)?, worker_id).await?
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "spare_worker_held",
+            reason,
+        ));
+    }
     start_worker_process_unlocked(state, worker_id, size).await
 }
 
@@ -176,6 +187,14 @@ pub(super) async fn start_coordinator_worker_process(
         || !crate::runtime::coordinator_start_admission(state)
             .await
             .permits_start()
+    {
+        return Ok(None);
+    }
+    // Read again under lifecycle ownership: an order recorded since the claim
+    // holds this wake too. The next pass records why (ADR 0250).
+    if crate::spare_workers::start_refusal(state, store, action.worker_id)
+        .await?
+        .is_some()
     {
         return Ok(None);
     }
@@ -3040,7 +3059,10 @@ mod tests {
                 &swarm_domain::TaskActivityActor::worker(queen.id),
             )
             .unwrap();
-        let wake = store.claim_coordinator_worker_wakes(10).unwrap().remove(0);
+        let wake = store
+            .claim_coordinator_worker_wakes(10, &[])
+            .unwrap()
+            .remove(0);
         assert!(store.coordinator_wake_can_start(&wake).unwrap());
         // No host is configured: contacting it would fail rather than return a hold.
         let state = AppState::default().with_task_store(store.clone());

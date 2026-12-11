@@ -1980,7 +1980,7 @@ pub(super) async fn stop_worker(
 /// afterwards: the task keeps its assigned worker, only the session binding
 /// ends, so a later assignment queues a fresh guarded wake.
 pub(super) async fn stand_worker_down(
-    state: &Arc<AppState>,
+    state: &AppState,
     worker_id: WorkerId,
     ended: Option<(&str, &str)>,
 ) -> Result<crate::WorkerView, ApiError> {
