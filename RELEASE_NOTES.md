@@ -72,6 +72,10 @@ worker limits (schema 255). Nothing already stored changes.
   release now goes to its repository's main worker, and says whom it
   releases for, so pressing it gets the release done without waking a spare
   worker.
+- Queen can clear a message that came back to her because its task closed,
+  even when Swarm had already tried to deliver it. Her clear used to be
+  refused, which kept the closed task on her list and left every review she
+  ran unfinished.
 
 ## 1.33.0
 
