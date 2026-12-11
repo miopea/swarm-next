@@ -2232,6 +2232,32 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 .task-wait-kinds label { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; }
 /* Kept in view while the section scrolls, so the change can always be sent. */
 .task-status-actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 8px 0 12px; background: var(--panel-raised); }
+/* The opened row edits in place (ADR 0239 amendment). Its status and date take
+   the title's place, since the row above already shows the title, and its
+   fields span the card beneath. The full view is a portal, so none of this
+   reaches it. */
+.task-card-status { grid-column: title-start / title-end; grid-row: title-start / description-end; display: grid; align-content: center; gap: 6px; min-width: 0; }
+.task-card-status .task-wait { grid-column: auto; margin: 0; }
+/* A phone stacks the card as a centred column, which would shrink these to their content. */
+.task-card-status, .task-card > .task-card-panel { width: 100%; }
+.task-card .task-status-editor { gap: 6px; padding: 0; border: 0; }
+.task-card .task-status-editor[data-open] { overflow: visible; }
+.task-card .task-status-editor-head { justify-content: flex-start; }
+.task-card .task-status-editor-head h3 { color: var(--muted); font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; }
+.task-card .task-status-actions { position: static; padding: 4px 0 0; background: transparent; }
+.task-date-form { display: grid; gap: 4px; min-width: 0; }
+.task-date-form > label { font-size: .74rem; font-weight: 700; }
+.task-date-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.task-date-row input { min-width: 0; max-width: 16rem; }
+.task-fields-form { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 8px 16px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
+.task-fields-main, .task-fields-side { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.task-fields-form label { font-size: .74rem; font-weight: 700; }
+.task-fields-form textarea { min-height: 5.5rem; resize: vertical; }
+.task-fields-form .task-detail-save-error, .task-fields-actions { grid-column: 1 / -1; }
+.task-fields-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@container task-board (max-width: 760px) {
+  .task-fields-form { grid-template-columns: minmax(0, 1fr); }
+}
 .development-build-landed { margin: 0; font-size: .78rem; color: var(--good); font-weight: 500; }
 /* Written with paragraphs in it, so it is shown with them. */
 .task-state.unverified { color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent); }

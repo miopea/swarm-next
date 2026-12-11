@@ -83,3 +83,39 @@ the view is not unmounted on the way.
 
 Covered by store, API and web tests, and seen in the development harness at
 desktop and phone widths, light and dark. Live proof awaits a reload.
+
+## Amendment: the opened row edits in place (2026-12-11)
+
+The operator asked to edit a task from its row on the Tasks page without
+opening it. Several Scheduled tasks carried dates they wanted to move, and
+each move took five steps: Edit, Change status, "Change what it waits on",
+the date, then "Change the wait". All of that happened in a dialog that hid
+the rest of the task.
+
+The row the operator opens on the board now edits in place:
+
+- **Its status section** sits where the card's title was, since the row
+  above already shows the title. It is the same section the full view has,
+  with every move the state allows and the wait editor.
+- **A date wait** shows its date in a "Comes back on" field, with Change
+  date beside it. Changing it is one step. It sends the same "Blocked
+  until:" wait change the form sends, so the store checks it the same way
+  and its refusal is shown in its own words. Mark ready, already on the
+  card, clears the date. Because the date sits in its own field, the card
+  no longer repeats it as a line of text. A Check's line still shows.
+- **Its fields** are title, brief, "How to approach this" and priority,
+  spanning the card beneath. They show the task as the board last read it,
+  so a refresh is seen at once. The first edit takes a draft, which a
+  refresh does not overwrite. Save and Discard appear only while the draft
+  differs from the task. Saving uses the same update as the full view.
+- **The full view** is one click away, as Full view, for images,
+  attachments, the source description and removal. While it is open, the
+  row's own editors step aside, so nothing is edited twice. While the
+  status form is open, the fields step aside too, as in the full view.
+
+Cards listed whole, such as Completed work and work waiting on evidence,
+are unchanged.
+
+The worker picker was already in the row, so it is not part of this change.
+Seen in the harness at 1440, 900 and 390 pixels wide, with no sideways
+scroll on a phone. Live proof awaits a reload.

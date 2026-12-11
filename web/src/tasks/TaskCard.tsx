@@ -18,10 +18,12 @@ import JiraDiscussion from "./JiraDiscussion";
 import TaskActivityPanel from "./TaskActivityPanel";
 import TaskAssignment from "./TaskAssignment";
 import TaskDetailDialog from "./TaskDetailDialog";
+import TaskFieldsForm from "./TaskFieldsForm";
 import TaskMetadata from "./TaskMetadata";
 import { cardWaitLabel, comesBackByItself, laneOf } from "./taskWait";
 import TaskPrerequisiteList from "../queues/TaskPrerequisiteList";
 import TaskSplitList from "./TaskSplitList";
+import TaskStatusEditor from "./TaskStatusEditor";
 import TaskPrerequisiteDialog from "./TaskPrerequisiteDialog";
 
 export type TaskCardProps = {
@@ -61,9 +63,15 @@ export type TaskCardProps = {
   onDragLeave: () => void;
   onDragStart: (taskId: string) => void;
   onDragEnd: () => void;
+  /**
+   * The row the operator opened: its fields, status and date edit in place,
+   * without the full view (ADR 0239 amendment). Cards listed whole, such as
+   * Completed work, stay as they were.
+   */
+  editInPlace?: boolean;
 };
 
-export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, operatorToken, workers, busy, onUpdate, onRemove, onTransition, onMove, onChangeWait, onAssign, onStartWorker, onOpenWorker, onOpenTask, onOpenNeedsYou, prerequisiteCandidates = [], onPrerequisiteChanged, onFetchActivity, onFetchJiraComments, onAddJiraComment, onRetryJira, canMoveEarlier, canMoveLater, onMoveEarlier, onMoveLater, onDropBefore, dropTarget, onDragTarget, onDragLeave, onDragStart, onDragEnd }: TaskCardProps) {
+export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, operatorToken, workers, busy, onUpdate, onRemove, onTransition, onMove, onChangeWait, onAssign, onStartWorker, onOpenWorker, onOpenTask, onOpenNeedsYou, prerequisiteCandidates = [], onPrerequisiteChanged, onFetchActivity, onFetchJiraComments, onAddJiraComment, onRetryJira, canMoveEarlier, canMoveLater, onMoveEarlier, onMoveLater, onDropBefore, dropTarget, onDragTarget, onDragLeave, onDragStart, onDragEnd, editInPlace = false }: TaskCardProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [activity, setActivity] = useState<TaskActivityPage>();
   const [historyError, setHistoryError] = useState(false);
@@ -76,6 +84,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
   const [emailDetailsMounted, setEmailDetailsMounted] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [prerequisitesOpen, setPrerequisitesOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
 
   function runMenuAction(action: () => void) {
     setMenuPoint(undefined);
@@ -128,6 +137,11 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
   }
 
   const waitText = task.state === "blocked" ? cardWaitLabel(task) : null;
+  // In place, the opened row edits what the full view edits. While the full
+  // view is open its own editor is the only one, so nothing is edited twice.
+  const editing = editInPlace && !detailsOpen && task.state !== "completed";
+  const statusEditor = editing && onMove && onChangeWait;
+  const plainDate = task.wait?.kind === "date" && !task.check?.holding;
   return (
     <article
       data-task-id={task.id}
@@ -146,6 +160,29 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
       onKeyDown={(event) => { if (event.key === "Escape") setMenuPoint(undefined); if (event.key === "Enter") openDetailsFromEvent(event.target); }}
     >
       <TaskMetadata task={task} jiraLink={jiraLink} busy={busy} onRetryJira={onRetryJira} operatorToken={operatorToken} />
+      {statusEditor ? (
+        <div className="task-card-status">
+          {/* A plain date shows in its own field below, so it is not said twice. */}
+          {task.state === "blocked" && ((waitText && !plainDate) || task.next_move_owner === "operator") && (
+            <p className="task-wait">
+              {task.next_move_owner === "operator" && (onOpenNeedsYou
+                ? <button type="button" className="task-waiting-on-you" onClick={onOpenNeedsYou}>Waiting on you</button>
+                : <strong className="task-waiting-on-you">Waiting on you</strong>)}
+              <span>{waitText}</span>
+            </p>
+          )}
+          <TaskStatusEditor
+            task={task}
+            operatorToken={operatorToken}
+            busy={busy}
+            open={statusOpen}
+            onOpen={() => setStatusOpen(true)}
+            onClose={() => setStatusOpen(false)}
+            onMove={(state, note) => onMove(task, state, note)}
+            onChangeWait={(note) => onChangeWait(task, note)}
+          />
+        </div>
+      ) : <>
       <h4><button type="button" className="task-title-button" onClick={() => setDetailsOpen(true)}>{task.title}</button></h4>
       {task.description && <p className="task-description">{task.description}</p>}
       {task.state === "blocked" && (waitText || task.next_move_owner === "operator") && (
@@ -157,11 +194,12 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
           <span>{waitText}</span>
         </p>
       )}
+      </>}
       {task.state !== "completed" && (
         <TaskAssignment task={task} heldBriefing={heldBriefing} workers={workers} busy={busy} onAssign={onAssign} onOpenWorker={onOpenWorker} onTransition={onTransition} onStartWorker={onStartWorker} />
       )}
       <div className="task-actions">
-        <button className="text-button" disabled={busy} onClick={() => setDetailsOpen(true)}>Edit</button>
+        <button className="text-button" disabled={busy} onClick={() => setDetailsOpen(true)}>{editInPlace ? "Full view" : "Edit"}</button>
         {jiraLink && <button className="text-button" disabled={busy} onClick={toggleDiscussion}>{discussionOpen ? "Hide discussion" : "Discussion"}</button>}
         {emailSources.length > 0 && <button className="text-button" disabled={busy} onClick={toggleEmailDetails}>{emailDetailsOpen ? "Hide email" : task.state === "completed" ? "Close email loop" : emailSources.length === 1 ? "Email source" : `${emailSources.length} email sources`}</button>}
         <button className="task-menu-trigger" aria-label={`Actions for ${task.title}`} aria-haspopup="menu" aria-expanded={Boolean(menuPoint)} onClick={(event) => {
@@ -182,6 +220,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
           {task.state === "review" && <button role="menuitem" disabled={busy} onClick={() => runMenuAction(() => void onTransition(task, "active"))}>Changes needed</button>}
         </CursorMenu>
       )}
+      {editing && !statusOpen && <div className="task-card-panel"><TaskFieldsForm task={task} busy={busy} onSave={(input) => onUpdate(task, input)} /></div>}
       {(task.prerequisites?.length ?? 0) > 0 && <div className="task-card-panel"><TaskPrerequisiteList task={task} workerNames={new Map(workers.map((worker) => [worker.id, worker.name]))} onOpenTask={onOpenTask} /></div>}
       {(task.split_into?.length ?? 0) > 0 && <div className="task-card-panel"><TaskSplitList task={task} onOpenTask={onOpenTask} /></div>}
       {historyOpen && <TaskActivityPanel activity={activity} loading={historyLoading} failed={historyError} olderPage={historyBefore !== undefined} onOlder={() => showHistoryPage(activity?.events[0]?.sequence)} onLatest={() => showHistoryPage()} onRetry={() => void refreshActivity()} />}

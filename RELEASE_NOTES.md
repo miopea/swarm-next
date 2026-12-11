@@ -19,6 +19,9 @@ else the release carries.
 
 ## Next release
 
+### New features
+- Open a task's row on the Tasks page to edit it there: its title, brief, how to approach it, priority and status, without opening the full view. A Scheduled task's date is a field of its own, so moving it is one step. Full view is still there for images, attachments and removal.
+
 ### Fixes
 - A task whose pull request was squash-merged leaves Awaiting Release by itself once a release carries the squash. Before, if its worker had also recorded the branch commits, which no release tag ever holds, it waited there for good and someone had to record the release by hand. Its record names the branch commits the squash carried.
 - Queen is no longer woken over and over for work she cannot act on. Review and Blocked work that waits on another unfinished task, on a pending decision, on its date, or on its worker's answer to a returned review no longer counts as hers; it counts the moment that hold lifts. A Queen review that leaves untouched any task it was woken for now finishes as incomplete and names that task, instead of being accepted as "no action".

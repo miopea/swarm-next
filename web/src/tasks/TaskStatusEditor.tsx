@@ -42,6 +42,27 @@ export default function TaskStatusEditor({ task, operatorToken, busy, open, onOp
   const [needs, setNeeds] = useState("");
   const [note, setNote] = useState("");
   const [failure, setFailure] = useState<string>();
+  const datedWait = task.state === "blocked" && task.wait?.kind === "date";
+  const savedDate = datedWait ? currentWait(task).at : "";
+  const [date, setDate] = useState<string>();
+  const [dateFailure, setDateFailure] = useState<string>();
+  const dateShown = date ?? savedDate;
+
+  /**
+   * A Scheduled task's date, changed in one step (ADR 0239 amendment). It is
+   * the same wait change the form sends, so the store checks it the same way.
+   */
+  async function changeDate(event: FormEvent) {
+    event.preventDefault();
+    if (dateShown === "" || dateShown === savedDate) return;
+    setDateFailure(undefined);
+    try {
+      await onChangeWait(`Blocked until: ${rfc3339(dateShown)}`);
+      setDate(undefined);
+    } catch (error) {
+      setDateFailure(reasonOf(error));
+    }
+  }
 
   async function start() {
     const wait = currentWait(task);
@@ -118,6 +139,16 @@ export default function TaskStatusEditor({ task, operatorToken, busy, open, onOp
         <h3 id={`${id}-heading`}>{open ? "Change status" : "Status"}</h3>
         {!open && <button ref={changeButton} type="button" className="secondary-button" disabled={busy} onClick={() => void start()}>Change status</button>}
       </div>
+      {!open && datedWait && (
+        <form className="task-date-form" aria-label={`Change the date of ${task.title}`} onSubmit={(event) => void changeDate(event)}>
+          <label htmlFor={`${id}-date`}>Comes back on</label>
+          <div className="task-date-row">
+            <input id={`${id}-date`} type="datetime-local" value={dateShown} onChange={(event) => { setDate(event.target.value); setDateFailure(undefined); }} />
+            <button type="submit" className="secondary-button" disabled={busy || dateShown === "" || dateShown === savedDate}>Change date</button>
+          </div>
+          {dateFailure && <p className="task-detail-save-error" role="alert">{dateFailure}</p>}
+        </form>
+      )}
       {open && !table && !loadFailed && <p className="task-detail-loading">Reading the moves…</p>}
       {open && loadFailed && (
         <div className="task-detail-error" role="alert">

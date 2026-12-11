@@ -484,6 +484,7 @@ export default function TaskBoard({
         onDragLeave={() => undefined}
         onDragStart={taskReorder.start}
         onDragEnd={taskReorder.end}
+        editInPlace
       />
     );
   }

@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import type { HiveIdentity, Task, TaskActivityPage, TaskState, Worker } from "../api";
+import { RuntimeRequestError, type HiveIdentity, type Task, type TaskActivityPage, type TaskState, type Worker } from "../api";
 import TaskBoard from "./TaskBoard";
+import { localInput, rfc3339 } from "./TaskStatusEditor";
 import { TASK_TABS, tabOf } from "./taskBoardModel";
 import { DEFAULT_TASK_VIEW, type TaskView } from "./taskView";
 
@@ -709,7 +710,7 @@ test("bounds linked image downloads, shows ready previews and cancels on close",
     return Promise.resolve(new Response("[]", { status: 200 }));
   }));
   const { props, rerender } = renderBoard({ jiraTaskLinks: [jiraTaskLink] });
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Full view" }));
   await waitFor(() => expect(pending).toHaveLength(3));
   rerender(<Board {...props} jiraTaskLinks={[{ ...jiraTaskLink }]} workers={[{ ...worker }]} />);
   expect(pending).toHaveLength(3);
@@ -743,7 +744,7 @@ test("cancels linked detail discovery before any attachment starts", async () =>
   });
   vi.stubGlobal("fetch", fetcher);
   renderBoard({ jiraTaskLinks: [jiraTaskLink] });
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Full view" }));
   const dialog = screen.getByRole("dialog", { name: "Review and edit task" });
   fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
   expect(detailSignal?.aborted).toBe(true);
@@ -829,7 +830,7 @@ test("keeps edit explicit and ignores double clicks on interactive task controls
   renderBoard({ jiraTaskLinks: [jiraTaskLink] });
   const card = screen.getByRole("article", { name: task.title });
 
-  const edit = within(card).getByRole("button", { name: "Edit" });
+  const edit = within(card).getByRole("button", { name: "Full view" });
   fireEvent.doubleClick(edit);
   expect(screen.queryByRole("dialog", { name: "Review and edit task" })).not.toBeInTheDocument();
   fireEvent.click(edit);
@@ -912,7 +913,7 @@ test("edits task details and retains a failed form for retry", async () => {
   const onUpdate = vi.fn().mockRejectedValue(new Error("offline"));
   renderBoard({ onUpdate });
 
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Full view" }));
   const dialog = screen.getByRole("dialog", { name: "Review and edit task" });
   fireEvent.change(within(dialog).getByLabelText("Title"), { target: { value: "Make every reload stable" } });
   fireEvent.change(within(dialog).getByLabelText("Priority"), { target: { value: "urgent" } });
@@ -1218,7 +1219,7 @@ test("the task view stays open over its task when a move takes the task to anoth
     wait: { kind: "date" as const, needs: "", party: null, resume_at: 4_000_000_000, done_at: null, cleared: false } };
   const { props, rerender } = renderBoard({ tasks: [scheduled], onMove: vi.fn(), onChangeWait: vi.fn() });
   const card = openCard(scheduled);
-  fireEvent.click(card.getByRole("button", { name: "Edit" }));
+  fireEvent.click(card.getByRole("button", { name: "Full view" }));
   fireEvent.change(screen.getByLabelText("Work brief"), { target: { value: "An edit not yet saved" } });
 
   rerender(<Board {...props} tasks={[{ ...scheduled, state: "ready", lane: undefined, wait: null, blocked_until: null }]} />);
@@ -1401,4 +1402,99 @@ test("collapsed completed work is not rendered until the panel is opened", async
   await waitFor(() => {
     expect(screen.getByText("Settled work nobody is looking at")).toBeTruthy();
   });
+});
+
+/**
+ * The operator had to open the full view to change anything about a task,
+ * and five steps to move a Scheduled task's date (ADR 0239 amendment). The
+ * opened row now edits its own fields, and the full view is one click away.
+ */
+test("an opened row edits its own fields in place, and saves only what changed", async () => {
+  const onUpdate = vi.fn().mockResolvedValue(undefined);
+  renderBoard({ onUpdate });
+  const card = openCard(task);
+  const fields = within(card.getByRole("form", { name: `Edit ${task.title}` }));
+  expect(fields.getByLabelText("Title")).toHaveValue(task.title);
+  expect(fields.getByLabelText("Work brief")).toHaveValue(task.description);
+  expect(fields.getByLabelText("Priority")).toHaveValue("high");
+  // Nothing to save until something differs from the task.
+  expect(fields.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+
+  fireEvent.change(fields.getByLabelText("Priority"), { target: { value: "urgent" } });
+  fireEvent.change(fields.getByLabelText("How to approach this"), { target: { value: "Interview me first" } });
+  fireEvent.click(fields.getByRole("button", { name: "Save changes" }));
+
+  await waitFor(() => expect(onUpdate).toHaveBeenCalledWith(task, {
+    title: task.title, description: task.description, priority: "urgent", operator_instruction: "Interview me first",
+  }));
+  await waitFor(() => expect(fields.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument());
+});
+
+test("an opened row discards an edit, and a failed save keeps it for another try", async () => {
+  const onUpdate = vi.fn().mockRejectedValue(new Error("offline"));
+  renderBoard({ onUpdate });
+  const fields = within(openCard(task).getByRole("form", { name: `Edit ${task.title}` }));
+
+  fireEvent.change(fields.getByLabelText("Title"), { target: { value: "Make every reload stable" } });
+  fireEvent.click(fields.getByRole("button", { name: "Save changes" }));
+  expect(await fields.findByRole("alert")).toHaveTextContent("Changes were not saved");
+  expect(fields.getByLabelText("Title")).toHaveValue("Make every reload stable");
+
+  fireEvent.click(fields.getByRole("button", { name: "Discard" }));
+  expect(fields.getByLabelText("Title")).toHaveValue(task.title);
+  expect(fields.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("an opened Scheduled row changes its date in one step, through the same wait change", async () => {
+  const at = 4_000_000_000;
+  const scheduled = { ...task, state: "blocked" as const, assigned_worker_id: worker.id, lane: "scheduled" as const, blocked_until: at,
+    wait: { kind: "date" as const, needs: "", party: null, resume_at: at, done_at: null, cleared: false } };
+  const reason = "A date must be between one hour and 30 days from now.";
+  const onChangeWait = vi.fn()
+    .mockRejectedValueOnce(new RuntimeRequestError(400, `Runtime request returned 400: ${reason}`, "invalid_task_wait", reason))
+    .mockResolvedValue(undefined);
+  renderBoard({ tasks: [scheduled], onMove: vi.fn(), onChangeWait });
+  const card = openCard(scheduled);
+  const dateForm = within(card.getByRole("form", { name: `Change the date of ${scheduled.title}` }));
+  const date = dateForm.getByLabelText("Comes back on");
+  expect(date).toHaveValue(localInput(at));
+  // The date is said once, in its field, not again as a line of text.
+  expect(card.queryByText(/^A date, back/)).not.toBeInTheDocument();
+  expect(dateForm.getByRole("button", { name: "Change date" })).toBeDisabled();
+
+  const moved = localInput(at + 3 * 86_400);
+  fireEvent.change(date, { target: { value: moved } });
+  fireEvent.click(dateForm.getByRole("button", { name: "Change date" }));
+  // The store's refusal is shown in its own words, with the date still typed.
+  expect(await dateForm.findByRole("alert")).toHaveTextContent(reason);
+  expect(date).toHaveValue(moved);
+
+  fireEvent.click(dateForm.getByRole("button", { name: "Change date" }));
+  await waitFor(() => expect(onChangeWait).toHaveBeenLastCalledWith(scheduled, `Blocked until: ${rfc3339(moved)}`));
+  await waitFor(() => expect(dateForm.queryByRole("alert")).not.toBeInTheDocument());
+});
+
+test("an opened row changes its status in place, and its fields step aside meanwhile", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+    moves: { draft: ["ready", "blocked", "abandoned"] }, wait_seconds: { min: 3_600, max: 30 * 86_400 },
+  }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  renderBoard({ onMove: vi.fn(), onChangeWait: vi.fn() });
+  const card = openCard(task);
+  fireEvent.click(card.getByRole("button", { name: "Change status" }));
+  const form = within(await card.findByRole("form", { name: `Change the status of ${task.title}` }));
+  expect(form.getAllByRole("option").map((option) => option.textContent)).toEqual([
+    "Choose a change", "Move to Ready", "Move to Blocked", "Move to Abandoned",
+  ]);
+  expect(card.queryByRole("form", { name: `Edit ${task.title}` })).not.toBeInTheDocument();
+  fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+  expect(card.getByRole("form", { name: `Edit ${task.title}` })).toBeInTheDocument();
+});
+
+test("only the opened row edits in place: the full view is the one editor while it is open", () => {
+  renderBoard({ onMove: vi.fn(), onChangeWait: vi.fn() });
+  const card = openCard(task);
+  fireEvent.click(card.getByRole("button", { name: "Full view" }));
+  expect(screen.getByRole("dialog", { name: "Review and edit task" })).toBeInTheDocument();
+  expect(card.queryByRole("form", { name: `Edit ${task.title}` })).not.toBeInTheDocument();
+  expect(screen.getAllByLabelText("Title")).toHaveLength(1);
 });

@@ -1,4 +1,4 @@
-import { isValidElement, type ReactNode } from "react";
+import { isValidElement, useState, type ReactNode } from "react";
 import TerminalQuestionsFixture from "./TerminalQuestionsFixture";
 import TerminalBurstFixture from "./TerminalBurstFixture";
 import TerminalView from "../terminal/TerminalView";
@@ -44,6 +44,7 @@ import { App } from "../App";
 import { SURFACE_STORAGE_KEY } from "../navigation/startSurface";
 import QueuesView from "../queues/QueuesView";
 import TaskBoard from "../tasks/TaskBoard";
+import { DEFAULT_TASK_VIEW, type TaskView } from "../tasks/taskView";
 import TaskMetadata from "../tasks/TaskMetadata";
 import TaskPrerequisiteDialog from "../tasks/TaskPrerequisiteDialog";
 import WorkerRosterItem from "../workers/WorkerRosterItem";
@@ -1114,6 +1115,12 @@ export const SURFACES: Surface[] = [
     ),
   },
   {
+    id: "tasks-in-place",
+    title: "Tasks, edited in place",
+    why: "an opened row edits its fields, status and date without the full view (ADR 0239 amendment); open the Scheduled tab and a row",
+    render: () => <InPlaceBoard />,
+  },
+  {
     id: "tasks-routed-drafts",
     title: "Drafts Queen routed behind unfinished work",
     why: "fictional drafts: one routed and waiting on two tasks, one filed behind one, one nobody has touched (ADR 0135)",
@@ -1273,3 +1280,24 @@ export const SURFACES: Surface[] = [
     ),
   },
 ];
+
+/**
+ * The board with a dated Scheduled task, opened on it, holding its view the
+ * way App does so its tabs and rows respond (ADR 0211, ADR 0239 amendment).
+ */
+function InPlaceBoard() {
+  const back = now + 2 * 86_400;
+  const tasks: Task[] = [...demoTasks, {
+    ...demoTasks[0], id: "scheduled-date", title: "Re-run the import once the supplier's new feed is live", state: "blocked",
+    description: "The supplier said the feed changes over this week. Re-run the import against it and compare the row counts.",
+    next_move_owner: "blocked", lane: "scheduled", dispatch_state: null, blocked_note: null, blocked_until: back, prerequisites: [],
+    wait: { kind: "date", needs: "", party: null, resume_at: back, done_at: null, cleared: false },
+  }];
+  const [view, setView] = useState<TaskView>({ ...DEFAULT_TASK_VIEW, tab: "scheduled", open: "scheduled-date" });
+  return <TaskBoard tasks={tasks} jiraTaskLinks={[]} operatorToken="harness" sessions={[]} workers={demoWorkers} busy={false}
+    view={view} onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
+    onCreate={asyncNoop} onUpdate={asyncNoop} onRemove={asyncNoop} onRestore={asyncNoop} onTransition={asyncNoop}
+    onMove={asyncNoop} onChangeWait={asyncNoop} onAssign={asyncNoop} onStartWorker={asyncNoop} onOpenWorker={noop}
+    onFetchActivity={async () => ({ events: [], truncated: false })} onFetchJiraComments={async () => []}
+    onAddJiraComment={async () => ({ state: "queued" })} onRetryJira={asyncNoop} onJiraImported={asyncNoop} onReorder={asyncNoop} />;
+}
