@@ -2,18 +2,20 @@
 
 ## Whether the operator's own Start holds a spare worker — December 11, 2026
 
+**Answered by the operator on 2026-12-11: their Start goes through.** On the
+card that asked, they chose "Let my Start through". Nothing changes: ADR 0250
+already lets the press through, and this records that it is meant to.
+
 ADR 0250 holds every wake of a spare worker that Queen or Swarm makes while a
 "no spare workers" order is in force. It does not hold the operator pressing
 Start on a spare worker: the order is the operator's own, and the press is the
-operator acting on that worker directly.
+operator acting on that worker directly. The press makes one exception without
+lifting the order, which keeps holding every other wake.
 
-Open: should the press be refused too, until the operator lifts the order?
-Refusing it keeps the order absolute; allowing it lets the operator make one
-exception without lifting the order for every worker. Not chosen silently:
-the ruling says Swarm refuses every wake of a spare worker, and whether the
-operator's own press is one is theirs to say. It is on a card to the operator.
-Answering a card is not this question: ADR 0252 holds that wake, on the
-operator's ruling.
+It settles the Start button only. Answering a card is a separate path: ADR 0252
+holds that wake, on the operator's ruling. Autostart and the return after an
+engine update are not presses and were not asked about. ADR 0250 does not hold
+them.
 
 ## Whether the ARM test job is a required check — December 11, 2026
 
