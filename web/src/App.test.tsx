@@ -254,7 +254,7 @@ test("restores tasks and workers after a refresh", async () => {
   // Active work is under its tab (ADR 0211).
   fireEvent.click(await screen.findByRole("tab", { name: "Active 1 task" }));
   fireEvent.click(screen.getByRole("button", { name: "Stable reload" }));
-  expect(await screen.findByRole("heading", { name: "Stable reload" })).toBeInTheDocument();
+  expect(await screen.findByRole("article", { name: "Stable reload" })).toBeInTheDocument();
   expect(screen.queryByLabelText("Operator token")).not.toBeInTheDocument();
   const sessionRequestHeaders = fetch.mock.calls[1]?.[1]?.headers as Headers;
   expect(sessionRequestHeaders.get("Authorization")).toBeNull();
@@ -1213,7 +1213,7 @@ test("creates a persisted task draft from the task board", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Create draft" }));
 
   // The new draft shows: its tab chosen and its card open, with the form still there.
-  expect(await screen.findByRole("heading", { name: task.title })).toBeInTheDocument();
+  expect(await screen.findByRole("article", { name: task.title })).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Draft 1 task" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByLabelText("Task title")).toHaveValue("");
   expect(fetch).toHaveBeenCalledWith(

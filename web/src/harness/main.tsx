@@ -86,6 +86,17 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     presentationFixtures.set(presentationDevice, next);
     return json(next);
   }
+  // The lifecycle's moves, as the server serves them (ADR 0239).
+  if (path === "/api/v1/tasks/moves") {
+    return json({
+      moves: {
+        draft: ["ready", "blocked", "abandoned"], ready: ["active", "blocked", "abandoned"], active: ["blocked", "review", "abandoned"],
+        blocked: ["ready", "active", "abandoned"], review: ["ready", "active", "awaiting_release", "completed", "abandoned"],
+        awaiting_release: ["active", "completed", "abandoned"], completed: [], abandoned: [],
+      },
+      wait_seconds: { min: 3_600, max: 30 * 86_400 },
+    });
+  }
   if (path === "/api/v1/feedback/reports" && new URLSearchParams(location.search).get("savedReports") === "sample") {
     return json([{ id: "fictional-saved-report", expectation: "Keep the selected worker visible.", observation: "Fictional terminal redraw report", created_at: 1789027200,
       diagnostic_bundle: JSON.stringify({ fictional: true, captured_version: "fixture-original-build", note: "Original saved evidence, not regenerated metrics." }, null, 2), attachment_name: null }]);
