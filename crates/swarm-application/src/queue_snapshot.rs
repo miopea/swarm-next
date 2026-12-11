@@ -129,7 +129,11 @@ impl TaskService {
         let checked_at = self.store.queen_review_check_times()?;
         let judgments = self.store.queen_review_queue_snapshot()?;
         let tasks = self.store.list_board_tasks()?;
-        let covered = covered_review_tasks(&tasks, &judgments);
+        let mut covered = covered_review_tasks(&tasks, &judgments);
+        covered.extend(settled_waits(
+            &tasks,
+            &self.store.queen_review_settled_waits()?,
+        ));
         let investigated = unchanged_investigations(&tasks, &judgments);
         let mut snapshot = QueenQueueSnapshot {
             open_tasks: 0,
@@ -221,6 +225,28 @@ fn covered_review_tasks(
                 || (previous.status == Status::NoActiveReview
                     && previous.assessment.kind == Kind::OperatorDeferral))
                 .then_some(current.id)
+        })
+        .collect()
+}
+
+/// Waits and deferrals the bound has settled, which her run's coverage already
+/// accepts (ADR 0102, ADR 0241 amendment). Her review queue drops them past the
+/// bound, so without this the focus read them as never reviewed and offered
+/// them first, every run. A receipt still covers only a state that accepts its
+/// kind, the same rule coverage applies.
+fn settled_waits(
+    tasks: &[Task],
+    settled: &[(
+        swarm_domain::TaskId,
+        swarm_domain::QueenReviewDispositionKind,
+    )],
+) -> std::collections::HashSet<swarm_domain::TaskId> {
+    settled
+        .iter()
+        .filter_map(|(id, kind)| {
+            let task = tasks.iter().find(|task| task.id == *id)?;
+            kind.covers(task.state, task.next_move_owner)
+                .then_some(task.id)
         })
         .collect()
 }
@@ -571,6 +597,145 @@ mod tests {
             service.store.get_task(held.id).unwrap().state,
             TaskState::Blocked
         );
+    }
+
+    /// Queen checks an outside wait `passes` times in one run, finding nothing
+    /// new each time, and finishes the run.
+    fn check_unchanged_wait(
+        store: &swarm_persistence::TaskStore,
+        task: swarm_domain::TaskId,
+        run_id: &str,
+        passes: i64,
+        at: i64,
+    ) {
+        use swarm_domain::{
+            QueenAutomationOutcome, QueenReviewDispositionInput, QueenReviewDispositionKind,
+            TaskActivityActor,
+        };
+        for pass in 0..passes {
+            let input = QueenReviewDispositionInput {
+                task_id: task,
+                run_id: run_id.to_owned(),
+                expected_revision: store
+                    .queen_task_review_evidence(task)
+                    .unwrap()
+                    .evidence_revision,
+                kind: QueenReviewDispositionKind::ExternalCondition,
+                condition: format!("Still no list, pass {pass}"),
+                evidence: "Read the task and its messages".into(),
+                source: "Task history".into(),
+                operator_activity_sequence: None,
+                operator_decision_id: None,
+            };
+            store
+                .record_queen_review_disposition(&input, &TaskActivityActor::operator(), at + pass)
+                .unwrap();
+        }
+        store
+            .finish_queen_automation_run(run_id, QueenAutomationOutcome::NoAction, at + 9)
+            .unwrap();
+    }
+
+    /// A wait checked past the bound leaves her review focus, as it already
+    /// leaves her run's coverage (ADR 0241 amendment), and comes back when
+    /// someone else writes on it. On 2026-12-11 two such waits headed the focus
+    /// of every run and were re-checked 37 times each in 48 minutes.
+    #[test]
+    fn a_wait_settled_by_the_bound_leaves_the_review_focus_until_someone_writes() {
+        use swarm_domain::{TaskActivityActor, WorkerSessionId};
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let held = store
+            .create_task("Wait for the print editions list", "/workspace/demo")
+            .unwrap();
+        store.transition_task(held.id, TaskState::Ready).unwrap();
+        store
+            .transition_task_with_note(held.id, TaskState::Blocked, "Waiting on an outside answer")
+            .unwrap();
+        let service = TaskService::new(store);
+        let principal = AgentPrincipal::from(&queen);
+        let mut now = 100;
+        let mut start_run = || {
+            now += 10;
+            service.store.request_queen_automation_run(now).unwrap();
+            let run = service.store.claim_queen_automation(now).unwrap().unwrap();
+            service
+                .store
+                .complete_queen_automation_delivery(&run.run_id, now)
+                .unwrap();
+            run.run_id
+        };
+        let check = |run_id: &str, passes: i64, at: i64| {
+            check_unchanged_wait(&service.store, held.id, run_id, passes, at);
+        };
+        let focus = || {
+            service
+                .queen_queue_snapshot(principal)
+                .unwrap()
+                .review_focus
+        };
+
+        let first = start_run();
+        check(&first, 5, 1_000);
+        let second = start_run();
+        assert_eq!(
+            focus(),
+            vec![held.id],
+            "one short of the bound, a new run re-checks it"
+        );
+        check(&second, 1, 2_000);
+        start_run();
+        let snapshot = service.queen_queue_snapshot(principal).unwrap();
+        assert!(
+            snapshot.review_focus.is_empty(),
+            "past the bound it is settled"
+        );
+        assert_eq!(
+            snapshot
+                .queen_tasks
+                .iter()
+                .map(|task| task.id)
+                .collect::<Vec<_>>(),
+            vec![held.id],
+            "and still hers on the board"
+        );
+
+        service
+            .store
+            .append_task_correction(
+                held.id,
+                "The list arrived by email",
+                &TaskActivityActor::operator(),
+            )
+            .unwrap();
+        assert_eq!(
+            focus(),
+            vec![held.id],
+            "someone else's writing brings it back"
+        );
+    }
+
+    /// A settled receipt covers only a state that accepts its kind, as in run
+    /// coverage: an outside wait settled while Blocked does not cover the same
+    /// task once it is Ready.
+    #[test]
+    fn a_settled_wait_covers_only_a_state_its_kind_accepts() {
+        use swarm_domain::QueenReviewDispositionKind as Kind;
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let task = store.create_task("Route me", "/workspace/demo").unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        let ready = store.get_task(task.id).unwrap();
+        assert_eq!(ready.next_move_owner, NextMoveOwner::Queen);
+        let settled = [(task.id, Kind::ExternalCondition)];
+        assert!(settled_waits(std::slice::from_ref(&ready), &settled).is_empty());
+        store
+            .transition_task_with_note(task.id, TaskState::Blocked, "Waiting outside")
+            .unwrap();
+        let blocked = store.get_task(task.id).unwrap();
+        assert!(settled_waits(&[blocked], &settled).contains(&task.id));
     }
 
     #[test]

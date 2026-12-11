@@ -82,3 +82,23 @@ fingerprint and woke her again within a minute or two.
 - Not addressed here: Awaiting release work whose squash merge the release
   waits cannot see (`merge_reads.rs` documents the limit). Such work never
   raises "merged work waiting", so it never reaches Queen.
+
+## Amendment: her review list agrees with her coverage (2026-12-11)
+
+Watching her first runs on this change, two unassigned Blocked tasks were
+re-checked in every run, 37 times each in 48 minutes. Each pass wrote the same
+"checked external wait" receipt. The repetition began before this change and
+is a fourth reading drifting from the others:
+
+- Past `MAX_UNCHANGED_REVIEW_PASSES` (ADR 0102), run coverage accepts a wait
+  or deferral receipt at the task's current revision, and the review queue
+  stops offering it.
+- Her review focus started from every task whose next move names her, and it
+  read the missing judgment as "never reviewed". So the tasks the bound
+  retired headed her focus in every run.
+
+Her review focus now leaves out a wait or deferral the bound has settled, as
+coverage does, and only in a state its kind covers. Anything someone other
+than Queen writes on the task after her last receipt unsettles it, and so does
+a worker's message about it. The task is then offered again. The task stays on
+her board list, because its next move still names her.

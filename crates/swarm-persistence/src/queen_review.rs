@@ -13,6 +13,9 @@ use crate::{TaskStore, TaskStoreError};
 
 const MAX_REVIEW_SOURCE_ROWS: usize = 256;
 const MAX_QUEUE_ASSESSMENTS: usize = 64;
+/// A cut list leaves the rest on Queen's review list, which costs a re-check
+/// and hides nothing.
+const MAX_SETTLED_WAITS: i64 = 512;
 
 /// How many times the rotation will re-derive the same answer about work that
 /// has not moved, before it stops offering it.
@@ -406,6 +409,61 @@ impl TaskStore {
             snapshot: snapshot.clone(),
         });
         Ok(snapshot)
+    }
+
+    /// Checked waits and deferrals the bound has settled, with each receipt's
+    /// kind (ADR 0102, ADR 0241 amendment).
+    ///
+    /// ⚠️ HER REVIEW LIST MUST AGREE WITH HER COVERAGE. Past
+    /// `MAX_UNCHANGED_REVIEW_PASSES`, `review_coverage` accepts these receipts
+    /// at the task's current revision and `queen_review_queue_snapshot` stops
+    /// offering them. Her review focus started from every task naming her, read
+    /// the missing judgment as "never reviewed", and offered them again. On
+    /// 2026-12-11 two unassigned blocked tasks were re-checked in every run, 37
+    /// times each in 48 minutes, each pass writing the same receipt.
+    ///
+    /// Anything anyone but Queen writes on the task after her last receipt, or
+    /// a worker's message about it, unsettles it, and it is offered again.
+    ///
+    /// # Errors
+    /// Returns persistence failures, or an integrity failure for a corrupt id.
+    pub fn queen_review_settled_waits(
+        &self,
+    ) -> Result<Vec<(TaskId, QueenReviewDispositionKind)>, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT r.task_id, r.kind FROM queen_task_review_receipts r JOIN tasks t ON t.id = r.task_id
+             WHERE t.removed_at IS NULL AND t.state NOT IN ('completed','abandoned')
+               AND t.hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
+               AND r.kind IN ('operator_deferral','external_condition')
+               AND r.times_seen >= ?1
+               AND NOT EXISTS (SELECT 1 FROM task_activity a
+                   WHERE a.task_id = r.task_id AND a.sequence > r.recorded_sequence
+                     AND NOT EXISTS (SELECT 1 FROM worker_profiles queen
+                         WHERE queen.id = a.actor_id AND queen.role = 'queen'))
+               AND NOT EXISTS (SELECT 1 FROM task_messages m
+                   WHERE m.task_id = r.task_id AND m.sender = 'worker'
+                     AND m.created_at >= r.recorded_at)
+             ORDER BY r.task_id LIMIT ?2",
+        )?;
+        statement
+            .query_map(
+                params![MAX_UNCHANGED_REVIEW_PASSES, MAX_SETTLED_WAITS],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?
+            .map(|row| {
+                let (id, kind) = row?;
+                let id = id
+                    .parse::<TaskId>()
+                    .map_err(|error| TaskStoreError::IntegrityFailure(error.to_string()))?;
+                let kind = if kind == "operator_deferral" {
+                    QueenReviewDispositionKind::OperatorDeferral
+                } else {
+                    QueenReviewDispositionKind::ExternalCondition
+                };
+                Ok((id, kind))
+            })
+            .collect()
     }
 }
 
@@ -3486,5 +3544,79 @@ mod tests {
             "it comes back to Queen to triage once the contract is done"
         );
         assert_eq!(uncovered(&store, &run_id), vec![draft.id]);
+    }
+
+    /// A wait checked past the bound stays settled until someone other than
+    /// Queen writes on its task (ADR 0241 amendment). On 2026-12-11 two such
+    /// waits were offered and re-checked in every run, 37 times each in 48
+    /// minutes.
+    #[test]
+    fn a_wait_settled_by_the_bound_stays_settled_until_someone_else_writes() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        let mut input = external_wait(&store);
+        let task = input.task_id;
+        let settled = || store.queen_review_settled_waits().unwrap();
+
+        re_read_without_moving(&store, &mut input, MAX_UNCHANGED_REVIEW_PASSES - 1);
+        assert_eq!(
+            settled(),
+            Vec::new(),
+            "one short of the bound is not settled"
+        );
+        re_read_without_moving(&store, &mut input, 1);
+        assert_eq!(
+            settled(),
+            vec![(task, QueenReviewDispositionKind::ExternalCondition)]
+        );
+
+        store
+            .append_task_correction(
+                task,
+                "Still nothing from them",
+                &TaskActivityActor::worker(queen.id),
+            )
+            .unwrap();
+        assert_eq!(
+            settled().len(),
+            1,
+            "Queen's own writing does not unsettle it"
+        );
+
+        store
+            .append_task_correction(
+                task,
+                "They answered by phone",
+                &TaskActivityActor::operator(),
+            )
+            .unwrap();
+        assert_eq!(settled(), Vec::new(), "someone else's writing does");
+
+        re_read_without_moving(&store, &mut input, 1);
+        assert_eq!(settled().len(), 1, "her next check settles it again");
+
+        let worker = store
+            .create_worker(
+                "Fixture",
+                swarm_domain::ProviderKind::ClaudeCode,
+                "/workspace/fixture",
+                false,
+                1,
+            )
+            .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO task_messages(id,task_id,sender,recipient,sender_worker_id,body)
+                 VALUES('fixture-message',?1,'worker','queen',?2,'They answered')",
+                params![task.to_string(), worker.id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            settled(),
+            Vec::new(),
+            "a worker's message about it does too"
+        );
     }
 }
