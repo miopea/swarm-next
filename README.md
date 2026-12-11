@@ -47,6 +47,11 @@ is a first install or an update.
 what to do on WSL2, installing an exact version by hand, and what to do when it
 does not work.
 
+On a Windows laptop with an ARM processor, Swarm runs in WSL and the same
+command installs its ARM build. [docs/install-windows-arm.md](docs/install-windows-arm.md)
+walks through it from nothing to a working worker, including how to check that
+every tool a worker uses is an ARM build.
+
 ## What it does on its own, and what waits for you
 
 Worth knowing before you install it, because two of these happen unasked.
@@ -93,6 +98,7 @@ is the recovery path.
 | If you want to | Read |
 | --- | --- |
 | Install it, or fix an install | [docs/install.md](docs/install.md) |
+| Install it on a Windows ARM laptop (WSL) | [docs/install-windows-arm.md](docs/install-windows-arm.md) |
 | Use it day to day | [docs/using-swarm.md](docs/using-swarm.md) |
 | Move over from the earlier Python Swarm | [docs/moving-from-legacy.md](docs/moving-from-legacy.md) |
 | Work on Swarm itself | [docs/developing.md](docs/developing.md) |
