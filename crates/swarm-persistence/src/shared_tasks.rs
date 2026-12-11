@@ -55,22 +55,82 @@ macro_rules! sharer {
 }
 pub(crate) use sharer;
 
-/// Whether a repository has a worker with a live session, for the rule that
-/// Shared work nobody live can take is Queen's (ADR 0198, Decision 15).
-macro_rules! live_sharer_exists {
-    ($repository:literal) => {
+/// Whether shared Ready work aliased `$task` is Queen's to move, read at
+/// `$now` (ADR 0244). Shared work is Swarm's to hand over while one of its
+/// repository's workers is live (ADR 0198), with two exceptions:
+///
+/// - no worker of its repository is live, so nobody Swarm could hand it to;
+/// - it heads its repository's queue, has waited Ready two hours, and a
+///   worker of that repository is asleep. Queen decides whether that worker
+///   wakes.
+///
+/// Only the head counts, so a queue of 88 is one task on her list, not 88.
+/// Measured 2026-12-11: 88 tasks waited up to 20 hours behind the one worker
+/// of three still running, and nothing named anyone who would wake another.
+///
+/// The task projection reads this for the next move's owner, and Queen's wake
+/// reads it for her list, so the two cannot disagree.
+macro_rules! shared_work_for_queen {
+    ($task:literal, $now:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM worker_profiles sharer
-               JOIN worker_sessions live ON live.worker_id = sharer.id AND live.ended_at IS NULL
-               WHERE sharer.repository = ",
-            $repository,
-            " AND ",
+            "(",
+            $task,
+            ".state = 'ready' AND ",
+            $task,
+            ".shared_repository IS NOT NULL
+              AND (NOT EXISTS (SELECT 1 FROM worker_profiles sharer
+                       JOIN worker_sessions live
+                         ON live.worker_id = sharer.id AND live.ended_at IS NULL
+                       WHERE sharer.repository = ",
+            $task,
+            ".shared_repository AND ",
             $crate::shared_tasks::sharer!("sharer"),
-            ")"
+            ")
+                   OR (",
+            $crate::shared_tasks::ready_since!($task),
+            " <= ",
+            $now,
+            " - 7200
+                       AND EXISTS (SELECT 1 FROM worker_profiles sleeper
+                           WHERE sleeper.repository = ",
+            $task,
+            ".shared_repository AND ",
+            $crate::shared_tasks::sharer!("sleeper"),
+            " AND NOT EXISTS (SELECT 1 FROM worker_sessions awake
+                                  WHERE awake.worker_id = sleeper.id
+                                    AND awake.ended_at IS NULL))
+                       AND ",
+            $task,
+            ".id IS (SELECT head.id FROM tasks head
+                           WHERE head.shared_repository = ",
+            $task,
+            ".shared_repository
+                             AND head.state = 'ready' AND head.removed_at IS NULL
+                           ORDER BY ",
+            $crate::shared_tasks::ready_since!("head"),
+            ", head.id
+                           LIMIT 1))))"
         )
     };
 }
-pub(crate) use live_sharer_exists;
+pub(crate) use shared_work_for_queen;
+
+/// When the task aliased `$task` last became Ready, or its creation when no
+/// move is recorded.
+macro_rules! ready_since {
+    ($task:literal) => {
+        concat!(
+            "COALESCE((SELECT max(entry.occurred_at) FROM task_activity entry
+                 WHERE entry.task_id = ",
+            $task,
+            ".id AND entry.to_state = 'ready'
+                   AND entry.kind IN ('created', 'state_changed')), ",
+            $task,
+            ".created_at)"
+        )
+    };
+}
+pub(crate) use ready_since;
 
 const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS tasks_shared_by_repository
@@ -981,7 +1041,9 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::{Arc, Barrier};
 
-    use swarm_domain::{ProviderKind, TaskActivityActor, TaskState, WorkerSessionId};
+    use swarm_domain::{
+        NextMoveOwner, ProviderKind, TaskActivityActor, TaskState, WorkerSessionId,
+    };
 
     use super::TaskRouting;
     use crate::{TaskStore, TaskStoreError};
@@ -1818,7 +1880,9 @@ mod tests {
         let actionable = |store: &TaskStore| {
             crate::queen_conductor::actionable_count(&store.connection().unwrap(), 1).unwrap()
         };
+        let owner = |store: &TaskStore| store.get_task(task.id).unwrap().next_move_owner;
         let asleep = actionable(&store);
+        assert_eq!(owner(&store), NextMoveOwner::Queen);
         let first = live(&store, &family.first);
         let awake = actionable(&store);
         assert_eq!(
@@ -1826,17 +1890,80 @@ mod tests {
             awake + 1,
             "only while no worker of its repository is live"
         );
-        let live_sharer: bool = store
-            .connection()
-            .unwrap()
-            .query_row(
-                concat!("SELECT ", live_sharer_exists!("?1")),
-                [REPOSITORY],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(live_sharer);
+        assert_eq!(owner(&store), NextMoveOwner::Worker, "Swarm hands it over");
         store.release_worker_session(first).unwrap();
         assert_eq!(actionable(&store), asleep);
+        assert_eq!(owner(&store), NextMoveOwner::Queen);
+    }
+
+    /// ADR 0244: a queue whose head has waited past its limit while one of
+    /// its repository's workers sleeps is Queen's, by its head alone, in her
+    /// wake and in the next move the board shows. Measured 2026-12-11: 88
+    /// tasks waited up to 20 hours behind the one worker of three running.
+    #[test]
+    fn a_queue_waiting_past_its_limit_while_a_worker_sleeps_is_queens() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let older = ready_task(&store, "Waited longest");
+        let newer = ready_task(&store, "Waited less");
+        for task in [older.id, newer.id] {
+            store
+                .route_task_as(task, family.first.id, None, &family.queen)
+                .unwrap();
+            assert!(store.task_is_shared(task).unwrap());
+        }
+        let now: i64 = store
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap();
+        let ready_at = |task: swarm_domain::TaskId, at: i64| {
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE task_activity SET occurred_at = ?2
+                     WHERE task_id = ?1 AND to_state = 'ready'",
+                    rusqlite::params![task.to_string(), at],
+                )
+                .unwrap();
+        };
+        let actionable = |store: &TaskStore| {
+            crate::queen_conductor::actionable_count(&store.connection().unwrap(), now).unwrap()
+        };
+        let owner = |task: swarm_domain::TaskId| store.get_task(task).unwrap().next_move_owner;
+        let first = live(&store, &family.first);
+
+        // Under two hours, the queue is Swarm's to hand over.
+        ready_at(older.id, now - 2 * 3_600 + 60);
+        ready_at(newer.id, now - 3_600);
+        let within = actionable(&store);
+        assert_eq!(owner(older.id), NextMoveOwner::Worker);
+
+        // Past it, its head is Queen's, and only its head.
+        ready_at(older.id, now - 3 * 3_600);
+        ready_at(newer.id, now - 2 * 3_600 - 60);
+        assert_eq!(actionable(&store), within + 1, "the head alone");
+        assert_eq!(owner(older.id), NextMoveOwner::Queen);
+        assert_eq!(owner(newer.id), NextMoveOwner::Worker);
+
+        // With every worker of the repository live there is nobody to wake.
+        let second = live(&store, &family.second);
+        assert_eq!(actionable(&store), within);
+        assert_eq!(owner(older.id), NextMoveOwner::Worker);
+
+        // Once the head is taken, the next one heads the queue.
+        store.release_worker_session(second).unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET assigned_worker_id = ?2 WHERE id = ?1",
+                [older.id.to_string(), family.first.id.to_string()],
+            )
+            .unwrap();
+        assert!(!store.task_is_shared(older.id).unwrap());
+        assert_eq!(owner(newer.id), NextMoveOwner::Queen);
+        store.release_worker_session(first).unwrap();
     }
 }

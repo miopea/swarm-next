@@ -2698,9 +2698,12 @@ impl TaskStore {
                    -- What a blocked task waits for and who must act (ADR 0119).
                    -- Index 30, appended last for the same reason as the park.
                    ", crate::task_waits::current_wait_json!(), ",
-                   -- The repository a Shared task waits in (ADR 0198). Index
-                   -- 31, appended last for the same reason.
-                   t.shared_repository,
+                   -- The repository a Shared task waits in while one of its
+                   -- workers will take it (ADR 0198), and NULL when the move
+                   -- is Queen's (ADR 0244). Index 31, appended last for the
+                   -- same reason.
+                   CASE WHEN NOT ", crate::shared_tasks::shared_work_for_queen!("t", "unixepoch()"), "
+                        THEN t.shared_repository END,
                    -- What a Check task checks and where it stands (ADR 0222).
                    -- Index 32, appended last for the same reason.
                    (SELECT json_object(
@@ -7808,7 +7811,9 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let assigned_session_id: Option<String> = row.get(8)?;
     // A Shared task has no holder yet, and its next move is still a worker's:
     // Swarm hands it to the first of its repository's workers to rest
-    // (ADR 0198). Queen is asked only when none of them is live.
+    // (ADR 0198). Index 31 is empty when the move is Queen's instead: none of
+    // them is live, or its queue's head waited past its limit while one of
+    // them sleeps (ADR 0244).
     let has_assignee = assigned_worker_id.is_some() || row.get::<_, Option<String>>(31)?.is_some();
     let dispatch_state: Option<String> = row.get(9)?;
     let outcome_delivery_state: Option<String> = row.get(10)?;
