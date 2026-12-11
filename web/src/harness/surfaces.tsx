@@ -39,7 +39,7 @@ import MemberSyncSettingsFixture from "./MemberSyncSettingsFixture";
 import ApiaryWatchFixture from "./ApiaryWatchFixture";
 import HandoffRecoveryFixture from "./HandoffRecoveryFixture";
 
-import type { BlockedEscalation, Connection, DecisionRequest, HeldBriefing, HiveIdentity, Task, UnansweredEmailTask } from "../api";
+import type { BlockedEscalation, Connection, DecisionRequest, HeldBriefing, HiveIdentity, Task, UnansweredEmailTask, WaitMover } from "../api";
 import { App } from "../App";
 import { SURFACE_STORAGE_KEY } from "../navigation/startSurface";
 import QueuesView from "../queues/QueuesView";
@@ -277,6 +277,12 @@ export const SURFACES: Surface[] = [
       const board = SURFACES.find((surface) => surface.id === "tasks")?.render();
       return isValidElement<{ hiveIdentity?: HiveIdentity }>(board) ? <SharedWaitsFixture board={board} /> : null;
     },
+  },
+  {
+    id: "reviews-behind-tasks",
+    title: "Reviews behind another task (ADR 0248)",
+    why: "Invented reviews held behind shared work, held work and work past its limit: each row says what it waits on and who moves that",
+    render: () => <ReviewsBehindBoard />,
   },
   { id: "keeper-observations", title: "Keeper observation recovery", why: "Fictional unavailable, retained and recovered Apiary information.", render: () => <KeeperObservationFixture /> },
   { id: "member-observations", title: "Member observation recovery", why: "Fictional missing status and recovery without reconnecting membership.", render: () => <KeeperObservationFixture member /> },
@@ -1280,6 +1286,31 @@ export const SURFACES: Surface[] = [
     ),
   },
 ];
+
+/**
+ * The Review tab with three reviews held behind other tasks, opened on the
+ * first: shared Ready work, work a worker holds, and work past its own limit,
+ * which reads Queen (ADR 0248).
+ */
+function ReviewsBehindBoard() {
+  const behind = (id: string, title: string, upstream: string, moved_by: WaitMover): Task => ({
+    ...demoTasks[1], id, title, state: "review", next_move_owner: "blocked", dispatch_state: null,
+    lane_through: { task_id: `${id}-upstream`, title: upstream, moved_by },
+    prerequisites: [{ task_id: id, prerequisite_id: `${id}-upstream`, title: upstream, state: "ready", assigned_worker_id: moved_by.worker_id ?? null, removed: false, reason: "Queen handed this review back waiting on it (ADR 0248).", created_at: now - 600 }],
+  });
+  const tasks: Task[] = [...demoTasks,
+    behind("behind-shared", "Afrikaans choir page spells sheet music the Dutch way", "Write the Afrikaans seed for the choir page", { owner: "worker", workspace: "/home/you/projects/orchard-api" }),
+    behind("behind-held", "Download label ends in three full stops in four languages", "One guarded seed for the download labels", { owner: "worker", worker_id: demoWorkers[2].id, workspace: "/home/you/projects/orchard-api" }),
+    behind("behind-late", "Donate page statement for signed-in visitors", "Ingest six new strings for the donate page", { owner: "queen", workspace: "/home/you/projects/orchard-api" }),
+  ];
+  const [view, setView] = useState<TaskView>({ ...DEFAULT_TASK_VIEW, tab: "review", open: "behind-shared" });
+  return <TaskBoard tasks={tasks} jiraTaskLinks={[]} operatorToken="harness" sessions={[]} workers={demoWorkers} busy={false}
+    view={view} onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
+    onCreate={asyncNoop} onUpdate={asyncNoop} onRemove={asyncNoop} onRestore={asyncNoop} onTransition={asyncNoop}
+    onMove={asyncNoop} onChangeWait={asyncNoop} onAssign={asyncNoop} onStartWorker={asyncNoop} onOpenWorker={noop}
+    onFetchActivity={async () => ({ events: [], truncated: false })} onFetchJiraComments={async () => []}
+    onAddJiraComment={async () => ({ state: "queued" })} onRetryJira={asyncNoop} onJiraImported={asyncNoop} onReorder={asyncNoop} />;
+}
 
 /**
  * The board with a dated Scheduled task, opened on it, holding its view the

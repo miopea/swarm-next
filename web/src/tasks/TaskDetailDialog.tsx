@@ -11,6 +11,7 @@ import {
   type TaskPriority,
   type TaskState,
   type TaskUpdateInput,
+  type Worker,
 } from "../api";
 import { useModalFocus } from "../shared/useModalFocus";
 import ModalPortal from "../shared/ModalPortal";
@@ -18,18 +19,33 @@ import UnsavedChangesPrompt from "../shared/UnsavedChangesPrompt";
 import ImageViewer from "../shared/ImageViewer";
 import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
 import { priorityLabels, taskStateLabel } from "./TaskMetadata";
-import { waitLabel } from "./taskWait";
+import { moverName, waitLabel } from "./taskWait";
 import TaskStatusEditor from "./TaskStatusEditor";
 
 type LoadedImage = JiraTaskAttachment & { url: string };
 const noEmailSources: EmailTaskSource[] = [];
+const noWorkers: readonly Worker[] = [];
 const nextMoveLabels = {
   operator: "You", queen: "Queen", worker: "Assigned worker", blocked: "Dependency or hold",
   release: "Shipping", nobody: "No next move",
 };
 
-export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, operatorToken, busy, onClose, onSave, onRemove, onMove, onChangeWait }: {
+/**
+ * Who moves this task next. Work held behind another task names who moves
+ * that one, on which task (ADR 0248).
+ */
+function nextMove(task: Task, workers: readonly Worker[]): string {
+  const through = task.lane_through;
+  if (task.next_move_owner === "blocked" && through?.moved_by) {
+    return `${moverName(through.moved_by, workers)}, on “${through.title}”`;
+  }
+  return task.next_move_owner ? nextMoveLabels[task.next_move_owner] : "Not recorded";
+}
+
+export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, workers = noWorkers, operatorToken, busy, onClose, onSave, onRemove, onMove, onChangeWait }: {
   task: Task;
+  /** For naming who moves the task this one waits on (ADR 0248). */
+  workers?: readonly Worker[];
   jiraLink?: JiraTaskLink;
   emailSources?: EmailTaskSource[];
   operatorToken: string;
@@ -180,7 +196,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
         <div className="task-detail-summary" aria-label="Task summary">
           <span><small>Swarm status</small><strong>{taskStateLabel(task)}</strong></span>
           <span><small>Priority</small><strong>{priorityLabels[task.priority]}</strong></span>
-          <span><small>Next move</small><strong>{task.next_move_owner ? nextMoveLabels[task.next_move_owner] : "Not recorded"}</strong></span>
+          <span><small>Next move</small><strong>{nextMove(task, workers)}</strong></span>
           {task.wait && <span><small>Waiting for</small><strong>{waitLabel(task.wait)}</strong></span>}
           {jiraLink && <span><small>Jira issue</small><strong>{jiraLink.issue_key}</strong></span>}
           {jiraLink && <span><small>Jira status</small><strong>{jiraLink.jira_status_name}</strong></span>}

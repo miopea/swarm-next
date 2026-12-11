@@ -12192,6 +12192,13 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::InvalidSplit(_) => {
             ApiError::new(StatusCode::BAD_REQUEST, "invalid_split", error.to_string())
         }
+        // A hand-back naming a wait it does not link (ADR 0248). The message
+        // names each task and the field that takes it.
+        TaskStoreError::HandBackWait(refused) => ApiError::new(
+            StatusCode::CONFLICT,
+            "hand_back_wait_refused",
+            refused.to_string(),
+        ),
         // An order the board or an order card cannot record or lift (ADR
         // 0247). The message says what works instead.
         TaskStoreError::OperatorOrder(order) => {

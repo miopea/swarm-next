@@ -4,7 +4,7 @@ import type { Task, Worker } from "../api";
 import { TASK_TABS, enteredStateAt, repositoryOf, tabOf } from "./taskBoardModel";
 import { priorityLabels } from "./TaskMetadata";
 import { taskAge } from "./taskAge";
-import { waitLine } from "./taskWait";
+import { waitLine, waitingBehindLine } from "./taskWait";
 
 type Props = {
   task: Task;
@@ -48,7 +48,7 @@ export default function TaskRow({ task, workers, open, cardId, now, onToggle, on
     : task.assigned_worker_id
       ? workers.find((worker) => worker.id === task.assigned_worker_id)?.name ?? "Assigned"
       : "Unassigned";
-  const wait = waitLine(task);
+  const wait = waitLine(task) ?? waitingBehindLine(task, workers);
   const waitingOnYou = task.next_move_owner === "operator";
   const entered = enteredStateAt(task);
   return (

@@ -935,7 +935,7 @@ struct AgentMcp {
 /// 57: `swarm_file_order_card`, for workers and Queen (ADR 0247). A session
 /// holding the older list cannot file the card that records an order the
 /// operator gave at its prompt.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 57;
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 58;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -954,7 +954,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 57;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "04ddf462a62fb6dbbffd850f73d9fd52d4c1b4581727895451a51af08a76144a";
+    "3b98c7005772a05fe83538c7a309ddb6df26393b537e8dbb4a834398f37b82b1";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -3051,22 +3051,44 @@ impl AgentMcp {
         if task.assigned_worker_id.is_none() {
             return Err(ApplicationError::NotAuthorized);
         }
+        let ids = |written: &[String]| {
+            written
+                .iter()
+                .map(|id| {
+                    TaskId::from_str(id)
+                        .map_err(|_| ApplicationError::MalformedIdentifier("task id"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let waits =
+            swarm_domain::HandBackWaits::new(ids(&input.waits_on)?, ids(&input.not_waiting_on)?)
+                .map_err(swarm_persistence::TaskStoreError::from)?;
         let now = now_seconds();
-        // Persistence rechecks the current assignee and Review state, then
-        // commits the next-move marker and message in one transaction.
-        let request = store.return_review_to_worker_on_build(
+        // Persistence rechecks the current assignee and Review state, refuses
+        // a wait named only in prose, and commits the links, the next-move
+        // marker and the message in one transaction (ADR 0248).
+        let request = store.return_review_waiting_on(
             task_id,
             &input.request,
+            &waits,
+            &swarm_domain::TaskActivityActor::worker(self.principal.worker_id),
             now,
             Some(crate::build_version()),
         )?;
         self.changed.notify_waiters();
+        let returned = store.get_task(task_id)?;
+        let next = if returned.next_move_owner == swarm_domain::NextMoveOwner::Blocked {
+            "The task stays in Review, waiting on the tasks linked from waits_on. The board names who moves each. When they finish, the next move is the worker's; the request has been sent to them already, and answering hands the move back to you."
+        } else {
+            "The task stays in Review and the next move is the worker's. They are told when their terminal is resting; answering hands the move back to you."
+        };
         structured(json!({
             "task_id": input.task_id,
             "state": TaskState::Review.to_string(),
-            "next_move_owner": "worker",
+            "next_move_owner": returned.next_move_owner,
+            "waits_on": returned.lane_through,
             "request_message_id": request.id,
-            "next": "The task stays in Review and the next move is the worker's. They are told when their terminal is resting; answering hands the move back to you.",
+            "next": next,
         }))
     }
 
@@ -5812,6 +5834,12 @@ struct MessageWorkerInput {
 struct ReturnReviewedWorkInput {
     task_id: String,
     request: String,
+    /// The tasks the worker must wait on, linked by the hand-back (ADR 0248).
+    #[serde(default)]
+    waits_on: Vec<String>,
+    /// Tasks the request names that the worker does not wait on.
+    #[serde(default)]
+    not_waiting_on: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -6513,12 +6541,14 @@ fn message_worker_tool() -> Tool {
 fn return_reviewed_work_tool() -> Tool {
     tool(
         "swarm_return_reviewed_work",
-        "Queen only: hand a task in Review back to its worker because something is missing, naming what. THE TASK DOES NOT MOVE — it stays in Review and the next move becomes the worker's, so finished work keeps looking finished and the queues view can tell work waiting on you from work waiting on them. Use this rather than transitioning the task to Ready or Active: Ready means UNSTARTED to everything that reads it and has already invalidated a valid evidence claim, and Active makes finished work look unfinished. The request is delivered to the worker when its terminal is resting and is recorded on the task. When they answer, the next move returns to you.",
+        "Queen only: hand a task in Review back to its worker because something is missing, naming what. THE TASK DOES NOT MOVE — it stays in Review and the next move becomes the worker's, so finished work keeps looking finished and the queues view can tell work waiting on you from work waiting on them. Use this rather than transitioning the task to Ready or Active: Ready means UNSTARTED to everything that reads it and has already invalidated a valid evidence claim, and Active makes finished work look unfinished. The request is delivered to the worker when its terminal is resting and is recorded on the task. When they answer, the next move returns to you. WHEN THE WORKER MUST WAIT FOR ANOTHER TASK FIRST (ADR 0248), put that task's full id in waits_on: Swarm links it as a prerequisite in the same write, the review waits for it instead of reading as the worker's move, the board names who moves that task, and the move is the worker's again when it finishes. File the task first if it does not exist yet. A request that names, by id, a task that can still finish and is neither in waits_on, already linked, nor in not_waiting_on is refused, and nothing is handed back; the refusal names each one.",
         &json!({
             "type": "object",
             "properties": {
                 "task_id": { "type": "string" },
-                "request": { "type": "string", "maxLength": 4000, "description": "What is missing, specifically enough to act on. \"Evidence\" is not actionable; \"say which SHA this shipped as, or claim no-deployment with a reason\" is." }
+                "request": { "type": "string", "maxLength": 4000, "description": "What is missing, specifically enough to act on. \"Evidence\" is not actionable; \"say which SHA this shipped as, or claim no-deployment with a reason\" is." },
+                "waits_on": { "type": "array", "maxItems": 8, "items": { "type": "string", "format": "uuid" }, "description": "Full ids of the tasks the worker must wait on before it can act. Each is linked as a prerequisite of this task." },
+                "not_waiting_on": { "type": "array", "maxItems": 16, "items": { "type": "string", "format": "uuid" }, "description": "Full ids of tasks the request names that the worker does NOT wait on, such as a task a check covers or a duplicate." }
             },
             "required": ["task_id", "request"],
             "additionalProperties": false
@@ -15505,6 +15535,86 @@ mod tests {
         )
         .await;
         assert_eq!(denied["result"]["isError"], true, "{denied}");
+    }
+
+    /// ADR 0248: a hand-back that waits links what it waits on, and one that
+    /// names a wait only in prose is refused, naming the task and the field.
+    #[tokio::test]
+    async fn a_hand_back_that_waits_links_it_and_a_prose_wait_is_refused() {
+        let (bridge, store, queen_id, worker_id, _) = setup();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("af Choir page", "/workspace/petal")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker_id).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store.transition_task(task.id, TaskState::Review).unwrap();
+        let seed = store
+            .create_task("Write the af seed", "/workspace/platform")
+            .unwrap();
+        store.transition_task(seed.id, TaskState::Ready).unwrap();
+        let request = format!(
+            "After Platform runs the seed on task {}, do the read-back.",
+            seed.id
+        );
+
+        let refused = call_review_test_tool(
+            bridge.clone(),
+            &queen_token,
+            "swarm_return_reviewed_work",
+            json!({"task_id": task.id.to_string(), "request": request}),
+        )
+        .await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let said = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            said.contains("“Write the af seed”")
+                && said.contains("waits_on")
+                && said.contains("not_waiting_on"),
+            "{said}"
+        );
+        assert_eq!(
+            store.get_task(task.id).unwrap().next_move_owner,
+            swarm_domain::NextMoveOwner::Queen,
+            "nothing handed back"
+        );
+        assert!(store.task_messages(task.id).unwrap().is_empty());
+
+        let malformed = call_review_test_tool(
+            bridge.clone(),
+            &queen_token,
+            "swarm_return_reviewed_work",
+            json!({"task_id": task.id.to_string(), "request": request, "waits_on": ["01a26626-35ea"]}),
+        )
+        .await;
+        assert_eq!(
+            malformed["result"]["isError"], true,
+            "a short id is not linked: {malformed}"
+        );
+
+        let returned = call_review_test_tool(
+            bridge.clone(),
+            &queen_token,
+            "swarm_return_reviewed_work",
+            json!({"task_id": task.id.to_string(), "request": request, "waits_on": [seed.id.to_string()]}),
+        )
+        .await;
+        assert_eq!(returned["result"]["isError"], false, "{returned}");
+        let answer = &returned["result"]["structuredContent"];
+        assert_eq!(answer["next_move_owner"], "blocked", "{answer}");
+        assert_eq!(answer["waits_on"]["task_id"], seed.id.to_string());
+        assert_eq!(
+            answer["waits_on"]["moved_by"]["workspace"],
+            "/workspace/platform"
+        );
+        let held = store.get_task(task.id).unwrap();
+        assert_eq!(held.state, TaskState::Review);
+        assert_eq!(held.prerequisites[0].prerequisite_id, seed.id);
+        assert_eq!(store.task_messages(task.id).unwrap().len(), 1, "sent once");
     }
 
     #[tokio::test]

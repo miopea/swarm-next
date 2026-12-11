@@ -72,6 +72,12 @@ export function isOpenTaskState(state: TaskState): boolean {
  */
 export type NextMoveOwner = "worker" | "queen" | "operator" | "blocked" | "release" | "nobody";
 
+/**
+ * Who moves the task another task waits on: that task's own next move, its
+ * assignee, and its repository (ADR 0248). Past that task's own limit, Queen.
+ */
+export type WaitMover = { owner: NextMoveOwner; worker_id?: string | null; workspace: string };
+
 export type TaskPriority = "low" | "normal" | "high" | "urgent";
 
 export type TaskClarificationWait = {
@@ -197,9 +203,10 @@ export type Task = {
   lane?: TaskLane;
   /**
    * The task a Blocked task waits on, for its row, and that task's own date
-   * when it has one (ADR 0240). Absent unless it is Blocked by a task.
+   * when it has one (ADR 0240). A Review or a Draft behind a prerequisite
+   * names it too, with who moves that task next (ADR 0248). Absent otherwise.
    */
-  lane_through?: { task_id: string; title: string; returns_at?: number | null } | null;
+  lane_through?: { task_id: string; title: string; returns_at?: number | null; moved_by?: WaitMover | null } | null;
   /** What a Check task checks (ADR 0222). Absent on every other task. */
   check?: TaskCheck | null;
   /** The tasks its work was split into (ADR 0227). Absent on every other task. */

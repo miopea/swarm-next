@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Task, TaskWait } from "../api";
+import type { Task, TaskWait, Worker } from "../api";
 import type { TaskPrerequisite } from "../api/tasks";
-import { cardWaitLabel, comesBackByItself, laneOf, returnsAt, waitLabel, waitLine } from "./taskWait";
+import { cardWaitLabel, comesBackByItself, laneOf, moverName, returnsAt, waitLabel, waitLine, waitingBehindLine } from "./taskWait";
 
 const outside: TaskWait = { kind: "outside", needs: "The build approved.", party: "App Review", resume_at: 1_790_000_000, done_at: null, cleared: false };
 
@@ -103,5 +103,28 @@ describe("wait labels", () => {
     expect(laneOf(task)).toBe("waiting_on_others");
     expect(returnsAt(task)).toBe(1_790_000_000);
     expect(waitLine(task)).toMatch(/^Waiting on App Review, rechecks /);
+  });
+});
+
+describe("who moves the task a task waits on (ADR 0248)", () => {
+  const workers = [{ id: "worker-p", name: "Platform" }] as Worker[];
+  it("names that task's own next move", () => {
+    expect(moverName({ owner: "worker", workspace: "/home/me/rcg-platform" }, workers)).toBe("rcg-platform workers");
+    expect(moverName({ owner: "worker", worker_id: "worker-p", workspace: "/x" }, workers)).toBe("Platform");
+    expect(moverName({ owner: "worker", worker_id: "gone", workspace: "/x" }, workers)).toBe("Its worker");
+    expect(moverName({ owner: "queen", workspace: "/x" }, workers)).toBe("Queen");
+    expect(moverName({ owner: "operator", workspace: "/x" }, workers)).toBe("You");
+    expect(moverName({ owner: "release", workspace: "/x" }, workers)).toBe("Shipping");
+    expect(moverName({ owner: "blocked", workspace: "/x" }, workers)).toBe("Another wait");
+  });
+  it("is a Review's or a Draft's row line, and nothing else's", () => {
+    const behind = {
+      state: "review", lane_through: { task_id: "seed", title: "Seed", moved_by: { owner: "queen", workspace: "/x" } },
+    } as Task;
+    expect(waitingBehindLine(behind, workers)).toBe("Waits on “Seed” · Queen");
+    expect(waitingBehindLine({ ...behind, state: "draft" } as Task, workers)).toBe("Waits on “Seed” · Queen");
+    expect(waitingBehindLine({ ...behind, lane_through: { task_id: "seed", title: "Seed" } } as Task, workers)).toBe("Waits on “Seed”");
+    expect(waitingBehindLine({ ...behind, state: "blocked" } as Task, workers)).toBeNull();
+    expect(waitingBehindLine({ ...behind, lane_through: null } as Task, workers)).toBeNull();
   });
 });

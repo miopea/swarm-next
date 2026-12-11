@@ -78,7 +78,7 @@ pub(super) fn authorize_for(
     Err(TaskPrerequisiteError::Unauthorized.into())
 }
 
-fn local_task(tx: &Connection, id: TaskId) -> Result<TaskState, TaskStoreError> {
+pub(super) fn local_task(tx: &Connection, id: TaskId) -> Result<TaskState, TaskStoreError> {
     let state: String = tx
         .query_row(
             "SELECT state FROM tasks WHERE id = ?1 AND removed_at IS NULL
@@ -283,34 +283,7 @@ impl TaskStore {
                 Err(TaskPrerequisiteError::Conflict.into())
             };
         }
-        let edges = {
-            let mut query = tx.prepare(
-                "SELECT p.task_id, p.prerequisite_id FROM task_prerequisites p
-                 JOIN tasks source ON source.id = p.task_id
-                 WHERE source.hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
-                 LIMIT ?1",
-            )?;
-            query
-                .query_map(
-                    [i64::try_from(MAX_HIVE_PREREQUISITES + 1)
-                        .map_err(|_| TaskPrerequisiteError::Capacity)?],
-                    |row| {
-                        Ok((
-                            parse_domain_id::<TaskId>(&row.get::<_, String>(0)?)?,
-                            parse_domain_id::<TaskId>(&row.get::<_, String>(1)?)?,
-                        ))
-                    },
-                )?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        validate_task_prerequisite(task, state, prerequisite, reason, &edges)?;
-        tx.execute(
-            "INSERT INTO task_prerequisites (task_id, prerequisite_id, reason, actor_kind, actor_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![task.to_string(), prerequisite.to_string(), reason, actor.kind.to_string(), actor.id, now],
-        )?;
-        audit(&tx, task, prerequisite, reason, "added", actor, now)?;
-        crate::task_waits::type_untyped_block(&tx, task, actor)?;
+        link_in(&tx, task, state, prerequisite, reason, actor, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -395,6 +368,55 @@ impl TaskStore {
         local_task(&connection, task)?;
         read_prerequisites(&connection, task)
     }
+}
+
+/// Links `prerequisite` to `task`, already read in `tx` as `state`, with the
+/// graph's checks, its history line and the block's typing. The caller has
+/// authorized `actor` and found no link between the two.
+///
+/// Shared by Queen's link tool and her hand-back, which links what it waits
+/// on in the transaction that records it (ADR 0248).
+///
+/// # Errors
+/// Refuses self-links, cycles, finished work and a full graph.
+pub(super) fn link_in(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    state: TaskState,
+    prerequisite: TaskId,
+    reason: &str,
+    actor: &TaskActivityActor,
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    let edges = {
+        let mut query = tx.prepare(
+                "SELECT p.task_id, p.prerequisite_id FROM task_prerequisites p
+                 JOIN tasks source ON source.id = p.task_id
+                 WHERE source.hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
+                 LIMIT ?1",
+            )?;
+        query
+            .query_map(
+                [i64::try_from(MAX_HIVE_PREREQUISITES + 1)
+                    .map_err(|_| TaskPrerequisiteError::Capacity)?],
+                |row| {
+                    Ok((
+                        parse_domain_id::<TaskId>(&row.get::<_, String>(0)?)?,
+                        parse_domain_id::<TaskId>(&row.get::<_, String>(1)?)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    validate_task_prerequisite(task, state, prerequisite, reason, &edges)?;
+    tx.execute(
+            "INSERT INTO task_prerequisites (task_id, prerequisite_id, reason, actor_kind, actor_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![task.to_string(), prerequisite.to_string(), reason, actor.kind.to_string(), actor.id, now],
+        )?;
+    audit(tx, task, prerequisite, reason, "added", actor, now)?;
+    crate::task_waits::type_untyped_block(tx, task, actor)?;
+    Ok(())
 }
 
 pub(super) fn read_prerequisites(

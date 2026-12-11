@@ -1,4 +1,4 @@
-import type { Task, TaskLane, TaskWait } from "../api";
+import type { Task, TaskLane, TaskWait, WaitMover, Worker } from "../api";
 
 function when(seconds: number) {
   return new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -136,4 +136,42 @@ export function waitLine(task: Task): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * Who moves the task another task waits on, in a word or two (ADR 0248): that
+ * task's own next move. Shared work nobody holds is its repository's
+ * workers'; past its own limit it reads Queen, as its own row does.
+ */
+export function moverName(mover: WaitMover, workers: readonly Worker[]): string {
+  switch (mover.owner) {
+    case "operator":
+      return "You";
+    case "queen":
+      return "Queen";
+    case "release":
+      return "Shipping";
+    case "blocked":
+      return "Another wait";
+    case "nobody":
+      return "Nobody";
+    case "worker": {
+      if (mover.worker_id) return workers.find((worker) => worker.id === mover.worker_id)?.name ?? "Its worker";
+      const repository = mover.workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? mover.workspace;
+      return `${repository} workers`;
+    }
+  }
+}
+
+/**
+ * A Review or a Draft behind another task, in a few words for its row: what
+ * it waits on and who moves that (ADR 0248). Null for any other task.
+ */
+export function waitingBehindLine(task: Task, workers: readonly Worker[]): string | null {
+  if (task.state !== "review" && task.state !== "draft") return null;
+  const through = task.lane_through;
+  if (!through) return null;
+  return through.moved_by
+    ? `Waits on “${through.title}” · ${moverName(through.moved_by, workers)}`
+    : `Waits on “${through.title}”`;
 }

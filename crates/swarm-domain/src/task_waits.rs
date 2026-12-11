@@ -294,10 +294,14 @@ pub struct LaneStep {
     /// The task a Check task checks. Until its deployment is recorded the
     /// Check is Blocked by it (ADR 0240).
     pub checks: Option<crate::TaskId>,
+    /// Who moves this task next, as its own row says (ADR 0248).
+    pub next_move_owner: crate::NextMoveOwner,
+    pub assigned_worker_id: Option<crate::WorkerId>,
+    pub workspace: String,
 }
 
-/// The task a Blocked task waits on, for its row: "Blocked by <title>"
-/// (ADR 0240).
+/// The task another task waits on, for its row: "Blocked by <title>" (ADR
+/// 0240). A Review or a Draft behind a prerequisite names it too (ADR 0248).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LaneThrough {
     pub task_id: crate::TaskId,
@@ -305,6 +309,66 @@ pub struct LaneThrough {
     /// When that task comes back by itself, when it has a date of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns_at: Option<i64>,
+    /// Who moves that task next (ADR 0248). Absent from a server before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_by: Option<WaitMover>,
+}
+
+/// Who moves the task a waiting task waits on: that task's own next move,
+/// read from its own row (ADR 0248).
+///
+/// THE LIMIT IS THAT TASK'S OWN. Its row already turns Queen's when its own
+/// limit passes (ADR 0244, ADR 0246), so the waiting task names Queen then,
+/// with no timer of its own.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitMover {
+    pub owner: crate::NextMoveOwner,
+    /// Its assignee. Absent for shared Ready work, which its repository's
+    /// workers take (ADR 0201).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<crate::WorkerId>,
+    /// Its repository, so shared work can say whose queue it is in.
+    pub workspace: String,
+}
+
+impl LaneThrough {
+    /// `task_id`, as its own reading `step` names it.
+    fn of(task_id: crate::TaskId, step: LaneStep) -> Self {
+        Self {
+            task_id,
+            returns_at: step
+                .wait
+                .as_ref()
+                .and_then(|wait| wait.resume_at)
+                .or(step.blocked_until)
+                .filter(|_| step.state == crate::TaskState::Blocked),
+            moved_by: Some(WaitMover {
+                owner: step.next_move_owner,
+                worker_id: step.assigned_worker_id,
+                workspace: step.workspace,
+            }),
+            title: step.title,
+        }
+    }
+
+    /// The task a Review or a Draft waits on: the first of its
+    /// prerequisites that can still finish (ADR 0248). A Blocked task's is
+    /// read with its lane by [`BlockedLane::read`]. None in any other state,
+    /// with nothing to wait on, or when `lookup` cannot find it.
+    #[must_use]
+    pub fn behind(
+        step: &LaneStep,
+        lookup: impl FnOnce(crate::TaskId) -> Option<LaneStep>,
+    ) -> Option<Self> {
+        if !matches!(
+            step.state,
+            crate::TaskState::Review | crate::TaskState::Draft
+        ) {
+            return None;
+        }
+        let first = step.waits_on.first().copied()?;
+        lookup(first).map(|prerequisite| Self::of(first, prerequisite))
+    }
 }
 
 /// A blocked task's lane, and the task it waits on when it is Blocked by one.
@@ -390,16 +454,7 @@ impl BlockedLane {
                 through: None,
             });
         };
-        let through = lookup(first).map(|prerequisite| LaneThrough {
-            task_id: first,
-            returns_at: prerequisite
-                .wait
-                .as_ref()
-                .and_then(|wait| wait.resume_at)
-                .or(prerequisite.blocked_until)
-                .filter(|_| prerequisite.state == crate::TaskState::Blocked),
-            title: prerequisite.title,
-        });
+        let through = lookup(first).map(|prerequisite| LaneThrough::of(first, prerequisite));
         Some(LaneReading {
             lane: Self::Blocked,
             through,
@@ -718,6 +773,7 @@ pub fn format_rfc3339_seconds(seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NextMoveOwner;
 
     #[test]
     fn a_formatted_time_reads_back_exactly() {
@@ -839,7 +895,7 @@ mod tests {
     /// (ADR 0166). Named alone, she is the party, and the move is hers.
     #[test]
     fn waiting_on_queen_is_her_move() {
-        use crate::{NextMoveOwner, TaskState};
+        use crate::TaskState;
         for party in ["Queen", "queen", "QUEEN"] {
             let wait = parse_block_wait(
                 &format!(
@@ -891,7 +947,7 @@ mod tests {
     /// prerequisite, and an operator's Done has the same gap.
     #[test]
     fn an_answered_wait_that_a_prerequisite_holds_waits_on_it() {
-        use crate::{NextMoveOwner, TaskPrerequisite, TaskState};
+        use crate::{TaskPrerequisite, TaskState};
         let blocked = TaskState::Blocked;
         let active = crate::TaskId::new();
         let dated = crate::TaskId::new();
@@ -953,6 +1009,7 @@ mod tests {
                     task_id: dated,
                     title: "Some(Date)".into(),
                     returns_at: Some(NOW + 10),
+                    moved_by: Some(shared_mover()),
                 }),
             });
             assert_eq!(
@@ -1195,7 +1252,89 @@ mod tests {
             waits_on: waits_on.to_vec(),
             check_holds: false,
             checks: None,
+            next_move_owner: NextMoveOwner::Worker,
+            assigned_worker_id: None,
+            workspace: "/work".into(),
         }
+    }
+
+    /// Who `lane_step`'s tasks name as their mover: shared work in /work.
+    fn shared_mover() -> WaitMover {
+        WaitMover {
+            owner: NextMoveOwner::Worker,
+            worker_id: None,
+            workspace: "/work".into(),
+        }
+    }
+
+    /// ADR 0248: a Review or a Draft behind a prerequisite names it and the
+    /// one who moves it, read from that task's own row. Queen once that row
+    /// says so: the limit is the waited-on task's own.
+    #[test]
+    fn work_behind_a_task_names_who_moves_that_task() {
+        use crate::TaskState::{Active, Blocked, Draft, Ready, Review};
+        let upstream = crate::TaskId::new();
+        let platform = crate::WorkerId::new();
+        let shared = lane_step(Ready, None, None, &[]);
+        for state in [Review, Draft] {
+            let behind = LaneThrough::behind(&lane_step(state, None, None, &[upstream]), |id| {
+                (id == upstream).then(|| shared.clone())
+            })
+            .expect("names what it waits on");
+            assert_eq!(behind.task_id, upstream);
+            assert_eq!(
+                behind.moved_by,
+                Some(shared_mover()),
+                "{state:?}: the shared queue"
+            );
+        }
+        let held = LaneStep {
+            next_move_owner: NextMoveOwner::Queen,
+            ..shared.clone()
+        };
+        assert_eq!(
+            LaneThrough::behind(&lane_step(Review, None, None, &[upstream]), |_| Some(
+                held.clone()
+            ))
+            .and_then(|through| through.moved_by)
+            .map(|mover| mover.owner),
+            Some(NextMoveOwner::Queen),
+            "past its own limit, that task is Queen's, and so is the wait"
+        );
+        let taken = LaneStep {
+            assigned_worker_id: Some(platform),
+            ..lane_step(Active, None, None, &[])
+        };
+        assert_eq!(
+            LaneThrough::behind(&lane_step(Review, None, None, &[upstream]), |_| Some(
+                taken.clone()
+            ))
+            .and_then(|through| through.moved_by)
+            .and_then(|mover| mover.worker_id),
+            Some(platform),
+            "work someone holds names them"
+        );
+        assert_eq!(
+            LaneThrough::behind(&lane_step(Review, None, None, &[]), |_| Some(
+                shared.clone()
+            )),
+            None,
+            "nothing to wait on"
+        );
+        for state in [Active, Ready, Blocked] {
+            assert_eq!(
+                LaneThrough::behind(&lane_step(state, None, None, &[upstream]), |_| Some(
+                    shared.clone()
+                )),
+                None,
+                "{state:?} is read with its lane, or holds no wait"
+            );
+        }
+        assert_eq!(
+            LaneThrough::behind(&lane_step(Review, None, None, &[upstream]), |_| None),
+            None,
+            "a task it cannot find names nothing"
+        );
     }
 
     fn read_with(step: &LaneStep, board: &[(crate::TaskId, LaneStep)]) -> Option<LaneReading> {
@@ -1241,6 +1380,7 @@ mod tests {
                     task_id: dated,
                     title: "Some(Date)".into(),
                     returns_at: Some(NOW + 10),
+                    moved_by: Some(shared_mover()),
                 }),
             }),
             "Blocked, naming the task and its own date"
@@ -1343,6 +1483,7 @@ mod tests {
                     task_id: original,
                     title: "None".into(),
                     returns_at: None,
+                    moved_by: Some(shared_mover()),
                 }),
             }),
             "named, with no date of its own while it is not blocked"
@@ -1487,7 +1628,7 @@ mod tests {
 
     #[test]
     fn a_typed_wait_names_its_owner_and_never_leaves_it_to_queen() {
-        use crate::{NextMoveOwner, TaskState};
+        use crate::TaskState;
         let blocked = TaskState::Blocked;
         // What the earlier rules leave a gate-less block: Queen's to judge.
         let base = NextMoveOwner::Queen;

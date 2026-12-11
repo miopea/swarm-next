@@ -1,13 +1,16 @@
 //! Each blocked task's board lane, and the task it is Blocked by (ADR 0240).
+//! A Review or a Draft behind a prerequisite names that task too, and every
+//! such task carries who moves it next (ADR 0248).
 //!
-//! The rule is the domain's [`BlockedLane::read`]. This module only feeds it:
-//! from the tasks a listing already holds, and for a prerequisite outside the
-//! listing, from one read of that task, kept for the rest of the pass.
+//! The rules are the domain's [`BlockedLane::read`] and
+//! [`LaneThrough::behind`]. This module only feeds them: from the tasks a
+//! listing already holds, and for a prerequisite outside the listing, from one
+//! read of that task, kept for the rest of the pass.
 
 use std::collections::HashMap;
 
 use rusqlite::OptionalExtension as _;
-use swarm_domain::{BlockedLane, LaneStep, Task, TaskId, TaskState};
+use swarm_domain::{BlockedLane, LaneStep, LaneThrough, Task, TaskId, TaskState};
 
 use crate::{TaskStore, TaskStoreError, task_from_row};
 
@@ -26,11 +29,26 @@ fn step_of(task: &Task) -> LaneStep {
             .collect(),
         check_holds: task.check.as_ref().is_some_and(|check| check.holding),
         checks: task.check.as_ref().map(|check| check.checks_task_id),
+        next_move_owner: task.next_move_owner,
+        assigned_worker_id: task.assigned_worker_id,
+        workspace: task.workspace.clone(),
     }
 }
 
+/// Whether `task` waits where a reading names what it waits on: Blocked, or a
+/// Review or a Draft behind a prerequisite that can still finish.
+fn names_a_wait(task: &Task) -> bool {
+    task.state == TaskState::Blocked
+        || (matches!(task.state, TaskState::Review | TaskState::Draft)
+            && task
+                .prerequisites
+                .iter()
+                .any(swarm_domain::TaskPrerequisite::outstanding))
+}
+
 /// Sets the lane of every blocked task in `tasks`: Blocked, naming the task
-/// it waits on, while any prerequisite can still finish.
+/// it waits on, while any prerequisite can still finish. A Review or a Draft
+/// behind one names it too, with no lane (ADR 0248).
 ///
 /// # Errors
 /// Returns a failure to read a prerequisite outside `tasks`.
@@ -38,7 +56,7 @@ pub(crate) fn name_blockers(
     connection: &rusqlite::Connection,
     tasks: &mut [Task],
 ) -> Result<(), TaskStoreError> {
-    if !tasks.iter().any(|task| task.state == TaskState::Blocked) {
+    if !tasks.iter().any(names_a_wait) {
         return Ok(());
     }
     let mut known: HashMap<TaskId, Option<LaneStep>> = tasks
@@ -47,10 +65,13 @@ pub(crate) fn name_blockers(
         .collect();
     let mut failure = None;
     for task in tasks.iter_mut() {
+        if !names_a_wait(task) {
+            continue;
+        }
         let Some(own) = known.get(&task.id).cloned().flatten() else {
             continue;
         };
-        let Some(reading) = BlockedLane::read(&own, |id| {
+        let mut lookup = |id| {
             if let Some(step) = known.get(&id) {
                 return step.clone();
             }
@@ -63,11 +84,16 @@ pub(crate) fn name_blockers(
             };
             known.insert(id, step.clone());
             step
-        }) else {
-            continue;
         };
-        task.lane = Some(reading.lane);
-        task.lane_through = reading.through;
+        if task.state == TaskState::Blocked {
+            let Some(reading) = BlockedLane::read(&own, &mut lookup) else {
+                continue;
+            };
+            task.lane = Some(reading.lane);
+            task.lane_through = reading.through;
+        } else {
+            task.lane_through = LaneThrough::behind(&own, &mut lookup);
+        }
     }
     failure.map_or(Ok(()), Err)
 }

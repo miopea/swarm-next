@@ -62,6 +62,22 @@ test("a scheduled row says who it waits on and when it is checked again", () => 
   expect(row.getByText(/^In Scheduled for /)).toBeInTheDocument();
 });
 
+test("a review behind another task says what it waits on and who moves that (ADR 0248)", () => {
+  const { row } = renderRow({
+    next_move_owner: "blocked",
+    lane_through: { task_id: "seed", title: "Write the af seed", moved_by: { owner: "worker", workspace: "/home/me/rcg-platform" } },
+  });
+  expect(row.getByText("Waits on “Write the af seed” · rcg-platform workers")).toBeInTheDocument();
+  cleanup();
+  const held = renderRow({
+    next_move_owner: "blocked",
+    lane_through: { task_id: "seed", title: "Write the af seed", moved_by: { owner: "queen", workspace: "/home/me/rcg-platform" } },
+  });
+  expect(held.row.getByText("Waits on “Write the af seed” · Queen")).toBeInTheDocument();
+  cleanup();
+  expect(renderRow().row.queryByText(/^Waits on/)).toBeNull();
+});
+
 test("a wait on the operator is a way into Needs you", () => {
   const onOpenNeedsYou = vi.fn();
   const { row } = renderRow({
