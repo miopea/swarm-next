@@ -82,8 +82,14 @@ jobs:
         id: build
         env:
           SWARM_BUNDLED_FEEDBACK_TOKEN: ${{ secrets.SWARM_BUNDLED_FEEDBACK_TOKEN }}
+        # build-release.sh ends with the tarball's path on stdout, but the web
+        # build prints there too, and a step output must be one line: v1.33.0's
+        # second run built the tarball and then failed on "transforming...".
         run: |
-          tarball=$(sh packaging/linux/build-release.sh "$RUNNER_TEMP/dist")
+          out=$(sh packaging/linux/build-release.sh "$RUNNER_TEMP/dist")
+          printf '%s\n' "$out"
+          tarball=$(printf '%s\n' "$out" | tail -n 1)
+          [ -f "$tarball" ] || { echo "::error::build-release.sh did not end with a tarball path"; exit 1; }
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
       # The artifact, not the working tree: the tarball says it is an ARM build,
       # and the program inside it is one.
