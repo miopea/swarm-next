@@ -25,6 +25,7 @@ else the release carries.
 - Queen no longer re-checks the same outside wait in every run. Once she has checked a wait six times with nothing changing, it leaves her review list until someone else writes on the task or a worker messages her about it.
 - Queen's instructions no longer tell her to re-check every outside wait in every run. She re-checks one when Swarm lists it in her review focus, or names it as left uncovered when she finishes.
 - A message of Queen's that comes back undelivered, because its task closed first, now has to be resent or cleared before her review counts as done. Until then her finish is incomplete and names the task.
+- A worker waiting on someone outside Swarm now blocks the task with a named wait and a recheck date. Before, one line of its instructions sent that work to Review instead, where a wait cannot be held, and Queen had to move it out again.
 
 ## 1.32.1
 
