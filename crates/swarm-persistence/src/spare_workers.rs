@@ -69,6 +69,23 @@ macro_rules! spare {
         )
     };
 }
+pub(crate) use spare;
+
+/// The id of the main worker of the repository of the worker profile aliased
+/// `$worker`: the oldest that counts towards it.
+macro_rules! main_of {
+    ($worker:literal) => {
+        concat!(
+            "(SELECT main.id FROM worker_profiles main
+               WHERE main.repository = ",
+            $worker,
+            ".repository AND ",
+            sharer!("main"),
+            " ORDER BY main.created_at, main.id LIMIT 1)"
+        )
+    };
+}
+pub(crate) use main_of;
 
 /// The facts the domain rule reads for the spare worker aliased `worker`, as
 /// columns: its main worker's name, the oldest "no spare workers" order in

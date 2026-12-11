@@ -2541,7 +2541,7 @@ impl AppState {
         self.observe_unattended_blocks(store);
         self.observe_merged_work_waiting(store);
         self.observe_workers_that_cannot_start(store);
-        self.observe_workers_owed_a_delivery(store);
+        self.observe_workers_owed_a_delivery(store).await;
         self.observe_stale_owned_work(store).await;
         let admission = runtime::coordinator_start_admission(self).await;
         self.coordinator_start_admission
@@ -3022,15 +3022,30 @@ impl AppState {
     /// takes the lifecycle lock, honours start admission, and brings a worker
     /// back to its own conversation rather than starting it cold. Duplicating
     /// any of that to save a hop would be the wrong kind of clever.
-    fn observe_workers_owed_a_delivery(&self, store: &TaskStore) {
+    ///
+    /// A spare worker Swarm holds is not woken for a message: it waits for the
+    /// worker's next run, as work assigned to it does (ADR 0252).
+    async fn observe_workers_owed_a_delivery(&self, store: &TaskStore) {
         let now = unix_timestamp();
-        let owed = match store.workers_owed_a_waiting_delivery(now, WAITING_DELIVERY_WAKE_SECONDS) {
+        let mut owed = match store
+            .workers_owed_a_waiting_delivery(now, WAITING_DELIVERY_WAKE_SECONDS)
+        {
             Ok(owed) => owed,
             Err(error) => {
                 tracing::warn!(message = %error, "workers owed a waiting delivery could not be read");
                 return;
             }
         };
+        if owed.is_empty() {
+            return;
+        }
+        match spare_workers::held_workers(self, store, now).await {
+            Ok(held) => owed.retain(|worker| !held.contains(worker)),
+            Err(error) => {
+                tracing::warn!(message = %error.message, "spare worker holds could not be read; no worker woken for a delivery this pass");
+                return;
+            }
+        }
         if owed.is_empty() {
             return;
         }

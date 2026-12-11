@@ -66,6 +66,12 @@ worker limits (schema 255). Nothing already stored changes.
   repository's queue because it waits on something else, the next task
   behind it becomes hers, so no repository's queue sits with nobody moving
   it.
+- Answering a card no longer wakes a spare worker Swarm is holding asleep,
+  and nor does a message left waiting for one. The answer or message reaches
+  it on its next run. A Release it card for work a spare worker would
+  release now goes to its repository's main worker, and says whom it
+  releases for, so pressing it gets the release done without waking a spare
+  worker.
 
 ## 1.33.0
 

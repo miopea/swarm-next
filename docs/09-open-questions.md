@@ -11,7 +11,9 @@ Open: should the press be refused too, until the operator lifts the order?
 Refusing it keeps the order absolute; allowing it lets the operator make one
 exception without lifting the order for every worker. Not chosen silently:
 the ruling says Swarm refuses every wake of a spare worker, and whether the
-operator's own press is one is theirs to say.
+operator's own press is one is theirs to say. It is on a card to the operator.
+Answering a card is not this question: ADR 0252 holds that wake, on the
+operator's ruling.
 
 ## Whether the ARM test job is a required check — December 11, 2026
 

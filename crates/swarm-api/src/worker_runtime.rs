@@ -165,6 +165,34 @@ pub(super) async fn start_queen_worker_process(
     start_worker_process_unlocked(state, worker_id, size).await
 }
 
+/// Wakes the worker a card's answer is for, unless it is a spare worker Swarm
+/// holds (ADR 0252). Returns why the wake was held; `None` when the worker was
+/// started or was already running. A held answer stays queued for the
+/// worker's next run.
+pub(super) async fn wake_for_answer(
+    state: &AppState,
+    worker_id: WorkerId,
+    size: TerminalSize,
+) -> Result<Option<String>, ApiError> {
+    let _guard = state.worker_lifecycle.lock().await;
+    let store = task_store(state)?;
+    let profile = store
+        .get_worker_profile(worker_id)
+        .map_err(|error| task_store_error(&error))?;
+    // A running worker is not woken, so nothing holds it (ADR 0250).
+    if profile.active_session_id.is_none()
+        && let Some(reason) = crate::spare_workers::start_refusal(state, store, worker_id).await?
+    {
+        return Ok(Some(reason));
+    }
+    start_worker_process_unlocked(state, worker_id, size).await?;
+    store
+        .clear_worker_return_attention(worker_id)
+        .map_err(|error| task_store_error(&error))?;
+    forget_worker_failure(state, worker_id).await;
+    Ok(None)
+}
+
 /// A claimed wake must still own eligible work after waiting for lifecycle access.
 pub(super) async fn start_coordinator_worker_process(
     state: &AppState,
