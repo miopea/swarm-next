@@ -932,7 +932,10 @@ struct AgentMcp {
 /// 56: `swarm_hand_command_to_operator` requires `basis` and takes
 /// `source_decision_id` (ADR 0243). A session holding the older schema hands
 /// a card on without one, and is refused.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 56;
+/// 57: `swarm_file_order_card`, for workers and Queen (ADR 0247). A session
+/// holding the older list cannot file the card that records an order the
+/// operator gave at its prompt.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 57;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -951,7 +954,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 56;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "43a426edf1f9e8acac73399d7c8273fdd936518be0f8cb4f29d79c2fcf299f29";
+    "04ddf462a62fb6dbbffd850f73d9fd52d4c1b4581727895451a51af08a76144a";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1270,6 +1273,7 @@ impl ServerHandler for AgentMcp {
             amend_task_facts_tool(),
             record_task_note_tool(),
             post_notice_tool(),
+            file_order_card_tool(),
             propose_github_review_tool(),
             retitle_task_tool(),
             record_no_deployment_tool(),
@@ -1452,6 +1456,7 @@ impl AgentMcp {
             "swarm_amend_task_facts" => self.amend_task_facts(arguments),
             "swarm_record_task_note" => self.record_task_note(arguments),
             "swarm_post_notice" => self.post_notice(arguments),
+            "swarm_file_order_card" => self.file_order_card(arguments),
             "swarm_propose_github_review" => self.propose_github_review(arguments),
             "swarm_retitle_task" => self.retitle_task(arguments),
             "swarm_list_jira_comments" => self.list_jira_comments(arguments).await,
@@ -4975,6 +4980,35 @@ swarm_read_task_history before acting on it."
         }))
     }
 
+    /// Files the card that records an order the operator gave at this
+    /// agent's prompt (ADR 0247). Records nothing: only the operator's press
+    /// on the card does.
+    fn file_order_card(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<FileOrderCardInput>(arguments)?;
+        let end = order_end_argument(input.ends.as_deref(), input.ends_at.as_deref())
+            .map_err(ApplicationError::Refused)?;
+        let task_id = input
+            .task_id
+            .as_deref()
+            .map(|task| self.task_evidence_may_reach(task))
+            .transpose()?;
+        let card = self.tasks.store().file_operator_order_card(
+            self.principal.worker_id,
+            task_id,
+            &input.order,
+            end,
+            crate::unix_timestamp(),
+        )?;
+        structured(json!({
+            "decision_id": card.id,
+            "task_id": task_id,
+            "filed": "A card in the operator's Needs you, worded by Swarm, with one button: Record \
+                      this order. Nothing is recorded yet and the order binds nothing until the \
+                      operator presses it. If they dismiss it instead, it was not their order as \
+                      quoted: do not file it again in other words.",
+        }))
+    }
+
     /// Records the review this worker suggests the operator submit (ADR 0176).
     /// Posts nothing: only the operator's press on the card does.
     fn propose_github_review(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
@@ -5846,6 +5880,37 @@ struct RecordTaskNoteInput {
 struct PostNoticeInput {
     title: String,
     body: String,
+    task_id: Option<String>,
+}
+
+/// The order card's end, as the tool takes it: a word, and a moment only for
+/// "at".
+fn order_end_argument(
+    ends: Option<&str>,
+    ends_at: Option<&str>,
+) -> Result<swarm_domain::OrderEnd, String> {
+    match (ends.unwrap_or("next_morning"), ends_at) {
+        ("next_morning", None) => Ok(swarm_domain::OrderEnd::NextMorning),
+        ("until_lifted", None) => Ok(swarm_domain::OrderEnd::UntilLifted),
+        ("at", Some(at)) => chrono::DateTime::parse_from_rfc3339(at)
+            .map(|at| swarm_domain::OrderEnd::At { at: at.timestamp() })
+            .map_err(|_| {
+                "ends_at is RFC 3339 with an offset, such as 2026-12-12T07:00:00-05:00.".to_owned()
+            }),
+        ("at", None) => Err("ends=at takes the moment in ends_at.".to_owned()),
+        ("next_morning" | "until_lifted", Some(_)) => {
+            Err("ends_at goes with ends=at only.".to_owned())
+        }
+        _ => Err("ends is next_morning, until_lifted or at.".to_owned()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileOrderCardInput {
+    order: String,
+    ends: Option<String>,
+    ends_at: Option<String>,
     task_id: Option<String>,
 }
 
@@ -7234,6 +7299,38 @@ fn post_notice_tool() -> Tool {
                 }
             },
             "required": ["title", "body"],
+            "additionalProperties": false
+        }),
+        false,
+    )
+}
+
+fn file_order_card_tool() -> Tool {
+    tool(
+        "swarm_file_order_card",
+        "When the operator gives an ORDER at your prompt (a standing rule for the Hive, such as \"only main workers tonight\" or \"no releases until I say\"), file the card that records it. Swarm writes the card and its one button, Record this order; the operator's press records it, and from then on it binds Queen and is listed on the board until it ends or the operator lifts it. Until that press it binds nothing, so do not act as though it were recorded. Quote the operator's order as they gave it, one line. Not for an instruction about your own task, which you simply follow, and not for a question to the operator: that is swarm_request_decision. You may have three order cards waiting at once.",
+        &json!({
+            "type": "object",
+            "properties": {
+                "order": {
+                    "type": "string",
+                    "description": "The order in the operator's words, one line of plain text, at most 500 characters."
+                },
+                "ends": {
+                    "type": "string",
+                    "enum": ["next_morning", "until_lifted", "at"],
+                    "description": "next_morning (the default, when the operator named no end): the end of the next Night Watch window after the operator presses, in the Hive's own time zone. until_lifted: only when the operator said it lasts until they lift it. at: the moment the operator named, given in ends_at."
+                },
+                "ends_at": {
+                    "type": "string",
+                    "description": "With ends=at only: the moment the order ends, RFC 3339 with an offset, such as 2026-12-12T07:00:00-05:00. It must be ahead of now and within a year."
+                },
+                "task_id": {
+                    "type": "string",
+                    "description": "Optional: the task you were working when the operator gave the order. The card links to it."
+                }
+            },
+            "required": ["order"],
             "additionalProperties": false
         }),
         false,
@@ -13247,6 +13344,112 @@ mod tests {
         );
     }
 
+    /// An order given at an agent's prompt (ADR 0247): the agent files the
+    /// card, Swarm writes it, and nothing is recorded until the operator
+    /// presses it. Queen files one the same way.
+    #[tokio::test]
+    async fn an_agent_files_the_card_for_an_order_and_records_nothing() {
+        let (bridge, store, queen_id, worker_id, _) = setup();
+        let call = |token: String, arguments: Value| {
+            let bridge = bridge.clone();
+            async move {
+                response_json(
+                    handle(
+                        bridge,
+                        plain_state(),
+                        mcp_request(
+                            Some(&token),
+                            "tools/call",
+                            &json!({ "name": "swarm_file_order_card", "arguments": arguments }),
+                        ),
+                    )
+                    .await,
+                )
+                .await
+            }
+        };
+        let worker = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let queen = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+
+        let filed = call(
+            worker.clone(),
+            json!({ "order": "Only main workers until I say", "ends": "until_lifted" }),
+        )
+        .await;
+        assert_ne!(filed["result"]["isError"], true, "{filed}");
+        let by_queen = call(
+            queen.clone(),
+            json!({ "order": "No releases before the demo", "ends": "until_lifted" }),
+        )
+        .await;
+        assert_ne!(by_queen["result"]["isError"], true, "{by_queen}");
+        let at = call(
+            queen,
+            json!({
+                "order": "No releases before the demo",
+                "ends": "at",
+                "ends_at": "2099-01-01T07:00:00-05:00"
+            }),
+        )
+        .await;
+        assert!(
+            at.to_string().contains("more than a year ahead"),
+            "a far date is until lifted, not a date: {at}"
+        );
+        for (arguments, says) in [
+            (json!({ "order": "x", "ends": "at" }), "ends_at"),
+            (
+                json!({ "order": "x", "ends_at": "2026-12-12T07:00:00Z" }),
+                "ends=at only",
+            ),
+            (
+                json!({ "order": "x", "ends": "at", "ends_at": "tomorrow" }),
+                "RFC 3339",
+            ),
+            (
+                json!({ "order": "x", "ends": "soon" }),
+                "next_morning, until_lifted or at",
+            ),
+            (json!({ "order": "x" }), "no Night Watch hours"),
+            (
+                json!({ "order": "two\nlines", "ends": "until_lifted" }),
+                "one line",
+            ),
+        ] {
+            let refused = call(worker.clone(), arguments.clone()).await;
+            assert_eq!(refused["result"]["isError"], true, "{arguments}: {refused}");
+            assert!(refused.to_string().contains(says), "{arguments}: {refused}");
+        }
+
+        let cards = store.list_decision_requests().unwrap();
+        let cards = cards
+            .iter()
+            .filter(|card| card.title.starts_with("Record an order:"))
+            .collect::<Vec<_>>();
+        assert_eq!(cards.len(), 2, "refused calls filed nothing");
+        let mut filers = cards
+            .iter()
+            .map(|card| card.requesting_worker_id)
+            .collect::<Vec<_>>();
+        filers.sort_by_key(ToString::to_string);
+        let mut expected = vec![worker_id, queen_id];
+        expected.sort_by_key(ToString::to_string);
+        assert_eq!(filers, expected);
+        for card in &cards {
+            assert_eq!(
+                card.allowed_actions,
+                vec![swarm_domain::RECORD_ORDER_ACTION.to_owned()]
+            );
+        }
+        assert!(
+            store
+                .operator_orders_in_force(crate::unix_timestamp())
+                .unwrap()
+                .is_empty(),
+            "filing records nothing"
+        );
+    }
+
     /// Assigning to a worker with no session reached nobody and said nothing.
     ///
     /// It returns a normal-looking task, so a coordinator has no reason to look
@@ -13780,6 +13983,9 @@ mod tests {
                 "swarm_record_task_note",
                 // ADR 0209: a notice for the operator to read, with nothing waiting on it.
                 "swarm_post_notice",
+                // ADR 0247: the card that records an order the operator gave
+                // at this agent's prompt; only the operator's press records it.
+                "swarm_file_order_card",
                 // ADR 0176: the worker that read the pull request proposes the
                 // review; only the operator's press posts it.
                 "swarm_propose_github_review",

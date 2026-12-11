@@ -1,5 +1,5 @@
 //! Persisted operator schedule and IANA clock conversion. Policy stays in domain.
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use chrono::{DateTime, Datelike, TimeZone as _, Timelike, Utc};
 use chrono_tz::Tz;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -46,6 +46,75 @@ impl NightWatchConfiguration {
         let window =
             NightWatchSchedule::new(self.start_minute, self.end_minute).map_err(|_| invalid())?;
         Ok(window.occurrence(i64::from(local.date_naive().num_days_from_ce()), minute))
+    }
+
+    /// The first end of a Night Watch window after `now`, in the configured
+    /// zone: when an order given with no end ends (ADR 0247). It reads the
+    /// hours whether or not Night Watch is switched on, because the hours
+    /// are what the operator calls the night.
+    ///
+    /// A local time the clocks skip that day is taken an hour later, and one
+    /// they repeat is taken the first time.
+    ///
+    /// # Errors
+    /// Rejects unsupported timestamps or invalid persisted configuration.
+    pub fn next_end(&self, now: i64) -> Result<i64, TaskStoreError> {
+        let invalid = || {
+            TaskStoreError::IntegrityFailure("invalid Night Watch clock or configuration".into())
+        };
+        let zone = self.timezone.parse::<Tz>().map_err(|_| invalid())?;
+        let local = DateTime::<Utc>::from_timestamp(now, 0)
+            .ok_or_else(invalid)?
+            .with_timezone(&zone);
+        let (hour, minute) = (
+            u32::from(self.end_minute / 60),
+            u32::from(self.end_minute % 60),
+        );
+        let mut day = local.date_naive();
+        for _ in 0..3 {
+            let at = day.and_hms_opt(hour, minute, 0).ok_or_else(invalid)?;
+            let candidate = zone.from_local_datetime(&at).earliest().or_else(|| {
+                zone.from_local_datetime(&(at + chrono::TimeDelta::hours(1)))
+                    .earliest()
+            });
+            if let Some(end) = candidate.map(|end| end.timestamp())
+                && end > now
+            {
+                return Ok(end);
+            }
+            day = day.succ_opt().ok_or_else(invalid)?;
+        }
+        Err(invalid())
+    }
+
+    /// The night's end as a person reads it, such as
+    /// `07:00 America/New_York`.
+    #[must_use]
+    pub fn end_label(&self) -> String {
+        format!(
+            "{:02}:{:02} {}",
+            self.end_minute / 60,
+            self.end_minute % 60,
+            self.timezone
+        )
+    }
+
+    /// A moment in the configured zone, such as
+    /// `2026-12-12 07:00 America/New_York`, or in UTC when the zone cannot be
+    /// read.
+    #[must_use]
+    pub fn local_label(&self, at: i64) -> String {
+        let Some(utc) = DateTime::<Utc>::from_timestamp(at, 0) else {
+            return at.to_string();
+        };
+        match self.timezone.parse::<Tz>() {
+            Ok(zone) => format!(
+                "{} {}",
+                utc.with_timezone(&zone).format("%Y-%m-%d %H:%M"),
+                self.timezone
+            ),
+            Err(_) => utc.format("%Y-%m-%d %H:%MZ").to_string(),
+        }
     }
 }
 

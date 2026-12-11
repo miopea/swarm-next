@@ -19,6 +19,20 @@ else the release carries.
 
 ## Next release
 
+This release has a database update: it adds the tables that hold the
+operator's recorded orders (schema 254). Nothing already stored changes.
+
+### New features
+
+- Swarm records the orders you give Queen, such as "only main workers
+  tonight", each with an end: a time you name, the end of your next Night
+  Watch window if you name none, or until you lift it. When you give one to
+  a worker or to Queen at their prompt, they file a card worded by Swarm, and
+  your press of Record this order records it; nothing they write records one
+  for you. Queen's every review lists the orders in force, and she cites the
+  one she acts on. Swarm does not yet hold her to an order by itself, and the
+  board's orders list comes in a later release.
+
 ## 1.33.0
 
 Swarm now installs on ARM machines, including WSL on a Windows laptop with an ARM processor. Queen grants the cards that are hers again, takes over work that has stopped moving, and is told how each item on her list can leave it. A reply Claude could not draft now says why.

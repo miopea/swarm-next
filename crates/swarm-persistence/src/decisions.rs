@@ -1317,6 +1317,13 @@ impl TaskStore {
         // stale_owned_work_attention -- one of the two live recovery
         // obligations forcing EVERY Queen run to Incomplete.
         park_when_operator_owes_the_action(&transaction, id, action)?;
+        // ADR 0247: the same equality check, on the order card's own button.
+        crate::operator_orders::record_when_pressed(
+            &transaction,
+            id,
+            action,
+            crate::decision_images::now(),
+        )?;
         crate::decision_clarification::cancel_queued(&transaction, id)?;
         transaction.execute(
             "INSERT INTO decision_deliveries (decision_id, worker_id, state)
