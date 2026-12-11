@@ -199,14 +199,49 @@ async fn run_claude(
         let _ = child.kill().await;
         return Err(ReplyAiError::TimedOut);
     };
-    if !status.map_err(|_| ReplyAiError::Failed)?.success() {
+    let status = status.map_err(|_| ReplyAiError::Failed)?;
+    let (stdout, overflowed) = stdout.map_err(|_| ReplyAiError::Failed)?;
+    if !status.success() {
+        // The result's subtype says why (a budget, a turn limit, an error during
+        // the turn) without carrying any of the text it was given.
+        tracing::warn!(
+            code = ?status.code(),
+            subtype = result_subtype(&stdout),
+            "a reply drafting turn did not finish"
+        );
         return Err(ReplyAiError::Failed);
     }
-    let (stdout, overflowed) = stdout.map_err(|_| ReplyAiError::Failed)?;
     if overflowed {
         return Err(ReplyAiError::InvalidResponse);
     }
-    parse_revision(&stdout)
+    parse_revision(&stdout).inspect_err(|_| {
+        tracing::warn!(
+            subtype = result_subtype(&stdout),
+            "a reply drafting turn returned no usable reply"
+        );
+    })
+}
+
+/// The Claude Code result's `subtype`, such as `error_max_budget_usd`: a word
+/// from the CLI's own vocabulary, so it can be logged where the reply cannot.
+fn result_subtype(bytes: &[u8]) -> &'static str {
+    #[derive(Deserialize)]
+    struct Envelope {
+        subtype: Option<String>,
+    }
+    match serde_json::from_slice::<Envelope>(bytes)
+        .ok()
+        .and_then(|envelope| envelope.subtype)
+        .as_deref()
+    {
+        Some("success") => "success",
+        Some("error_max_turns") => "error_max_turns",
+        Some("error_max_budget_usd") => "error_max_budget_usd",
+        Some("error_during_execution") => "error_during_execution",
+        Some("error_max_structured_output_retries") => "error_max_structured_output_retries",
+        Some(_) => "other",
+        None => "unreadable",
+    }
 }
 
 /// One tool-free, non-persistent, budgeted turn — the same shape the routing
@@ -497,6 +532,18 @@ mod tests {
     async fn an_empty_or_oversized_first_reply_request_never_reaches_claude() {
         assert!(write_first_reply("Original.", "  ").await.is_err());
         assert!(write_first_reply("", "write it").await.is_err());
+    }
+
+    #[test]
+    fn a_failed_turn_is_logged_by_its_subtype_and_never_its_text() {
+        assert_eq!(
+            result_subtype(br#"{"subtype":"error_max_budget_usd","result":"private words"}"#),
+            "error_max_budget_usd"
+        );
+        // An unknown subtype is named as other, so nothing the CLI prints is
+        // copied into the log.
+        assert_eq!(result_subtype(br#"{"subtype":"private words"}"#), "other");
+        assert_eq!(result_subtype(b"not json"), "unreadable");
     }
 
     #[cfg(unix)]

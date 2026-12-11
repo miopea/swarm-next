@@ -10101,13 +10101,7 @@ async fn revise_email_reply_draft(
         let context = email_reply_ai::first_reply_context(&task.description, &history.events);
         let written = email_reply_ai::write_first_reply(&context, &request.instruction)
             .await
-            .map_err(|error| {
-                ApiError::new(
-                    StatusCode::BAD_GATEWAY,
-                    "email_reply_revision_failed",
-                    error.to_string(),
-                )
-            })?;
+            .map_err(|error| email_reply_ai_failure(task_id, &error))?;
         return Ok((
             [(header::CACHE_CONTROL, "no-store")],
             Json(serde_json::json!({ "body": written })),
@@ -10141,18 +10135,30 @@ async fn revise_email_reply_draft(
     }
     let revised = email_reply_ai::revise_reply(&context, &request.instruction)
         .await
-        .map_err(|error| {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "email_reply_revision_failed",
-                error.to_string(),
-            )
-        })?;
+        .map_err(|error| email_reply_ai_failure(task_id, &error))?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({ "body": revised })),
     )
         .into_response())
+}
+
+/// A drafting turn that produced no reply, as the operator's card reads it.
+///
+/// ⚠️ MEASURED 2026-12-11: the operator pressed Revise on a card with no reply
+/// and read only "Runtime request returned 502". This answered 502 with the
+/// reason in its body, and Cloudflare, which fronts the Hive, serves its own
+/// page in place of an origin's 502 or 504, so the reason never reached the
+/// card. Nothing was logged either, so why that turn failed is not known. A 503
+/// passes through with its body, and the failure is logged with the task and
+/// the kind of failure, never the email or the draft.
+fn email_reply_ai_failure(task_id: TaskId, error: &email_reply_ai::ReplyAiError) -> ApiError {
+    tracing::warn!(%task_id, reason = %error, "an email reply was not drafted");
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "email_reply_revision_failed",
+        error.to_string(),
+    )
 }
 
 async fn send_email_reply(
@@ -28641,6 +28647,77 @@ mod tests {
                 .await;
         assert_eq!(view["managed_by"], "bundled");
         assert_eq!(view["client_id"], microsoft_oauth::BUNDLED_CLIENT_ID);
+    }
+
+    /// The operator read only "Runtime request returned 502" when a first reply
+    /// was not drafted: Cloudflare serves its own page for an origin's 502, so
+    /// the reason in the body never reached the card.
+    #[tokio::test]
+    async fn a_reply_not_drafted_says_why_through_the_proxy() {
+        let runtime = TempDir::new().unwrap();
+        let store = TaskStore::in_memory().unwrap();
+        let imported = store
+            .import_email_message(
+                &swarm_persistence::EmailMessageSnapshot {
+                    integration_id: "account-1",
+                    message_id: "message-1",
+                    conversation_id: "conversation-1",
+                    internet_message_id: Some("<one@example.test>"),
+                    subject: "Website issue",
+                    sender_name: "Reporter",
+                    sender_address: "reporter@example.test",
+                    received_at: 1_786_730_000,
+                    web_url: "https://outlook.office.com/mail/message-1",
+                    body_text: "The page is broken.",
+                    attachments: &[],
+                },
+                TaskPriority::Normal,
+            )
+            .unwrap();
+        let app = router(
+            AppState::default()
+                .with_terminal_host(
+                    HostClient::new(runtime.path().join("absent.sock")),
+                    "secret",
+                )
+                .with_task_store(store.clone()),
+        );
+        // No reply exists, so this asks for the first one. A blank instruction
+        // fails before any Claude turn starts, through the same answer a
+        // failed turn gives.
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/v1/tasks/{}/email/reply/revision",
+                        imported.task.id
+                    ))
+                    .header("authorization", "Bearer secret")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"instruction":"   "}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let status = response.status();
+        assert_ne!(status, StatusCode::BAD_GATEWAY, "Cloudflare replaces it");
+        assert_ne!(
+            status,
+            StatusCode::GATEWAY_TIMEOUT,
+            "Cloudflare replaces it"
+        );
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let body = response_json(response).await;
+        assert_eq!(body["code"], "email_reply_revision_failed");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("draft is unchanged")),
+            "{body}"
+        );
+        assert_eq!(store.email_reply_for_task(imported.task.id).unwrap(), None);
     }
 
     #[tokio::test]
