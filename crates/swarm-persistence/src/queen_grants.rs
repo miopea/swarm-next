@@ -8,7 +8,9 @@
 //! operator's, and so does one Queen hands to them.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use swarm_domain::{ControlRoomEventKind, DecisionRequestId, OperatorReason, WorkerId};
+use swarm_domain::{
+    ControlRoomEventKind, DecisionRequestId, OperatorReason, QueenHandOffBasis, WorkerId,
+};
 
 use crate::{TaskStore, TaskStoreError, insert_control_room_event};
 
@@ -188,6 +190,31 @@ fn queen_refusal(facts: &CardFacts, queen: WorkerId, on: bool) -> Option<&'stati
 
 /// Only Queen grants or hands on a card. The service checks the caller's role
 /// first; this holds the store to it too, so no other path can mint her grant.
+/// A ruling Queen cites is one the operator answered in this Hive: not her
+/// own grant, not a pending or withdrawn card, not another Hive's.
+fn require_operator_ruling(
+    connection: &Connection,
+    ruling: DecisionRequestId,
+) -> Result<(), TaskStoreError> {
+    let answered: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM decision_requests d
+             JOIN local_hive_identity l ON l.hive_id = d.hive_id AND l.singleton = 1
+             WHERE d.id = ?1 AND d.state = 'resolved'
+               AND d.resolved_by_operator_id IS NOT NULL)",
+        [ruling.to_string()],
+        |row| row.get(0),
+    )?;
+    if answered {
+        Ok(())
+    } else {
+        Err(TaskStoreError::QueenGrantRefused(
+            "source_decision_id is not a decision the operator resolved in this Hive. A rule \
+             in your own prompt, sweep or memory is not a ruling: grant the card, or ask \
+             the operator.",
+        ))
+    }
+}
+
 fn require_queen(connection: &Connection, queen: WorkerId) -> Result<(), TaskStoreError> {
     let is_queen: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM worker_profiles
@@ -325,16 +352,19 @@ impl TaskStore {
         self.get_decision_request(id)
     }
 
-    /// Queen hands a card she will not grant to the operator, saying why. It
-    /// joins their Needs you and notifies them as a new card would.
+    /// Queen hands a card she will not grant to the operator, saying on what
+    /// basis and why (ADR 0243). It joins their Needs you and notifies them as
+    /// a new card would.
     ///
     /// # Errors
-    /// `QueenGrantRefused` when the card is not hers; `DecisionAlreadyResolved`
-    /// and `DecisionNotFound` as for the operator.
+    /// `QueenGrantRefused` when the card is not hers, or when the ruling she
+    /// cites is not one the operator resolved; `DecisionAlreadyResolved` and
+    /// `DecisionNotFound` as for the operator.
     pub fn hand_command_to_operator(
         &self,
         queen: WorkerId,
         id: DecisionRequestId,
+        basis: QueenHandOffBasis,
         reason: &str,
         now: i64,
     ) -> Result<swarm_domain::DecisionRequest, TaskStoreError> {
@@ -349,6 +379,10 @@ impl TaskStore {
         if let Some(refusal) = queen_refusal(&facts, queen, enabled(&transaction)?) {
             return Err(TaskStoreError::QueenGrantRefused(refusal));
         }
+        if let QueenHandOffBasis::OperatorRuling(ruling) = basis {
+            require_operator_ruling(&transaction, ruling)?;
+        }
+        let reason = format!("{}. {reason}", basis.label());
         transaction.execute(
             "UPDATE decision_requests SET queen_handoff_at = ?2, queen_handoff_reason = ?3,
                  updated_at = unixepoch()
@@ -392,8 +426,8 @@ impl TaskStore {
 #[cfg(test)]
 mod tests {
     use swarm_domain::{
-        DecisionRequestKind, DecisionUrgency, NextMoveOwner, OperatorReason, ProviderKind, TaskId,
-        WorkerId, WorkerSessionId,
+        DecisionRequestId, DecisionRequestKind, DecisionUrgency, NextMoveOwner, OperatorReason,
+        ProviderKind, QueenHandOffBasis, TaskId, WorkerId, WorkerSessionId,
     };
 
     use super::{decode_reasons, encode_reasons};
@@ -651,7 +685,13 @@ mod tests {
                 .contains(&hive.worker)
         );
         hive.store
-            .hand_command_to_operator(hive.queen, filed.id, "Theirs.", 20)
+            .hand_command_to_operator(
+                hive.queen,
+                filed.id,
+                QueenHandOffBasis::Unsure,
+                "Theirs.",
+                20,
+            )
             .unwrap();
         assert!(
             hive.store
@@ -700,8 +740,13 @@ mod tests {
             Err(TaskStoreError::DecisionNotFound)
         ));
         assert!(matches!(
-            hive.store
-                .hand_command_to_operator(hive.queen, filed.id, "Theirs.", 20),
+            hive.store.hand_command_to_operator(
+                hive.queen,
+                filed.id,
+                QueenHandOffBasis::Unsure,
+                "Theirs.",
+                20
+            ),
             Err(TaskStoreError::DecisionNotFound)
         ));
         assert!(!use_grant(&hive.store, hive.worker), "nothing was granted");
@@ -738,10 +783,13 @@ mod tests {
                 .contains("only Queen")
             );
             assert!(
-                refusal(
-                    hive.store
-                        .hand_command_to_operator(granter, filed.id, "Theirs.", 20)
-                )
+                refusal(hive.store.hand_command_to_operator(
+                    granter,
+                    filed.id,
+                    QueenHandOffBasis::Unsure,
+                    "Theirs.",
+                    20
+                ))
                 .contains("only Queen")
             );
         }
@@ -863,12 +911,18 @@ mod tests {
             .unwrap();
         let handed = hive
             .store
-            .hand_command_to_operator(hive.queen, filed.id, "It deletes a storage account.", 30)
+            .hand_command_to_operator(
+                hive.queen,
+                filed.id,
+                QueenHandOffBasis::Operator(OperatorReason::IrreversibleDelete),
+                "It deletes a storage account.",
+                30,
+            )
             .unwrap();
         assert!(!handed.awaiting_queen);
         assert_eq!(
             handed.queen_handoff_reason.as_deref(),
-            Some("It deletes a storage account.")
+            Some("A delete that cannot be restored. It deletes a storage account.")
         );
         assert!(in_needs_you(&hive.store, filed.id));
         assert_eq!(owner(&hive), NextMoveOwner::Operator);
@@ -885,6 +939,78 @@ mod tests {
         assert!(
             use_grant(&hive.store, hive.worker),
             "the operator can still allow it"
+        );
+    }
+
+    /// A ruling is a basis for handing a card on only when the operator
+    /// resolved it (ADR 0243). From 2026-12-09 Queen handed on every write and
+    /// deploy under a "standing sweep rule" no decision said.
+    #[test]
+    fn a_ruling_queen_cites_is_one_the_operator_resolved() {
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+        let filed = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        let pending = hive
+            .store
+            .create_command_request(
+                &card(hive.worker, hive.task),
+                &[OperatorReason::Credentials],
+            )
+            .unwrap();
+        let granted = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        hive.store
+            .grant_command_as_queen(hive.queen, granted.id, "Reviewed.")
+            .unwrap();
+        for (cited, what) in [
+            (pending.id, "still pending"),
+            (granted.id, "Queen's own grant"),
+            (DecisionRequestId::new(), "no such decision"),
+        ] {
+            assert!(
+                refusal(hive.store.hand_command_to_operator(
+                    hive.queen,
+                    filed.id,
+                    QueenHandOffBasis::OperatorRuling(cited),
+                    "Your rule keeps writes with you.",
+                    20,
+                ))
+                .contains("not a decision the operator resolved"),
+                "{what}"
+            );
+            assert!(
+                hive.store
+                    .get_decision_request(filed.id)
+                    .unwrap()
+                    .awaiting_queen,
+                "{what}: the card is still Queen's"
+            );
+        }
+        hive.store
+            .resolve_decision_request(pending.id, GRANT_COMMAND_ACTION, "", "inbox")
+            .unwrap();
+        let handed = hive
+            .store
+            .hand_command_to_operator(
+                hive.queen,
+                filed.id,
+                QueenHandOffBasis::OperatorRuling(pending.id),
+                "Your ruling keeps this kind with you.",
+                30,
+            )
+            .unwrap();
+        assert!(!handed.awaiting_queen);
+        assert_eq!(
+            handed.queen_handoff_reason,
+            Some(format!(
+                "Your ruling {}. Your ruling keeps this kind with you.",
+                pending.id
+            ))
         );
     }
 }
