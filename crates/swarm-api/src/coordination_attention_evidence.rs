@@ -104,8 +104,12 @@ pub(super) async fn observe(
                 Ok(Some(mut identity)) if Some(identity.task_id) == item.task_id
                     && identity.worker_id == item.worker_id
                     && identity.session_id == item.session_id => {
-                    if let Some((_, snapshot)) = &signals && !snapshot.truncated {
-                        identity.terminal_revision = Some(terminal_revision(snapshot));
+                    if let Some((signals, snapshot)) = &signals && !snapshot.truncated {
+                        identity.terminal_revision = Some(terminal_revision(
+                            snapshot,
+                            signals.activity,
+                            crate::unix_timestamp(),
+                        ));
                     }
                     observation["recovery_identity"] = json!(identity);
                     observation["recovery_identity_status"] = json!("current");
@@ -124,8 +128,31 @@ pub(super) async fn observe(
         .await
 }
 
-fn terminal_revision(snapshot: &swarm_terminal::TerminalSnapshot) -> String {
+/// How long a recovery verdict on a working terminal holds while it keeps
+/// working (ADR 0245). The clock hour, so a terminal that works for ever, hung
+/// on one tool call, still comes back to Queen every hour.
+const WORKING_VERDICT_SECONDS: i64 = 3_600;
+
+/// What a recovery verdict was formed on, so it is saved and holds only while
+/// that is still true (ADR 0105).
+///
+/// A resting or waiting terminal is the whole screen, byte for byte: one line
+/// written uncovers the verdict. A working terminal is the fact that it is
+/// working, within the clock hour. Its bytes change every second, so the
+/// byte-for-byte fence refused every verdict on one: measured 2026-12-11, every
+/// assessment on 11 busy workers' rows was refused between Queen's read and
+/// her write, seconds apart, and her runs finished Incomplete (ADR 0245).
+fn terminal_revision(
+    snapshot: &swarm_terminal::TerminalSnapshot,
+    activity: ProviderActivity,
+    now: i64,
+) -> String {
     let mut digest = Sha256::new();
+    if activity == ProviderActivity::Active {
+        digest.update(b"swarm-recovery-terminal-working-v1");
+        digest.update(now.div_euclid(WORKING_VERDICT_SECONDS).to_be_bytes());
+        return format!("{:x}", digest.finalize());
+    }
     digest.update(b"swarm-recovery-terminal-v1");
     digest.update(snapshot.sequence.to_be_bytes());
     digest.update(snapshot.rows.to_be_bytes());
@@ -680,6 +707,9 @@ mod tests {
 
     #[test]
     fn terminal_recovery_identity_changes_with_output_geometry_and_truncation() {
+        fn revision(snapshot: &swarm_terminal::TerminalSnapshot) -> String {
+            terminal_revision(snapshot, ProviderActivity::Resting, 100)
+        }
         let original = swarm_terminal::TerminalSnapshot {
             sequence: 1,
             rows: 24,
@@ -687,21 +717,71 @@ mod tests {
             truncated: false,
             bytes: b"Working".to_vec(),
         };
-        let revision = terminal_revision(&original);
-        assert_eq!(revision, terminal_revision(&original));
-        assert_eq!(revision.len(), 64);
+        let unchanged = revision(&original);
+        assert_eq!(unchanged, revision(&original));
+        assert_eq!(unchanged.len(), 64);
         let mut changed = original.clone();
         changed.bytes = b"Done".to_vec();
-        assert_ne!(revision, terminal_revision(&changed));
+        assert_ne!(unchanged, revision(&changed));
         changed = original.clone();
         changed.sequence += 1;
-        assert_ne!(revision, terminal_revision(&changed));
+        assert_ne!(unchanged, revision(&changed));
         changed = original.clone();
         changed.columns += 1;
-        assert_ne!(revision, terminal_revision(&changed));
+        assert_ne!(unchanged, revision(&changed));
         changed = original;
         changed.truncated = true;
-        assert_ne!(revision, terminal_revision(&changed));
+        assert_ne!(unchanged, revision(&changed));
+    }
+
+    /// ADR 0245: a working terminal's verdict holds while it keeps working,
+    /// within the clock hour, whatever it draws. Resting or a new hour ends
+    /// it. On 2026-12-11 the byte fence refused every verdict on 11 busy
+    /// workers' rows.
+    #[test]
+    fn a_working_terminal_keeps_its_verdict_for_the_hour_whatever_it_draws() {
+        let read = swarm_terminal::TerminalSnapshot {
+            sequence: 1,
+            rows: 24,
+            columns: 80,
+            truncated: false,
+            bytes: b"Thinking".to_vec(),
+        };
+        let mut write = read.clone();
+        write.sequence += 40;
+        write.bytes = b"Thinking harder".to_vec();
+        let hour = 7 * WORKING_VERDICT_SECONDS;
+        let at_read = terminal_revision(&read, ProviderActivity::Active, hour + 10);
+        assert_eq!(
+            at_read,
+            terminal_revision(&write, ProviderActivity::Active, hour + 70),
+            "seconds later, still working"
+        );
+        assert_ne!(
+            at_read,
+            terminal_revision(
+                &write,
+                ProviderActivity::Active,
+                hour + WORKING_VERDICT_SECONDS
+            ),
+            "the next hour asks again"
+        );
+        for stopped in [
+            ProviderActivity::Resting,
+            ProviderActivity::AwaitingOperator,
+            ProviderActivity::Unknown,
+        ] {
+            assert_ne!(
+                at_read,
+                terminal_revision(&read, stopped, hour + 10),
+                "{stopped:?}"
+            );
+            assert_ne!(
+                terminal_revision(&read, stopped, hour + 10),
+                terminal_revision(&write, stopped, hour + 10),
+                "{stopped:?} is the screen, byte for byte"
+            );
+        }
     }
 
     #[test]
