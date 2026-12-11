@@ -7,6 +7,9 @@ your home directory, runs as you, and listens only on localhost.
 It runs on Intel and AMD machines (linux-x86_64) and on ARM machines
 (linux-aarch64), which includes WSL on a Windows laptop with an ARM processor.
 The install command below picks the right build for the machine it runs on.
+On a Windows laptop with an ARM processor, follow
+[install-windows-arm.md](install-windows-arm.md): it covers WSL, the tools a
+worker uses, and how to check each one is an ARM build.
 
 ## Install it
 
