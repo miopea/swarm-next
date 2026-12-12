@@ -254,6 +254,7 @@ pub use worker_engine_auto_update::WorkerEngineAutoUpdate;
 pub use worker_engine_updates::{
     WorkerEngineUpdateAttempt, WorkerEngineUpdateInitiator, WorkerEngineUpdateOutcome,
 };
+mod daily_notices;
 mod notices;
 pub use notices::NoticeRead;
 mod undrawn_writes;
@@ -629,7 +630,10 @@ const OPERATOR_ORDERS_SCHEMA_MARKER: i64 = 254;
 /// An order can be one Swarm holds itself to, "no spare workers", and the
 /// operator's usage limits for spare workers are kept (ADR 0250).
 const SPARE_WORKERS_SCHEMA_MARKER: i64 = 255;
-const CURRENT_SCHEMA_VERSION: i64 = SPARE_WORKERS_SCHEMA_MARKER;
+/// Each morning's two daily notices are recorded once posted, so a second
+/// pass or a reload never posts them again (ADR 0256).
+const DAILY_NOTICES_SCHEMA_MARKER: i64 = 256;
+const CURRENT_SCHEMA_VERSION: i64 = DAILY_NOTICES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5515,6 +5519,10 @@ fn migrate_worker_skill_schema_steps(
         // only, and the limits read as their defaults until the operator sets
         // them.
         crate::spare_workers::migrate_spare_workers(transaction, SPARE_WORKERS_SCHEMA_MARKER)?;
+    }
+    if schema_version < DAILY_NOTICES_SCHEMA_MARKER {
+        // Empty: no daily notice was posted before this step.
+        crate::daily_notices::migrate_daily_notices(transaction, DAILY_NOTICES_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12457,6 +12465,14 @@ mod tests {
                  AND EXISTS(SELECT 1 FROM pragma_table_info('operator_order_cards') WHERE name = 'kind')
                  AND EXISTS(SELECT 1 FROM sqlite_master
                      WHERE type = 'table' AND name = 'spare_worker_settings')",
+        },
+        // Each morning's daily notices, recorded once posted (ADR 0256).
+        SchemaStep {
+            table: "daily_notices",
+            artifact: "",
+            undo_sql: "DROP TABLE daily_notices;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'daily_notices')",
         },
     ];
 

@@ -44,6 +44,32 @@ fn prune(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Stores a notice whose text `validate_notice` accepts, inside the caller's
+/// transaction, and prunes past the bounds.
+pub(crate) fn insert(
+    tx: &Transaction<'_>,
+    posted_by: &str,
+    title: &str,
+    body: &str,
+    task_id: Option<TaskId>,
+    now: i64,
+) -> Result<NoticeId, TaskStoreError> {
+    let id = NoticeId::new();
+    tx.execute(
+        "INSERT INTO notices(id,title,body,task_id,posted_by,posted_at) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![
+            id.to_string(),
+            title.trim(),
+            body,
+            task_id.map(|task| task.to_string()),
+            posted_by,
+            now.max(0)
+        ],
+    )?;
+    prune(tx, now)?;
+    Ok(id)
+}
+
 /// What marking a notice read found.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoticeRead {
@@ -73,21 +99,9 @@ impl TaskStore {
         if let Err(refusal) = validate_notice(title, body) {
             return Ok(Err(refusal));
         }
-        let id = NoticeId::new();
         let mut connection = self.connection()?;
         let tx = connection.transaction()?;
-        tx.execute(
-            "INSERT INTO notices(id,title,body,task_id,posted_by,posted_at) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![
-                id.to_string(),
-                title.trim(),
-                body,
-                task_id.map(|task| task.to_string()),
-                posted_by.to_string(),
-                now.max(0)
-            ],
-        )?;
-        prune(&tx, now)?;
+        let id = insert(&tx, &posted_by.to_string(), title, body, task_id, now)?;
         tx.commit()?;
         Ok(Ok(id))
     }
