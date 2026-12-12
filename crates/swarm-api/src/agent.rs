@@ -984,7 +984,10 @@ struct AgentMcp {
 /// line.
 /// 65: `steps_left` on `swarm_record_deployment` (ADR 0266). A session holding
 /// the older schema cannot close released work that leaves steps.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 65;
+/// 66: wording only (ADR 0268). What each part of a task history or a listing
+/// means is in those two tools' descriptions, and no longer in every reply. A
+/// session holding the older text reads the same replies with less about them.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 66;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -994,7 +997,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 65;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 65.
+/// The served surface as of revision 65. Revision 66 moved wording only.
 /// Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
@@ -4464,12 +4467,15 @@ impl AgentMcp {
                     // prefixes unusable as identity, and picking one would hide
                     // it behind an answer that looks certain.
                     for (kind, id) in matches {
-                        named.push(json!({
+                        let mut record = json!({
                             "written": fragment,
                             "kind": kind,
                             "id": id,
-                            "ambiguous": matches.len() > 1,
-                        }));
+                        });
+                        if matches.len() > 1 {
+                            record["ambiguous"] = json!(true);
+                        }
+                        named.push(record);
                     }
                 }
                 if !named.is_empty()
@@ -4479,11 +4485,9 @@ impl AgentMcp {
                     object.insert(
                         "referenced_records_note".into(),
                         json!(
-                            "This task's text names a record by PART of its id, and every tool \
-                             that takes an id refuses a prefix. The full ids are resolved here so \
-                             you can read and act on them directly rather than routing through \
-                             Queen. `ambiguous` means the fragment matched more than one record: \
-                             check which one is meant before acting, and say so in your report."
+                            "The text names these by part of an id, and every tool refuses a \
+                             prefix: use the full ids. `ambiguous` means it matched more than \
+                             one: check which is meant, and say so."
                         ),
                     );
                 }
@@ -4731,17 +4735,16 @@ time, or read again before calling it current."
     const LISTING_PAGE_BYTES: usize = 40_000;
     /// How many recently closed tasks page 0 of a whole-board listing names
     /// (ADR 0143, ADR 0147). Fifty were 11,507 characters of the refused
-    /// listing, and twenty were a twelfth of every listing Queen read since
-    /// (ADR 0268).
-    const CLOSED_INDEX_ENTRIES: usize = 10;
+    /// listing.
+    const CLOSED_INDEX_ENTRIES: usize = 20;
     /// How much of a blocker note a brief entry carries.
     const BRIEF_NOTE_CHARS: usize = 240;
     /// How many settled decisions one page of the decision index lists
     /// (ADR 0145). Pending ones are never paged.
     const SETTLED_DECISIONS_PER_PAGE: i64 = 20;
 
-    /// How much of page 0 the one-line index of closed tasks may take. Ten
-    /// entries are about 2,000 bytes; this holds when titles are long.
+    /// How much of page 0 the one-line index of closed tasks may take. Twenty
+    /// entries are about 4,000 bytes; this holds when titles are long.
     const CLOSED_INDEX_BYTES: usize = 8 * 1024;
 
     /// The board as a reader lists it: open tasks in full or in brief, a page
@@ -5750,16 +5753,12 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
             json!({ "queue_place": order.queue_place, "reason": order.reason }),
         );
     }
+    // One given up still holds its task, so it is named with the open ones.
     let (done, waiting): (Vec<_>, Vec<_>) = task
         .prerequisites
         .iter()
         .filter(|prerequisite| !prerequisite.removed)
-        .partition(|prerequisite| {
-            matches!(
-                prerequisite.state,
-                TaskState::Completed | TaskState::Abandoned
-            )
-        });
+        .partition(|prerequisite| prerequisite.satisfied());
     if !waiting.is_empty() {
         let waiting = waiting
             .into_iter()
@@ -5774,7 +5773,7 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
         entry.insert("prerequisites".into(), json!(waiting));
     }
     if !done.is_empty() {
-        entry.insert("prerequisites_closed".into(), json!(done.len()));
+        entry.insert("prerequisites_done".into(), json!(done.len()));
     }
     // Delivered is the ordinary end of both, so only the others are news.
     if let Some(state) = &task.dispatch_state
@@ -6691,7 +6690,7 @@ fn request_decision_tool() -> Tool {
 fn list_tasks_tool() -> Tool {
     tool(
         "swarm_list_tasks",
-        "List durable tasks visible to this agent. Queen sees the Hive queue; a worker sees its own open tasks. Your own Active and Ready tasks are in full. Every other open task is in brief (`brief: true`): what it is, who holds it, where it stands and why it waits. Read any task in full with swarm_read_task_history before acting on it. A field that is not there is empty. In a brief entry, `wait` says what a blocked task needs, from whom and by when, and `blocked_note` is there only without one; `prerequisites` are the ones still open, and `prerequisites_closed` counts the rest; a delivery state is there only when it is not `delivered`; `amendments` counts corrections you have not read. `shared` names the workers of the repository a task is shared by: no worker holds it, Swarm hands it to the first of them to rest with no Active task and no better-placed Ready task of its own, a worker cannot take it itself, and started work is never shared. Open tasks come a page at a time, in board order: `pages` says how many there are, `open_total` how many open tasks they hold, and `next_page` the page to pass next while there is one. Read every page before saying what the board holds. Page 0 of a whole-board listing names the 10 most recently closed of `closed_total` in `closed`. `observed_at` is the unix-seconds moment the reply was READ: the board moves within minutes, so quote a count with its time or re-read before presenting it as current. A count that disagrees with someone else's is usually two different moments rather than two different boards.",
+        "List durable tasks visible to this agent. Queen sees the Hive queue; a worker sees its own open tasks. Your own Active and Ready tasks are in full. Every other open task is in brief (`brief: true`): what it is, who holds it, where it stands and why it waits. Read any task in full with swarm_read_task_history before acting on it. A field that is not there is empty or false. In a brief entry, `wait` says what a blocked task needs, from whom and by when, and `blocked_note` is there only without one; `prerequisites` are the ones not completed, and `prerequisites_done` counts the others; `amendments` counts corrections you have not read. `shared` names the workers of the repository a task is shared by: no worker holds it, Swarm hands it to the first of them to rest with no Active task and no better-placed Ready task of its own, a worker cannot take it itself, and started work is never shared. `dispatch_state` and `outcome_delivery_state` are there only when they are not `delivered`. Open tasks come a page at a time, in board order: `pages` says how many there are, `open_total` how many open tasks they hold, and `next_page` the page to pass next while there is one. Read every page before saying what the board holds. Page 0 of a whole-board listing names the 20 most recently closed of `closed_total` in `closed`, newest first. `observed_at` is the unix-seconds moment the reply was READ: the board moves within minutes, so quote a count with its time or re-read before presenting it as current. A count that disagrees with someone else's is usually two different moments rather than two different boards.",
         &json!({
             "type": "object",
             "properties": {
@@ -6952,7 +6951,7 @@ fn read_task_history_tool() -> Tool {
     tool(
         "swarm_read_task_history",
         "Read one task in full: the task, its activity log, its completion evidence AND the Queen-worker exchange on it. Read all of them before accepting or rejecting finished work. A worker reads its own tasks, and any task listed in `read_links` on one of them.\n\n\
-         A field that is not there is empty: nothing is recorded for it. `left_out` says what this reply left out and how to read it; without it, every event and message is here. `actor_kind`, `sender` or `recipient` `worker` with no id beside it is the worker the task is assigned to.\n\n\
+         A field that is not there is empty or false, and a delivery state that is not there is `delivered`. `left_out` says what this reply left out and how to read it; without it, every event and message is here. `actor_kind`, `sender` or `recipient` `worker` with no id beside it is the worker the task is assigned to.\n\n\
          `task` is the task with its amendments, so a closed or resting task's brief is read here. `events` is every state change and the complete note written with it, including a worker's handoff: outcome notifications carry only an excerpt, so this is where the whole report is. `evidence` is NOT in the log: a no-deployment claim, its approval and a recorded deployment write their own records and no event, so `events` that show no evidence do not mean there is none. An empty `evidence` means none was recorded. `independent_check` is the worker's check of its own commits (ADR 0171): not_checked, checked (verdict, what ran, findings) or stale (commits recorded after it, named in since); it is not there when the task built no code, and nothing is refused for a missing, failed or stale one.\n\n\
          `messages` is oldest first, and a message is not a state change. queued or held has not been typed into the recipient's terminal yet. uncertain, rejected, cancelled and resolved are different outcomes, not ordinary pending work. `held_behind` names the recipient's other Active task a queued message waits for: a worker gets messages about its other tasks only between tasks, so it arrives once that task leaves Active, and resending does not speed it up. A message about its own task in review or awaiting_release is never held this way (ADR 0149), nor one to the worker you named to release a task (ADR 0180). `reached_the_current_session` says only whether the session a message was delivered into is still open: false does NOT prove it was unread, since a resumed conversation may retain it. Never resend solely because the session ended, and never treat delivered as proof of comprehension, progress or an answered question: read the worker's latest answer, the evidence and the terminal first.",
         &json!({
@@ -8881,7 +8880,7 @@ mod tests {
     /// ADR 0143, ADR 0147: Queen's listing is the brief board too, and names
     /// only the most recent closed work.
     #[tokio::test]
-    async fn queen_reads_the_board_in_brief_with_the_last_ten_closed() {
+    async fn queen_reads_the_board_in_brief_with_the_last_twenty_closed() {
         let (bridge, store, queen_id, _, _) = setup();
         store
             .create_task_with_details(
@@ -8930,7 +8929,7 @@ mod tests {
         );
         assert_eq!(
             listing["closed"].as_array().map(Vec::len),
-            Some(10),
+            Some(20),
             "{response}"
         );
         assert_eq!(listing["closed_total"], 55, "{response}");
@@ -9016,6 +9015,160 @@ mod tests {
                 .contains("THE FINISHED AMENDMENT"),
             "{history}"
         );
+    }
+
+    /// ADR 0268. ⚠️ AN AGENT MUST NEVER TAKE A PARTIAL HISTORY FOR A WHOLE ONE:
+    /// what a limit leaves out is counted, and the same read without one gives
+    /// it, however often it is asked.
+    #[tokio::test]
+    async fn a_history_cut_by_its_limit_says_what_is_missing_and_how_to_read_it() {
+        let (bridge, store, queen_id, worker_id, _directory) = setup();
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Fern's work", "/workspace/petal")
+            .unwrap();
+        store.assign_task_to_worker(task.id, worker_id).unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        for (body, delivered) in [("First", true), ("Second", true), ("Third", false)] {
+            store
+                .send_task_message(
+                    task.id,
+                    swarm_persistence::MessageEnd::queen(),
+                    swarm_persistence::MessageEnd::worker(worker_id),
+                    body,
+                    10,
+                )
+                .unwrap();
+            if delivered {
+                let claim = store.claim_task_messages(11).unwrap().remove(0);
+                store
+                    .finish_task_message(
+                        &claim,
+                        swarm_persistence::TaskMessageResult::Delivered,
+                        12,
+                    )
+                    .unwrap();
+            }
+        }
+        let token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let read = async |arguments: Value| {
+            let response =
+                call_review_test_tool(bridge.clone(), &token, "swarm_read_task_history", arguments)
+                    .await;
+            assert_eq!(response["result"]["isError"], false, "{response}");
+            response["result"]["structuredContent"].clone()
+        };
+        let bodies = |history: &Value| {
+            history["messages"]
+                .as_array()
+                .unwrap_or_else(|| panic!("the exchange is listed: {history}"))
+                .iter()
+                .map(|message| message["body"].as_str().unwrap_or_default().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let short = read(json!({ "task_id": task.id, "limit": 1 })).await;
+        assert_eq!(bodies(&short), ["Third"], "{short}");
+        assert_eq!(short["truncated"], true, "{short}");
+        let left = short["left_out"].as_str().unwrap_or_default();
+        assert!(
+            left.contains("2 older delivered messages are not here")
+                && left.contains("Older events are not here"),
+            "both parts that are short are named: {short}"
+        );
+
+        for _ in 0..2 {
+            let whole = read(json!({ "task_id": task.id })).await;
+            assert_eq!(bodies(&whole), ["First", "Second", "Third"], "{whole}");
+            assert_eq!(whole["truncated"], false, "{whole}");
+            assert!(whole.get("left_out").is_none(), "{whole}");
+            assert_eq!(whole["task"]["title"], "Fern's work", "{whole}");
+            assert_eq!(
+                whole["evidence"],
+                json!({}),
+                "no evidence is said, not silent: {whole}"
+            );
+            assert!(
+                !whole.to_string().contains("null"),
+                "nothing in it says nothing: {whole}"
+            );
+        }
+    }
+
+    /// ADR 0268. A blocked task's wait says what its note would say again.
+    #[tokio::test]
+    async fn waiting_work_in_brief_says_what_it_needs_once() {
+        let (bridge, store, queen_id, worker_id, _directory) = setup();
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Waits on a vendor", "/workspace/petal")
+            .unwrap();
+        store.assign_task_to_worker(task.id, worker_id).unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        let worker_token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let recheck = chrono::DateTime::from_timestamp(crate::unix_timestamp() + 86_400, 0)
+            .unwrap()
+            .format("%Y-%m-%dT%H:%M:%SZ");
+        let blocked = call_review_test_tool(
+            bridge.clone(),
+            &worker_token,
+            "swarm_transition_task",
+            json!({ "task_id": task.id, "state": "blocked", "note": format!(
+                "THE WHOLE STORY.\nWaiting on: the vendor\nNeeds: a signed form\nRecheck: {recheck}"
+            ) }),
+        )
+        .await;
+        assert_eq!(blocked["result"]["isError"], false, "{blocked}");
+        let token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+
+        let response =
+            call_review_test_tool(bridge.clone(), &token, "swarm_list_tasks", json!({})).await;
+
+        let entry = &response["result"]["structuredContent"]["tasks"][0];
+        assert_eq!(entry["title"], "Waits on a vendor", "{response}");
+        assert_eq!(entry["wait"]["needs"], "a signed form", "{entry}");
+        assert_eq!(entry["wait"]["party"], "the vendor", "{entry}");
+        assert!(entry["wait"]["resume_at"].is_i64(), "{entry}");
+        assert!(entry["wait"].get("cleared").is_none(), "{entry}");
+        assert!(entry.get("blocked_note").is_none(), "{entry}");
+        assert!(!entry.to_string().contains("null"), "{entry}");
+    }
+
+    /// ADR 0268. A met prerequisite is a number and a delivery that arrived is
+    /// no news. ⚠️ ONE GIVEN UP IS NOT MET: it still holds its task, so it is
+    /// named, or nobody would see why the task does not move.
+    #[test]
+    fn a_brief_entry_counts_met_prerequisites_and_names_the_others() {
+        let store = TaskStore::in_memory().unwrap();
+        let mut task = store.create_task("Waits on two", "/workspace").unwrap();
+        let prerequisite = |title: &str, state: &str| {
+            serde_json::from_value(json!({
+                "prerequisite_id": TaskId::new(), "title": title, "state": state,
+                "removed": false, "reason": "", "created_at": 1,
+                "task_id": TaskId::new(), "assigned_worker_id": null,
+            }))
+        };
+        task.prerequisites = vec![
+            prerequisite("Done", "completed").expect("a closed prerequisite"),
+            prerequisite("Shipping", "awaiting_release").expect("an open prerequisite"),
+            prerequisite("Given up", "abandoned").expect("a prerequisite given up"),
+        ];
+        task.dispatch_state = Some(swarm_domain::TaskDispatchState::Delivered);
+        task.outcome_delivery_state = Some(swarm_domain::TaskOutcomeDeliveryState::Uncertain);
+
+        let entry = brief_board_entry(&task, 0, false);
+
+        assert_eq!(entry["prerequisites"].as_array().map(Vec::len), Some(2));
+        assert_eq!(entry["prerequisites"][0]["title"], "Shipping", "{entry}");
+        assert_eq!(entry["prerequisites"][1]["state"], "abandoned", "{entry}");
+        assert_eq!(entry["prerequisites_done"], 1, "{entry}");
+        assert!(entry.get("dispatch_state").is_none(), "{entry}");
+        assert_eq!(entry["outcome_delivery_state"], "uncertain", "{entry}");
     }
 
     /// The closed index's bound keeps its order: a long entry ends the index
@@ -9350,7 +9503,10 @@ mod tests {
         assert!(
             pointing["referenced_records_note"]
                 .as_str()
-                .is_some_and(|note| note.contains("refuses a prefix")),
+                .is_some_and(|note| note.contains(
+                    "refuses a \
+prefix"
+                )),
             "the note has to say why the fragment was useless, or the next \
              writer repeats it: {pointing}"
         );
@@ -14269,24 +14425,12 @@ mod tests {
             json!(workers[0].id.to_string())
         );
 
-        let listed = response_json(
-            handle(
-                bridge.clone(),
-                plain_state(),
-                mcp_request(
-                    Some(&queen_token),
-                    "tools/call",
-                    &json!({ "name": "swarm_list_tasks", "arguments": {} }),
-                ),
-            )
-            .await,
-        )
-        .await;
+        let listed =
+            call_review_test_tool(bridge.clone(), &queen_token, "swarm_list_tasks", json!({}))
+                .await;
         let listing = listed["result"]["structuredContent"].to_string();
-        assert!(
-            listing.contains(r#""shared":{"label":"fern","workers":["Fern","Fern 2"]}"#),
-            "a row names who it is shared with: {listed}"
-        );
+        let shared_row = r#""shared":{"label":"fern","workers":["Fern","Fern 2"]}"#;
+        assert!(listing.contains(shared_row), "{listed}");
         assert!(listing.contains("needs Claude in Chrome"), "{listed}");
     }
 
