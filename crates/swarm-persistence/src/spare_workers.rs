@@ -46,6 +46,23 @@ pub(crate) fn migrate_spare_workers(
     transaction.pragma_update(None, "user_version", version)
 }
 
+/// The spare workers Swarm would refuse to wake, as the last supervisor pass
+/// decided with the domain's own rule (ADR 0273). The rule needs the plan's
+/// usage, which only the API holds, so whose a queue is can be read in SQL only
+/// from what that rule last said. Every pass replaces the list whole, so a
+/// worker that left the roster leaves it too.
+pub(crate) fn migrate_held_spare_workers(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS held_spare_workers (
+             worker_id TEXT PRIMARY KEY
+         ) WITHOUT ROWID;",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
 /// Whether the live worker profile aliased `$worker` is spare: it counts
 /// towards its repository's workers and an older one does too. The oldest,
 /// by when it was made and then its id, is the main worker.
@@ -268,6 +285,38 @@ impl TaskStore {
         }
         transaction.commit()?;
         Ok(new)
+    }
+
+    /// Replaces the list of spare workers Swarm would refuse to wake, which
+    /// decides whose a queue past its limit is (ADR 0273). Whether it changed;
+    /// the boards and Queen's list are told only then.
+    ///
+    /// # Errors
+    /// Returns persistence errors.
+    pub fn set_held_spare_workers(&self, held: &[WorkerId]) -> Result<bool, TaskStoreError> {
+        let held = held
+            .iter()
+            .map(ToString::to_string)
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let stored = transaction
+            .prepare("SELECT worker_id FROM held_spare_workers")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<std::collections::BTreeSet<String>, _>>()?;
+        if stored == held {
+            return Ok(false);
+        }
+        transaction.execute("DELETE FROM held_spare_workers", [])?;
+        for worker in &held {
+            transaction.execute(
+                "INSERT INTO held_spare_workers (worker_id) VALUES (?1)",
+                [worker],
+            )?;
+        }
+        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        transaction.commit()?;
+        Ok(true)
     }
 
     /// Records each wake held for a spare worker in `held`, with why, as one

@@ -3699,10 +3699,12 @@ impl AgentMcp {
         task: swarm_domain::Task,
     ) -> Result<(swarm_domain::Task, Option<AnswerFields>), ApplicationError> {
         let store = self.tasks.store();
-        let routing = store.route_ready_task(task_id).unwrap_or_else(|error| {
-            tracing::warn!(task_id = %task_id, message = %error, "Ready work could not be routed");
-            None
-        });
+        let routing = store
+            .route_ready_task(task_id, crate::unix_timestamp())
+            .unwrap_or_else(|error| {
+                tracing::warn!(task_id = %task_id, message = %error, "Ready work could not be routed");
+                None
+            });
         let Some(routing) = routing else {
             return Ok((task, None));
         };
@@ -3711,7 +3713,13 @@ impl AgentMcp {
         } else {
             task
         };
-        let answer = ready_routing_answer(&routing, &task);
+        let yours = match &routing {
+            swarm_persistence::ReadyRouting::Shared(mark) => {
+                self.shared_work_is_yours(&task, mark)?
+            }
+            _ => None,
+        };
+        let answer = ready_routing_answer(&routing, &task, yours);
         Ok((task, Some(answer)))
     }
 
@@ -4639,6 +4647,32 @@ impl AgentMcp {
         Ok(values)
     }
 
+    /// Why shared work is on Queen's list although Swarm hands it over, or
+    /// `None` when it is not. It reads the owner the board and her finish read,
+    /// so an answer never says "you need not" about work her finish then names
+    /// (ADR 0273).
+    fn shared_work_is_yours(
+        &self,
+        task: &swarm_domain::Task,
+        mark: &swarm_persistence::SharedTaskMark,
+    ) -> Result<Option<&'static str>, ApplicationError> {
+        if task.next_move_owner != swarm_domain::NextMoveOwner::Queen {
+            return Ok(None);
+        }
+        let live = self.tasks.store().active_worker_sessions()?;
+        let any_live = mark
+            .workers
+            .iter()
+            .any(|worker| live.iter().any(|session| session.worker_id == worker.id));
+        Ok(Some(if any_live {
+            "It is on your list now: it is next in its queue, that queue has waited past two \
+             hours, and one of those workers is asleep that you may wake. Wake it with \
+             swarm_start_worker, or record why it stays asleep."
+        } else {
+            "It is on your list now: none of them is live. Wake one with swarm_start_worker."
+        }))
+    }
+
     /// What Queen is told when assigning shared a task (ADR 0198): who it is
     /// shared with, whether any of them can take it without her, and why a
     /// pin she asked for was declined (ADR 0200).
@@ -4661,7 +4695,7 @@ impl AgentMcp {
             .map(|worker| worker.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let what_happens = if mark.workers.iter().any(|worker| live.contains(&worker.id)) {
+        let mut what_happens = if mark.workers.iter().any(|worker| live.contains(&worker.id)) {
             format!(
                 "Shared in {} with {names}. No worker holds it: Swarm hands it to the first of \
                  them to rest with no better-placed work of its own. Ready work goes out by what \
@@ -4676,6 +4710,9 @@ impl AgentMcp {
                 mark.label
             )
         };
+        if let Some(yours) = self.shared_work_is_yours(task, mark)? {
+            what_happens = format!("{what_happens} {yours}");
+        }
         let mut value = written_task(task);
         if let Some(object) = value.as_object_mut() {
             object.insert("routing".into(), json!("shared"));
@@ -5708,6 +5745,7 @@ fn comes_back_answer(when: &swarm_persistence::ComesBack) -> String {
 fn ready_routing_answer(
     routing: &swarm_persistence::ReadyRouting,
     task: &swarm_domain::Task,
+    yours: Option<&str>,
 ) -> AnswerFields {
     use swarm_persistence::ReadyRouting;
     match routing {
@@ -5728,9 +5766,10 @@ fn ready_routing_answer(
                     json!(format!(
                         "Nobody held it, so Swarm shared it with the workers of {}: {}. The \
                          first of them to rest with no better-placed work of its own takes it. \
-                         You need not assign it.",
+                         {}",
                         mark.label,
-                        names.join(", ")
+                        names.join(", "),
+                        yours.unwrap_or("You need not assign it.")
                     )),
                 ),
             ]
@@ -14782,6 +14821,7 @@ prefix"
     async fn making_unheld_work_ready_routes_it_and_says_how() {
         let (bridge, store, queen_id, _worker_id, _) = setup();
         let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let mut fern = None;
         for (name, workspace, repository, position) in [
             ("Fern", "/workspace/fern", "/workspace/fern/.git", 2),
             ("Fern 2", "/workspace/fern-2", "/workspace/fern/.git", 3),
@@ -14799,6 +14839,7 @@ prefix"
             store
                 .set_worker_repository(worker.id, Some(repository))
                 .unwrap();
+            fern.get_or_insert(worker.id);
         }
         let make_ready = |workspace: &'static str| {
             let bridge = bridge.clone();
@@ -14823,6 +14864,20 @@ prefix"
                     .clone()
             }
         };
+
+        // With neither Fern live, the shared work is hers: her finish would
+        // name it, so her answer may not say she need not (ADR 0273).
+        let hers = make_ready("/workspace/fern-2").await;
+        assert_eq!(hers["next_move_owner"], json!("queen"), "{hers}");
+        let said = hers["what_happens"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("It is on your list now: none of them is live")
+                && !said.contains("need not"),
+            "{hers}"
+        );
+        store
+            .bind_worker_session(fern.unwrap(), swarm_domain::WorkerSessionId::new())
+            .unwrap();
 
         let pooled = make_ready("/workspace/fern-2").await;
         let single = make_ready("/workspace/moss").await;

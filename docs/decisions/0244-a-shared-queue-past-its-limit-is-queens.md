@@ -10,7 +10,9 @@
   and "If you cannot see the issue she never will see it."
 - Amends: ADR 0198 (who moves shared work).
 - Amended by: ADR 0262. The head is the first task in the ranking, and the two
-  hours count from the longest wait in its queue (decision 1).
+  hours count from the longest wait in its queue (decision 1). ADR 0273. A
+  sleeping spare worker whose wake Swarm would refuse does not make the queue
+  Queen's (decision 1).
 
 ## Context
 

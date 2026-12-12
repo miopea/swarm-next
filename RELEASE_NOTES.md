@@ -24,9 +24,9 @@ operator's recorded orders (schema 254), an order's kind and the spare
 worker limits (schema 255), which daily notices were written (schema 256),
 the ticket replies Queen posted (schema 257), what was undone (schema 258),
 the order Ready work goes in (schema 259), due dates and who a task affects
-(schema 260), what each repository finishes in a day (schema 261), and which
-of Queen's messages need an answer (schema 262). Nothing already stored
-changes.
+(schema 260), what each repository finishes in a day (schema 261), which of
+Queen's messages need an answer (schema 262), and which spare workers Swarm
+would not wake now (schema 263). Nothing already stored changes.
 
 ### New features
 
@@ -125,6 +125,10 @@ changes.
 
 ### Fixes
 
+- Queen no longer gets a waiting queue that she may not act on. While your order
+  or the plan's weekly usage keeps a repository's sleeping workers asleep, its
+  queue stays with the worker that is awake. Before, the first task of that queue
+  went to Queen, and all she could do was write down why the others stay asleep.
 - A task in Review that Queen has asked its worker about now shows the worker
   as the next to move, until that worker answers. It used to show Queen, and
   her reviews ended incomplete over work that was not hers. She now says with

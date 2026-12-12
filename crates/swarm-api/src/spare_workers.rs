@@ -136,6 +136,26 @@ async fn holds(
         .collect())
 }
 
+/// Keeps the list of spare workers Swarm would refuse to wake at `now`, which
+/// decides whose a queue past its limit is (ADR 0273): the same rule that
+/// refuses the wake. A pass that cannot read it leaves the last list standing.
+pub(crate) async fn record_held(state: &AppState, store: &TaskStore, now: i64) {
+    let held = match held_workers(state, store, now).await {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::warn!(message = %error.message, "held spare workers could not be read; whose their queues are stays as it was");
+            return;
+        }
+    };
+    match store.set_held_spare_workers(&held) {
+        Ok(true) => state.control_room_notify.notify_waiters(),
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(message = %error, "held spare workers could not be recorded; whose their queues are stays as it was");
+        }
+    }
+}
+
 /// The resting spare workers to stand down at `now`, and why; empty while a
 /// trusted reading of the plan's weekly usage is at or under the operator's
 /// stand-down limit. An unknown reading stops nobody. Resting is running
@@ -371,6 +391,45 @@ mod tests {
             None,
             "the order holds spare workers only"
         );
+    }
+
+    /// ADR 0273: the recorded list is the workers the wake is refused for, so
+    /// an order, and usage past the limit, each put the spare worker on it, and
+    /// lifting the last of them takes it off. The main worker is never on it.
+    #[tokio::test]
+    async fn the_held_list_is_the_workers_whose_wake_is_refused() {
+        let petal = petal();
+        queued(&petal);
+        let late = unix_timestamp() + 3 * 3600;
+        // Setting the list it already is changes nothing, which reads it.
+        let recorded =
+            |expected: &[WorkerId]| !petal.store.set_held_spare_workers(expected).unwrap();
+        assert!(recorded(&[]));
+
+        weekly(&petal.state, 50, late).await;
+        record_held(&petal.state, &petal.store, late).await;
+        assert!(recorded(&[]), "nothing holds the wake");
+
+        weekly(&petal.state, 75, late).await;
+        record_held(&petal.state, &petal.store, late).await;
+        assert!(recorded(&[petal.spare]), "usage holds it");
+
+        weekly(&petal.state, 50, late).await;
+        let order = petal
+            .store
+            .record_operator_order(
+                "No spare workers until the system is shown to work",
+                OrderEnd::UntilLifted,
+                Some(OrderKind::NoSpareWorkers),
+                late,
+            )
+            .unwrap();
+        record_held(&petal.state, &petal.store, late).await;
+        assert!(recorded(&[petal.spare]), "the order holds it");
+
+        petal.store.lift_operator_order(order.id, late).unwrap();
+        record_held(&petal.state, &petal.store, late).await;
+        assert!(recorded(&[]), "lifted, the wake is allowed again");
     }
 
     /// Above 85%, the resting spare workers stand down: running, with no

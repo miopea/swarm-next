@@ -1033,7 +1033,8 @@ const ACTIONABLE_TASKS: &str = concat!("task.removed_at IS NULL
                  -- Shared work is Swarm's to hand over while one of its
                  -- repository's workers is live, and Queen's when none is, or
                  -- when its queue's head has waited past its limit while one
-                 -- of them sleeps: she decides who wakes (ADR 0198, 0244).
+                 -- of them sleeps that she may wake: she decides who wakes
+                 -- (ADR 0198, 0244, 0273).
                  OR ", crate::shared_tasks::shared_work_for_queen!("task", ":now"), "
                  -- Awaiting release whose longest stay in its workspace has
                  -- waited past a day names nobody else who will act (ADR 0246).

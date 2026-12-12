@@ -61,10 +61,16 @@ pub(crate) use sharer;
 ///
 /// - no worker of its repository is live, so nobody Swarm could hand it to;
 /// - it heads its repository's queue, something in that queue has waited
-///   Ready two hours, and a worker of that repository is asleep. Queen decides
-///   whether that worker wakes. The head is the one Swarm hands over next
-///   (ADR 0262), and the wait is the queue's longest, so important work that
-///   keeps arriving does not start the two hours again.
+///   Ready two hours, and a worker of that repository is asleep that Swarm
+///   would let her wake (ADR 0273). Queen decides whether that worker wakes.
+///   The head is the one Swarm hands over next (ADR 0262), and the wait is the
+///   queue's longest, so important work that keeps arriving does not start the
+///   two hours again.
+///
+/// A sleeping spare worker that an order or the plan's usage holds is not one
+/// she can wake, so it does not make the queue hers: the live worker has it.
+/// Measured 2026-12-12: 253 of her 689 holds in 36 hours, on 69 tasks, only
+/// said that a worker stays asleep.
 ///
 /// Only the head counts, so a queue of 88 is one task on her list, not 88.
 /// Measured 2026-12-11: 88 tasks waited up to 20 hours behind the one worker
@@ -103,7 +109,8 @@ macro_rules! shared_work_for_queen {
             $crate::shared_tasks::sharer!("sleeper"),
             " AND NOT EXISTS (SELECT 1 FROM worker_sessions awake
                                   WHERE awake.worker_id = sleeper.id
-                                    AND awake.ended_at IS NULL))
+                                    AND awake.ended_at IS NULL)
+                             AND sleeper.id NOT IN (SELECT worker_id FROM held_spare_workers))
                        AND ",
             $task,
             ".id IS (SELECT head.id FROM tasks head
@@ -2227,6 +2234,58 @@ mod tests {
             .unwrap();
         assert!(!store.task_is_shared(older.id).unwrap());
         assert_eq!(owner(newer.id), NextMoveOwner::Queen);
+        store.release_worker_session(first).unwrap();
+    }
+
+    /// ADR 0273: a sleeping worker Swarm would refuse to wake does not make a
+    /// queue Queen's. The live worker has it, and it is hers again once the
+    /// wake is allowed. With nobody live it is hers either way. Measured
+    /// 2026-12-12: 253 of her 689 holds in 36 hours only said that a worker
+    /// stays asleep.
+    #[test]
+    fn a_queue_whose_sleeping_workers_may_not_wake_stays_with_its_live_worker() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let task = ready_task(&store, "Waited past its limit");
+        store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+        let now: i64 = {
+            let connection = store.connection().unwrap();
+            connection
+                .execute(
+                    "UPDATE task_activity SET occurred_at = unixepoch() - 3 * 3600
+                     WHERE task_id = ?1 AND to_state = 'ready'",
+                    [task.id.to_string()],
+                )
+                .unwrap();
+            connection
+                .query_row("SELECT unixepoch()", [], |row| row.get(0))
+                .unwrap()
+        };
+        let actionable =
+            || crate::queen_conductor::actionable_count(&store.connection().unwrap(), now).unwrap();
+        let owner = || store.get_task(task.id).unwrap().next_move_owner;
+        let first = live(&store, &family.first);
+        let hers = actionable();
+        assert_eq!(owner(), NextMoveOwner::Queen, "she may wake the second");
+
+        assert!(store.set_held_spare_workers(&[family.second.id]).unwrap());
+        assert_eq!(owner(), NextMoveOwner::Worker);
+        assert_eq!(actionable(), hers - 1, "her list reads the same rule");
+        assert!(
+            !store.set_held_spare_workers(&[family.second.id]).unwrap(),
+            "an unchanged list is written once"
+        );
+
+        store.release_worker_session(first).unwrap();
+        assert_eq!(owner(), NextMoveOwner::Queen, "nobody live can take it");
+        let first = live(&store, &family.first);
+        assert_eq!(owner(), NextMoveOwner::Worker);
+
+        assert!(store.set_held_spare_workers(&[]).unwrap());
+        assert_eq!(owner(), NextMoveOwner::Queen, "the wake is allowed again");
+        assert_eq!(actionable(), hers);
         store.release_worker_session(first).unwrap();
     }
 

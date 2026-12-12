@@ -11,6 +11,8 @@
   limit is Queen's), ADR 0238 (the plan's usage reading), ADR 0198 (the
   workers of one repository share its work), ADR 0038 (a wake for assigned
   work).
+- Amended by: ADR 0273. While a spare worker's wake is held, its repository's
+  queue stays with the live worker and is not on Queen's list.
 
 ## Context
 
