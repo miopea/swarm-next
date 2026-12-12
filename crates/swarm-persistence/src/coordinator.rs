@@ -275,11 +275,12 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                        -- NOT WHILE SOMETHING ELSE HOLDS IT, the holds that keep
                        -- the same review off Queen's list (ADR 0135, ADR 0241):
                        -- work that can still finish, a pending ruling, or a
-                       -- returned review its worker owes an answer on. Left
+                       -- review its worker owes: an answer to her return, or
+                       -- a report on her GO (ADR 0254). Left
                        -- out, these rows woke her for work that was not hers.
                        AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
                        AND NOT ", crate::task_waits::pending_decision_holds!("task"), "
-                       AND NOT ", crate::task_waits::returned_review_owed!("task"), ")
+                       AND NOT ", crate::task_waits::review_owed_by_worker!("task"), ")
                    -- Clears itself by the task being CLOSED, which is the
                    -- only act that answers it. Approving the evidence is what
                    -- created this record, so re-checking the evidence here

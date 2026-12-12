@@ -76,6 +76,11 @@ worker limits (schema 255). Nothing already stored changes.
   even when Swarm had already tried to deliver it. Her clear used to be
   refused, which kept the closed task on her list and left every review she
   ran unfinished.
+- Work Queen has approved is its worker's until the worker reports back.
+  Her GO used to leave the task on her list, and since she cannot put a
+  review on hold, none of her reviews could finish while approved work was
+  still waiting to be merged. The worker's next message to her on the task,
+  such as the merge report, makes it hers again.
 
 ## 1.33.0
 

@@ -502,4 +502,209 @@ mod tests {
             None
         );
     }
+
+    fn clock() -> i64 {
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+    }
+
+    /// Hands the fixture's task in for review, dated 100 seconds ago, so a GO
+    /// sent now falls after it and a later hand-in after the GO. Swarm dates
+    /// a move by the clock, in whole seconds.
+    fn in_review(hive: &Hive) {
+        hive.store
+            .transition_task(hive.task, TaskState::Active)
+            .unwrap();
+        hive.store
+            .transition_task(hive.task, TaskState::Review)
+            .unwrap();
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = occurred_at - 100 WHERE task_id = ?1",
+                [hive.task.to_string()],
+            )
+            .unwrap();
+    }
+
+    /// Whether the Review is Queen's, read the four ways that must agree:
+    /// its next move, what wakes her, her limit, and the "reviewed work
+    /// without evidence" alarm.
+    fn queens(hive: &Hive, now: i64) -> bool {
+        let owner = hive.store.get_task(hive.task).unwrap().next_move_owner;
+        // The store has one connection; it is released before the next call.
+        let (woken, late) = {
+            let connection = hive.store.connection().unwrap();
+            (
+                crate::queen_conductor::queen_wake_task_ids(&connection, now)
+                    .unwrap()
+                    .contains(&hive.task.to_string()),
+                crate::queen_limits::late_queen_work(&connection, now + 86_400)
+                    .unwrap()
+                    .iter()
+                    .any(|work| work.task_id == hive.task),
+            )
+        };
+        for candidate in hive
+            .store
+            .reviewed_work_without_evidence_candidates(now + 86_400, 60)
+            .unwrap()
+        {
+            hive.store
+                .record_reviewed_work_without_evidence_attention(&candidate, now + 86_400, 60)
+                .unwrap();
+        }
+        let alarmed = hive
+            .store
+            .current_coordinator_attention(now + 86_400)
+            .unwrap()
+            .iter()
+            .any(|attention| {
+                attention.kind == "reviewed_work_without_evidence_attention"
+                    && attention.task_id == Some(hive.task)
+            });
+        let hers = owner == swarm_domain::NextMoveOwner::Queen;
+        assert_eq!(
+            (woken, late, alarmed),
+            (hers, hers, hers),
+            "her wake, her limit and the alarm agree with the next move ({owner:?})"
+        );
+        hers
+    }
+
+    /// ⚠️ AN APPROVED REVIEW STAYED HERS (ADR 0254). After her GO the merge
+    /// and its report are the worker's, yet the Review named her. On
+    /// 2026-12-11, 109 of her runs finished incomplete over a Review she had
+    /// approved whose merge had not run, since a Review takes no hold.
+    #[test]
+    fn her_go_hands_a_review_to_its_worker_until_it_reports() {
+        let hive = hive();
+        in_review(&hive);
+        let now = clock();
+        assert!(queens(&hive, now), "the premise: a Review is hers to judge");
+
+        let (go, _) = hive
+            .store
+            .send_queen_go(hive.task, hive.worker, "GO, squash.", MERGE, now - 50)
+            .unwrap();
+        assert!(!queens(&hive, now), "her GO hands it to its worker");
+        let claims = hive.store.claim_task_messages(now).unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].message.message_id, go.id);
+        hive.store
+            .finish_task_message(&claims[0], crate::TaskMessageResult::Delivered, now)
+            .unwrap();
+        assert!(!queens(&hive, now), "and it stays the worker's once read");
+        hive.store
+            .message_queen_from_worker(hive.task, hive.worker, "Merged as abc123.", None, now - 40)
+            .unwrap();
+        assert!(queens(&hive, now), "the worker's report hands it back");
+
+        hive.store
+            .send_queen_go(hive.task, hive.worker, "GO again.", MERGE, now - 30)
+            .unwrap();
+        assert!(!queens(&hive, now), "a later GO hands it over again");
+        in_review(&hive);
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = ?2
+                 WHERE task_id = ?1 AND sequence = (SELECT MAX(sequence) FROM task_activity WHERE task_id = ?1)",
+                rusqlite::params![hive.task.to_string(), now - 10],
+            )
+            .unwrap();
+        assert!(
+            queens(&hive, now),
+            "handed in again after the GO, it is hers to judge again"
+        );
+    }
+
+    /// Her GO counts only while it stands: the worker's answer to a return
+    /// she sent after it, her withdrawal of an undelivered GO, or the task
+    /// going to another worker makes the Review hers again (ADR 0254).
+    #[test]
+    fn her_go_stops_counting_when_answered_withdrawn_or_reassigned() {
+        let answered = hive();
+        in_review(&answered);
+        let now = clock();
+        answered
+            .store
+            .send_queen_go(answered.task, answered.worker, "GO.", MERGE, now - 50)
+            .unwrap();
+        let request = answered
+            .store
+            .return_review_to_worker(answered.task, "The head moved. Which one?", now - 40)
+            .unwrap();
+        assert!(!queens(&answered, now), "a return keeps it the worker's");
+        answered
+            .store
+            .message_queen_from_worker(
+                answered.task,
+                answered.worker,
+                "New head abc123, checks running.",
+                Some(&request.id),
+                now - 30,
+            )
+            .unwrap();
+        assert!(
+            queens(&answered, now),
+            "the answer after her GO is hers to judge"
+        );
+
+        let withdrawn = hive();
+        in_review(&withdrawn);
+        let (go, _) = withdrawn
+            .store
+            .send_queen_go(withdrawn.task, withdrawn.worker, "GO.", MERGE, now - 50)
+            .unwrap();
+        assert!(!queens(&withdrawn, now));
+        assert!(
+            withdrawn
+                .store
+                .reconcile_task_message(&go.id, None, false, "Not yet: CI is red", now - 40)
+                .unwrap()
+        );
+        assert!(queens(&withdrawn, now), "a withdrawn GO hands nothing over");
+
+        let moved = hive();
+        in_review(&moved);
+        moved
+            .store
+            .send_queen_go(moved.task, moved.worker, "GO.", MERGE, now - 50)
+            .unwrap();
+        let other = moved
+            .store
+            .create_worker(
+                "Shop 2",
+                ProviderKind::ClaudeCode,
+                "/workspace/shop",
+                false,
+                2,
+            )
+            .unwrap()
+            .id;
+        moved
+            .store
+            .bind_worker_session(other, WorkerSessionId::new())
+            .unwrap();
+        moved
+            .store
+            .assign_task_to_worker(moved.task, other)
+            .unwrap();
+        assert_eq!(
+            moved.store.get_task(moved.task).unwrap().state,
+            TaskState::Review
+        );
+        assert!(
+            queens(&moved, now),
+            "a GO to the worker it left is no GO to the one it went to"
+        );
+    }
 }

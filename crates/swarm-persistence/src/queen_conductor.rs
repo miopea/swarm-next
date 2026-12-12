@@ -1008,10 +1008,10 @@ const ACTIONABLE_TASKS: &str = concat!("task.removed_at IS NULL
                  -- nothing.
                  -- Nor is a review its worker owes an answer on: Queen handed
                  -- it back, and the stalled-work alarm follows the worker
-                 -- (ADR 0241).
+                 -- (ADR 0241). Nor one whose worker owes her a report on her GO (ADR 0254).
                  (task.state IN ('draft','review')
                      AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
-                     AND NOT (task.state = 'review' AND ", crate::task_waits::returned_review_owed!("task"), "))
+                     AND NOT (task.state = 'review' AND ", crate::task_waits::review_owed_by_worker!("task"), "))
                  OR (task.state = 'blocked'
                      AND (task.blocked_until IS NULL OR task.blocked_until <= :now)
                      AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
