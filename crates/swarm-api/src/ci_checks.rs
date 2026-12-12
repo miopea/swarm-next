@@ -60,10 +60,18 @@ impl CheckReader for GhCli {
         repository: &str,
         sha: &str,
     ) -> Result<(Vec<CheckRunReading>, Vec<StatusReading>), String> {
-        let runs = Self::api(
+        let listed: Vec<ListedRun> = Self::api(
             &format!("repos/{repository}/commits/{sha}/check-runs?per_page=100"),
-            "[.check_runs[] | {id, name, status, conclusion}]",
+            "[.check_runs[] | {id, name, status, conclusion, suite: .check_suite.id}]",
         )?;
+        // ⚠️ A FAILED READ OF THE WORKFLOWS IS UNREADABLE CI, which says why,
+        // not runs by name alone, where one workflow's pass could hide
+        // another's failure without a word.
+        let workflows: Vec<WorkflowRun> = Self::api(
+            &format!("repos/{repository}/actions/runs?head_sha={sha}&per_page=100"),
+            "[.workflow_runs[] | {suite: .check_suite_id, path}]",
+        )?;
+        let runs = with_workflows(listed, &workflows);
         let statuses = Self::api(
             &format!("repos/{repository}/commits/{sha}/status"),
             "[.statuses[] | {context, state}]",
@@ -90,6 +98,41 @@ impl CheckReader for GhCli {
         required.dedup();
         required
     }
+}
+
+/// One check run as GitHub lists it, with the check suite that holds it.
+#[derive(serde::Deserialize)]
+struct ListedRun {
+    id: u64,
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    suite: Option<u64>,
+}
+
+/// One GitHub Actions workflow run: the check suite it made, and its file.
+#[derive(serde::Deserialize)]
+struct WorkflowRun {
+    suite: u64,
+    path: String,
+}
+
+/// Each run with the workflow whose run made its check suite (ADR 0285). A
+/// run whose suite no workflow made, such as another app's, has none.
+fn with_workflows(listed: Vec<ListedRun>, workflows: &[WorkflowRun]) -> Vec<CheckRunReading> {
+    listed
+        .into_iter()
+        .map(|run| CheckRunReading {
+            workflow: workflows
+                .iter()
+                .find(|workflow| Some(workflow.suite) == run.suite)
+                .map(|workflow| workflow.path.clone()),
+            id: run.id,
+            name: run.name,
+            status: run.status,
+            conclusion: run.conclusion,
+        })
+        .collect()
 }
 
 /// `owner/name` for a GitHub remote, or `None` for anything else.
@@ -416,6 +459,7 @@ mod tests {
         CheckRunReading {
             id: 0,
             name: name.to_owned(),
+            workflow: None,
             status: "completed".to_owned(),
             conclusion: Some(conclusion.to_owned()),
         }
@@ -439,6 +483,13 @@ mod tests {
             "release 1.17.2's manifest commit passed all four checks: {runs:?}"
         );
         assert!(runs.iter().all(|run| run.id > 0), "{runs:?}");
+        assert!(
+            runs.iter().all(|run| run
+                .workflow
+                .as_deref()
+                .is_some_and(|path| path.starts_with(".github/workflows/"))),
+            "every one of these runs came from a workflow: {runs:?}"
+        );
         let required = GhCli.required("miopea/swarm-next", "main");
         assert!(
             required.contains(&"rust".to_owned()) && required.contains(&"web".to_owned()),
@@ -453,6 +504,51 @@ mod tests {
                 .err()
                 .as_deref(),
             Some("this machine's gh login can't see that repository")
+        );
+    }
+
+    /// GitHub names an Actions check run after its job alone, so each run is
+    /// read with the workflow that made its check suite (ADR 0285).
+    #[test]
+    fn a_run_is_read_with_the_workflow_that_made_it() {
+        let listed = |id, suite| ListedRun {
+            id,
+            name: "build".to_owned(),
+            status: "completed".to_owned(),
+            conclusion: Some("success".to_owned()),
+            suite,
+        };
+        let workflows = [
+            WorkflowRun {
+                suite: 10,
+                path: ".github/workflows/ios.yml".to_owned(),
+            },
+            WorkflowRun {
+                suite: 20,
+                path: ".github/workflows/android.yml".to_owned(),
+            },
+        ];
+        let runs = with_workflows(
+            vec![
+                listed(1, Some(10)),
+                listed(2, Some(20)),
+                listed(3, Some(30)),
+                listed(4, None),
+            ],
+            &workflows,
+        );
+        let read: Vec<_> = runs
+            .iter()
+            .map(|run| (run.id, run.workflow.as_deref()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (1, Some(".github/workflows/ios.yml")),
+                (2, Some(".github/workflows/android.yml")),
+                (3, None),
+                (4, None),
+            ]
         );
     }
 

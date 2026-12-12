@@ -128,7 +128,9 @@ already stored changes.
   run that a newer push cancelled. That run now counts as whatever the same
   check said on the next push. Old runs no longer count once the same check
   has run again on the same commit. Where a branch names its required checks,
-  only those count.
+  only those count. Two workflows with a job of the same name, such as an iOS
+  and an Android build, are judged apart, so one's pass no longer hides the
+  other's failure.
 - A task blocked on another now says what it needs from it, and the board
   shows that beside the link. Queen and workers can no longer block a task
   only because another one should go first. That work stays Ready, where

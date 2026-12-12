@@ -59,10 +59,25 @@ pub struct CheckRunReading {
     #[serde(default)]
     pub id: u64,
     pub name: String,
+    /// The workflow file of the GitHub Actions run that made it, such as
+    /// `.github/workflows/ios.yml`. GitHub names an Actions check run after its
+    /// job alone, so two workflows with a job of one name give two runs of that
+    /// name, and this keeps them apart (ADR 0285). `None` for a run from
+    /// another app, which its name alone keeps apart.
+    #[serde(default)]
+    pub workflow: Option<String>,
     /// `queued`, `in_progress`, `completed`, and so on.
     pub status: String,
     /// Set once `status` is `completed`.
     pub conclusion: Option<String>,
+}
+
+impl CheckRunReading {
+    /// Whether `other` is a run of the same check: the same name, from the
+    /// same workflow.
+    fn same_check(&self, other: &Self) -> bool {
+        self.name == other.name && self.workflow == other.workflow
+    }
 }
 
 /// One commit status context, as read.
@@ -110,7 +125,9 @@ pub fn classify_checks(runs: &[CheckRunReading], statuses: &[StatusReading]) -> 
 /// Judges one commit's checks where its branch went on (ADR 0285).
 ///
 /// - Each check by its newest run on the commit: a check run again on the same
-///   commit is decided by the last run, as GitHub decides a required check.
+///   commit is decided by the last run, as GitHub decides a required check. A
+///   check is a name from one workflow, so two workflows' jobs of one name are
+///   judged apart, and named with their workflow's file.
 /// - A run GitHub cancelled by the same check on the commits after it, oldest
 ///   first: our repositories cancel a run when a newer push replaces it, and
 ///   nobody runs the old one again. A later run still going waits; a later run
@@ -138,11 +155,12 @@ pub fn classify_on_branch(
     let counts = |name: &String| !required_ran || required.contains(name);
     let mut failing = Vec::new();
     let mut waiting = Vec::new();
-    for run in newest.into_iter().filter(|run| counts(&run.name)) {
+    for run in newest.iter().copied().filter(|run| counts(&run.name)) {
+        let label = label(run, &newest);
         match deciding_run(run, later) {
-            Some(decided) if decided.status != "completed" => waiting.push(run.name.clone()),
+            Some(decided) if decided.status != "completed" => waiting.push(label),
             Some(decided) if passed(decided) => {}
-            _ => failing.push(run.name.clone()),
+            _ => failing.push(label),
         }
     }
     for status in statuses.iter().filter(|status| counts(&status.context)) {
@@ -163,18 +181,34 @@ pub fn unanswered_cancellations(
     runs: &[CheckRunReading],
     later: &[Vec<CheckRunReading>],
 ) -> Vec<String> {
-    newest_runs(runs)
-        .into_iter()
+    let newest = newest_runs(runs);
+    newest
+        .iter()
         .filter(|run| deciding_run(run, later).is_none())
-        .map(|run| run.name.clone())
+        .map(|run| label(run, &newest))
         .collect()
 }
 
-/// The newest run of each check, by name.
+/// A check's name, with its workflow's file where another workflow's check on
+/// the commit has the same name, as in `build (ios.yml)`.
+fn label(run: &CheckRunReading, newest: &[&CheckRunReading]) -> String {
+    let shared = newest
+        .iter()
+        .any(|other| other.name == run.name && other.workflow != run.workflow);
+    match run.workflow.as_deref() {
+        Some(path) if shared => {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            format!("{} ({file})", run.name)
+        }
+        _ => run.name.clone(),
+    }
+}
+
+/// The newest run of each check: of each name from each workflow.
 fn newest_runs(runs: &[CheckRunReading]) -> Vec<&CheckRunReading> {
     let mut newest: Vec<&CheckRunReading> = Vec::new();
     for run in runs {
-        match newest.iter_mut().find(|kept| kept.name == run.name) {
+        match newest.iter_mut().find(|kept| kept.same_check(run)) {
             Some(kept) if run.id >= kept.id => *kept = run,
             Some(_) => {}
             None => newest.push(run),
@@ -194,8 +228,9 @@ fn passed(run: &CheckRunReading) -> bool {
 }
 
 /// The run that decides a check: the run itself, or for a cancelled one the
-/// newest run of the same check on the first later commit that ran it and did
-/// not cancel it too. `None` while no later commit has answered it.
+/// newest run of the same check, from the same workflow, on the first later
+/// commit that ran it and did not cancel it too. `None` while no later commit
+/// has answered it.
 fn deciding_run<'a>(
     run: &'a CheckRunReading,
     later: &'a [Vec<CheckRunReading>],
@@ -208,7 +243,7 @@ fn deciding_run<'a>(
         .filter_map(|runs| {
             newest_runs(runs)
                 .into_iter()
-                .find(|other| other.name == run.name)
+                .find(|other| other.same_check(run))
         })
         .find(|other| !cancelled(other))
 }
@@ -382,6 +417,7 @@ mod tests {
         CheckRunReading {
             id: 0,
             name: name.to_owned(),
+            workflow: None,
             status: status.to_owned(),
             conclusion: conclusion.map(str::to_owned),
         }
@@ -478,6 +514,66 @@ mod tests {
             run_numbered(7, "check", "success"),
         ];
         assert_eq!(classify_checks(&broke, &[]), Some(failed(&["check"])));
+    }
+
+    /// GitHub names an Actions check run after its job alone, so two workflows
+    /// with a job of one name give two runs of that name. One commit had its
+    /// iOS build fail and its Android build pass two minutes later: by name
+    /// alone the pass hid the failure. Each is judged apart (ADR 0285).
+    #[test]
+    fn two_workflows_with_a_job_of_one_name_are_judged_apart() {
+        let from = |id, workflow: &str, conclusion| CheckRunReading {
+            workflow: Some(format!(".github/workflows/{workflow}")),
+            ..run_numbered(id, "build", conclusion)
+        };
+        let ios_failed = [
+            from(1, "ios.yml", "failure"),
+            from(2, "android.yml", "success"),
+        ];
+        assert_eq!(
+            classify_checks(&ios_failed, &[]),
+            Some(failed(&["build (ios.yml)"]))
+        );
+        let ios_again = [
+            from(1, "ios.yml", "failure"),
+            from(2, "android.yml", "success"),
+            from(3, "ios.yml", "success"),
+        ];
+        assert_eq!(
+            classify_checks(&ios_again, &[]),
+            Some(CiOutcome::Passed),
+            "a workflow run again on the commit is still judged by its newest run"
+        );
+        let stopped = [
+            from(1, "ios.yml", "cancelled"),
+            from(2, "android.yml", "success"),
+        ];
+        let on = |later: &[Vec<CheckRunReading>]| classify_on_branch(&stopped, &[], later, &[]);
+        assert_eq!(
+            on(&[vec![from(5, "android.yml", "success")]]),
+            Some(failed(&["build (ios.yml)"])),
+            "another workflow's job of that name has not answered it"
+        );
+        assert_eq!(
+            unanswered_cancellations(&stopped, &[]),
+            vec!["build (ios.yml)"]
+        );
+        assert_eq!(
+            on(&[vec![
+                from(5, "ios.yml", "success"),
+                from(6, "android.yml", "success")
+            ]]),
+            Some(CiOutcome::Passed)
+        );
+        let other_app = [
+            run("build", "completed", Some("failure")),
+            from(2, "android.yml", "success"),
+        ];
+        assert_eq!(
+            classify_checks(&other_app, &[]),
+            Some(failed(&["build"])),
+            "a run from another app keeps its name"
+        );
     }
 
     /// A run GitHub cancelled because a newer push replaced it is judged by the
