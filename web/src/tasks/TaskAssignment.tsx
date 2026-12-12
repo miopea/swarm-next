@@ -76,7 +76,7 @@ export default function TaskAssignment({ task, heldBriefing, workers, busy, onAs
       </div>
       {task.shared && (
         <p className="task-dispatch" role="status">
-          No worker holds this yet. Swarm hands it to the first of {task.shared.workers.map((worker) => worker.name).join(", ")} to rest with no work of its own.
+          No worker holds this yet. Swarm hands it to the first of {task.shared.workers.map((worker) => worker.name).join(", ")} to rest with no better-placed work of its own.
         </p>
       )}
       {task.pin && task.pin.worker_id === targetWorker?.id && (

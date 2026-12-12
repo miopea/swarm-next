@@ -7,6 +7,8 @@
   kind, and Shared work can be Blocked.
 - Date: 2026-12-04
 - Amended by: ADR 0262. Tasks go by rank, not in board order (decision 10).
+  And ADR 0265: a worker holding Ready work of its own is handed shared work
+  that is placed before it (decision 9).
 - Asked for by: the operator, on 2026-12-04, in chat. Two workers share one
   repository. One had caught up on its work and the other had a backlog, and
   the operator had to ask the first to ask Queen to move tasks across:

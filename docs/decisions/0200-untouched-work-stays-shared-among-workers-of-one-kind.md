@@ -9,6 +9,8 @@
   updated the task system to reflect all workers on a work tree to have
   acceses to ready work." Asked to fix the pins, they said: "Yes, fix the pins
   and make sure the system works end to end."
+- Amended by: ADR 0265. Blocking keeps a later batch back only when it needs what
+  the earlier one makes (decision 4). Order alone is the ranking's, by ADR 0262.
 - Relates to: ADR 0198 (workers in one repository share its untouched work),
   ADR 0119 (typed waits), ADR 0076 (prerequisites).
 

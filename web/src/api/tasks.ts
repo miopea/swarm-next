@@ -247,8 +247,8 @@ export type Task = {
   assigned_session_id: string | null;
   /**
    * Shared by the workers of one repository (ADR 0198): no worker holds it,
-   * and Swarm hands it to the first of `workers` to rest with no work of its
-   * own. Present on the board's list only.
+   * and Swarm hands it to the first of `workers` to rest with no better-placed
+   * work of its own. Present on the board's list only.
    */
   shared?: SharedTaskMark;
   /** Why this task was given to its worker alone, in a shared repository. */

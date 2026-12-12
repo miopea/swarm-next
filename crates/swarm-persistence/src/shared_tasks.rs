@@ -3,8 +3,8 @@
 //! A repository is shared while two or more counting workers work in it. Queen
 //! routing a task to one of them makes it Shared: it has no holder and names
 //! the repository instead. Each delivery pass hands Shared Ready work to the
-//! first of that repository's workers to rest with no work of its own, in one
-//! transaction per hand-over, so no task is ever taken twice.
+//! first of that repository's workers to rest with no better-placed work of
+//! its own, in one transaction per hand-over, so no task is ever taken twice.
 //!
 //! The history lines are the existing `assigned` and `unassigned` kinds with a
 //! sentence on each, so the domain, and with it the worker engine build, is
@@ -360,8 +360,9 @@ impl TaskStore {
     /// Ready work nobody holds is routed by its repository (ADR 0201), so what
     /// it shares is handed over in the same pass. Then each Shared Ready task,
     /// in ranked order (ADR 0262), goes to the first of its repository's
-    /// workers that is live, in `resting`,
-    /// unengaged, admitted by presence, and holds no Active or Ready task.
+    /// workers that is live, in `resting`, unengaged, admitted by presence,
+    /// holds no Active task, and has no Ready task of its own that is briefed
+    /// or placed better (ADR 0265).
     /// Each hand-over is its own transaction, and it takes the task only where
     /// the task is still Shared, so two passes cannot both take one task.
     ///
@@ -889,7 +890,7 @@ pub(crate) fn share_within(
         .map(|worker| worker.name.as_str())
         .collect::<Vec<_>>();
     let note = format!(
-        "{why}Shared with the workers of {}: {}. Swarm hands it to the first of them to rest with no work of its own.",
+        "{why}Shared with the workers of {}: {}. Swarm hands it to the first of them to rest with no better-placed work of its own.",
         mark.label,
         names.join(", ")
     );
@@ -912,60 +913,114 @@ struct HandOver {
     repository: String,
     worker_id: WorkerId,
     worker_name: String,
+    /// Whether the worker holds Ready work of its own that this goes before.
+    before_its_own: bool,
 }
 
-/// The next Shared Ready task in ranked order that a resting worker of its
-/// repository can take, with the first such worker in profile order.
+/// A live worker of a shared repository that could be handed its next task.
+struct FreeWorker {
+    id: String,
+    name: String,
+    /// The place of the best Ready work it holds that could start now.
+    own_next: Option<i64>,
+}
+
+impl FreeWorker {
+    /// Shared work goes to a worker only before the worker's own next task,
+    /// so the ranking decides between the two (ADR 0265).
+    fn takes(&self, place: i64) -> bool {
+        self.own_next.is_none_or(|own| place < own)
+    }
+}
+
+/// The resting workers of each shared repository that hold no Active task and
+/// have been briefed on none they have yet to start.
+///
+/// ⚠️ A BRIEFED TASK IS TAKEN, though it still reads Ready. Handing its worker
+/// a second one would brief it twice before it started either.
+fn free_workers(
+    transaction: &rusqlite::Transaction<'_>,
+    now: i64,
+    resting: &HashSet<WorkerSessionId>,
+) -> Result<HashMap<String, Vec<FreeWorker>>, TaskStoreError> {
+    let night_watch = crate::presence::operator_presence_from_connection(transaction, now)?.mode
+        == swarm_domain::PresenceMode::NightWatch;
+    let approved = ProviderKind::NIGHT_WATCH_APPROVED.map(|provider| provider.to_string());
+    let mut statement = transaction.prepare(concat!(
+        "SELECT profile.repository, live.session_id, profile.id, profile.name,
+                (SELECT min(held.place) FROM ready_places held
+                 JOIN tasks own ON own.id = held.task_id
+                 WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
+                   AND own.state = 'ready')
+         FROM worker_profiles profile
+         JOIN worker_sessions live ON live.worker_id = profile.id AND live.ended_at IS NULL
+         WHERE ",
+        sharer!("profile"),
+        " AND (NOT ?2 OR profile.provider IN (?3, ?4))
+           AND NOT EXISTS (SELECT 1 FROM worker_engagements engagement
+               WHERE engagement.worker_id = profile.id AND engagement.expires_at > ?1)
+           AND NOT EXISTS (SELECT 1 FROM tasks own
+               WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
+                 AND own.state = 'active')
+           AND NOT EXISTS (SELECT 1 FROM tasks own
+               JOIN task_assignments held ON held.task_id = own.id AND held.released_at IS NULL
+               JOIN task_dispatches brief ON brief.assignment_id = held.id
+               WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
+                 AND own.state = 'ready'
+                 AND brief.state IN ('dispatching', 'delivered', 'uncertain')
+                 AND brief.updated_at + ?5 > ?1)
+         ORDER BY profile.created_at, profile.id"
+    ))?;
+    let rows = statement
+        .query_map(
+            params![
+                now,
+                night_watch,
+                approved[0],
+                approved[1],
+                crate::task_dispatches::ABANDONED_BRIEF_SECONDS
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    FreeWorker {
+                        id: row.get(2)?,
+                        name: row.get(3)?,
+                        own_next: row.get(4)?,
+                    },
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut workers: HashMap<String, Vec<FreeWorker>> = HashMap::new();
+    for (repository, session_id, worker) in rows {
+        let resting_now = WorkerSessionId::from_str(&session_id)
+            .is_ok_and(|session_id| resting.contains(&session_id));
+        if resting_now {
+            workers.entry(repository).or_default().push(worker);
+        }
+    }
+    Ok(workers)
+}
+
+/// The next Shared Ready task in ranked order that a free worker of its
+/// repository takes before its own work. It goes to the one whose own next
+/// task is placed lowest, one with none first, then in profile order, so a
+/// worker with nothing to do is not passed over for one that has.
 fn next_hand_over(
     transaction: &rusqlite::Transaction<'_>,
     now: i64,
     resting: &HashSet<WorkerSessionId>,
 ) -> Result<Option<HandOver>, TaskStoreError> {
-    let night_watch = crate::presence::operator_presence_from_connection(transaction, now)?.mode
-        == swarm_domain::PresenceMode::NightWatch;
-    let approved = ProviderKind::NIGHT_WATCH_APPROVED.map(|provider| provider.to_string());
-    let mut workers: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    {
-        let mut statement = transaction.prepare(concat!(
-            "SELECT profile.repository, profile.id, profile.name, live.session_id
-             FROM worker_profiles profile
-             JOIN worker_sessions live ON live.worker_id = profile.id AND live.ended_at IS NULL
-             WHERE ",
-            sharer!("profile"),
-            " AND (NOT ?2 OR profile.provider IN (?3, ?4))
-               AND NOT EXISTS (SELECT 1 FROM worker_engagements engagement
-                   WHERE engagement.worker_id = profile.id AND engagement.expires_at > ?1)
-               AND NOT EXISTS (SELECT 1 FROM tasks own
-                   WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
-                     AND own.state IN ('active', 'ready'))
-             ORDER BY profile.created_at, profile.id"
-        ))?;
-        let rows = statement
-            .query_map(params![now, night_watch, approved[0], approved[1]], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (repository, worker_id, name, session_id) in rows {
-            let resting_now = WorkerSessionId::from_str(&session_id)
-                .is_ok_and(|session_id| resting.contains(&session_id));
-            if resting_now {
-                workers
-                    .entry(repository)
-                    .or_default()
-                    .push((worker_id, name));
-            }
-        }
-    }
+    let workers = free_workers(transaction, now, resting)?;
     if workers.is_empty() {
         return Ok(None);
     }
     let mut statement = transaction.prepare(concat!(
-        "SELECT t.id, t.shared_repository FROM tasks t
+        "SELECT t.id, t.shared_repository, ",
+        crate::ready_order::ready_place!("t"),
+        " AS place FROM tasks t
          WHERE t.shared_repository IS NOT NULL AND t.assigned_worker_id IS NULL
            AND t.state = 'ready' AND t.removed_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM task_decision_membership membership
@@ -975,23 +1030,30 @@ fn next_hand_over(
                LEFT JOIN tasks upstream ON upstream.id = p.prerequisite_id
                WHERE p.task_id = t.id AND (upstream.id IS NULL
                  OR upstream.removed_at IS NOT NULL OR upstream.state != 'completed'))
-         ORDER BY ",
-        crate::ready_order::ready_place!("t"),
-        ", t.id"
+         ORDER BY place, t.id"
     ))?;
     let tasks = statement
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (task_id, repository) in tasks {
-        if let Some((worker_id, worker_name)) =
-            workers.get(&repository).and_then(|workers| workers.first())
-        {
+    for (task_id, repository, place) in tasks {
+        let taker = workers
+            .get(&repository)
+            .into_iter()
+            .flatten()
+            .filter(|worker| worker.takes(place))
+            .min_by_key(|worker| std::cmp::Reverse(worker.own_next.unwrap_or(i64::MAX)));
+        if let Some(worker) = taker {
             return Ok(Some(HandOver {
                 task_id: parse_task_id(&task_id)?,
-                worker_id: parse_worker_id(worker_id)?,
-                worker_name: worker_name.clone(),
+                worker_id: parse_worker_id(&worker.id)?,
+                worker_name: worker.name.clone(),
+                before_its_own: worker.own_next.is_some(),
                 repository,
             }));
         }
@@ -1030,8 +1092,13 @@ fn hand_over_within(
         hand_over.worker_id,
         &TaskActivityActor::system(),
         &format!(
-            "Swarm handed this shared task to {}, which was resting with no work of its own.{why_first}",
-            hand_over.worker_name
+            "Swarm handed this shared task to {}, which was resting {}.{why_first}",
+            hand_over.worker_name,
+            if hand_over.before_its_own {
+                "and will start it before its own Ready work"
+            } else {
+                "with no work of its own"
+            }
         ),
     )?;
     transaction.execute(
@@ -1637,6 +1704,179 @@ mod tests {
             Vec::new(),
             "a worker holding Ready work takes no more"
         );
+    }
+
+    fn now(store: &TaskStore) -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn ready_at(store: &TaskStore, title: &str, priority: &str) -> swarm_domain::Task {
+        let task = ready_task(store, title);
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET priority = ?2 WHERE id = ?1",
+                rusqlite::params![task.id.to_string(), priority],
+            )
+            .unwrap();
+        task
+    }
+
+    /// A Ready task `worker` holds itself, beside its repository's shared work.
+    fn own_task(
+        store: &TaskStore,
+        worker: &swarm_domain::WorkerProfile,
+        title: &str,
+        priority: &str,
+    ) -> swarm_domain::Task {
+        let task = ready_at(store, title, priority);
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        task
+    }
+
+    fn shared_task(
+        store: &TaskStore,
+        family: &Family,
+        title: &str,
+        priority: &str,
+    ) -> swarm_domain::Task {
+        let task = ready_at(store, title, priority);
+        let (_, routing) = store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+        assert!(matches!(routing, TaskRouting::Shared { .. }), "{routing:?}");
+        task
+    }
+
+    /// ADR 0265. Workers blocked their own Ready work only so that a better
+    /// task could reach them, because holding any kept all shared work away.
+    #[test]
+    fn better_placed_shared_work_goes_before_a_resting_workers_own() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let own = own_task(&store, &family.first, "Can wait", "low");
+        let worse = shared_task(&store, &family, "Later", "low");
+        let better = shared_task(&store, &family, "Matters", "high");
+        let now = now(&store);
+        let resting = HashSet::from([first]);
+
+        let pass = store.settle_shared_work(now, &resting).unwrap();
+
+        assert_eq!(
+            pass.handed_over,
+            vec![(better.id, family.first.id)],
+            "the better one, and not the one its own work goes before"
+        );
+        assert_eq!(
+            last_note(&store, better.id),
+            "Swarm handed this shared task to Petal, which was resting and will start it before \
+             its own Ready work. It went first: high priority."
+        );
+        assert_eq!(
+            shared_repository(&store, worse.id).as_deref(),
+            Some(REPOSITORY)
+        );
+        let briefed = store.claim_task_dispatches(now, &HashSet::new()).unwrap();
+        assert_eq!(
+            briefed
+                .iter()
+                .map(|brief| brief.task_id)
+                .collect::<Vec<_>>(),
+            vec![better.id],
+            "one briefing, for the better task; {} waits its turn",
+            own.title
+        );
+    }
+
+    #[test]
+    fn a_worker_with_nothing_of_its_own_takes_shared_work_before_one_that_has() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let second = live(&store, &family.second);
+        own_task(&store, &family.first, "Can wait", "low");
+        let only = shared_task(&store, &family, "Matters", "high");
+        let now = now(&store);
+
+        let pass = store
+            .settle_shared_work(now, &HashSet::from([first, second]))
+            .unwrap();
+
+        assert_eq!(
+            pass.handed_over,
+            vec![(only.id, family.second.id)],
+            "both then have work: the first its own, the second this"
+        );
+    }
+
+    /// A briefed task still reads Ready until its worker starts it.
+    #[test]
+    fn a_worker_briefed_on_its_own_work_is_not_handed_a_second_task() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        own_task(&store, &family.first, "Just briefed", "low");
+        let now = now(&store);
+        let briefed = store.claim_task_dispatches(now, &HashSet::new()).unwrap();
+        assert_eq!(briefed.len(), 1);
+        let better = shared_task(&store, &family, "Matters", "high");
+        let resting = HashSet::from([first]);
+
+        let claimed = store.settle_shared_work(now, &resting).unwrap();
+        assert_eq!(
+            claimed.handed_over,
+            Vec::new(),
+            "its briefing is on the way"
+        );
+        assert!(
+            store
+                .complete_task_dispatch(&briefed[0].assignment_id, briefed[0].generation, now)
+                .unwrap()
+        );
+        let delivered = store.settle_shared_work(now + 60, &resting).unwrap();
+        assert_eq!(delivered.handed_over, Vec::new(), "and has arrived");
+
+        // Never started, it stops holding the worker as it stops holding the
+        // rest of that worker's queue.
+        let given_up = store
+            .settle_shared_work(
+                now + crate::task_dispatches::ABANDONED_BRIEF_SECONDS,
+                &resting,
+            )
+            .unwrap();
+        assert_eq!(given_up.handed_over, vec![(better.id, family.first.id)]);
+    }
+
+    #[test]
+    fn own_work_that_cannot_start_does_not_keep_shared_work_away() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let held = own_task(&store, &family.first, "Needs the other", "high");
+        let upstream = store.create_task("Not done", "/projects/petal").unwrap();
+        store
+            .add_task_prerequisite(
+                held.id,
+                upstream.id,
+                "The column it adds",
+                &TaskActivityActor::operator(),
+                1,
+            )
+            .unwrap();
+        let low = shared_task(&store, &family, "Can start", "low");
+        let now = now(&store);
+
+        let pass = store
+            .settle_shared_work(now, &HashSet::from([first]))
+            .unwrap();
+
+        assert_eq!(pass.handed_over, vec![(low.id, family.first.id)]);
     }
 
     #[test]

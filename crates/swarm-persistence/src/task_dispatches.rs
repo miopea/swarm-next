@@ -17,7 +17,7 @@ const MAX_PENDING_DISPATCHES: i64 = 256;
 /// A worker acting on a briefing leaves Ready within seconds, so this is not a
 /// race against normal work: it is the line between "still reading it" and
 /// abandoned. The stall that prompted it had been Ready for fifteen hours.
-const ABANDONED_BRIEF_SECONDS: i64 = 30 * 60;
+pub(crate) const ABANDONED_BRIEF_SECONDS: i64 = 30 * 60;
 const MAX_DISPATCH_ATTEMPTS: i64 = 3;
 
 pub(super) fn migrate_generation(

@@ -109,7 +109,8 @@ after it took 6 milliseconds.
 
 ## Not addressed here
 
-- Asking why when a task is blocked on another only to order it.
+- Asking why when a task is blocked on another only to order it (added by ADR
+  0265).
 - Showing each repository's rate on the board.
 
 ## Tests

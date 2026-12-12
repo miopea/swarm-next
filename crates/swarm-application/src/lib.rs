@@ -3316,7 +3316,8 @@ impl TaskService {
     /// Queen owns cross-worker prerequisites; workers must ask her to route them.
     ///
     /// # Errors
-    /// Denies ordinary workers and propagates atomic graph validation failures.
+    /// Denies ordinary workers, refuses a link whose reason is only which task
+    /// goes first (ADR 0265), and propagates atomic graph validation failures.
     pub fn change_task_prerequisite(
         &self,
         principal: AgentPrincipal,
@@ -3324,6 +3325,11 @@ impl TaskService {
         now: i64,
     ) -> Result<Task, ApplicationError> {
         require_queen(principal)?;
+        if matches!(change.operation, swarm_domain::PrerequisiteOperation::Add) {
+            let state = self.store.get_task(change.task_id)?.state;
+            swarm_domain::refuse_only_order(&change.reason, state)
+                .map_err(|error| ApplicationError::TransitionNotPermitted(error.to_string()))?;
+        }
         let actor = TaskActivityActor::worker(principal.worker_id);
         self.apply_prerequisite_change(&actor, change, now)?;
         self.block_active_work_on_its_new_prerequisite(change, &actor)
@@ -4446,15 +4452,19 @@ impl TaskService {
     /// does not check who is asking; `transition_task` proves the task is the
     /// caller's own before calling it. Moving this call above that check would
     /// let a worker annotate somebody else's work.
+    ///
+    /// A new link to a task keeps what the note says this one needs from it,
+    /// and a note that does not say is refused before anything is written
+    /// (ADR 0265).
     fn record_named_blocker(
         &self,
         principal: AgentPrincipal,
         task_id: TaskId,
         blocker: BlockerLink,
+        note: &str,
         now: i64,
     ) -> Result<(), ApplicationError> {
         let actor = TaskActivityActor::worker(principal.worker_id);
-        let reason = "Named by the assigned worker while blocking its own task.";
         // NAMING A LINK THE TASK ALREADY HAS IS NOT A CHANGE (ADR 0152). The
         // store refuses a second add with a different reason as a conflict, and
         // a draft Queen had already put behind a prerequisite is blocked by
@@ -4474,13 +4484,16 @@ impl TaskService {
                     .iter()
                     .any(|link| link.decision_id == decision_id) => {}
             BlockerLink::Prerequisite(prerequisite_id) => {
+                let state = self.store.get_task(task_id)?.state;
+                let need = swarm_domain::prerequisite_need(note, state)
+                    .map_err(|error| ApplicationError::TransitionNotPermitted(error.to_string()))?;
                 self.apply_prerequisite_change(
                     &actor,
                     &swarm_domain::TaskPrerequisiteChange {
                         task_id,
                         prerequisite_id,
                         operation: swarm_domain::PrerequisiteOperation::Add,
-                        reason: reason.to_owned(),
+                        reason: need.to_owned(),
                     },
                     now,
                 )?;
@@ -4504,7 +4517,8 @@ impl TaskService {
                         task_id,
                         decision_id,
                         operation: swarm_domain::TaskDecisionLinkOperation::Add,
-                        reason: reason.to_owned(),
+                        reason: "Named by the assigned worker while blocking its own task."
+                            .to_owned(),
                         expected_evidence_revision,
                     },
                     now,
@@ -4759,7 +4773,7 @@ impl TaskService {
             // named — the requirement is unchanged, only its affordance.
             if target == TaskState::Blocked {
                 if let Some(blocker) = blocker {
-                    self.record_named_blocker(principal, task_id, blocker, now)?;
+                    self.record_named_blocker(principal, task_id, blocker, note, now)?;
                 }
                 self.refuse_a_block_nobody_owns(task_id, note, now)?;
             }
@@ -4771,7 +4785,7 @@ impl TaskService {
         if target == TaskState::Blocked {
             if let Some(blocker) = blocker {
                 self.refuse_a_draft_link_to_finished_work(task_id, blocker)?;
-                self.record_named_blocker(principal, task_id, blocker, now)?;
+                self.record_named_blocker(principal, task_id, blocker, note, now)?;
             }
             self.refuse_a_block_nobody_owns(task_id, note, now)?;
         }
@@ -7748,7 +7762,7 @@ mod tests {
                 worker_principal,
                 task.id,
                 TaskState::Blocked,
-                "Waiting on the other task",
+                "Waiting on the other task\nNeeds from it: the column it adds",
                 Some(BlockerLink::Prerequisite(waits_on.id)),
                 1,
             )
@@ -7759,6 +7773,142 @@ mod tests {
             service.store.task_has_live_blocker(task.id).unwrap(),
             "the link must actually be recorded, not merely accepted"
         );
+    }
+
+    /// ADR 0265. Work parked behind other work only for its order looked like
+    /// work that cannot start, and hid from whoever was free.
+    #[test]
+    fn a_worker_blocking_ready_work_on_a_task_says_what_it_needs_from_it() {
+        let (service, queen, worker) = setup();
+        let (task, principal) = worker_active_on(&service, &queen, &worker, "Export the orders");
+        service
+            .store
+            .transition_task(task, TaskState::Blocked)
+            .unwrap();
+        service
+            .store
+            .transition_task(task, TaskState::Ready)
+            .unwrap();
+        let upstream = service
+            .store
+            .create_task("Record when an order is paid", "/workspace/petal")
+            .unwrap();
+        let block = |note: &str, at: i64| {
+            service.transition_task_naming_blocker(
+                principal,
+                task,
+                TaskState::Blocked,
+                note,
+                Some(BlockerLink::Prerequisite(upstream.id)),
+                at,
+            )
+        };
+
+        for (note, says) in [
+            ("Waits on the paid date.", "Needs from it: <"),
+            (
+                "Parked.\nNeeds from it: nothing, that one goes first",
+                "not a place in the queue",
+            ),
+        ] {
+            match block(note, 10) {
+                Err(ApplicationError::TransitionNotPermitted(reason)) => {
+                    assert!(reason.contains(says), "{reason}");
+                    assert!(reason.contains("swarm_promote_task"), "{reason}");
+                }
+                other => panic!("{note:?} must be refused, got {other:?}"),
+            }
+            assert_eq!(
+                service.store.get_task(task).unwrap().state,
+                TaskState::Ready
+            );
+            assert!(
+                service.store.task_prerequisites(task).unwrap().is_empty(),
+                "a refused block leaves no link behind"
+            );
+        }
+
+        let blocked = block(
+            "Waits on the paid date.\nNeeds from it: the paid_at column it adds to orders",
+            20,
+        )
+        .expect("it says what is missing");
+        assert_eq!(blocked.state, TaskState::Blocked);
+        assert_eq!(
+            service.store.task_prerequisites(task).unwrap()[0].reason,
+            "the paid_at column it adds to orders",
+            "the board shows the need, not a fixed sentence"
+        );
+    }
+
+    /// Active work has no move back to Ready, so a block is still how it steps
+    /// aside for work that must go first.
+    #[test]
+    fn active_work_may_step_aside_for_a_task_that_goes_first() {
+        let (service, queen, worker) = setup();
+        let (task, principal) = worker_active_on(&service, &queen, &worker, "Tidy the labels");
+        let urgent = service
+            .store
+            .create_task("Payments fail", "/workspace/petal")
+            .unwrap();
+
+        let blocked = service
+            .transition_task_naming_blocker(
+                principal,
+                task,
+                TaskState::Blocked,
+                "Needs from it: nothing, Queen ordered that the other one goes first",
+                Some(BlockerLink::Prerequisite(urgent.id)),
+                10,
+            )
+            .expect("it has nowhere else to go");
+        assert_eq!(blocked.state, TaskState::Blocked);
+    }
+
+    #[test]
+    fn queen_cannot_link_waiting_work_only_to_order_it() {
+        let (service, queen, worker) = setup();
+        let queen_principal = AgentPrincipal::from(&queen);
+        let ready = |title: &str| {
+            let task = service.store.create_task(title, &worker.workspace).unwrap();
+            service
+                .store
+                .transition_task(task.id, TaskState::Ready)
+                .unwrap()
+        };
+        let (later, sooner) = (ready("Later"), ready("Sooner"));
+        let mut change = swarm_domain::TaskPrerequisiteChange {
+            task_id: later.id,
+            prerequisite_id: sooner.id,
+            operation: swarm_domain::PrerequisiteOperation::Add,
+            reason: "Low priority; taken after the other cards.".into(),
+        };
+
+        match service.change_task_prerequisite(queen_principal, &change, 10) {
+            Err(ApplicationError::TransitionNotPermitted(reason)) => {
+                assert!(reason.contains("swarm_promote_task"), "{reason}");
+            }
+            other => panic!("order is not a prerequisite, got {other:?}"),
+        }
+        assert!(
+            service
+                .store
+                .task_prerequisites(later.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        change.reason = "Reads the rows it writes".into();
+        service
+            .change_task_prerequisite(queen_principal, &change, 11)
+            .expect("a need is a prerequisite");
+        // Undoing an order link says why in the same words.
+        change.operation = swarm_domain::PrerequisiteOperation::Remove;
+        change.reason = "It only meant that one goes first".into();
+        let unlinked = service
+            .change_task_prerequisite(queen_principal, &change, 12)
+            .expect("taking a link away is never refused for its words");
+        assert!(unlinked.prerequisites.is_empty());
     }
 
     /// ⚠️ THE REQUIREMENT IS UNCHANGED; ONLY ITS AFFORDANCE MOVED.
@@ -7883,7 +8033,7 @@ mod tests {
                 worker_principal,
                 task,
                 TaskState::Blocked,
-                "Waiting on the new work",
+                "Waiting on the new work\nNeeds from it: the endpoint it serves",
                 Some(BlockerLink::Prerequisite(open.id)),
                 3,
             )
@@ -8169,7 +8319,7 @@ mod tests {
             queen_principal,
             unowned.id,
             TaskState::Blocked,
-            "Waits on batch 1.",
+            "Waits on batch 1.\nNeeds from it: the rows it writes",
             Some(BlockerLink::Prerequisite(upstream.id)),
             10,
         ) {
@@ -8191,7 +8341,7 @@ mod tests {
                 queen_principal,
                 follow_up.id,
                 TaskState::Blocked,
-                "Waits on batch 1.",
+                "Waits on batch 1.\nNeeds from it: the rows it writes",
                 Some(BlockerLink::Prerequisite(upstream.id)),
                 20,
             )
