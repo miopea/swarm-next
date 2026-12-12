@@ -34,12 +34,16 @@ const nextMoveLabels = {
 
 /**
  * Who moves this task next. Work held behind another task names who moves
- * that one, on which task (ADR 0248).
+ * that one, on which task (ADR 0248). Merged work says what its release waits
+ * for (ADR 0280).
  */
 function nextMove(task: Task, workers: readonly Worker[]): string {
   const through = task.lane_through;
   if (task.next_move_owner === "blocked" && through?.moved_by) {
     return `${moverName(through.moved_by, workers)}, on “${through.title}”`;
+  }
+  if (task.next_move_owner === "release" && through?.moved_by) {
+    return `${nextMoveLabels.release} waits for ${moverName(through.moved_by, workers)}, on “${through.title}”`;
   }
   return task.next_move_owner ? nextMoveLabels[task.next_move_owner] : "Not recorded";
 }

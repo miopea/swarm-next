@@ -27,6 +27,7 @@ use swarm_domain::{
 use uuid::Uuid;
 
 use crate::messages::MessageEnd;
+use crate::release_holds::release_is_held;
 use crate::shared_tasks::sharer;
 use crate::spare_workers::{main_of, spare};
 use crate::{TaskStore, TaskStoreError};
@@ -35,7 +36,8 @@ use crate::{TaskStore, TaskStoreError};
 /// the task aliased `$task`, its own (ADR 0180). The release clears it, by
 /// moving the task on. So does a card filed for the operator, who then has it
 /// in Needs you (ADR 0181), Swarm's release card for its repository (ADR
-/// 0205), and production found carrying its merge (ADR 0216).
+/// 0205), and production found carrying its merge (ADR 0216). And so does
+/// Queen's record of the task its release waits for (ADR 0280).
 ///
 /// ⚠️ SO DOES THE OPERATOR'S ANSWER (ADR 0278). The wait starts again there,
 /// and a card that names the task among others moves nothing on the task
@@ -77,6 +79,9 @@ macro_rules! merged_row_stands {
               AND NOT ",
             $crate::release_cards::release_card_holds_workspace!($task),
             "
+              AND NOT ",
+            $crate::release_holds::release_is_held!($task),
+            "
               AND NOT EXISTS(SELECT 1 FROM release_waits served
                              WHERE served.task_id = ",
             $task,
@@ -116,6 +121,10 @@ pub(crate) use merged_row_stands;
 /// is accepted only on work that names her, so nothing she could record
 /// accounted for it until the day had passed.
 ///
+/// Work whose release waits for a task she named is not hers, and never the
+/// head (ADR 0280): that task has limits of its own, and the wait starts again
+/// when it is done.
+///
 /// The task projection reads this for the next move's owner, and Queen's wake
 /// reads it for her list, so the two cannot disagree.
 macro_rules! awaiting_release_for_queen {
@@ -141,6 +150,9 @@ macro_rules! awaiting_release_for_queen {
             " <= ",
             $now,
             " - 86400
+              AND NOT ",
+            $crate::release_holds::release_is_held!($task),
+            "
               AND (",
             $crate::release_waits::queen_holds_release!($task),
             "
@@ -159,6 +171,9 @@ macro_rules! awaiting_release_for_queen {
             "
                     AND NOT ",
             $crate::steps_left::production_carries!("head"),
+            "
+                    AND NOT ",
+            $crate::release_holds::release_is_held!("head"),
             "
                   ORDER BY ",
             $crate::release_waits::release_wait_since!("head"),
@@ -194,9 +209,10 @@ macro_rules! queen_holds_release {
 pub(crate) use queen_holds_release;
 
 /// When the Awaiting Release task aliased `$task` began to wait: its last
-/// park, or a later answer to a card on it, read as `card_answered_during_stay`
+/// park, or a later answer to a card on it, read as `wait_restarted_during_stay`
 /// reads one (ADR 0181, ADR 0230). The operator's answer or a withdrawal
-/// starts the clock again; Queen's grant does not.
+/// starts the clock again; Queen's grant does not. The end of a hold on its
+/// release does too (ADR 0280).
 macro_rules! release_wait_since {
     ($task:literal) => {
         concat!(
@@ -221,7 +237,10 @@ macro_rules! release_wait_since {
             $task,
             ".id)))
                        AND ((answered.state = 'resolved' AND answered.granted_by_queen IS NULL)
-                            OR answered.state = 'withdrawn')), 0))"
+                            OR answered.state = 'withdrawn')), 0),
+                 COALESCE(",
+            $crate::release_holds::release_hold_ended!($task),
+            ", 0))"
         )
     };
 }
@@ -253,14 +272,33 @@ macro_rules! operator_holds_release {
 }
 pub(crate) use operator_holds_release;
 
-/// When the operator last answered a card linked to the stay aliased `$wait`,
-/// during that stay. Queen's grant is not the operator's answer, so it does
-/// not start the wait again; a withdrawn card does, since it no longer holds
-/// the release.
-macro_rules! card_answered_during_stay {
+/// What last started the wait of the stay aliased `$wait` again, during that
+/// stay: the operator's answer to a card linked to it, or the end of a hold on
+/// its release (ADR 0280). Queen's grant is not the operator's answer, so it
+/// does not start the wait again; a withdrawn card does, since it no longer
+/// holds the release.
+macro_rules! wait_restarted_during_stay {
     ($wait:literal) => {
         concat!(
-            "(SELECT MAX(COALESCE(answered.resolved_at, answered.withdrawn_at))
+            "(SELECT MAX(restarted.at) FROM (
+              SELECT ended_hold.ended_at AS at FROM release_holds ended_hold
+              WHERE ",
+            $crate::release_holds::release_hold_covers!(
+                "ended_hold",
+                concat!($wait, ".task_id"),
+                concat!($wait, ".workspace")
+            ),
+            "
+                AND ended_hold.ended_at >= ",
+            $wait,
+            ".parked_at
+                AND (",
+            $wait,
+            ".left_at IS NULL OR ended_hold.ended_at <= ",
+            $wait,
+            ".left_at)
+              UNION ALL
+              SELECT COALESCE(answered.resolved_at, answered.withdrawn_at)
               FROM decision_requests answered
               WHERE (answered.id IN (SELECT decision_id FROM task_decision_membership
                                      WHERE task_id = ",
@@ -288,7 +326,7 @@ macro_rules! card_answered_during_stay {
             $wait,
             ".left_at IS NULL OR COALESCE(answered.resolved_at, answered.withdrawn_at) <= ",
             $wait,
-            ".left_at))"
+            ".left_at)) restarted)"
         )
     };
 }
@@ -375,7 +413,7 @@ pub struct MergedWorkWaitingCandidate {
     pub task_revision: i64,
     /// The operator's latest answer to a card on it during this stay, which
     /// starts the wait again (ADR 0181).
-    pub card_answered_at: Option<i64>,
+    pub restarted_at: Option<i64>,
     pub workspace: String,
     /// Who releases it: the worker Queen named, or else the assignee. A
     /// spare one hands it to its repository's main worker (ADR 0252).
@@ -837,12 +875,14 @@ impl TaskStore {
             HashMap::new();
         let mut held_for_operator: HashMap<String, Vec<TaskId>> = HashMap::new();
         for row in rows {
-            if carded.contains(&row.workspace) {
+            // Queen named the task this waits for, so she is not asked what it
+            // waits for, nor its releaser to release it (ADR 0280).
+            if row.held_by == "task" || carded.contains(&row.workspace) {
                 continue;
             }
             // The operator already has its card in Needs you: neither Queen
             // nor the releaser is told while it is pending (ADR 0181).
-            if row.card == "operator" {
+            if row.held_by == "operator" {
                 if let Ok(task) = TaskId::from_str(&row.task_id) {
                     held_for_operator
                         .entry(row.workspace.clone())
@@ -852,7 +892,7 @@ impl TaskStore {
                 continue;
             }
             let waited =
-                now - release_wait_started_at(row.merged_at, row.parked_at, row.card_answered_at);
+                now - release_wait_started_at(row.merged_at, row.parked_at, row.restarted_at);
             let (tail, _) = tails
                 .get(&row.workspace)
                 .copied()
@@ -905,7 +945,7 @@ impl TaskStore {
                 task_title: row.task_title,
                 parked_sequence: row.parked_sequence,
                 task_revision: row.task_revision,
-                card_answered_at: row.card_answered_at,
+                restarted_at: row.restarted_at,
                 workspace,
                 releaser: WorkerId::from_str(&row.releaser).map_err(|_| invalid("worker id"))?,
                 releaser_name: row.releaser_name,
@@ -921,7 +961,7 @@ impl TaskStore {
                 also_waiting,
                 held_for_operator,
                 reminded: row.reminded,
-                card: if row.card == "queen" {
+                card: if row.held_by == "queen" {
                     ReleaseWaitCard::Queen
                 } else {
                     ReleaseWaitCard::None
@@ -1026,7 +1066,7 @@ fn row_key(candidate: &MergedWorkWaitingCandidate) -> String {
         "merged-work-waiting:{}:{}:{}",
         candidate.task_id, candidate.parked_sequence, candidate.task_revision
     );
-    match candidate.card_answered_at {
+    match candidate.restarted_at {
         Some(answered_at) => format!("{stay}:{answered_at}"),
         None => stay,
     }
@@ -1048,8 +1088,10 @@ pub(crate) struct WaitingRow {
     pub(crate) others_waiting: bool,
     reminded: bool,
     workspace_held_by: Option<String>,
-    pub(crate) card: String,
-    pub(crate) card_answered_at: Option<i64>,
+    /// What its release waits for: the operator's card, a task Queen named
+    /// (ADR 0280), a card that is Queen's to grant, or nothing recorded.
+    pub(crate) held_by: String,
+    pub(crate) restarted_at: Option<i64>,
     /// The spare worker the main worker releases it for (ADR 0252).
     pub(crate) releaser_stands_in_for: Option<String>,
 }
@@ -1064,7 +1106,7 @@ pub(crate) fn slow_tails(
     // operator's card does not lengthen the repository's threshold.
     let mut statement = connection.prepare(concat!(
         "SELECT wait.workspace, wait.left_at, wait.merged_at, wait.parked_at, ",
-        card_answered_during_stay!("wait"),
+        wait_restarted_during_stay!("wait"),
         " FROM release_waits wait
          WHERE wait.merged_at IS NOT NULL AND wait.left_at IS NOT NULL
            AND wait.merged_at <= wait.left_at AND wait.left_at >= ?1"
@@ -1148,6 +1190,9 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
                     WHEN ",
         operator_holds_release!("task"),
         " THEN 'operator'
+                    WHEN ",
+        release_is_held!("task"),
+        " THEN 'task'
                     WHEN EXISTS(SELECT 1 FROM decision_requests d
                          WHERE d.id IN (SELECT decision_id FROM task_decision_membership
                                         WHERE task_id = task.id)
@@ -1156,7 +1201,7 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
         ") THEN 'queen'
                     ELSE 'none' END,
                 ",
-        card_answered_during_stay!("wait"),
+        wait_restarted_during_stay!("wait"),
         ",
                 CASE WHEN releaser.id <> chosen.id THEN chosen.name END
          FROM release_waits wait
@@ -1202,8 +1247,8 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
                 others_waiting: row.get(12)?,
                 reminded: row.get(13)?,
                 workspace_held_by: row.get(14)?,
-                card: row.get(15)?,
-                card_answered_at: row.get(16)?,
+                held_by: row.get(15)?,
+                restarted_at: row.get(16)?,
                 releaser_stands_in_for: row.get(17)?,
             })
         })?
@@ -1343,7 +1388,7 @@ fn reminder_text(candidate: &MergedWorkWaitingCandidate) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use swarm_domain::{
         CommitRepositoryState, CommitVerdict, DecisionRequestId, DecisionRequestKind,
         DecisionUrgency, NextMoveOwner, ProviderKind, TaskActivityActor, TaskCommit, TaskState,
@@ -1356,33 +1401,43 @@ mod tests {
     use crate::queen_review::tests::{hold, start_review};
     use swarm_domain::QueenReviewCoverage;
 
-    const WORKSPACE: &str = "/workspace/petal";
+    pub(crate) const WORKSPACE: &str = "/workspace/petal";
     /// A fixed clock, so a wait is exactly what the test says it is.
-    const PARKED: i64 = 2_000_000_000;
-    const MERGED: i64 = PARKED + 600;
+    pub(crate) const PARKED: i64 = 2_000_000_000;
+    pub(crate) const MERGED: i64 = PARKED + 600;
     const MERGE_COMMIT: &str = "5c45d04c1a2b3c4d5e6f";
 
-    struct Hive {
-        store: TaskStore,
-        worker: WorkerId,
-        session: WorkerSessionId,
+    pub(crate) struct Hive {
+        pub(crate) store: TaskStore,
+        pub(crate) worker: WorkerId,
+        pub(crate) session: WorkerSessionId,
     }
 
-    fn hive() -> Hive {
-        let store = TaskStore::in_memory().unwrap();
-        let worker = store
-            .create_worker("Petal", ProviderKind::ClaudeCode, WORKSPACE, false, 1)
-            .unwrap();
-        let session = WorkerSessionId::new();
-        store.bind_worker_session(worker.id, session).unwrap();
-        Hive {
-            store,
-            worker: worker.id,
-            session,
+    impl Hive {
+        /// A Hive with one worker, whose session is bound.
+        pub(crate) fn at(store: TaskStore) -> Self {
+            let worker = store
+                .create_worker("Petal", ProviderKind::ClaudeCode, WORKSPACE, false, 1)
+                .unwrap();
+            let session = WorkerSessionId::new();
+            store.bind_worker_session(worker.id, session).unwrap();
+            Self {
+                store,
+                worker: worker.id,
+                session,
+            }
         }
     }
 
-    fn another_worker(hive: &Hive, name: &str, workspace: &str) -> (WorkerId, WorkerSessionId) {
+    pub(crate) fn hive() -> Hive {
+        Hive::at(TaskStore::in_memory().unwrap())
+    }
+
+    pub(crate) fn another_worker(
+        hive: &Hive,
+        name: &str,
+        workspace: &str,
+    ) -> (WorkerId, WorkerSessionId) {
         let worker = hive
             .store
             .create_worker(name, ProviderKind::ClaudeCode, workspace, false, 2)
@@ -1426,7 +1481,7 @@ mod tests {
         task.id
     }
 
-    fn reviewed_task(hive: &Hive, title: &str) -> TaskId {
+    pub(crate) fn reviewed_task(hive: &Hive, title: &str) -> TaskId {
         reviewed_task_by(hive, hive.session, title)
     }
 
@@ -1444,11 +1499,16 @@ mod tests {
             .unwrap();
     }
 
-    fn park(hive: &Hive, title: &str, parked_at: i64) -> TaskId {
+    pub(crate) fn park(hive: &Hive, title: &str, parked_at: i64) -> TaskId {
         park_by(hive, hive.session, title, parked_at)
     }
 
-    fn park_by(hive: &Hive, session: WorkerSessionId, title: &str, parked_at: i64) -> TaskId {
+    pub(crate) fn park_by(
+        hive: &Hive,
+        session: WorkerSessionId,
+        title: &str,
+        parked_at: i64,
+    ) -> TaskId {
         let task = reviewed_task_by(hive, session, title);
         hive.store
             .transition_task(task, TaskState::AwaitingRelease)
@@ -1457,7 +1517,7 @@ mod tests {
         task
     }
 
-    fn record_merge(hive: &Hive, task: TaskId, merged_at: i64, now: i64) {
+    pub(crate) fn record_merge(hive: &Hive, task: TaskId, merged_at: i64, now: i64) {
         let read = hive
             .store
             .release_wait_reads(now)
@@ -1480,7 +1540,7 @@ mod tests {
             .unwrap();
     }
 
-    fn waits_on(hive: &Hive, waiting: TaskId, prerequisite: TaskId) {
+    pub(crate) fn waits_on(hive: &Hive, waiting: TaskId, prerequisite: TaskId) {
         hive.store
             .add_task_prerequisite(
                 waiting,
@@ -1492,7 +1552,7 @@ mod tests {
             .unwrap();
     }
 
-    fn swarm_messages(hive: &Hive, task: TaskId) -> Vec<crate::TaskMessage> {
+    pub(crate) fn swarm_messages(hive: &Hive, task: TaskId) -> Vec<crate::TaskMessage> {
         hive.store
             .task_messages(task)
             .unwrap()
@@ -1501,7 +1561,7 @@ mod tests {
             .collect()
     }
 
-    fn raise_all(hive: &Hive, now: i64) -> Vec<MergedWorkWaitingRaise> {
+    pub(crate) fn raise_all(hive: &Hive, now: i64) -> Vec<MergedWorkWaitingRaise> {
         hive.store
             .merged_work_waiting_candidates(now)
             .unwrap()
@@ -1582,7 +1642,7 @@ mod tests {
             .unwrap();
     }
 
-    fn waiting_rows(hive: &Hive, now: i64) -> Vec<crate::CoordinatorAttention> {
+    pub(crate) fn waiting_rows(hive: &Hive, now: i64) -> Vec<crate::CoordinatorAttention> {
         hive.store
             .current_coordinator_attention(now)
             .unwrap()
@@ -2497,11 +2557,14 @@ mod tests {
         let (releaser, releaser_session) = another_worker(&hive, "Lark", WORKSPACE);
         let task = reviewed_task(&hive, "Ship the fix");
         hive.store
-            .transition_task_naming_releaser(
+            .transition_task_parking(
                 task,
                 TaskState::AwaitingRelease,
                 "Lark releases this line",
-                Some(releaser),
+                crate::Parking {
+                    releaser: Some(releaser),
+                    ships_after: None,
+                },
                 &TaskActivityActor::system(),
             )
             .unwrap();
@@ -2622,11 +2685,14 @@ mod tests {
         let hive = hive();
         let task = reviewed_task(&hive, "Ship the fix");
         assert!(matches!(
-            hive.store.transition_task_naming_releaser(
+            hive.store.transition_task_parking(
                 task,
                 TaskState::Active,
                 "",
-                Some(hive.worker),
+                crate::Parking {
+                    releaser: Some(hive.worker),
+                    ships_after: None,
+                },
                 &TaskActivityActor::system(),
             ),
             Err(TaskStoreError::ReleaserOnlyWhenParking)
@@ -2634,11 +2700,14 @@ mod tests {
         let queen = hive.store.ensure_queen(WORKSPACE).unwrap();
         assert_eq!(queen.role, WorkerRole::Queen);
         assert!(matches!(
-            hive.store.transition_task_naming_releaser(
+            hive.store.transition_task_parking(
                 task,
                 TaskState::AwaitingRelease,
                 "",
-                Some(queen.id),
+                crate::Parking {
+                    releaser: Some(queen.id),
+                    ships_after: None,
+                },
                 &TaskActivityActor::system(),
             ),
             Err(TaskStoreError::ReleaserNotAWorker)

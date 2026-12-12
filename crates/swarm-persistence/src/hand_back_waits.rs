@@ -88,22 +88,8 @@ fn refuse_a_wait_in_prose(
     waits: &HandBackWaits,
 ) -> Result<(), TaskStoreError> {
     let mut unlinked = Vec::new();
-    let mut matching = transaction.prepare(
-        "SELECT id, title, state FROM tasks
-         WHERE id GLOB ?1 || '*' AND removed_at IS NULL
-           AND hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
-         ORDER BY id LIMIT 2",
-    )?;
     for written in task_references(request) {
-        let found = matching
-            .query_map([&written], |row| {
-                Ok((
-                    parse_domain_id::<TaskId>(&row.get::<_, String>(0)?)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let found = tasks_written(transaction, &written)?;
         let [(id, title, state)] = found.as_slice() else {
             if found.len() > 1 {
                 return Err(HandBackWaitError::Ambiguous(written).into());
@@ -131,6 +117,29 @@ fn refuse_a_wait_in_prose(
     } else {
         Err(HandBackWaitError::NamedWithoutLink(unlinked).into())
     }
+}
+
+/// This Hive's tasks whose id begins as `written`, with title and state: one,
+/// none, or two when it names no task alone.
+pub(crate) fn tasks_written(
+    connection: &rusqlite::Connection,
+    written: &str,
+) -> rusqlite::Result<Vec<(TaskId, String, String)>> {
+    connection
+        .prepare_cached(
+            "SELECT id, title, state FROM tasks
+             WHERE id GLOB ?1 || '*' AND removed_at IS NULL
+               AND hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
+             ORDER BY id LIMIT 2",
+        )?
+        .query_map([written], |row| {
+            Ok((
+                parse_domain_id::<TaskId>(&row.get::<_, String>(0)?)?,
+                row.get(1)?,
+                row.get(2)?,
+            ))
+        })?
+        .collect()
 }
 
 /// Whether `prerequisite` is a prerequisite of `task` that can still finish.

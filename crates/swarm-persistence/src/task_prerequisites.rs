@@ -335,7 +335,8 @@ impl TaskStore {
     /// directly because the tool refused.
     ///
     /// Deliberately narrow: only a prerequisite RECORDED on a task this worker
-    /// is assigned, and only a read. It grants nothing about tasks the board has
+    /// is assigned, or what that task's release waits for (ADR 0280), and only
+    /// a read. It grants nothing about tasks the board has
     /// not already named to this worker as its own blocker.
     ///
     /// # Errors
@@ -349,6 +350,11 @@ impl TaskStore {
             "SELECT EXISTS(SELECT 1 FROM task_prerequisites p
                  JOIN tasks t ON t.id = p.task_id
                  WHERE p.prerequisite_id = ?1
+                   AND t.assigned_worker_id = ?2
+                   AND t.removed_at IS NULL)
+             OR EXISTS(SELECT 1 FROM release_holds hold
+                 JOIN tasks t ON t.id = hold.task_id
+                 WHERE hold.needed_id = ?1
                    AND t.assigned_worker_id = ?2
                    AND t.removed_at IS NULL)",
             params![prerequisite.to_string(), worker.to_string()],
@@ -388,26 +394,9 @@ pub(super) fn link_in(
     actor: &TaskActivityActor,
     now: i64,
 ) -> Result<(), TaskStoreError> {
-    let edges = {
-        let mut query = tx.prepare(
-                "SELECT p.task_id, p.prerequisite_id FROM task_prerequisites p
-                 JOIN tasks source ON source.id = p.task_id
-                 WHERE source.hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
-                 LIMIT ?1",
-            )?;
-        query
-            .query_map(
-                [i64::try_from(MAX_HIVE_PREREQUISITES + 1)
-                    .map_err(|_| TaskPrerequisiteError::Capacity)?],
-                |row| {
-                    Ok((
-                        parse_domain_id::<TaskId>(&row.get::<_, String>(0)?)?,
-                        parse_domain_id::<TaskId>(&row.get::<_, String>(1)?)?,
-                    ))
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?
-    };
+    // With the releases that wait, or a link could close a loop through one
+    // (ADR 0280).
+    let edges = crate::release_holds::wait_edges(tx)?;
     validate_task_prerequisite(task, state, prerequisite, reason, &edges)?;
     tx.execute(
             "INSERT INTO task_prerequisites (task_id, prerequisite_id, reason, actor_kind, actor_id, created_at)
@@ -417,6 +406,31 @@ pub(super) fn link_in(
     audit(tx, task, prerequisite, reason, "added", actor, now)?;
     crate::task_waits::type_untyped_block(tx, task, actor)?;
     Ok(())
+}
+
+/// Every link in this Hive: the waiting task, then the one it waits on.
+///
+/// # Errors
+/// Returns a persistence error.
+pub(super) fn links(tx: &Transaction<'_>) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
+    let mut query = tx.prepare(
+        "SELECT p.task_id, p.prerequisite_id FROM task_prerequisites p
+         JOIN tasks source ON source.id = p.task_id
+         WHERE source.hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)
+         LIMIT ?1",
+    )?;
+    Ok(query
+        .query_map(
+            [i64::try_from(MAX_HIVE_PREREQUISITES + 1)
+                .map_err(|_| TaskPrerequisiteError::Capacity)?],
+            |row| {
+                Ok((
+                    parse_domain_id::<TaskId>(&row.get::<_, String>(0)?)?,
+                    parse_domain_id::<TaskId>(&row.get::<_, String>(1)?)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
 pub(super) fn read_prerequisites(

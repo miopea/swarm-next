@@ -28,7 +28,8 @@ the order Ready work goes in (schema 259), due dates and who a task affects
 Queen's messages need an answer (schema 262), which spare workers Swarm
 would not wake now (schema 263), which workers speak for you to Queen
 (schema 264), the prompts Swarm answered no (schema 265), and the prompts you
-let pass (schema 266). Nothing already stored changes.
+let pass (schema 266), and what a release waits for (schema 267). Nothing
+already stored changes.
 
 ### New features
 
@@ -112,6 +113,12 @@ let pass (schema 266). Nothing already stored changes.
   that come last. Take their date off, have Queen wake another worker, keep
   every date, or answer with a new day. Nothing changes until you answer, and
   the card goes by itself when the work fits again.
+- Merged work can say what it ships after. When a release waits for another
+  task, Queen records it as she parks the work. The needed task then moves up
+  with everything the release carries, and says so: "holds up the release of 7
+  tasks". The parked work says "Ships after" and who moves that. Nobody is
+  chased about it meanwhile, and Swarm tells whoever releases it as soon as the
+  wait is over.
 - A task blocked on another now says what it needs from it, and the board
   shows that beside the link. Queen and workers can no longer block a task
   only because another one should go first. That work stays Ready, where

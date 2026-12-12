@@ -3,9 +3,10 @@
 //! One ranking, read by every hand-out and by the board. A task stands by the
 //! best of its own standing and that of every open task waiting on it, so a
 //! low task that holds up high work goes as high work, and one that holds up
-//! work due on Friday is due on Friday. Waiting raises it: each two days in
-//! Ready is one step up, and the step above high is taken oldest first, so no
-//! steady arrival of important work can hold a task back for good.
+//! work due on Friday is due on Friday. A release that waits for a task lends
+//! it every merged task it would carry (ADR 0280). Waiting raises it: each two
+//! days in Ready is one step up, and the step above high is taken oldest first,
+//! so no steady arrival of important work can hold a task back for good.
 
 use std::{
     cmp::Ordering,
@@ -96,6 +97,9 @@ pub struct RankedWork {
     /// Set while the task is Ready and could start now. Only those get a
     /// place: the others still lend their standing to what they wait on.
     pub ready: Option<ReadyEntry>,
+    /// Whether it is finished and in a release that waits (ADR 0280). Nothing
+    /// is left to do on it, so it only lends its standing.
+    pub awaiting_release: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -216,6 +220,8 @@ struct Standing<'a> {
     due_on: Option<TaskDueDate>,
     tier: ReadyTier,
     frees: u32,
+    /// How many of those are in a release that waits.
+    releases: u32,
     days: i64,
 }
 
@@ -260,6 +266,8 @@ impl<'a> Standing<'a> {
             due_on,
             tier,
             frees: u32::try_from(waiting.len()).unwrap_or(u32::MAX),
+            releases: u32::try_from(waiting.iter().filter(|work| work.awaiting_release).count())
+                .unwrap_or(u32::MAX),
             days: waited / (24 * 60 * 60),
         }
     }
@@ -328,12 +336,19 @@ impl<'a> Standing<'a> {
         } else {
             String::new()
         };
-        let frees = match self.frees {
+        // Merged work is counted as the release that carries it, or one held
+        // release would read as a dozen tasks nobody can start.
+        let frees = match self.frees - self.releases {
             0 => String::new(),
             1 => ", 1 task waits on it".to_owned(),
             count => format!(", {count} tasks wait on it"),
         };
-        format!("{standing}{waited}{frees}")
+        let releases = match self.releases {
+            0 => String::new(),
+            1 => ", holds up the release of 1 task".to_owned(),
+            count => format!(", holds up the release of {count} tasks"),
+        };
+        format!("{standing}{waited}{frees}{releases}")
     }
 
     fn placed_in_words(&self) -> String {
@@ -403,6 +418,14 @@ mod tests {
                 since: NOW - days * DAY,
                 queue: Some("platform".to_owned()),
             }),
+            awaiting_release: false,
+        }
+    }
+
+    fn merged(priority: TaskPriority) -> RankedWork {
+        RankedWork {
+            awaiting_release: true,
+            ..blocked(priority)
         }
     }
 
@@ -447,6 +470,40 @@ mod tests {
             due_on: Some(day(on)),
             ..work
         }
+    }
+
+    /// A task a release waits for stands by every task that release carries,
+    /// and by the work behind those, and says how many it holds up.
+    #[test]
+    fn a_task_a_release_waits_for_is_ranked_with_all_the_release_carries() {
+        let fix = ready(TaskPriority::Low, 0);
+        let normal = ready(TaskPriority::Normal, 0);
+        let shipped_next = [
+            merged(TaskPriority::Normal),
+            merged(TaskPriority::High),
+            merged(TaskPriority::Low),
+        ];
+        let behind = blocked(TaskPriority::Normal);
+        let [first, second, third] = &shipped_next;
+        let open = [&fix, &normal, first, second, third, &behind];
+        let ranked = places(&open, &[(first, &fix), (second, &fix), (third, &fix)]);
+        assert_eq!(
+            ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [fix.id, normal.id],
+            "merged work gets no place of its own"
+        );
+        assert_eq!(ranked[0].1.frees, 3);
+        assert_eq!(
+            ranked[0].1.reason,
+            "low priority, needed by high work, holds up the release of 3 tasks"
+        );
+        // A task that waits on one of them waits on the fix too.
+        let ranked = places(&open, &[(first, &fix), (&behind, first)]);
+        let place = &ranked.iter().find(|(id, _)| *id == fix.id).unwrap().1;
+        assert_eq!(
+            place.reason,
+            "low priority, needed by normal work, 1 task waits on it, holds up the release of 1 task"
+        );
     }
 
     #[test]

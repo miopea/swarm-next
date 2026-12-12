@@ -58,7 +58,8 @@ pub struct DueShortage {
 
 /// Every open task with a due date, in the order it would be done: by date,
 /// then what frees the most, then Ready longest, with work that cannot start
-/// yet after the work that can.
+/// yet after the work that can. Work in a release that waits (ADR 0280) lends
+/// its date to what the release waits for, and is itself already done.
 #[must_use]
 pub fn due_work(open: &[RankedWork], waits: &[(TaskId, TaskId)]) -> Vec<DueWork> {
     let by_id: HashMap<TaskId, &RankedWork> = open.iter().map(|work| (work.id, work)).collect();
@@ -68,6 +69,7 @@ pub fn due_work(open: &[RankedWork], waits: &[(TaskId, TaskId)]) -> Vec<DueWork>
     }
     let mut due: Vec<DueWork> = open
         .iter()
+        .filter(|work| !work.awaiting_release)
         .filter_map(|work| {
             let waiting = everyone_waiting(work.id, &waiting_on, &by_id);
             let due_on = waiting
@@ -165,7 +167,20 @@ mod tests {
             impact: None,
             placing: None,
             ready: ready_since.map(|since| ReadyEntry { since, queue: None }),
+            awaiting_release: false,
         }
+    }
+
+    #[test]
+    fn a_release_lends_its_date_to_what_it_waits_for_and_is_not_due_itself() {
+        let merged = RankedWork {
+            awaiting_release: true,
+            ..work(Some("2026-12-14"), None)
+        };
+        let fix = work(None, Some(0));
+        let due = due_work(&[merged.clone(), fix.clone()], &[(merged.id, fix.id)]);
+        assert_eq!(due.len(), 1);
+        assert_eq!((due[0].id, due[0].due_on), (fix.id, day("2026-12-14")));
     }
 
     /// The end of a December day, counted from midnight on the 12th.
