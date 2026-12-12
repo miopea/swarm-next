@@ -13,6 +13,8 @@
     is passed.
 - Amended by: ADR 0205. An hour past the same threshold, Swarm files the
   operator one card for the release line, whose Release it is their go.
+- Amended by: ADR 0278. A row makes its task Queen's, and the operator's answer
+  to a card that names the task ends it.
 - Amends:
   - ADR 0039: a coordinator row may now cause one message to a worker.
   - ADR 0149: a message about a task the worker is named to release is not

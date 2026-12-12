@@ -31,6 +31,63 @@ use crate::shared_tasks::sharer;
 use crate::spare_workers::{main_of, spare};
 use crate::{TaskStore, TaskStoreError};
 
+/// Whether the merged-work row aliased `$row` still says something true about
+/// the task aliased `$task`, its own (ADR 0180). The release clears it, by
+/// moving the task on. So does a card filed for the operator, who then has it
+/// in Needs you (ADR 0181), Swarm's release card for its repository (ADR
+/// 0205), and production found carrying its merge (ADR 0216).
+///
+/// ⚠️ SO DOES THE OPERATOR'S ANSWER (ADR 0278). The wait starts again there,
+/// and a card that names the task among others moves nothing on the task
+/// itself, so the revision the row was raised for still stood. On 2026-12-12
+/// one row outlived three answers of "Release it" and was asked of Queen in 85
+/// of her 92 finishes.
+///
+/// Read by what wakes Queen, by whose the task is, and by the pass that raises
+/// the next row, so the three cannot disagree.
+macro_rules! merged_row_stands {
+    ($row:literal, $task:literal) => {
+        concat!(
+            "(",
+            $row,
+            ".kind = 'merged_work_waiting_attention'
+              AND ",
+            $row,
+            ".state = 'completed'
+              AND ",
+            $row,
+            ".evidence_revision = ",
+            $task,
+            ".updated_at
+              AND ",
+            $task,
+            ".state = 'awaiting_release' AND ",
+            $task,
+            ".removed_at IS NULL
+              AND COALESCE(",
+            $row,
+            ".finished_at, ",
+            $row,
+            ".created_at) >= ",
+            $crate::release_waits::release_wait_since!($task),
+            "
+              AND NOT ",
+            $crate::release_waits::operator_holds_release!($task),
+            "
+              AND NOT ",
+            $crate::release_cards::release_card_holds_workspace!($task),
+            "
+              AND NOT EXISTS(SELECT 1 FROM release_waits served
+                             WHERE served.task_id = ",
+            $task,
+            ".id
+                               AND served.left_at IS NULL
+                               AND served.served_by IS NOT NULL))"
+        )
+    };
+}
+pub(crate) use merged_row_stands;
+
 /// Whether the Awaiting Release task aliased `$task` is Queen's to move, read
 /// at `$now` (ADR 0246). It is when it has waited longest of its workspace's
 /// stays and that wait has passed a day, counted from its park or from the
@@ -54,6 +111,11 @@ use crate::{TaskStore, TaskStoreError};
 /// 0266): no release is coming, so what is left has to be named, and a hold
 /// only wrote the same reason on it again. The head is read past it too.
 ///
+/// So is merged work from the moment Swarm raises it to her (ADR 0278). Its row
+/// put the task on her list while the task still named the release, and a hold
+/// is accepted only on work that names her, so nothing she could record
+/// accounted for it until the day had passed.
+///
 /// The task projection reads this for the next move's owner, and Queen's wake
 /// reads it for her list, so the two cannot disagree.
 macro_rules! awaiting_release_for_queen {
@@ -68,6 +130,12 @@ macro_rules! awaiting_release_for_queen {
               AND (",
             $crate::steps_left::production_carries!($task),
             "
+                OR EXISTS(SELECT 1 FROM coordinator_actions merged_row
+                          WHERE merged_row.task_id = ",
+            $task,
+            ".id AND ",
+            $crate::release_waits::merged_row_stands!("merged_row", $task),
+            ")
                 OR ",
             $crate::release_waits::release_wait_since!($task),
             " <= ",
@@ -305,6 +373,9 @@ pub struct MergedWorkWaitingCandidate {
     pub task_title: String,
     pub parked_sequence: i64,
     pub task_revision: i64,
+    /// The operator's latest answer to a card on it during this stay, which
+    /// starts the wait again (ADR 0181).
+    pub card_answered_at: Option<i64>,
     pub workspace: String,
     /// Who releases it: the worker Queen named, or else the assignee. A
     /// spare one hands it to its repository's main worker (ADR 0252).
@@ -834,6 +905,7 @@ impl TaskStore {
                 task_title: row.task_title,
                 parked_sequence: row.parked_sequence,
                 task_revision: row.task_revision,
+                card_answered_at: row.card_answered_at,
                 workspace,
                 releaser: WorkerId::from_str(&row.releaser).map_err(|_| invalid("worker id"))?,
                 releaser_name: row.releaser_name,
@@ -931,10 +1003,7 @@ impl TaskStore {
                      'completed', ?8, ?9, ?9)",
             params![
                 Uuid::now_v7().to_string(),
-                format!(
-                    "merged-work-waiting:{}:{}:{}",
-                    candidate.task_id, candidate.parked_sequence, candidate.task_revision
-                ),
+                row_key(candidate),
                 candidate.releaser.to_string(),
                 candidate.task_id.to_string(),
                 candidate.session_id.to_string(),
@@ -947,6 +1016,19 @@ impl TaskStore {
         outcome.raised = changed == 1;
         transaction.commit()?;
         Ok(outcome)
+    }
+}
+
+/// One row for each time the wait starts, so the pass after an answer raises a
+/// new one even when the task itself has not changed (ADR 0278).
+fn row_key(candidate: &MergedWorkWaitingCandidate) -> String {
+    let stay = format!(
+        "merged-work-waiting:{}:{}:{}",
+        candidate.task_id, candidate.parked_sequence, candidate.task_revision
+    );
+    match candidate.card_answered_at {
+        Some(answered_at) => format!("{stay}:{answered_at}"),
+        None => stay,
     }
 }
 
@@ -1055,14 +1137,11 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
                 (SELECT held.id FROM coordinator_actions action
                  JOIN tasks held ON held.id = action.task_id
                  JOIN release_waits held_wait ON held_wait.task_id = held.id
-                 WHERE action.kind = 'merged_work_waiting_attention'
-                   AND held.state = 'awaiting_release' AND held.removed_at IS NULL
-                   AND action.evidence_revision = held.updated_at
-                   AND held_wait.workspace = wait.workspace
+                 WHERE held_wait.workspace = wait.workspace
                    AND held_wait.left_at IS NULL
-                   -- A row the operator's card hides holds nothing (ADR 0181).
-                   AND NOT ",
-        operator_holds_release!("held"),
+                   -- A row that no longer stands holds nothing (ADR 0181).
+                   AND ",
+        merged_row_stands!("action", "held"),
         "
                  ORDER BY action.id LIMIT 1),
                 CASE
@@ -1274,6 +1353,8 @@ mod tests {
     use super::*;
     use crate::MessageParty;
     use crate::decisions::NewDecisionRequest;
+    use crate::queen_review::tests::{hold, start_review};
+    use swarm_domain::QueenReviewCoverage;
 
     const WORKSPACE: &str = "/workspace/petal";
     /// A fixed clock, so a wait is exactly what the test says it is.
@@ -1482,16 +1563,21 @@ mod tests {
     }
 
     /// The operator answers the card, at a fixed time.
-    fn answer(hive: &Hive, card: DecisionRequestId, answered_at: i64) {
+    fn answer(hive: &Hive, card: DecisionRequestId, time: i64) {
         hive.store
             .resolve_decision_request(card, "release", "", "inbox_action")
             .unwrap();
+        answered_at(hive, card, time);
+    }
+
+    /// Moves the card's answer to a fixed time, changing nothing else.
+    fn answered_at(hive: &Hive, card: DecisionRequestId, time: i64) {
         hive.store
             .connection()
             .unwrap()
             .execute(
                 "UPDATE decision_requests SET resolved_at = ?2 WHERE id = ?1",
-                params![card.to_string(), answered_at],
+                params![card.to_string(), time],
             )
             .unwrap();
     }
@@ -1744,11 +1830,91 @@ mod tests {
         );
 
         answer(&hive, card, now + 60);
-        assert_eq!(
-            waiting_rows(&hive, now + 120).len(),
-            1,
-            "an answered card no longer holds the row it held"
+        assert!(
+            waiting_rows(&hive, now + 120).is_empty(),
+            "the answer starts the wait again, so the older row is spent"
         );
+    }
+
+    /// Measured 2026-12-12: Queen's hold on merged work was refused six times
+    /// in two hours, because the task still named the release, while every
+    /// finish was incomplete over it (ADR 0278).
+    #[test]
+    fn merged_work_raised_to_queen_is_hers_and_her_hold_covers_it() {
+        let hive = hive();
+        let task = park(&hive, "Migrate production", PARKED);
+        let waiting = hive.store.create_task("Builds on it", WORKSPACE).unwrap();
+        hive.store
+            .transition_task(waiting.id, TaskState::Ready)
+            .unwrap();
+        hive.store.assign_task(waiting.id, hive.session).unwrap();
+        waits_on(&hive, waiting.id, task);
+        record_merge(&hive, task, MERGED, MERGED + 60);
+        let owner = || hive.store.get_task(task).unwrap().next_move_owner;
+        assert_eq!(owner(), NextMoveOwner::Release, "before Swarm raises it");
+        raise_all(&hive, MERGED + 31 * 60);
+        assert_eq!(owner(), NextMoveOwner::Queen, "raised to her, it is hers");
+
+        let run_id = start_review(&hive.store, 100);
+        let coverage = || hive.store.queen_run_review_coverage(&run_id).unwrap();
+        assert_eq!(
+            coverage(),
+            QueenReviewCoverage::Missing {
+                task_ids: vec![task]
+            }
+        );
+        assert!(hold(&hive.store, task, &run_id).unwrap().covers_wait);
+        assert!(matches!(coverage(), QueenReviewCoverage::Covered { .. }));
+
+        // Moved and parked again, it is the release's, and her hold is spent.
+        for state in [
+            TaskState::Active,
+            TaskState::Review,
+            TaskState::AwaitingRelease,
+        ] {
+            hive.store.transition_task(task, state).unwrap();
+        }
+        at(&hive, task, MERGED + 3_600);
+        assert_eq!(owner(), NextMoveOwner::Release);
+    }
+
+    /// Measured 2026-12-12: a row raised at 13:58 outlived the operator's
+    /// "Release it" at 13:58, 14:29 and 16:08, because the answer moved
+    /// nothing on the task. The next one needs a key of its own, or the pass
+    /// after the answer would raise nothing.
+    #[test]
+    fn the_operators_answer_ends_the_row_and_the_next_wait_raises_a_new_one() {
+        let hive = hive();
+        let task = park(&hive, "Migrate production", PARKED);
+        let waiting = hive.store.create_task("Builds on it", WORKSPACE).unwrap();
+        waits_on(&hive, waiting.id, task);
+        record_merge(&hive, task, MERGED, MERGED + 60);
+        let card = operator_card(&hive, task, "Release it?");
+        let first = MERGED + 2 * 3_600;
+        answer(&hive, card, first);
+        raise_all(&hive, first + 31 * 60);
+        assert_eq!(waiting_rows(&hive, first + 31 * 60).len(), 1);
+
+        // The same card answered later stands for a second answer: the task
+        // itself does not change, which is what the row outlived.
+        let second = first + 3_600;
+        answered_at(&hive, card, second);
+        assert!(waiting_rows(&hive, second + 60).is_empty(), "answered");
+        assert_eq!(
+            hive.store.get_task(task).unwrap().next_move_owner,
+            NextMoveOwner::Release,
+            "and it is the releaser's again"
+        );
+        assert!(raise_all(&hive, second + 29 * 60).is_empty());
+
+        let raised = raise_all(&hive, second + 31 * 60);
+        assert_eq!(raised.len(), 1);
+        assert!(
+            raised[0].raised,
+            "the wait after the answer has its own row"
+        );
+        assert!(!raised[0].reminded, "the releaser is reminded once a stay");
+        assert_eq!(waiting_rows(&hive, second + 31 * 60).len(), 1);
     }
 
     /// Partial records of the task in three places, read back through the

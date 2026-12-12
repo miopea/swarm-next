@@ -1491,6 +1491,7 @@ pub(super) fn migrate_queen_delivery_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::queen_review::tests::{hold, start_review};
     use swarm_domain::{ProviderKind, TaskActivityActor, TaskPriority, TaskState};
 
     fn idle_review_observation() -> swarm_domain::QueenReviewContinuationObservation {
@@ -4026,6 +4027,131 @@ mod tests {
             "with the prerequisite done, both are hers"
         );
         assert!(count() >= 2, "and they wake her");
+    }
+
+    /// One task carrying a live row of `kind`, in a store of its own.
+    fn carrying(
+        kind: &str,
+    ) -> (
+        TaskStore,
+        swarm_domain::WorkerId,
+        WorkerSessionId,
+        swarm_domain::TaskId,
+    ) {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker(
+                "Clover",
+                ProviderKind::ClaudeCode,
+                "/workspace/clover",
+                false,
+                1,
+            )
+            .unwrap()
+            .id;
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker, session).unwrap();
+        let task = store
+            .create_task("Show the page", "/workspace/clover")
+            .unwrap()
+            .id;
+        if kind != "worker_filed_draft_attention" {
+            store.transition_task(task, TaskState::Ready).unwrap();
+            store.assign_task(task, session).unwrap();
+            store.transition_task(task, TaskState::Active).unwrap();
+        }
+        let states: &[TaskState] = match kind {
+            "worker_filed_draft_attention" | "owned_work_worker_exited_attention" => &[],
+            "blocked_work_unattended_attention" => &[TaskState::Blocked],
+            "merged_work_waiting_attention" => &[TaskState::Review, TaskState::AwaitingRelease],
+            _ => &[TaskState::Review],
+        };
+        for state in states {
+            store.transition_task(task, *state).unwrap();
+        }
+        match kind {
+            "owned_work_worker_exited_attention" => {
+                store.release_worker_session(session).unwrap();
+            }
+            "evidenced_work_not_closed_attention" => {
+                store
+                    .record_partial_task_deployment(task, "production", "main 1111aaaa", 1)
+                    .unwrap();
+            }
+            _ => {}
+        }
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO coordinator_actions
+                     (id, idempotency_key, kind, worker_id, task_id, session_id,
+                      evidence_revision, observed_age_seconds, state, reason,
+                      finished_at, updated_at)
+                 SELECT ?1, ?1, ?2, ?3, task.id, ?4, task.updated_at, 60, 'completed',
+                        'Raised for the test', unixepoch(), unixepoch()
+                 FROM tasks task WHERE task.id = ?5",
+                rusqlite::params![
+                    Uuid::now_v7().to_string(),
+                    kind,
+                    worker.to_string(),
+                    session.to_string(),
+                    task.to_string()
+                ],
+            )
+            .unwrap();
+        (store, worker, session, task)
+    }
+
+    /// What wakes Queen is what her run must cover (ADR 0241), so each kind
+    /// needs a move that settles it. Merged work had none for its first day:
+    /// 85 of 92 finishes on 2026-12-12 were incomplete over one task (ADR
+    /// 0278). A kind added to the wake fails here until its move is named.
+    #[test]
+    fn every_attention_her_review_counts_has_a_move_that_settles_it() {
+        let (_, after) = crate::coordinator::LIVE_ATTENTION_SOURCE
+            .split_once("action.kind IN (")
+            .unwrap();
+        let (listed, _) = after.split_once(')').unwrap();
+        let kinds = listed
+            .split(',')
+            .map(|kind| kind.trim().trim_matches('\''))
+            .filter(|kind| !ATTENTION_COVERED_ELSEWHERE.contains(&format!("'{kind}'")))
+            .collect::<Vec<_>>();
+        assert_eq!(kinds.len(), 6, "{kinds:?}");
+        for kind in kinds {
+            let (store, worker, session, task) = carrying(kind);
+            let run_id = start_review(&store, 100);
+            let uncovered = || match store.queen_run_review_coverage(&run_id).unwrap() {
+                swarm_domain::QueenReviewCoverage::Missing { task_ids } => task_ids.contains(&task),
+                _ => false,
+            };
+            assert!(uncovered(), "the premise: {kind} is on her list");
+            match kind {
+                "worker_filed_draft_attention" => {
+                    store.transition_task(task, TaskState::Ready).unwrap();
+                    store.assign_task(task, session).unwrap();
+                }
+                "owned_work_worker_exited_attention" => {
+                    store
+                        .bind_worker_session(worker, WorkerSessionId::new())
+                        .unwrap();
+                }
+                "reviewed_work_without_evidence_attention" => {
+                    store
+                        .transition_task(task, TaskState::AwaitingRelease)
+                        .unwrap();
+                }
+                "evidenced_work_not_closed_attention" => {
+                    store.transition_task(task, TaskState::Completed).unwrap();
+                }
+                "blocked_work_unattended_attention" | "merged_work_waiting_attention" => {
+                    assert!(hold(&store, task, &run_id).unwrap().covers_wait, "{kind}");
+                }
+                other => panic!("say how Queen settles {other}"),
+            }
+            assert!(!uncovered(), "{kind} is settled by her move");
+        }
     }
 
     /// Blocked work waiting on a pending ruling, or held to a later date, is
