@@ -125,7 +125,10 @@ it can take its next task while it waits for an answer on the board.
   helper's and a workflow helper's. The dialog opened at once in each, Claude's
   notification came after six seconds as before, the no closed the dialog, and the
   session went on and finished its turn. A person's refusal ended the wait at
-  once. An allowed call that outlasted the wait ran to its end. PROBE_RESULT
+  once. An allowed call that outlasted the wait ran to its end. Those runs
+  had the wait cut to 12 seconds. One with the whole 30 minutes, with the same
+  hook and no helper, refused at 1,800 seconds and finished its turn two seconds
+  later.
 
 ## Not proven
 
