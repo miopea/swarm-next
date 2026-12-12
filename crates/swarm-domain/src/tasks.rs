@@ -105,7 +105,10 @@ impl TaskState {
             // admits it only behind work that can still finish.
             (Self::Draft, Self::Ready | Self::Blocked)
                 | (Self::Ready, Self::Active | Self::Blocked)
-                | (Self::Active, Self::Blocked | Self::Review)
+                // ACTIVE WORK CAN BE SET ASIDE (ADR 0270). A worker holds one
+                // Active task, so without this move one that had to do
+                // something else first wrote a wait that did not exist.
+                | (Self::Active, Self::Ready | Self::Blocked | Self::Review)
                 | (Self::Blocked, Self::Ready | Self::Active)
                 | (
                     Self::Review,
@@ -746,6 +749,10 @@ pub struct Task {
     /// Left out while its record says neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub importance: Option<crate::TaskImportance>,
+    /// Why this Ready task was set aside after it started, and when (ADR
+    /// 0270). Left out on every other task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<crate::TaskSetAside>,
 }
 
 /// Why a blocked task is waiting, as Queen's review recorded it.

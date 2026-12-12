@@ -47,6 +47,7 @@ mod ready_rank;
 mod release;
 mod release_waits;
 mod resource_pressure;
+mod set_aside;
 mod settings_restart;
 mod spare_workers;
 mod steps_left;
@@ -117,6 +118,7 @@ pub use ready_rank::*;
 pub use release::*;
 pub use release_waits::*;
 pub use resource_pressure::*;
+pub use set_aside::*;
 pub use settings_restart::*;
 pub use spare_workers::*;
 pub use steps_left::*;
@@ -1287,6 +1289,9 @@ mod tests {
         // not permitted, so the only rejection path was Review -> Active, which
         // put the task where nobody was working it.
         assert!(TaskState::Review.can_transition_to(TaskState::Ready));
+        // So is setting Active work aside for something that goes first
+        // (ADR 0270).
+        assert!(TaskState::Active.can_transition_to(TaskState::Ready));
         assert!(TaskState::Blocked.can_transition_to(TaskState::Active));
         assert!(!TaskState::Ready.can_transition_to(TaskState::Completed));
         assert!(!TaskState::Completed.can_transition_to(TaskState::Active));

@@ -498,12 +498,19 @@ impl TaskStore {
                         params![task_id.to_string(), resolved],
                     )?;
                 }
-                let synchronized_state =
-                    if delivery_target.is_some() && !remote_acknowledged && !remote_changed {
-                        previous_state
-                    } else {
-                        target_state
-                    };
+                // Setting a task aside leaves its ticket in progress (ADR
+                // 0270), so a ticket nobody moved does not start it again.
+                let set_aside = previous_state == TaskState::Ready
+                    && target_state == TaskState::Active
+                    && !remote_changed
+                    && crate::set_aside::set_aside(&transaction, task_id)?.is_some();
+                let synchronized_state = if set_aside
+                    || (delivery_target.is_some() && !remote_acknowledged && !remote_changed)
+                {
+                    previous_state
+                } else {
+                    target_state
+                };
                 let changed = transaction.execute(
                     "UPDATE tasks SET title = ?2, state = ?3, updated_at = unixepoch()
                      WHERE id = ?1 AND (title <> ?2 OR state <> ?3)",
@@ -2383,6 +2390,82 @@ pub(crate) mod tests {
                 .is_empty(),
             "an unchanged Jira snapshot must not wake every connected client"
         );
+    }
+
+    /// The work is still started, so its ticket still says so, and whoever
+    /// raised it is not told it went back to the queue for a five-minute
+    /// reload (ADR 0270). A sync reads that status and must not take it for a
+    /// start; a move somebody makes in Jira still counts.
+    #[test]
+    fn setting_work_aside_leaves_its_ticket_in_progress() {
+        let store = TaskStore::in_memory().unwrap();
+        let binding = store
+            .upsert_jira_project_binding(&JiraProjectBindingInput {
+                project_id: "10004",
+                project_key: "WEB",
+                project_name: "Website Services",
+                scope: JiraProjectScope::Hive,
+                apiary_id: None,
+            })
+            .unwrap();
+        let mapping = |id: &str, name: &str, task_state| JiraStatusMapping {
+            jira_status_id: id.into(),
+            jira_status_name: name.into(),
+            task_state,
+        };
+        store
+            .replace_jira_status_mappings(
+                binding.id,
+                &[
+                    mapping("1", "To Do", TaskState::Ready),
+                    mapping("3", "In Progress", TaskState::Active),
+                    mapping("4", "In Review", TaskState::Active),
+                ],
+            )
+            .unwrap();
+        let sync = |status_id: &str, status_name: &str| {
+            store
+                .sync_jira_issues(
+                    binding.id,
+                    &[JiraIssueSnapshot {
+                        issue_id: "20009",
+                        issue_key: "WEB-49",
+                        summary: "Polish the launch page",
+                        description: "Confirm every launch condition.",
+                        status_id,
+                        status_name,
+                        assignee_account_id: None,
+                        assignee_name: None,
+                        reporter_name: None,
+                        remote_updated_at: "2026-08-18T12:00:00.000+0000",
+                        priority: TaskPriority::Normal,
+                    }],
+                )
+                .unwrap()
+                .remove(0)
+        };
+        let task = sync("3", "In Progress").id;
+
+        store
+            .transition_task_with_note(task, TaskState::Ready, "A reload goes first.")
+            .unwrap();
+        let writes: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM jira_transition_deliveries",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(writes, 0, "nothing is sent to the ticket");
+        for _ in 0..2 {
+            let synced = sync("3", "In Progress");
+            assert_eq!(synced.state, TaskState::Ready);
+            assert!(synced.set_aside.is_some());
+        }
+
+        assert_eq!(sync("4", "In Review").state, TaskState::Active);
     }
 
     #[test]

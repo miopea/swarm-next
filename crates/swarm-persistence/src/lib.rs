@@ -91,6 +91,7 @@ pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
     ReleaseWaitCard, ReleaseWaitDeployment, ReleaseWaitMerge, ReleaseWaitRead,
 };
+mod set_aside;
 mod settings_restart;
 mod task_reads;
 pub use settings_restart::{LaunchChoices, SkillsOffNow, WorkerBehindSettings};
@@ -140,6 +141,7 @@ pub use coordinator::{
 pub use passkeys::RegisteredPasskey;
 pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind};
 pub use ready_routing::ReadyRouting;
+pub use set_aside::ComesBack;
 pub use shared_tasks::{
     MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker, SharedWorkPass,
     TaskPin, TaskRouteMarks, TaskRouting, repository_label,
@@ -1218,9 +1220,9 @@ pub enum TaskStoreError {
     // the Active one. It now says which task to move out of Active first.
     #[error(
         "this worker already has work in progress: {holding_task} ({holding_title}). \
-         If you are working on this task now, first move {holding_task} out of Active, \
-         to Review, Blocked or Ready, whichever is true of it, then make this one \
-         Active, so the board shows what you are doing and messages about this task \
+         If you are working on this task now, first move {holding_task} out of Active: \
+         to Review if it is finished, Blocked if it cannot go on, or Ready with a note \
+         if this one only goes first. Then make this one Active, so the board shows what you are doing and messages about this task \
          reach you. Leave this one Ready only if you are not working on it yet"
     )]
     WorkerAlreadyHasActiveTask {
@@ -2809,7 +2811,10 @@ impl TaskStore {
                     WHERE ranked.task_id = t.id AND t.state = 'ready'),
                    -- When it is due and who it affects (ADR 0263). Index 36,
                    -- appended last for the same reason.
-                   ", crate::task_importance::importance_json!("t"), "
+                   ", crate::task_importance::importance_json!("t"), ",
+                   -- Why a task that had started is Ready again (ADR 0270).
+                   -- Index 37, appended last for the same reason.
+                   ", crate::set_aside::set_aside_json!("t"), "
             FROM tasks t
             LEFT JOIN task_assignments a
               ON a.task_id = t.id AND a.released_at IS NULL
@@ -3815,7 +3820,13 @@ impl TaskStore {
         } else {
             None
         };
-        jira::queue_jira_transition(&transaction, id, target, actor)?;
+        // ACTIVE TO READY IS WORK SET ASIDE, NOT WORK UNSTARTED (ADR 0270). Its
+        // ticket and the Apiary's copy stay in progress, its placing holds, and
+        // its worker is briefed on it again.
+        let set_aside = current == TaskState::Active && target == TaskState::Ready;
+        if !set_aside {
+            jira::queue_jira_transition(&transaction, id, target, actor)?;
+        }
         if current == TaskState::Review && target != TaskState::Review {
             review_answers::invalidate_pending_request(&transaction, id, None)?;
         }
@@ -3829,7 +3840,7 @@ impl TaskStore {
              WHERE id = ?1",
             params![id.to_string(), target.to_string(), block_deadline],
         )?;
-        ready_order::end_placing(&transaction, id, target)?;
+        ready_order::end_placing(&transaction, id, current, target)?;
         if current == TaskState::Draft
             && matches!(
                 target,
@@ -3864,7 +3875,8 @@ impl TaskStore {
         // alone leaves that delivered row inert and the Ready worker silent.
         let returning_to_a_worker = (target == TaskState::Active
             && matches!(current, TaskState::Review | TaskState::Blocked))
-            || (current == TaskState::Blocked && target == TaskState::Ready);
+            || (current == TaskState::Blocked && target == TaskState::Ready)
+            || set_aside;
         if returning_to_a_worker {
             rearm_briefing_for_returned_work(&transaction, id)?;
         }
@@ -3894,11 +3906,15 @@ impl TaskStore {
         }
         // A transition from the assigned worker is stronger acknowledgement
         // than an ambiguous PTY submit receipt: she could only advance this
-        // task after retrieving its authoritative assignment through MCP.
-        if reporting_session_id.is_some() {
+        // task after retrieving its authoritative assignment through MCP. One
+        // setting the task aside acknowledges nothing: the briefing just
+        // queued is how the task comes back.
+        if reporting_session_id.is_some() && !set_aside {
             acknowledge_task_dispatch(&transaction, id)?;
         }
-        federation_tasks::record_local_apiary_task_lifecycle_intent(&transaction, id, target)?;
+        if !set_aside {
+            federation_tasks::record_local_apiary_task_lifecycle_intent(&transaction, id, target)?;
+        }
         transaction.execute(
             "INSERT INTO task_activity (
                  task_id, kind, from_state, to_state, note, actor_kind, actor_id
@@ -8089,6 +8105,11 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
             .get::<_, Option<String>>(36)?
             .map(|json| task_importance::importance_from(&json, 36))
             .transpose()?,
+        // Index 37 (ADR 0270).
+        set_aside: row
+            .get::<_, Option<String>>(37)?
+            .map(|json| set_aside::set_aside_from(&json, 37))
+            .transpose()?,
         wait,
         outcome_delivery_state: outcome_delivery_state
             .map(|value| TaskOutcomeDeliveryState::from_str(&value))
@@ -8645,7 +8666,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("(Current work)"), "{text}");
-        assert!(text.contains("then make this one Active"), "{text}");
+        assert!(text.contains("Then make this one Active"), "{text}");
+        assert!(text.contains("or Ready with a note"), "{text}");
         assert!(
             text.contains("only if you are not working on it yet"),
             "{text}"

@@ -90,7 +90,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path === "/api/v1/tasks/moves") {
     return json({
       moves: {
-        draft: ["ready", "blocked", "abandoned"], ready: ["active", "blocked", "abandoned"], active: ["blocked", "review", "abandoned"],
+        draft: ["ready", "blocked", "abandoned"], ready: ["active", "blocked", "abandoned"], active: ["ready", "blocked", "review", "abandoned"],
         blocked: ["ready", "active", "abandoned"], review: ["ready", "active", "awaiting_release", "completed", "abandoned"],
         awaiting_release: ["active", "completed", "abandoned"], completed: [], abandoned: [],
       },

@@ -117,7 +117,7 @@ const priorityLabels: Record<TaskPriority, string> = {
 const validTargets: Record<TaskState, TaskState[]> = {
   draft: ["ready"],
   ready: ["active", "blocked"],
-  active: ["blocked", "review"],
+  active: ["ready", "blocked", "review"],
   blocked: ["ready", "active"],
   // Completion carries durable verification evidence and therefore uses the
   // explicit review form rather than an evidence-free drag shortcut.

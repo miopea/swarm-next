@@ -99,6 +99,7 @@ export default function TaskStatusEditor({ task, operatorToken, busy, open, onOp
 
   const moves = table?.moves[task.state] ?? [];
   const namesWait = change === "blocked" || change === "wait";
+  const setsAside = task.state === "active" && change === "ready";
   const ready = change !== ""
     && (change !== "completed" || note.trim() !== "")
     && (!namesWait || (waitKind === "date" && at !== "")
@@ -207,14 +208,14 @@ export default function TaskStatusEditor({ task, operatorToken, busy, open, onOp
           )}
           {change !== "" && (
             <>
-              <label htmlFor={`${id}-note`}>{change === "completed" ? "Completion evidence" : namesWait ? "Why (optional)" : "Note (optional)"}</label>
+              <label htmlFor={`${id}-note`}>{change === "completed" ? "Completion evidence" : namesWait ? "Why (optional)" : setsAside ? "What goes first (optional)" : "Note (optional)"}</label>
               <textarea
                 id={`${id}-note`}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 maxLength={3000}
                 rows={3}
-                placeholder={change === "completed" ? "What shows it is done and running" : "Kept in the task's history"}
+                placeholder={change === "completed" ? "What shows it is done and running" : setsAside ? "Shown on the task until it starts again" : "Kept in the task's history"}
               />
             </>
           )}

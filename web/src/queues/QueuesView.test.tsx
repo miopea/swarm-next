@@ -395,6 +395,15 @@ describe("QueuesView", () => {
     expect(screen.queryByText(/Waiting for the API contract/)).not.toBeInTheDocument();
   });
 
+  test("a started task that made way says for what, until it starts again", () => {
+    const aside = task({ state: "ready", next_move_owner: "worker", set_aside: { why: "The release goes first.", at: 1 } });
+    const props = { workers: [], onOpenTask: vi.fn() };
+    const { rerender } = render(<QueuesView {...props} tasks={[aside]} />);
+    expect(screen.getByText("Set aside: The release goes first.")).toBeVisible();
+    rerender(<QueuesView {...props} tasks={[{ ...aside, state: "active", set_aside: null }]} />);
+    expect(screen.queryByText(/Set aside/)).not.toBeInTheDocument();
+  });
+
   test("long blocker notes have a concise preview with the full statement available", () => {
     const note = "Waiting for the shared contract. ".repeat(20);
     render(<QueuesView workers={[]} onOpenTask={vi.fn()} tasks={[task({ state: "blocked", next_move_owner: "blocked", blocked_note: note })]} />);

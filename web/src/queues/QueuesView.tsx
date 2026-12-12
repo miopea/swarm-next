@@ -408,6 +408,9 @@ export default function QueuesView({
                   {task.state === "blocked" && task.blocked_note?.trim() && (
                     <QueueEvidence label="Recorded when blocked" text={task.blocked_note} />
                   )}
+                  {task.state === "ready" && task.set_aside?.why.trim() && (
+                    <QueueEvidence label="Set aside" text={task.set_aside.why} />
+                  )}
                   {task.state === "review" && task.next_move_owner === "worker" && task.review_request_id && task.review_request && (
                     <QueueEvidence label="Queen asks" text={task.review_request} />
                   )}

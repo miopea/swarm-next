@@ -1787,10 +1787,15 @@ fn stage_wait_updates(
 /// Whether the Apiary's shared ledger accepts a move. It holds no
 /// prerequisites or decision links, so a shared draft has nothing it could
 /// wait behind, and Draft to Blocked stays refused there even though a Hive's
-/// own board admits it behind unfinished work (ADR 0152).
+/// own board admits it behind unfinished work (ADR 0152). Active to Ready is a
+/// Hive's own too (ADR 0270): work set aside stays Active there, and a Keeper on
+/// an older release would refuse the move.
 fn shared_ledger_allows(current: TaskState, target: TaskState) -> bool {
     current.can_transition_to(target)
-        && !(current == TaskState::Draft && target == TaskState::Blocked)
+        && !matches!(
+            (current, target),
+            (TaskState::Draft, TaskState::Blocked) | (TaskState::Active, TaskState::Ready)
+        )
 }
 
 fn next_lifecycle_transition(current: TaskState, desired: TaskState) -> Option<TaskState> {
@@ -3074,6 +3079,23 @@ mod tests {
         );
     }
 
+    /// A Keeper on an older release refuses Active to Ready (ADR 0270), so work
+    /// whose wait ended here before Keeper heard of it still walks to Ready there
+    /// through Blocked.
+    #[test]
+    fn the_shared_ledger_takes_no_direct_move_from_active_to_ready() {
+        assert!(TaskState::Active.can_transition_to(TaskState::Ready));
+        assert!(!shared_ledger_allows(TaskState::Active, TaskState::Ready));
+        assert_eq!(
+            next_lifecycle_transition(TaskState::Active, TaskState::Ready),
+            Some(TaskState::Blocked)
+        );
+        assert_eq!(
+            next_lifecycle_transition(TaskState::Blocked, TaskState::Ready),
+            Some(TaskState::Ready)
+        );
+    }
+
     /// A second Hive joining a Keeper that already has one, so cross-Hive
     /// routing has somewhere to route TO.
     fn second_member(keeper: &TaskStore, now: i64) -> (TaskStore, FederationJoinAcceptance) {
@@ -3677,6 +3699,77 @@ mod tests {
             member.list_local_apiary_task_executions().unwrap()[0].state,
             TaskState::Review
         );
+    }
+
+    /// Keeper gives a claim back when it has read Ready for 30 minutes, since
+    /// nobody started it. Work set aside was started, and another Hive must not
+    /// be handed it half built (ADR 0270).
+    #[test]
+    fn work_set_aside_keeps_its_claim_on_the_shared_ledger() {
+        let now = 190_000;
+        let (keeper, member, acceptance) = joined_member(now);
+        let worker = member
+            .create_worker(
+                "Clover",
+                ProviderKind::ClaudeCode,
+                "/projects/clover",
+                false,
+                1,
+            )
+            .unwrap();
+        let shared = keeper
+            .create_apiary_task_for_hive(
+                "Prepare the shared release",
+                "Verify the outcome.",
+                TaskPriority::Normal,
+                Some(acceptance.receipt.payload.member_hive_id),
+                now + 10,
+            )
+            .unwrap();
+        let mut cursor = 0;
+        let mut read_the_ledger = |at: i64| {
+            let page = keeper
+                .federation_task_page(&acceptance.node_credential, cursor, at)
+                .unwrap();
+            cursor = page.next_cursor;
+            member.apply_federation_task_page(&page, at).unwrap();
+            member.list_local_apiary_tasks().unwrap()[0].clone()
+        };
+        read_the_ledger(now + 11);
+        let local = member
+            .materialize_local_apiary_task_execution(shared.id, worker.id, now + 12)
+            .unwrap()
+            .local_task_id;
+
+        // Set aside before Keeper has heard of the start: the start still goes.
+        member.transition_task(local, TaskState::Active).unwrap();
+        member
+            .transition_task_with_note(local, TaskState::Ready, "A reload goes first.")
+            .unwrap();
+        let staged = member
+            .prepare_local_apiary_task_lifecycle_commands(now + 13)
+            .unwrap();
+        assert_eq!(staged, 1);
+        let sent = member.pending_federation_task_commands(20).unwrap();
+        assert_eq!(sent[0].command.target_state, Some(TaskState::Active));
+        let receipt = keeper
+            .apply_federation_task_command(&acceptance.node_credential, &sent[0].command, now + 14)
+            .unwrap();
+        member
+            .apply_federation_task_command_receipt(&receipt, now + 14)
+            .unwrap();
+        assert_eq!(read_the_ledger(now + 15).state, TaskState::Active);
+
+        let later = now + 2 * UNSTARTED_CLAIM_SECONDS;
+        let staged = member
+            .prepare_local_apiary_task_lifecycle_commands(later)
+            .unwrap();
+        assert_eq!(staged, 0, "nothing more is said while it is set aside");
+        assert_eq!(keeper.reclaim_unstarted_apiary_claims(later).unwrap(), 0);
+        let held = read_the_ledger(later + 1);
+        assert_eq!(held.state, TaskState::Active);
+        assert_eq!(held.home_hive_id, shared.home_hive_id);
+        assert_eq!(member.get_task(local).unwrap().state, TaskState::Ready);
     }
 
     #[test]

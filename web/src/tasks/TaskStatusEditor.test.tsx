@@ -9,7 +9,7 @@ const moves: TaskMoves = {
   moves: {
     draft: ["ready", "blocked", "abandoned"],
     ready: ["active", "blocked", "abandoned"],
-    active: ["blocked", "review", "abandoned"],
+    active: ["ready", "blocked", "review", "abandoned"],
     blocked: ["ready", "active", "abandoned"],
     review: ["ready", "active", "awaiting_release", "completed", "abandoned"],
     awaiting_release: ["active", "completed", "abandoned"],
@@ -101,6 +101,17 @@ test("takes a scheduled task off its date with a plain move", async () => {
   expect(form.queryByRole("group", { name: "What it waits on" })).not.toBeInTheDocument();
   fireEvent.click(form.getByRole("button", { name: "Move to Ready" }));
   await waitFor(() => expect(onMove).toHaveBeenCalledWith("ready", ""));
+});
+
+test("setting work in progress aside asks what goes first, and needs no answer", async () => {
+  const active: Task = { ...task, state: "active", lane: undefined, wait: null, blocked_until: null };
+  const { onMove } = renderView(active);
+  const form = within(await openStatus());
+  fireEvent.change(form.getByLabelText("Change"), { target: { value: "ready" } });
+  expect(form.getByRole("button", { name: "Move to Ready" })).toBeEnabled();
+  fireEvent.change(form.getByLabelText("What goes first (optional)"), { target: { value: "The release" } });
+  fireEvent.click(form.getByRole("button", { name: "Move to Ready" }));
+  await waitFor(() => expect(onMove).toHaveBeenCalledWith("ready", "The release"));
 });
 
 test("blocking names what it waits on, in the lines the store reads", async () => {

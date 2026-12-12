@@ -1222,6 +1222,11 @@ export const SURFACES: Surface[] = [
         { ...demoTasks[3], id: "pinned-task", title: "Check the export view in a browser", state: "ready", next_move_owner: "worker", dispatch_state: "queued",
           assigned_worker_id: second.id, blocked_note: null, blocked_until: null, prerequisites: [],
           pin: { worker_id: second.id, reason: "needs a browser only this worker has" } },
+        // Started, then made way for something that goes first (ADR 0270).
+        { ...demoTasks[3], id: "set-aside-task", title: "Move the export's totals into one query", state: "ready", next_move_owner: "worker", dispatch_state: "queued",
+          assigned_worker_id: first.id, blocked_note: null, blocked_until: null, prerequisites: [],
+          ready_order: { place: 1, queue_place: 1, tier: "normal", frees: 0, placed_by: null, reason: "normal priority" },
+          set_aside: { why: "Paused to run the granted import on the orchard data, which must finish before the evening report. The branch is pushed.", at: Math.floor(Date.now() / 1000) - 600 } },
       ];
       return <TaskBoard tasks={tasks} jiraTaskLinks={[]} operatorToken="harness" sessions={[]} workers={workers} busy={false}
         onCreate={asyncNoop} onUpdate={asyncNoop} onRemove={asyncNoop} onRestore={asyncNoop} onTransition={asyncNoop} onAssign={asyncNoop}
