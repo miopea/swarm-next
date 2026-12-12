@@ -10,7 +10,6 @@ type Props = {
   workers: Worker[];
   projects: TaskProjectChoice[];
   repositories: { key: string; label: string }[];
-  openCount: number;
   busy?: boolean;
   onSync?: () => void;
 };
@@ -36,7 +35,7 @@ const PRIORITY_LABELS: Record<TaskPriority | "all", string> = {
   low: "Low",
 };
 
-export default function TaskBoardControls({ view, onChange, workers, projects, repositories, openCount, busy = false, onSync }: Props) {
+export default function TaskBoardControls({ view, onChange, workers, projects, repositories, busy = false, onSync }: Props) {
   const assignableWorkers = workers.filter((candidate) => candidate.role !== "queen");
   // A repository no open task is in can still be in the address of a shared
   // link; it stays chosen, by its key, rather than silently showing all.
@@ -72,7 +71,7 @@ export default function TaskBoardControls({ view, onChange, workers, projects, r
           {choice.url && <a href={choice.url} target="_blank" rel="noreferrer" aria-label={`Open ${choice.name} in Jira`}>↗</a>}
         </div>)}
       </div>}
-      <small>{openCount} open{projects.length ? " · Jira refreshes every minute" : ""} · drag to reorder in queue order, with no filter</small>
+      <small>{projects.length ? "Jira refreshes every minute · " : ""}Drag to reorder in queue order, with no filter</small>
     </div>
   );
 }

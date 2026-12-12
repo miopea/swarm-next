@@ -19,6 +19,7 @@ const everything: TaskView = {
   recent: true,
   shared: true,
   waitingOnYou: true,
+  part: "built",
   open: "task-1",
 };
 

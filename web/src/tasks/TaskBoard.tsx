@@ -41,6 +41,7 @@ import EmailTaskIntake from "./EmailTaskIntake";
 import TaskBoardControls, { type TaskProjectChoice } from "./TaskBoardControls";
 import TaskCard from "./TaskCard";
 import TaskRow from "./TaskRow";
+import OpenWorkLine from "./OpenWorkLine";
 import { TASK_TABS, buildTaskBoardView, queueOf, repositoryChoices, tabOf, withOthersInPlace } from "./taskBoardModel";
 import { DEFAULT_TASK_VIEW, TASK_VIEW_FILTERS, type TaskView } from "./taskView";
 import { projectTaskQueues } from "../queues/taskQueueProjection";
@@ -529,6 +530,12 @@ export default function TaskBoard({
     );
   }
 
+  /** Shows one part of the open work, on the tab that holds most of it. */
+  function choosePart(part: TaskView["part"]) {
+    const tab = part === "all" ? null : taskView.partTab(part);
+    onViewChange?.({ part, open: null, ...(tab ? { tab } : {}) });
+  }
+
   function clearTaskView() {
     onViewChange?.(Object.fromEntries(TASK_VIEW_FILTERS.map((key) => [key, DEFAULT_TASK_VIEW[key]])));
   }
@@ -656,7 +663,7 @@ export default function TaskBoard({
 
       <details className="task-mobile-controls">
         <summary>Find, filter, and sort <span>{rows.length}/{taskView.allTabCounts[view.tab]}</span></summary>
-        <TaskBoardControls view={view} onChange={(change) => onViewChange?.(change)} workers={workers} projects={projects} repositories={repositories} openCount={taskView.allOpenCount} busy={busy} onSync={onJiraSync} />
+        <TaskBoardControls view={view} onChange={(change) => onViewChange?.(change)} workers={workers} projects={projects} repositories={repositories} busy={busy} onSync={onJiraSync} />
       </details>
 
       {emailSourcesLoadError ? (
@@ -676,6 +683,7 @@ export default function TaskBoard({
       {/* A tab per open state over one list (ADR 0211). Blocked waits on the
           board and Scheduled comes back by itself (ADR 0210). */}
       <section className="task-section task-tabs-section" aria-label="Open work">
+        <OpenWorkLine total={taskView.allOpenCount} counts={taskView.partCounts} chosen={view.part} onChoose={choosePart} />
         <div className="task-tabs" role="tablist" aria-label="Open work by state">
           {TASK_TABS.map((tab) => {
             const shown = taskView.tabCounts[tab.id];

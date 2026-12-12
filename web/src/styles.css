@@ -510,7 +510,10 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .worker-copy small { color: var(--muted); font-size: .68rem; }
 .worker-copy small.worker-untracked { color: var(--warn-strong); font-weight: 700; }
 /* Never cut short: the number is the point of the line. */
-.worker-shared-ready { color: var(--good); font-size: .68rem; font-weight: 800; line-height: 1.25; }
+.worker-shared-work { flex-wrap: wrap; color: var(--good); font-size: .68rem; font-weight: 800; line-height: 1.25; }
+.worker-shared-work > span { white-space: nowrap; }
+/* Nothing in it can start yet, so it is drawn quieter than the Ready work. */
+.worker-shared-work > .waiting { color: var(--muted); font-weight: 650; }
 .worker-work-summary { overflow: hidden; color: var(--good); font-size: .61rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .worker-notice { overflow: hidden; color: var(--warn); font-size: .61rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .worker-menu-trigger { min-height: 30px; padding: 0; border-color: transparent; color: var(--quiet); background: transparent; letter-spacing: 1px; }
@@ -1359,6 +1362,13 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
 /* A tab per open state over one list of rows (ADR 0211). The tabs wrap
    rather than scroll, so every state and its count shows at any width. */
 .task-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+/* What the open work is: the total, then the parts that add up to it. */
+.open-work-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 10px; color: var(--muted); font-size: .8rem; }
+.open-work-line > strong { margin-right: 4px; color: var(--text); }
+.open-work-line button { min-height: 30px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.open-work-line button > span { color: var(--text); font-weight: 700; }
+.open-work-line button:hover { border-color: var(--line-strong); color: var(--text); }
+.open-work-line button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
 .task-tab { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 5px 7px 5px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); font-size: .8rem; font-weight: 650; cursor: pointer; }
 .task-tab:hover { border-color: var(--line-strong); color: var(--text); }
 .task-tab[aria-selected="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }

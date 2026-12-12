@@ -157,7 +157,12 @@ let pass (schema 266). Nothing already stored changes.
 - Every worker of a shared repository shows how much Ready work waits for any
   of them, such as "70 shared ready", whether it is awake or asleep. Choose
   Show its Ready tasks in a worker's menu to see that work in the order Swarm
-  hands it out, with the worker's own tasks marked.
+  hands it out, with the worker's own tasks marked. Work there that waits and
+  has no worker is counted beside it, so no open task is missing from the list.
+- The Tasks page says what the open work is, not only how much: how many tasks
+  can start, are being worked on, wait, are checks for later, or are built and
+  not closed. The parts add up to the total. Press one to see only its tasks,
+  and press it again to see them all.
 
 ### Fixes
 
