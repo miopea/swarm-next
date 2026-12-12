@@ -9,6 +9,8 @@
   its Active and Ready work stays in full now.
 - Amends: ADR 0144, which counted the whole serialized answer. It counts the
   answer's text now.
+- Amended by: ADR 0268. A task in full leaves out the fields that are empty or
+  false.
 
 ## Context
 

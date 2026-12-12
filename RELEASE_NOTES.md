@@ -168,6 +168,12 @@ Nothing already stored changes.
   record, such as a correction to live data. It now starts when that work's
   task closes. When the task is abandoned instead, its waiting Check closes
   with it.
+- Agents spend less of their conversation on reading the board. A task's
+  history and the task list no longer repeat the same explanations on every
+  read or list fields that are empty, and asking for the newest entries now
+  shortens the messages too. On one Hive the same reads came back a third
+  smaller. Nothing anyone wrote is cut short, and a reply that leaves older
+  entries out says how many and how to read them.
 
 ## 1.33.0
 

@@ -11,6 +11,7 @@
   four bytes a token was wrong for listings.
 - Replaces: the 2 MB bound on a listing's open tasks and the `omitted` list
   of what did not fit.
+- Amended by: ADR 0268. The closed index no longer gives each entry's time.
 
 ## Context
 

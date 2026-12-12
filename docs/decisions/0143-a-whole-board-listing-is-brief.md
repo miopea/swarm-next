@@ -9,6 +9,8 @@
   the most recent 50.
 - Amends: the whole-board listing described in the `swarm_list_tasks` tool
   contract. A worker without board access is unchanged.
+- Amended by: ADR 0268. A brief entry gives a blocked task's wait, or its note
+  where it has none, and counts the prerequisites that are met.
 
 ## Context
 
