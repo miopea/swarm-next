@@ -6,7 +6,7 @@ const KINDS: readonly { kind: PromptPassKind; name: string; what: string }[] = [
   {
     kind: "artifact_reads",
     name: "Reading and listing artifacts",
-    what: "A worker opens any artifact page it is given or finds, including one from another organization, and lists them. Publishing, changing or deleting one still asks you.",
+    what: "A worker opens and lists artifact pages without asking you. Some pages Claude opens only on your own yes, such as a public one from another organization: Swarm's yes is refused there, and the worker's next try asks you. Publishing, changing or deleting one still asks you.",
   },
   {
     kind: "read_only_commands",
@@ -60,7 +60,7 @@ export default function PromptPassSettings({ operatorToken }: { operatorToken: s
             <span>
               <strong>{name}</strong>
               <small>{what}</small>
-              {times > 0 && <small>Passed {times === 1 ? "once" : `${times} times`} in the last 7 days.</small>}
+              {times > 0 && <small>Swarm said yes {times === 1 ? "once" : `${times} times`} in the last 7 days, including any Claude then refused.</small>}
             </span>
           </label>
         );

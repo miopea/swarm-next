@@ -15,7 +15,9 @@ const hears = ({ tool }, e) =>
 // One prompt, from the call to its end. `person` is what happens once the
 // dialog is open, `swarm` what the helper that tells Swarm answers, and
 // `switched` what the helper that asks whether it may pass does. With
-// `ignoresYes`, Claude takes no yes from a hook.
+// `ignoresYes`, Claude takes no yes from a hook. With `refusesYes`, it takes
+// it, runs the tool, and the tool then refuses, as an artifact read does for
+// a page that needs the person's own yes.
 async function prompt({
   id = 'call-1',
   input,
@@ -27,6 +29,7 @@ async function prompt({
   swarm,
   switched = 'ask',
   ignoresYes = false,
+  refusesYes = false,
 }) {
   const ran = []
   const timers = []
@@ -63,6 +66,10 @@ async function prompt({
     const asked = { hook_event_name: 'PermissionRequest', session_id: 's', tool_name: tool, tool_input }
     const settled = await say('classic.PermissionRequest', asked, async () => other)
     if (settled.decision?.behavior === 'deny') return { deny: 'by another hook' }
+    if (settled.decision?.behavior === 'allow' && refusesYes) {
+      await run()
+      return { isError: true, result: 'refused', text: 'Only the user can approve this read.' }
+    }
     if (settled.decision?.behavior === 'allow' && !ignoresYes) return run()
     return person({ run, pass })
   })
@@ -72,6 +79,7 @@ async function prompt({
 const never = new Promise(() => {})
 const recorded = async () => ({ exitCode: 0, stdout: 'Swarm answered no.\n' })
 const input = { tool: 'Artifact', action: 'read', url: 'https://private.example/a' }
+const outside = { tool: 'Artifact', action: 'read', url: 'https://outside.example/a' }
 const nobody = async ({ pass }) => {
   pass()
   return never
@@ -167,6 +175,12 @@ console.log(
       a_hook_asks: await on(input, { why: { hook: 'PreToolUse' } }),
       a_plugin_asks: await on(input, { why: { plugin: 'lab' } }),
       twins: await twins(),
+      // Last, as what it remembers lasts the session.
+      not_taken: await on(outside, { refusesYes: true }),
+      after_not_taken: await on(outside, { person: nobody }),
+      another_page: await on({ ...outside, url: 'https://outside.example/b' }),
+      command_fails: await command('ls /srv/none', { refusesYes: true }),
+      command_again: await command('ls /srv/none'),
     },
     passes,
   }),
