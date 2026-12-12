@@ -294,6 +294,10 @@ are off, warn and require.
 - CI is read through the machine's own gh login, by a bounded background pass,
   and judged on each line of work's tip or the first pushed commit after it
   that CI ran on.
+- Each check counts by its newest run. A run that a newer push cancelled is
+  judged by the same check on the later commits, and one nothing answered
+  still holds. Where the branch requires checks and any of them ran, only
+  those count (ADR 0285).
 - Each task in review shows its CI.
 - A Keeper can require the level, and sees on its roster a member that cannot
   read CI at all.

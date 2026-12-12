@@ -124,6 +124,11 @@ already stored changes.
   it there is: "29 tasks wait on it, 19 of them finished". The longer finished
   work waits, and the more of it there is, the higher the task goes, though
   never above urgent work or work due soon.
+- With Require passing CI on, finished work is no longer held for good by a CI
+  run that a newer push cancelled. That run now counts as whatever the same
+  check said on the next push. Old runs no longer count once the same check
+  has run again on the same commit. Where a branch names its required checks,
+  only those count.
 - A task blocked on another now says what it needs from it, and the board
   shows that beside the link. Queen and workers can no longer block a task
   only because another one should go first. That work stays Ready, where
