@@ -10,7 +10,8 @@
 - Builds on: ADR 0206 (a worker stopped at a permission prompt is in Needs you),
   ADR 0236 and ADR 0237 (which tool, and whose prompt), ADR 0272 (Queen reads
   that a worker is stopped).
-- Amends: ADR 0206, which says that Swarm answers no dialog; ADR 0256, whose
+- Amends: ADR 0129, whose mod now also answers no to such a prompt; ADR 0206,
+  which says that Swarm answers no dialog; ADR 0256, whose
   waiting notice now lists these too; ADR 0272, where a review now says when a
   prompt ends by itself.
 
@@ -51,26 +52,28 @@ it can take its next task while it waits for an answer on the board.
 
 ## How it works
 
-- Claude runs the hooks on `PermissionRequest` while its dialog is open. Swarm
-  installs a second one there, `provider-unanswered`, beside the one that reports
-  the dialog. It waits 30 minutes, tells Swarm, and then answers no.
-- When a person answers first, Claude ends that process. It has said nothing, so
-  nothing is recorded. When Claude itself is gone, the pipe it would have read
-  the answer from is closed, and the process ends the same way.
-- It tells Swarm before it answers, because the answer carries Swarm's words and
-  the task they are on. It tries three times, five seconds apart, with one id, so
-  a reload in those seconds neither loses the record nor writes it twice. If
-  Swarm still cannot be reached the worker is answered no all the same, and is
-  told to write it on its task itself.
-- The hook's own time limit is the wait and one minute more. Claude cancels a
-  hook that passes its limit, and the prompt would then wait for a person, as
-  before this decision.
-- The time is told with the dialog, by the helper that reports it, so Swarm
-  shows an end only for a worker that has one. A worker that started before the
-  worker engine update waits for a person as before, and its card says nothing
-  about an end.
-- What the prompt asked to do is still never read or kept, only the tool and its
-  action (ADR 0236). What was missed is the worker's to say.
+- Swarm's grant mod (ADR 0129), which every Claude worker already loads, wraps
+  each tool call. When Claude's own checks end in asking, it starts the wait.
+  When the call may run, or has ended in any way, it stops it. When the wait
+  ends first, it tells Swarm and then refuses the call, and Claude closes the
+  dialog and hands the worker the refusal.
+- So the dialog opens as it always did, for the worker's own calls and for those
+  of its helpers, and whoever answers first is who answered. An allowed call is
+  never refused, however long it runs.
+- The engine's helper `provider-unanswered` tells Swarm, because the worker's
+  credential never enters the mod. It tries three times, five seconds apart,
+  with one id, so a reload in those seconds neither loses the record nor writes
+  it twice. If Swarm still cannot be reached the worker is answered no all the
+  same, and is told to write it on its task itself.
+- The mod also says when the prompt ends, as the dialog opens, and only for a
+  prompt it is waiting on. So Swarm shows an end only where there is one. A
+  worker that started before the worker engine update waits for a person as
+  before, and its card says nothing about an end.
+- Starting a helper, a workflow or a watch is not waited on. Those run on beside
+  the worker, and Claude keeps a tool in front of it while a mod listens to its
+  calls. A prompt to start one waits for a person, and says no end.
+- What the prompt asked to do is still never sent to Swarm or kept, only the
+  tool and its action (ADR 0236). What was missed is the worker's to say.
 
 ## Alternatives not chosen
 
@@ -81,8 +84,13 @@ it can take its next task while it waits for an answer on the board.
   its own, and this one holds whichever way the switch stands.
 - **Only at night, or only for artifacts.** Offered on the card and not chosen.
 - **Esc in the terminal, typed by Swarm.** It stops the whole turn, and it would
-  type into a terminal a person may be using. The hook is how Claude takes an
-  answer from a program.
+  type into a terminal a person may be using.
+- **A settings hook that waits on `PermissionRequest`.** Built first, and dropped
+  after probing it. Claude runs that hook before it opens the dialog of a
+  background helper, so the wait would have hidden the prompt and then refused
+  it. A session that cannot ask anybody refuses at once, and would have waited
+  30 minutes to do so. And Claude ends such a hook when a person answers, not
+  when another hook does, so it would have recorded a no that nobody gave.
 
 ## Consequences
 
@@ -91,36 +99,39 @@ it can take its next task while it waits for an answer on the board.
 - A new worker engine build. Nothing here is in effect until the worker engine
   update, and for each worker from its next start after it. The engine protocol
   does not change.
-- One small process waits for each open prompt, for at most 31 minutes, and
-  belongs to that worker's Claude session.
+- The mod now hears every tool call but those named above, where it heard only
+  Bash. It adds nothing to a call that asks nobody.
 - The same tool asking again is now another prompt, with its own push, because
   its end is another time.
-- Codex, Gemini and other workers have no such hook, and wait as before.
+- Codex, Gemini and other workers have no such mod, and wait as before.
 - A worker may finish work without something it wanted. The note on the task is
   how a reviewer sees that.
 
 ## Evidence
 
-- Engine tests: only a prompt that can be named and is no question is answered;
-  the wait lasts its whole time and ends when the reader is gone, for a pipe and
-  for a socket; the answer is a no that lets the turn go on; a lost try is made
-  again and the tries end; the settings carry the hook once, beside the
-  operator's own, with a limit longer than the wait.
+- The mod as Swarm writes it, run under node through each way a prompt ends:
+  nobody answers; Swarm cannot be told; a person allows it, refuses it, or allows
+  it while Swarm is being told; another hook answers; nothing is asked; a question
+  is asked. Taking out any of its guards fails a test.
+- Engine tests: only a prompt that can be named and is no question is told; a lost
+  try is made again and the tries end; the end goes with the dialog it was said
+  about, and a question never has one.
 - Store and API tests on a real SQLite store: the note is written once on the
   Active task, also when the same prompt is reported twice; with no Active task
   it goes to the notice alone; a question is refused; the route takes only a
   worker's own credential, and only while it has a session.
 - The morning notice lists them with and without anything else waiting.
-- Probes with a real Claude session in a scratch folder: the dialog opens at
-  once and Claude's notification still comes after six seconds, so Needs you and
-  the push are unchanged. A hook that waited the whole 30 minutes was heard: its
-  no closed the dialog, and the session went on to finish its turn.
+- Real Claude sessions in a scratch folder, for a worker's own call, a background
+  helper's and a workflow helper's. The dialog opened at once in each, Claude's
+  notification came after six seconds as before, the no closed the dialog, and the
+  session went on and finished its turn. A person's refusal ended the wait at
+  once. An allowed call that outlasted the wait ran to its end. PROBE_RESULT
 
 ## Not proven
 
 - No worker of a live Hive has been answered no yet. That needs the worker engine
   update and a worker started after it.
-- A person allowing the prompt while the hook waits was not tried. Refusing it
-  was: Claude ended the waiting process within a tenth of a second.
-- In the moment between telling Swarm and answering, a person can still answer
-  first. The task then says that Swarm answered no when they did.
+- A person allowing the prompt was not tried in a real session, only with a
+  stand-in for Claude's engine: an agent may not answer a permission prompt yes.
+- In the moment between telling Swarm and answering, a person can still allow the
+  call. It then runs, although the task says that Swarm answered no.

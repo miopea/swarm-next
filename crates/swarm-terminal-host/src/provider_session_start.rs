@@ -103,15 +103,10 @@ pub async fn run_turn() -> io::Result<()> {
         deadline,
         swarm_terminal::MAX_PROVIDER_TURN_INPUT_BYTES,
     )?;
-    let Some(mut observation) = swarm_terminal::read_claude_turn_event(&input) else {
-        return Ok(());
-    };
-    // The helper that answers the dialog no is installed with this one, so this
-    // one can say when (ADR 0275).
-    if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
-        observation.answered_no_from(i64::try_from(now.as_secs()).unwrap_or(i64::MAX));
-    }
-    let Some(payload) = swarm_terminal::compact_turn_payload(&observation) else {
+    let Some(payload) = swarm_terminal::read_claude_turn_event(&input)
+        .as_ref()
+        .and_then(swarm_terminal::compact_turn_payload)
+    else {
         return Ok(());
     };
     let socket = env::var_os("SWARM_TERMINAL_SOCKET")

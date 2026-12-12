@@ -839,7 +839,7 @@ struct CommandRefusedRequest {
     reason: Option<String>,
 }
 
-/// What a worker's prompt helper sends when nobody answered: the tool's name,
+/// What a worker's grant mod sends when nobody answered: the tool's name,
 /// never what it was asked to do, and when the prompt opened.
 #[derive(Deserialize)]
 struct UnansweredPromptRequest {

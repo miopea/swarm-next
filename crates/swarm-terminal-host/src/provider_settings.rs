@@ -270,7 +270,7 @@ const TURN_HOOKS: &[(&str, Option<&str>)] = &[
     ),
     ("PermissionDenied", None),
     // The dialog's tool, by name only (ADR 0206). Prints nothing, so it never
-    // answers the dialog. `add_prompt_answer` installs the one that does.
+    // answers the dialog. The grant mod does, when nobody has (ADR 0275).
     ("PermissionRequest", None),
 ];
 
@@ -292,34 +292,6 @@ fn add_turn_hooks(hooks: &mut Value, executable: &str) -> Result<(), String> {
             slot.push(entry);
         }
     }
-    Ok(())
-}
-
-/// Longer than the prompt's own wait, with room to tell Swarm before
-/// answering. Claude cancels a hook past its timeout, and the prompt would then
-/// wait for a person again.
-const PROMPT_ANSWER_TIMEOUT_SECONDS: u32 = swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS + 60;
-
-/// The hook that answers no to a prompt nobody answered (ADR 0275).
-fn add_prompt_answer(
-    document: &mut Value,
-    mcp_config: &Path,
-    executable: &Path,
-) -> Result<(), String> {
-    let quoted = |path: &Path| {
-        path.to_str()
-            .map(|path| format!("'{}'", path.replace('\'', "'\\''")))
-            .ok_or("helper path is not UTF-8")
-    };
-    let entry = json!({"hooks": [{
-        "type": "command",
-        "command": format!("{} provider-unanswered {}", quoted(executable)?, quoted(mcp_config)?),
-        "timeout": PROMPT_ANSWER_TIMEOUT_SECONDS,
-    }]});
-    document["hooks"]["PermissionRequest"]
-        .as_array_mut()
-        .ok_or("hook event is not an array")?
-        .push(entry);
     Ok(())
 }
 
@@ -368,7 +340,6 @@ pub(super) fn startup_settings(
         json!({})
     };
     add_hook(&mut document, executable)?;
-    add_prompt_answer(&mut document, mcp_config, executable)?;
     add_status_line(&mut document, executable)?;
     // The operator's Remote Control choice for workers (ADR 0122), written
     // explicitly either way. Left to Claude's own default, a worker connects to
@@ -437,11 +408,15 @@ pub(super) fn grant_mod(mcp_config: &Path, executable: &Path) -> Result<PathBuf,
     };
     let module = GRANT_MOD_MODULE
         .replace("__SWARM_HOST__", &literal(executable)?)
-        .replace("__SWARM_MCP_CONFIG__", &literal(mcp_config)?);
+        .replace("__SWARM_MCP_CONFIG__", &literal(mcp_config)?)
+        .replace(
+            "__SWARM_PROMPT_WAIT_SECONDS__",
+            &swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS.to_string(),
+        );
     let manifest = json!({
         "name": "swarm-command-grant",
         "version": env!("CARGO_PKG_VERSION"),
-        "description": "Lets this worker run a command the operator granted in Swarm, exactly and once."
+        "description": "Lets this worker run a command the operator granted in Swarm, exactly and once, and answers no to a permission prompt nobody answers."
     })
     .to_string();
     let root = mcp_config.with_extension("grant-mod");
@@ -667,6 +642,99 @@ console.log(JSON.stringify(results))
         }
     }
 
+    /// What the grant mod Swarm writes does with a prompt, for each way one
+    /// ends, run in node, which CI installs.
+    fn prompts_through_the_grant_mod() -> Value {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = grant_mod(
+            &directory.path().join("worker.json"),
+            &std::env::current_exe().unwrap(),
+        )
+        .unwrap();
+        let harness = directory.path().join("harness.mjs");
+        fs::write(&harness, include_str!("grant_mod/prompts_harness.mjs")).unwrap();
+        let output = std::process::Command::new("node")
+            .args(["--experimental-strip-types", "--no-warnings"])
+            .arg(harness)
+            .arg(folder.join("hooks/register.ts"))
+            .output()
+            .expect("node runs the grant mod, as CI installs it");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// ADR 0275: a prompt nobody answers is answered no, with Swarm's words,
+    /// after the time it was shown to end. It tells Swarm the tool and its
+    /// action, and nothing else of what was asked.
+    #[test]
+    fn the_grant_mod_answers_no_to_a_prompt_nobody_answers() {
+        let ends = prompts_through_the_grant_mod();
+        let wait = swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS;
+
+        let nobody = &ends["nobody"];
+        assert_eq!(nobody["answer"], json!({"deny": "Swarm answered no."}));
+        assert_eq!(nobody["timers"][0]["ms"], wait * 1000);
+        assert_eq!(nobody["ran"][0]["helper"], "provider-turn");
+        assert_eq!(
+            nobody["ran"][0]["input"],
+            json!({
+                "hook_event_name": "PermissionRequest",
+                "session_id": "s",
+                "tool_name": "Artifact",
+                "tool_input": {"action": "read"},
+                "swarm_no_at": 1_797_000_000 + i64::from(wait),
+            })
+        );
+        assert_eq!(nobody["ran"][1]["helper"], "provider-unanswered");
+        assert_eq!(
+            nobody["ran"][1]["input"],
+            json!({"tool": "Artifact", "action": "read"})
+        );
+
+        let words = ends["unreachable"]["answer"]["deny"].as_str().unwrap();
+        assert!(words.contains("Swarm could not write this down"), "{words}");
+    }
+
+    /// ADR 0275: whoever answers first is who answered. A call that may run
+    /// is never refused, however long it then takes.
+    #[test]
+    fn the_grant_mod_leaves_a_prompt_somebody_answered_alone() {
+        let ends = prompts_through_the_grant_mod();
+        for (way, answer) in [
+            ("allowed", json!({"result": "ran"})),
+            ("refused", json!({"deny": "by the person"})),
+            ("late", json!({"result": "ran"})),
+            ("other_hook", json!({"deny": "by another hook"})),
+        ] {
+            assert_eq!(ends[way]["answer"], answer, "{way}");
+            assert_eq!(ends[way]["timers"][0]["cancelled"], true, "{way}");
+        }
+        let helpers = |way: &str| {
+            ends[way]["ran"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|ran| ran["helper"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(helpers("allowed"), ["provider-turn"]);
+        assert_eq!(helpers("refused"), ["provider-turn"]);
+        assert!(
+            helpers("other_hook").is_empty(),
+            "a prompt another hook answered opens no dialog"
+        );
+
+        for unasked in ["never_asked", "question"] {
+            assert_eq!(ends[unasked]["timers"], json!([]), "{unasked}");
+            assert!(helpers(unasked).is_empty(), "{unasked}");
+        }
+        assert_eq!(ends["question"]["answer"], json!({"result": "answered"}));
+    }
+
     /// Whether the grant mod Swarm writes sends each command to the gate,
     /// run in node by `GRANT_MOD_HARNESS`, which CI installs.
     fn sent_by_the_grant_mod(commands: &[&str]) -> Vec<bool> {
@@ -889,49 +957,6 @@ console.log(JSON.stringify(results))
         assert_eq!(
             document["hooks"]["Stop"][0]["hooks"][0]["command"],
             "say done"
-        );
-    }
-
-    /// ADR 0275: one hook answers a prompt nobody answered, beside the one that
-    /// reports it, and Claude lets it run longer than the prompt waits.
-    #[test]
-    fn a_prompt_has_one_hook_that_reports_it_and_one_that_answers_it_no() {
-        let root = tempfile::tempdir().unwrap();
-        let mcp = root.path().join("bee's worker.json");
-        let base = root.path().join("base.json");
-        fs::write(
-            &base,
-            r#"{"hooks":{"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"say asked"}]}]}}"#,
-        )
-        .unwrap();
-        let executable = std::env::current_exe().unwrap();
-        let target = startup_settings(
-            Some(&base),
-            &mcp,
-            &executable,
-            None,
-            OperatorAuthority::default(),
-        )
-        .unwrap();
-        let document = read_settings(&target).unwrap();
-        let hooks = document["hooks"]["PermissionRequest"].as_array().unwrap();
-        let command = |at: usize| hooks[at]["hooks"][0]["command"].as_str().unwrap();
-        assert_eq!(hooks.len(), 3);
-        assert_eq!(command(0), "say asked", "the operator's own hook is kept");
-        assert!(command(1).ends_with("' provider-turn"), "{}", command(1));
-        assert_eq!(
-            command(2),
-            format!(
-                "'{}' provider-unanswered '{}/bee'\\''s worker.json'",
-                executable.display(),
-                root.path().display()
-            )
-        );
-        assert!(hooks[2].get("matcher").is_none(), "every tool's prompt");
-        assert!(
-            hooks[2]["hooks"][0]["timeout"].as_u64().unwrap()
-                > u64::from(swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS) + 30,
-            "room for every try to tell Swarm"
         );
     }
 

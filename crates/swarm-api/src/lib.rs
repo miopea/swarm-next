@@ -6159,7 +6159,7 @@ async fn command_refused(
     bridge.report_refused_command(&headers, &body)
 }
 
-/// A worker's prompt helper saying nobody answered in time (ADR 0275).
+/// A worker's grant mod saying nobody answered a prompt in time (ADR 0275).
 async fn unanswered_prompt(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

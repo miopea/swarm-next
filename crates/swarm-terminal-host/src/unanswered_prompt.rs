@@ -1,13 +1,10 @@
-//! Answers no to a permission prompt nobody answered (ADR 0275).
+//! Tells Swarm that nobody answered a permission prompt (ADR 0275).
 //!
-//! `swarm-terminal-host provider-unanswered <worker MCP config>` is a second
-//! hook on Claude's `PermissionRequest`, beside the one that reports the
-//! dialog. Claude shows the dialog at once and runs this meanwhile. When a
-//! person answers first, Claude ends this process and nothing was said. When
-//! nobody has after thirty minutes, it tells Swarm and then answers no.
-//!
-//! It never answers yes, and it answers nothing it cannot name: a question to
-//! the operator, or input it could not read, waits for a person as before.
+//! `swarm-terminal-host provider-unanswered <worker MCP config>` is run by the
+//! worker's grant mod when a prompt has waited for a person long enough. It
+//! reads `{"tool","action"}` from the mod, tells Swarm, and prints what the
+//! worker should read. It prints nothing when Swarm could not be told, and the
+//! mod then uses words of its own. It answers nothing itself.
 use std::{
     io,
     os::fd::AsFd,
@@ -15,94 +12,60 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
 use swarm_domain::{PROMPT_WAITS_FOR_A_PERSON_SECONDS, PromptAnswerId, prompt_is_answered_no};
-use swarm_terminal::{MAX_PROVIDER_TURN_INPUT_BYTES, ProviderTurnEvent, read_claude_turn_event};
+use swarm_terminal::permission_prompt_tool;
 
 use crate::{provider_grant::post, provider_session_start::read_input};
 
-/// Claude hands its hook's input over at once.
+/// The mod hands its input over at once.
 const INPUT_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_INPUT_BYTES: usize = 4 * 1024;
 /// Swarm is told before the prompt is answered, so a reload in those seconds
 /// must not lose the record: this many tries, this far apart.
 const REPORT_TRIES: u32 = 3;
 const BETWEEN_TRIES: Duration = Duration::from_secs(5);
-
-/// What the worker reads when Swarm could not be told. Swarm's own words, with
-/// the task they are on, come back from the report otherwise.
-const NOT_RECORDED: &str = "[Swarm] Nobody answered this prompt in 30 minutes, so Swarm answered no. The operator has not refused it. Go on without it: do not ask for the same thing again, and do not look for another way to do it. Swarm could not write this down, so say on your task that this prompt went unanswered and what you could not read or run.";
 
 pub(crate) async fn run(config: Option<&str>) {
     let Some(config) = config else {
         eprintln!("usage: swarm-terminal-host provider-unanswered <worker MCP config>");
         return;
     };
-    let wait = Duration::from_secs(PROMPT_WAITS_FOR_A_PERSON_SECONDS.into());
-    let Some((tool, asked_at)) = asked() else {
-        return;
-    };
-    if !nobody_answered(&io::stdout(), wait) {
-        return;
+    match tell(Path::new(config)).await {
+        Ok(note) => println!("{note}"),
+        Err(error) => eprintln!("swarm-terminal-host provider-unanswered: {error}"),
     }
-    let message = match report(Path::new(config), &tool, asked_at, BETWEEN_TRIES).await {
-        Ok(note) => note,
-        Err(error) => {
-            eprintln!("swarm-terminal-host provider-unanswered: {error}");
-            NOT_RECORDED.to_owned()
-        }
-    };
-    println!("{}", answer_no(&message));
 }
 
-/// The prompt this hook was started for, and when: none when it is a question
-/// or could not be read.
-fn asked() -> Option<(String, i64)> {
-    let descriptor = io::stdin().as_fd().try_clone_to_owned().ok()?;
+async fn tell(config: &Path) -> Result<String, String> {
+    let descriptor = io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|_| "the input could not be read")?;
     let input = read_input(
         &mut std::fs::File::from(descriptor),
         Instant::now() + INPUT_TIMEOUT,
-        MAX_PROVIDER_TURN_INPUT_BYTES,
+        MAX_INPUT_BYTES,
     )
-    .ok()?;
-    Some((prompt_to_answer(&input)?, now()?))
+    .map_err(|_| "the input could not be read")?;
+    let tool = unanswered_tool(&input).ok_or("the input names no prompt Swarm answers")?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .ok_or("the time could not be read")?;
+    let asked_at = now - i64::from(PROMPT_WAITS_FOR_A_PERSON_SECONDS);
+    report(config, &tool, asked_at, BETWEEN_TRIES).await
 }
 
-fn prompt_to_answer(input: &[u8]) -> Option<String> {
-    match read_claude_turn_event(input)?.event {
-        ProviderTurnEvent::PermissionAsked { tool, .. } if prompt_is_answered_no(&tool) => {
-            Some(tool)
-        }
-        _ => None,
-    }
-}
-
-fn now() -> Option<i64> {
-    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-    i64::try_from(elapsed.as_secs()).ok()
-}
-
-/// Waits out `wait` on the pipe Claude reads this hook's answer from. Claude
-/// ends the process when a person answers, so returning at all means nobody
-/// had. The pipe closing first means Claude is gone, and then there is no
-/// prompt left to answer or to record.
-fn nobody_answered(answers_to: &impl AsFd, wait: Duration) -> bool {
-    let deadline = Instant::now() + wait;
-    loop {
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            return true;
-        };
-        let Ok(timeout) = PollTimeout::try_from(left) else {
-            return false;
-        };
-        // No event is asked for: a closed pipe is reported without being.
-        let mut pipe = [PollFd::new(answers_to.as_fd(), PollFlags::empty())];
-        match poll(&mut pipe, timeout) {
-            // The timeout is cut to whole milliseconds: the deadline decides.
-            Ok(0) | Err(nix::errno::Errno::EINTR) => {}
-            Ok(_) | Err(_) => return false,
-        }
-    }
+/// The prompt as Swarm names it: none when it is a question, or names no tool.
+fn unanswered_tool(input: &[u8]) -> Option<String> {
+    let input: Value = serde_json::from_slice(input).ok()?;
+    let tool = permission_prompt_tool(
+        input.get("tool")?.as_str()?,
+        input.get("action").and_then(Value::as_str),
+    );
+    prompt_is_answered_no(&tool).then_some(tool)
 }
 
 /// Tells Swarm, and returns what the worker should read. The same id goes with
@@ -138,97 +101,29 @@ async fn report(
     }
 }
 
-fn answer_no(message: &str) -> Value {
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PermissionRequest",
-            "decision": { "behavior": "deny", "message": message },
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::provider_grant::tests::{config_for, one_answer};
 
-    const SESSION: &str = "00000000-0000-0000-0000-000000000001";
-
-    fn hook(tool: &str, input: &Value) -> Vec<u8> {
-        json!({
-            "hook_event_name": "PermissionRequest",
-            "session_id": SESSION,
-            "tool_name": tool,
-            "tool_input": input,
-        })
-        .to_string()
-        .into_bytes()
-    }
-
     #[test]
-    fn only_a_prompt_it_can_name_and_that_is_no_question_is_answered() {
+    fn only_a_prompt_it_can_name_and_that_is_no_question_is_told() {
+        let tool = |input: Value| unanswered_tool(input.to_string().as_bytes());
         assert_eq!(
-            prompt_to_answer(&hook(
-                "Artifact",
-                &json!({"action": "read", "url": "https://private.example/a"})
-            )),
+            tool(json!({"tool": "Artifact", "action": "read"})),
             Some("Artifact (read)".to_owned())
         );
+        assert_eq!(tool(json!({"tool": "Bash"})), Some("Bash".to_owned()));
         assert_eq!(
-            prompt_to_answer(&hook("Bash", &json!({"command": "make"}))),
-            Some("Bash".to_owned())
+            tool(json!({"tool": "Artifact", "action": "https://private.example/a"})),
+            Some("Artifact".to_owned()),
+            "only a word is an action"
         );
-        for question in ["AskUserQuestion", "ExitPlanMode"] {
-            assert_eq!(prompt_to_answer(&hook(question, &json!({}))), None);
+        for question in ["AskUserQuestion", "ExitPlanMode", ""] {
+            assert_eq!(tool(json!({"tool": question})), None, "{question}");
         }
-        assert_eq!(prompt_to_answer(b"not json"), None);
-        assert_eq!(
-            prompt_to_answer(
-                json!({"hook_event_name": "Stop", "session_id": SESSION})
-                    .to_string()
-                    .as_bytes()
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn it_waits_the_whole_time_and_stops_when_claude_is_gone() {
-        let (reader, writer) = nix::unistd::pipe().unwrap();
-        let wait = Duration::from_millis(80);
-        let started = Instant::now();
-        assert!(nobody_answered(&writer, wait));
-        assert!(started.elapsed() >= wait);
-
-        drop(reader);
-        let started = Instant::now();
-        assert!(!nobody_answered(&writer, Duration::from_secs(30)));
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    /// Claude may hand a hook a socket instead of a pipe.
-    #[test]
-    fn a_closed_socket_is_claude_gone_too() {
-        let (claude, hook) = std::os::unix::net::UnixStream::pair().unwrap();
-        assert!(nobody_answered(&hook, Duration::from_millis(20)));
-        drop(claude);
-        assert!(!nobody_answered(&hook, Duration::from_secs(30)));
-    }
-
-    #[test]
-    fn the_answer_is_no_with_the_words_for_the_worker() {
-        let answer = answer_no("Go on without it.");
-        let decision = &answer["hookSpecificOutput"]["decision"];
-        assert_eq!(
-            answer["hookSpecificOutput"]["hookEventName"],
-            "PermissionRequest"
-        );
-        assert_eq!(decision["behavior"], "deny");
-        assert_eq!(decision["message"], "Go on without it.");
-        assert!(
-            decision.get("interrupt").is_none(),
-            "the worker goes on: {answer}"
-        );
+        assert_eq!(tool(json!({"action": "read"})), None);
+        assert_eq!(unanswered_tool(b"not json"), None);
     }
 
     #[tokio::test]

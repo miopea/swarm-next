@@ -8,9 +8,7 @@
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
-use swarm_domain::{
-    PROMPT_WAITS_FOR_A_PERSON_SECONDS, ProviderConversationId, prompt_is_answered_no,
-};
+use swarm_domain::{ProviderConversationId, prompt_is_answered_no};
 
 use crate::PlanUsage;
 
@@ -197,7 +195,7 @@ pub enum ProviderTurnEvent {
     PermissionAsked {
         tool: String,
         agent: Option<String>,
-        /// When Swarm answers it no, which Swarm's own helper adds: no Claude
+        /// When Swarm answers it no, which Swarm's own mod adds: no Claude
         /// hook says it (ADR 0275).
         no_at: Option<i64>,
     },
@@ -224,18 +222,6 @@ pub struct ProviderTurnObservation {
     /// How many session crons a `Stop` listed. `None` when the hook did not
     /// say, which is unknown rather than none.
     pub scheduled: Option<u16>,
-}
-
-impl ProviderTurnObservation {
-    /// Says when Swarm answers the dialog this reports, opened at `now`, when
-    /// nobody has by then (ADR 0275). A question is never answered.
-    pub fn answered_no_from(&mut self, now: i64) {
-        if let ProviderTurnEvent::PermissionAsked { tool, no_at, .. } = &mut self.event
-            && prompt_is_answered_no(tool)
-        {
-            *no_at = Some(now.saturating_add(PROMPT_WAITS_FOR_A_PERSON_SECONDS.into()));
-        }
-    }
 }
 
 impl ProviderTurn {
@@ -388,7 +374,7 @@ struct ClaudeHook<'a> {
     /// Claude hook carries it (ADR 0238). Held to its bounds as it is read.
     #[serde(default, deserialize_with = "crate::plan_usage::bounded_on_read")]
     plan_usage: Option<PlanUsage>,
-    /// Added by Swarm's own helper, which also answers the dialog (ADR 0275).
+    /// Added by Swarm's own mod, which also answers the dialog (ADR 0275).
     #[serde(default)]
     swarm_no_at: Option<i64>,
     // Prompts, messages, tool inputs and responses, paths and every future
@@ -483,6 +469,17 @@ fn action_word(action: &str) -> Option<String> {
     word.then(|| action.to_owned())
 }
 
+/// The name Swarm shows for a permission prompt: the tool, with what it asks
+/// for when that is a single short word, as in `Artifact (read)` (ADR 0236).
+#[must_use]
+pub fn permission_prompt_tool(tool: &str, action: Option<&str>) -> String {
+    let name = match action.and_then(action_word) {
+        Some(action) => format!("{tool} ({action})"),
+        None => tool.to_owned(),
+    };
+    bounded(&name, MAX_PERMISSION_TOOL_CHARS)
+}
+
 /// One call in a `PostToolBatch`. Its input and response are skipped unread.
 #[derive(Deserialize)]
 struct ClaudeToolCall<'a> {
@@ -553,20 +550,18 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
             }),
             false,
         ),
-        "PermissionRequest" => (
-            ProviderTurnEvent::PermissionAsked {
-                tool: bounded(
-                    &match hook.tool_input.and_then(|input| input.0) {
-                        Some(action) => format!("{} ({action})", tool?),
-                        None => tool?.to_owned(),
-                    },
-                    MAX_PERMISSION_TOOL_CHARS,
-                ),
-                agent,
-                no_at: hook.swarm_no_at,
-            },
-            false,
-        ),
+        "PermissionRequest" => {
+            let action = hook.tool_input.and_then(|input| input.0);
+            let tool = permission_prompt_tool(tool?, action.as_deref());
+            (
+                ProviderTurnEvent::PermissionAsked {
+                    no_at: hook.swarm_no_at.filter(|_| prompt_is_answered_no(&tool)),
+                    tool,
+                    agent,
+                },
+                false,
+            )
+        }
         "PreToolUse" if tool == Some("AskUserQuestion") => {
             (ProviderTurnEvent::Waiting(ProviderTurnWait::Question), true)
         }
@@ -1078,43 +1073,37 @@ mod tests {
         assert_eq!(denial.tool, "Artifact");
     }
 
-    /// ADR 0275: the helper says when Swarm answers the dialog no, it crosses
-    /// to the host, and it goes with the dialog it was said about.
+    /// ADR 0275: the mod says when Swarm answers the dialog no, it crosses to
+    /// the host, and it goes with the dialog it was said about.
     #[test]
     fn a_dialog_says_when_swarm_answers_it_and_a_question_never_does() {
-        let at = 1_797_000_000;
+        let at = 1_797_001_800;
         let mut asked = hook("PermissionRequest");
         asked["tool_name"] = "Artifact".into();
         asked["tool_input"] = serde_json::json!({"action": "read"});
-        let mut observation = read(&asked).unwrap();
-        observation.answered_no_from(at);
-        let compact = compact_turn_payload(&observation).unwrap();
+        let first = read(&asked).unwrap().event;
+        asked["swarm_no_at"] = at.into();
+        let compact = compact_turn_payload(&read(&asked).unwrap()).unwrap();
         let received = read_claude_turn_event(compact.as_bytes()).unwrap().event;
-        let ProviderTurnEvent::PermissionAsked { no_at, .. } = &received else {
-            panic!("expected a permission dialog");
-        };
-        assert_eq!(*no_at, Some(at + 30 * 60));
 
         let mut turn = ProviderTurn::default();
         turn.apply(&ProviderTurnEvent::Submitted);
+        turn.apply(&first);
+        assert_eq!(turn.permission_no_at, None, "until the mod has said so");
         turn.apply(&received);
-        assert_eq!(turn.permission_no_at, Some(at + 30 * 60));
+        assert_eq!(turn.permission_tool.as_deref(), Some("Artifact (read)"));
+        assert_eq!(turn.permission_no_at, Some(at));
         turn.apply(&ProviderTurnEvent::BatchResolved { calls: Vec::new() });
         assert_eq!(turn.permission_no_at, None);
 
         for question in ["AskUserQuestion", "ExitPlanMode"] {
             asked["tool_name"] = question.into();
-            let mut observation = read(&asked).unwrap();
-            observation.answered_no_from(at);
-            let ProviderTurnEvent::PermissionAsked { no_at, .. } = observation.event else {
+            let ProviderTurnEvent::PermissionAsked { no_at, .. } = read(&asked).unwrap().event
+            else {
                 panic!("expected a permission dialog");
             };
             assert_eq!(no_at, None, "{question}");
         }
-        let mut stopped = read(&hook("Stop")).unwrap();
-        let before = stopped.clone();
-        stopped.answered_no_from(at);
-        assert_eq!(stopped, before);
     }
 
     #[test]

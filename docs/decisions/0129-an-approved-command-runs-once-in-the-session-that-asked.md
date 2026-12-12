@@ -10,6 +10,8 @@
   file it runs".
 - Amends: ADR 0003, provider-owned permissions. This is the mediation that
   ADR's revisit condition asks a new ADR and threat model for.
+- Amended by: ADR 0275. The mod also answers no to a permission prompt nobody
+  has answered in 30 minutes. It grants nothing by it.
 
 ## Context
 
