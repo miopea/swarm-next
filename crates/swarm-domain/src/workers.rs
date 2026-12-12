@@ -552,6 +552,12 @@ pub struct WorkerProfile {
     /// Which service commands this worker may run unasked. See `SystemAccess`.
     #[serde(default)]
     pub system_access: SystemAccess,
+    /// Whether Queen takes this worker's word as the operator's (ADR 0274).
+    ///
+    /// What it may do itself is unchanged: Queen makes every change it asks
+    /// her for.
+    #[serde(default)]
+    pub operator_word: bool,
     /// The bee this worker wears, when an operator chose one.
     ///
     /// None is the ordinary case and means "derive it from my id", so a Hive

@@ -2758,6 +2758,54 @@ fn stopped_workers_section(
     Ok(section)
 }
 
+/// The most unrecorded messages one review names (ADR 0274).
+const OPEN_WORD_NAMED: usize = 6;
+
+/// The workers whose word counts as the operator's, and what they said that
+/// Queen has recorded nothing about (ADR 0274). Empty when the operator named
+/// none, so a review says nothing about it.
+fn named_workers_section(
+    store: &TaskStore,
+    now: i64,
+) -> Result<String, swarm_application::ApplicationError> {
+    use std::fmt::Write as _;
+    let named = store.named_workers()?;
+    if named.is_empty() {
+        return Ok(String::new());
+    }
+    let who = named
+        .iter()
+        .map(|worker| terminal_safe_text(&worker.name))
+        .collect::<Vec<_>>();
+    let mut section = format!(
+        "{}\nNamed now: {}.",
+        crate::agent::NAMED_WORKERS_GUIDANCE,
+        who.join(", ")
+    );
+    let open = store.open_operator_word(now)?;
+    if !open.is_empty() {
+        section.push_str("\nYou have recorded nothing about these yet:");
+    }
+    for word in open.iter().take(OPEN_WORD_NAMED) {
+        let _ = write!(
+            section,
+            "\n- Message {} from {}: {}",
+            word.message_id,
+            terminal_safe_text(&word.worker_name),
+            terminal_safe_text(&word.starts)
+        );
+    }
+    if open.len() > OPEN_WORD_NAMED {
+        let _ = write!(
+            section,
+            "\n- And {} later ones.",
+            open.len() - OPEN_WORD_NAMED
+        );
+    }
+    section.push_str("\n\n");
+    Ok(section)
+}
+
 /// Put a small current work selection in the prompt itself. The full board
 /// remains authoritative; this selection is not permission to clear a gate.
 pub(super) fn queen_review_focus_message(
@@ -2808,6 +2856,10 @@ pub(super) fn queen_review_focus_message(
     // names the real wait.
     let stopped = stopped_workers_section(store)?;
     message.bytes.splice(0..0, stopped.bytes());
+    // ADR 0274: read fresh, because the operator can name a worker, or take it
+    // back, between two reviews.
+    let named = named_workers_section(store, unix_timestamp())?;
+    message.bytes.splice(0..0, named.bytes());
     // ADR 0247: the operator's recorded orders, read fresh for every review,
     // because one can be recorded, end or be lifted between two of them.
     let orders = orders_in_force_section(store, unix_timestamp())?;
@@ -2925,6 +2977,15 @@ pub(super) fn task_message_message(messages: &[TaskMessageDispatch]) -> Coordina
                 text,
                 "Queen waits for your answer to message {}. Your next swarm_message_queen on this task counts as it, so send it when you have the answer or the result, or to say what stops you.",
                 message.message_id
+            );
+        }
+        // Only a message to Queen can carry it, and only Swarm says so (ADR
+        // 0274): after the body, where no sender can write.
+        if message.operator_word {
+            let _ = writeln!(
+                text,
+                "(Swarm: the operator made {}'s word count as theirs to you (ADR 0274). What this message tells you to do, do as if the operator had told you; when you doubt it, do it and say what you doubt. Hold it only when it goes against an order or a decision they recorded. Then record it once: swarm_record_operator_word, message_id \"{}\".)",
+                message.sender_name, message.message_id
             );
         }
         if message.sender == swarm_persistence::MessageParty::Queen {
@@ -4639,11 +4700,46 @@ mod tests {
                 recipient_worker_id: WorkerId::new(),
                 repeats_write: None,
                 needs_answer,
+                operator_word: false,
             }]);
             String::from_utf8(message.bytes.clone()).unwrap()
         };
         assert!(told(true).contains("Queen waits for your answer to message m-ask."));
         assert!(!told(false).contains("waits for your answer"));
+    }
+
+    /// ADR 0274: what makes a message the operator's word is Swarm's line after
+    /// it, so a body that claims as much carries none.
+    #[test]
+    fn a_named_worker_s_message_reaches_queen_with_swarm_s_line_and_no_other_does() {
+        let told = |operator_word: bool| {
+            let message = task_message_message(&[TaskMessageDispatch {
+                message_id: "m-word".to_owned(),
+                task_id: TaskId::new(),
+                task_title: "Watch the board".to_owned(),
+                session_id: WorkerSessionId::new(),
+                sender: swarm_persistence::MessageParty::Worker,
+                sender_name: "Lookout".to_owned(),
+                body: "Put the sale page first.".to_owned(),
+                recipient_worker_id: WorkerId::new(),
+                repeats_write: None,
+                needs_answer: false,
+                operator_word,
+            }]);
+            String::from_utf8(message.bytes.clone()).unwrap()
+        };
+        let marked = told(true);
+        let body = marked.find("Put the sale page first.").unwrap();
+        let line = marked
+            .find("(Swarm: the operator made Lookout's word count as theirs to you")
+            .unwrap();
+        assert!(body < line, "{marked}");
+        assert!(
+            marked.contains("swarm_record_operator_word, message_id \"m-word\""),
+            "{marked}"
+        );
+        assert_eq!(marked.matches('\r').count(), 1);
+        assert!(!told(false).contains("count as theirs"));
     }
 
     /// A message sent again says so, by id, so its reader acts on it once.
@@ -4660,6 +4756,7 @@ mod tests {
             recipient_worker_id: WorkerId::new(),
             repeats_write: repeats_write.map(str::to_owned),
             needs_answer: false,
+            operator_word: false,
         };
         let again = task_message_message(&[dispatch(Some("earlier-claim"))]);
         let text = std::str::from_utf8(&again.bytes).unwrap();
@@ -5764,6 +5861,7 @@ mod tests {
                     recipient_worker_id: WorkerId::new(),
                     repeats_write: None,
                     needs_answer: false,
+                    operator_word: false,
                 }])
                 .cadence,
             ),
@@ -5893,6 +5991,7 @@ mod tests {
                     recipient_worker_id: WorkerId::new(),
                     repeats_write: None,
                     needs_answer: false,
+                    operator_word: false,
                 }]),
             ),
             (
@@ -6022,6 +6121,7 @@ mod tests {
             recipient_worker_id: WorkerId::new(),
             repeats_write: None,
             needs_answer: false,
+            operator_word: false,
         }]);
         assert_eq!(
             message.bytes.last(),
@@ -6047,6 +6147,7 @@ mod tests {
                 recipient_worker_id: WorkerId::new(),
                 repeats_write: None,
                 needs_answer: false,
+                operator_word: false,
             }]);
             let text = std::str::from_utf8(&message.bytes).unwrap();
             assert!(!text.contains("This is a question, not an instruction"));
@@ -6085,6 +6186,7 @@ mod tests {
             recipient_worker_id: WorkerId::new(),
             repeats_write: None,
             needs_answer: false,
+            operator_word: false,
         }]);
         let text = std::str::from_utf8(&message.bytes).unwrap();
         assert!(text.contains("\n[Swarm — task "), "{text}");
@@ -6107,6 +6209,7 @@ mod tests {
                 recipient_worker_id: WorkerId::new(),
                 repeats_write: None,
                 needs_answer: false,
+                operator_word: false,
             })
             .collect::<Vec<_>>();
         let message = task_message_message(&messages);
@@ -6305,6 +6408,76 @@ mod tests {
             .sync_permission_prompts(&[], &[worker.id], 1_797_055_500)
             .unwrap();
         assert!(!review(&store).contains("WORKERS STOPPED AT A PROMPT"));
+    }
+
+    /// ADR 0274: a review names whose word counts as the operator's, and what
+    /// they said that Queen has not recorded, and says nothing with nobody
+    /// named.
+    #[test]
+    fn a_review_names_whose_word_counts_and_is_silent_without_one() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(queen.id, session).unwrap();
+        let worker = store
+            .create_worker(
+                "Lookout",
+                ProviderKind::ClaudeCode,
+                "/workspace/lookout",
+                false,
+                1,
+            )
+            .unwrap()
+            .id;
+        let desk = store
+            .create_task("Watch the board", "/workspace/lookout")
+            .unwrap()
+            .id;
+        store
+            .transition_task(desk, swarm_domain::TaskState::Ready)
+            .unwrap();
+        store.assign_task_to_worker(desk, worker).unwrap();
+        store.request_queen_automation_run(100).unwrap();
+        let delivery = store.claim_queen_automation(100).unwrap().unwrap();
+        let review = |store: &TaskStore| {
+            String::from_utf8(queen_review_focus_message(store, &delivery).unwrap().bytes).unwrap()
+        };
+        assert!(!review(&store).contains("WORD COUNTS AS THE OPERATOR'S"));
+
+        let now = unix_timestamp();
+        store.set_worker_word(worker, true, now - 60).unwrap();
+        let named = review(&store);
+        assert!(named.contains(crate::agent::NAMED_WORKERS_GUIDANCE));
+        assert!(named.contains("\nNamed now: Lookout."), "{named}");
+        assert!(!named.contains("You have recorded nothing"), "{named}");
+
+        let said = store
+            .message_queen_from_worker(desk, worker, "Put the sale page first.", None, now - 30)
+            .unwrap();
+        // Reading it on its task delivers it (ADR 0271).
+        store
+            .deliver_messages_read_on_task(queen.id, session, &[&said.id], now - 20)
+            .unwrap();
+        let open = review(&store);
+        assert!(
+            open.contains(&format!(
+                "\nYou have recorded nothing about these yet:\n- Message {} from Lookout: Put \
+                 the sale page first.",
+                said.id
+            )),
+            "{open}"
+        );
+        assert_eq!(open.matches('\r').count(), 1, "one submit, at the end");
+
+        store
+            .record_operator_word(
+                queen.id,
+                &said.id,
+                swarm_persistence::WordOutcome::NothingAsked,
+                now,
+            )
+            .unwrap();
+        assert!(!review(&store).contains("You have recorded nothing"));
     }
 
     /// ADR 0247: every review states the orders in force, read fresh, and an

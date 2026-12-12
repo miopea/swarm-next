@@ -78,7 +78,12 @@ mod queen_sources;
 mod queen_ticket_updates;
 mod queen_undos;
 mod ready_order;
+mod worker_word;
 pub use permission_prompts::{PermissionPrompt, StoppedWorker};
+pub use worker_word::{
+    MAX_WORD_CHANGE_CHARS, MAX_WORD_CHANGES, MAX_WORD_DOUBT_CHARS, NamedWorker, OpenWord,
+    RecordedWord, WordChange, WordOutcome,
+};
 mod release_cards;
 pub use release_cards::{
     RELEASE_CARD_ACTION, RELEASE_CARD_GRACE_SECONDS, RELEASE_CARD_SERVED_WITHDRAWAL,
@@ -661,7 +666,10 @@ const DUE_FIT_SCHEMA_MARKER: i64 = 261;
 const MESSAGE_ANSWERS_SCHEMA_MARKER: i64 = 262;
 /// The spare workers Swarm would refuse to wake (ADR 0273).
 const HELD_SPARE_WORKERS_SCHEMA_MARKER: i64 = 263;
-const CURRENT_SCHEMA_VERSION: i64 = HELD_SPARE_WORKERS_SCHEMA_MARKER;
+/// The workers whose word counts as the operator's, and what Queen did on it
+/// (ADR 0274).
+const WORKER_WORD_SCHEMA_MARKER: i64 = 264;
+const CURRENT_SCHEMA_VERSION: i64 = WORKER_WORD_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1314,6 +1322,10 @@ pub enum TaskStoreError {
     EmptyWorkerUpdate,
     #[error("the Queen profile is managed by Swarm and cannot be edited")]
     QueenProfileImmutable,
+    /// A temporary worker is gone after its errand, and so is whoever the
+    /// operator meant to trust (ADR 0274).
+    #[error("a temporary worker's word cannot count as yours; adopt it into the Hive first")]
+    TemporaryWorkerWord,
     #[error("Scout is a managed Hive worker and cannot be renamed or removed")]
     ScoutIdentityImmutable,
     #[error("the Queen profile already exists")]
@@ -5640,6 +5652,9 @@ fn migrate_daily_notice_schema_steps(
             transaction,
             HELD_SPARE_WORKERS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < WORKER_WORD_SCHEMA_MARKER {
+        crate::worker_word::migrate_worker_word(transaction, WORKER_WORD_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12571,6 +12586,15 @@ mod tests {
             undo_sql: "DROP TABLE held_spare_workers;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'held_spare_workers')",
+        },
+        // The workers whose word counts as the operator's (ADR 0274).
+        SchemaStep {
+            table: "worker_word_changes",
+            artifact: "",
+            undo_sql: "ALTER TABLE task_messages DROP COLUMN operator_word;
+                DROP TABLE operator_word_records; DROP TABLE worker_word_changes;",
+            probe_sql: "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table'
+                AND name IN ('worker_word_changes', 'operator_word_records')",
         },
     ];
 

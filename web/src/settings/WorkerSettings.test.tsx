@@ -312,6 +312,55 @@ test("the operator can let one worker read the whole board, and the label says i
 });
 
 /**
+ * ADR 0274. Every save that names this is kept as a change the operator made,
+ * so an unrelated edit must not name it, and a temporary worker is not offered
+ * it because the server refuses one.
+ */
+test("the operator can let a worker speak for them to Queen, and only that change is sent", async () => {
+  const onUpdate = vi.fn().mockResolvedValue(undefined);
+  const settings = (worker: Worker) => (
+    <WorkerSettings
+      workers={[queen, worker]}
+      workspaces={[]}
+      busy={false}
+      providers={{ claude_code: true, codex: true }}
+      onCreate={vi.fn()} onUpdate={onUpdate} onChooseMark={vi.fn()} onRemove={vi.fn()}
+      onDraftDescription={vi.fn().mockResolvedValue("")}
+      onReorder={vi.fn()}
+    />
+  );
+  const rendered = render(settings(budget));
+  expect(screen.queryByText("speaks for you to Queen")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const toggle = screen.getByLabelText(/Speak for me to Queen/);
+  expect(toggle).not.toBeChecked();
+  expect(screen.getByText(/could reach people before you see it/)).toBeInTheDocument();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Save worker" }));
+  expect(onUpdate).toHaveBeenLastCalledWith(
+    budget.id, budget.name, budget.description ?? "", budget.provider, budget.autostart,
+    undefined, false, false, false, "none", true,
+  );
+
+  // Refreshed data turns it on, and a later edit of the name leaves it alone.
+  rendered.rerender(settings({ ...budget, operator_word: true }));
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(screen.getByLabelText(/Speak for me to Queen/)).toBeChecked();
+  const again = screen.getByRole("form", { name: "Edit Daisy" });
+  fireEvent.change(within(again).getByLabelText("Worker name"), { target: { value: "Marigold" } });
+  fireEvent.click(within(again).getByRole("button", { name: "Save worker" }));
+  expect(onUpdate).toHaveBeenLastCalledWith(
+    budget.id, "Marigold", budget.description ?? "", budget.provider, budget.autostart,
+    undefined, false, false, false, "none",
+  );
+  expect(await screen.findByText("speaks for you to Queen")).toBeInTheDocument();
+
+  rendered.rerender(settings({ ...budget, ephemeral: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.queryByLabelText(/Speak for me to Queen/)).not.toBeInTheDocument();
+});
+
+/**
  * ⚠️ PRIVILEGE YOU CANNOT SEE IS PRIVILEGE YOU CANNOT AUDIT.
  *
  * The editor gained two capability controls and the roster gained nothing, so

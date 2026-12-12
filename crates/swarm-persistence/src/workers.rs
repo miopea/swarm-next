@@ -14,6 +14,7 @@ use super::{
     MAX_WORKSPACE_BYTES, TaskStore, TaskStoreError, WORKER_REVIVAL_INTENT_SCHEMA_VERSION,
     insert_control_room_event,
 };
+use crate::worker_word::word_counts;
 
 pub(super) fn coordination_is_cooling_down_from_connection(
     connection: &rusqlite::Connection,
@@ -986,7 +987,7 @@ impl TaskStore {
     /// Returns an error when persistence is unavailable or contains invalid data.
     pub fn list_worker_profiles(&self) -> Result<Vec<WorkerProfile>, TaskStoreError> {
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(concat!(
             "
             SELECT p.id, p.hive_id, p.name, p.role, p.provider, p.workspace, p.autostart,
                    p.position, s.session_id, p.provider_conversation_id,
@@ -994,7 +995,9 @@ impl TaskStore {
                     OR p.provider_conversation_resume = 1),
                    e.expires_at,
                    p.created_at, p.updated_at, p.description, p.ephemeral,
-                   p.mark, p.board_read, p.system_access
+                   p.mark, p.board_read, p.system_access, ",
+            word_counts!("p.id"),
+            "
             FROM worker_profiles p
             LEFT JOIN worker_sessions s
               ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -1011,8 +1014,8 @@ impl TaskStore {
                          ELSE 2
                      END,
                      p.position, p.created_at, p.id
-            ",
-        )?;
+            "
+        ))?;
         statement
             .query_map([], profile_from_row)?
             .collect::<Result<Vec<_>, _>>()
@@ -1053,14 +1056,17 @@ impl TaskStore {
         let connection = self.connection()?;
         connection
             .query_row(
-                "
+                concat!(
+                    "
                 SELECT p.id, p.hive_id, p.name, p.role, p.provider, p.workspace, p.autostart,
                        p.position, s.session_id, p.provider_conversation_id,
                        (EXISTS(SELECT 1 FROM worker_sessions history WHERE history.worker_id = p.id)
                         OR p.provider_conversation_resume = 1),
                        e.expires_at,
                        p.created_at, p.updated_at, p.description, p.ephemeral,
-                   p.mark, p.board_read, p.system_access
+                   p.mark, p.board_read, p.system_access, ",
+                    word_counts!("p.id"),
+                    "
                 FROM worker_profiles p
                 LEFT JOIN worker_sessions s
                   ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -1068,7 +1074,8 @@ impl TaskStore {
                   ON e.worker_id = p.id AND e.session_id = s.session_id
                  AND e.expires_at > unixepoch()
                 WHERE p.id = ?1 AND p.archived_at IS NULL
-                ",
+                "
+                ),
                 [id.to_string()],
                 profile_from_row,
             )
@@ -2288,14 +2295,17 @@ impl TaskStore {
         let connection = self.connection()?;
         connection
             .query_row(
-                "
+                concat!(
+                    "
                 SELECT p.id, p.hive_id, p.name, p.role, p.provider, p.workspace, p.autostart,
                        p.position, s.session_id, p.provider_conversation_id,
                        (EXISTS(SELECT 1 FROM worker_sessions history WHERE history.worker_id = p.id)
                         OR p.provider_conversation_resume = 1),
                        e.expires_at,
                        p.created_at, p.updated_at, p.description, p.ephemeral,
-                   p.mark, p.board_read, p.system_access
+                   p.mark, p.board_read, p.system_access, ",
+                    word_counts!("p.id"),
+                    "
                 FROM worker_profiles p
                 LEFT JOIN worker_sessions s
                   ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -2303,7 +2313,8 @@ impl TaskStore {
                   ON e.worker_id = p.id AND e.session_id = s.session_id
                  AND e.expires_at > unixepoch()
                 WHERE p.role = ?1 AND p.archived_at IS NULL
-                ",
+                "
+                ),
                 [role.to_string()],
                 profile_from_row,
             )
@@ -2495,6 +2506,7 @@ fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerProfile> 
         // which treats anything it does not recognise as None: a column written
         // by a newer build must never read as a WIDER grant than it says.
         system_access: SystemAccess::from_stored(&row.get::<_, String>(18)?),
+        operator_word: row.get(19)?,
     })
 }
 

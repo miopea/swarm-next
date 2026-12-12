@@ -25,8 +25,9 @@ worker limits (schema 255), which daily notices were written (schema 256),
 the ticket replies Queen posted (schema 257), what was undone (schema 258),
 the order Ready work goes in (schema 259), due dates and who a task affects
 (schema 260), what each repository finishes in a day (schema 261), which of
-Queen's messages need an answer (schema 262), and which spare workers Swarm
-would not wake now (schema 263). Nothing already stored changes.
+Queen's messages need an answer (schema 262), which spare workers Swarm
+would not wake now (schema 263), and which workers speak for you to Queen
+(schema 264). Nothing already stored changes.
 
 ### New features
 
@@ -122,6 +123,16 @@ would not wake now (schema 263). Nothing already stored changes.
   in the same repository, with the same priority and due date, and completes
   the released one. A step that is yours shows in Needs you. The finished
   task's card links to the tasks that carry on its work.
+- You can let a worker speak for you to Queen. Turn on "Speak for me to Queen"
+  in that worker's settings, and Queen does what it tells her as if you had said
+  it: what goes first, who does what, and the go for merges, releases and
+  production changes. Queen still makes every change, so the worker gets no more
+  access to the board. When she doubts something she does it and says what she
+  doubts. She holds it and asks you only when it goes against an order or a
+  decision you recorded. Each change names the worker's message in the task's
+  history, and your daily notice lists them. It is off until you turn it on, and
+  cards that ask for your press stay yours. It is faster, but something the
+  worker misread could reach people before you see it.
 
 ### Fixes
 

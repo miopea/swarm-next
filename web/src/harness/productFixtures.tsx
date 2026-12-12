@@ -113,6 +113,7 @@ export const demoWorkers: Worker[] = [
     workspace: "/home/you/projects/field-notes",
     autostart: false,
     board_read: true,
+    operator_word: true,
     system_access: "inspect",
     position: 3,
     active_session_id: null,

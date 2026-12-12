@@ -18,7 +18,7 @@ type Props = {
   providers: ProviderCapabilities;
   providerCapabilitiesUnavailable?: boolean;
   onCreate: (name: string, workspace: string, provider: ProviderKind, allowOutsideRoots: boolean, acknowledgeExperimentalProvider?: boolean) => Promise<void>;
-  onUpdate: (workerId: string, name: string, description: string, provider: ProviderKind, autostart: boolean, workspace?: string, allowOutsideRoots?: boolean, acknowledgeExperimentalProvider?: boolean, boardRead?: boolean, systemAccess?: SystemAccess) => Promise<void>;
+  onUpdate: (workerId: string, name: string, description: string, provider: ProviderKind, autostart: boolean, workspace?: string, allowOutsideRoots?: boolean, acknowledgeExperimentalProvider?: boolean, boardRead?: boolean, systemAccess?: SystemAccess, operatorWord?: boolean) => Promise<void>;
   /** Applies a chosen bee on its own, without the rest of the edit form. */
   onChooseMark: (workerId: string, mark: string) => Promise<void>;
   onRemove: (workerId: string) => Promise<void>;
@@ -322,10 +322,11 @@ const SYSTEM_ACCESS_CHIP: Record<SystemAccess, string | undefined> = {
  */
 export function WorkerCapabilities({ worker }: { worker: Worker }) {
   const access = SYSTEM_ACCESS_CHIP[worker.system_access] ?? undefined;
-  if (!worker.board_read && !access) return null;
+  if (!worker.board_read && !worker.operator_word && !access) return null;
   return (
     <span className="worker-capability-chips">
       {worker.board_read && <span className="worker-capability-chip">reads the whole board</span>}
+      {worker.operator_word && <span className="worker-capability-chip worker-capability-chip-wide">speaks for you to Queen</span>}
       {access && (
         <span className={`worker-capability-chip${worker.system_access === "full" ? " worker-capability-chip-wide" : ""}`}>
           {access}
@@ -373,6 +374,17 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
       setUnderstandsFullAccess(false);
     }
   }, [worker.system_access]);
+  // Followed the same way: whose word counts as the operator's must not show an
+  // old answer (ADR 0274).
+  const savedWord = Boolean(worker.operator_word);
+  const [operatorWord, setOperatorWord] = useState(savedWord);
+  const lastKnownWord = useRef(savedWord);
+  useEffect(() => {
+    if (savedWord !== lastKnownWord.current) {
+      lastKnownWord.current = savedWord;
+      setOperatorWord(savedWord);
+    }
+  }, [savedWord]);
   // ⚠️ THE SECOND STEP FOR THE TOP LEVEL, and only when RAISING to it. A worker
   // already at Full does not re-confirm on every unrelated edit, or the
   // confirmation becomes something people click past without reading — which is
@@ -393,15 +405,16 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
   const moving = normalizePath(repository.trim()) !== normalizePath(worker.workspace);
   const customRepository = moving && Boolean(repository.trim()) && !workspaces.some((choice) => normalizePath(choice.path) === normalizePath(repository.trim()));
   const repositoryBlocked = moving && (!repository.trim() || (customRepository && !allowOutsideRoots));
-  const dirty = name !== worker.name || descriptionChanged || provider !== worker.provider || autostart !== worker.autostart || boardRead !== worker.board_read || systemAccess !== worker.system_access || moving;
+  const dirty = name !== worker.name || descriptionChanged || provider !== worker.provider || autostart !== worker.autostart || boardRead !== worker.board_read || operatorWord !== savedWord || systemAccess !== worker.system_access || moving;
 
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!name.trim() || repositoryBlocked || experimentalBlocked) return;
     setSaveError("");
+    const changedWord = operatorWord === savedWord ? [] : [operatorWord] as const;
     try {
-      if (newExperimentalBinding) await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, true, boardRead, systemAccess);
-      else await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, false, boardRead, systemAccess);
+      if (newExperimentalBinding) await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, true, boardRead, systemAccess, ...changedWord);
+      else await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, false, boardRead, systemAccess, ...changedWord);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "The worker could not be saved. Your choices are unchanged.");
       return;
@@ -419,6 +432,7 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
     setProvider(worker.provider);
     setAutostart(worker.autostart);
     setBoardRead(worker.board_read);
+    setOperatorWord(savedWord);
     // Falling back to "none" rather than undefined: a select whose value matches
     // no option silently displays the FIRST one, which reads as a deliberate
     // setting of "ask me every time" when the truth is that the field is absent.
@@ -558,14 +572,15 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
             {!worker.running && <ExperimentalProviderControl enabled={allowExperimental} onChange={setAllowExperimental} />}
           </div>
           <label className="worker-check"><input type="checkbox" checked={autostart} onChange={(event) => setAutostart(event.target.checked)} /><strong>Keep this worker active automatically</strong></label>
-          {/* ⚠️ THE TWO CONTROLS THAT GRANT CAPABILITY, kept together and apart
+          {/* ⚠️ THE CONTROLS THAT GRANT CAPABILITY, kept together and apart
               from the rest. Everything else in this form names or configures the
-              worker; these two decide what it may DO. They were first dropped
+              worker; these decide what it may DO. Two of them were first dropped
               loose into the grid with no styles and rendered as a squashed
               column of run-together text. */}
           <fieldset className="worker-capability-group">
             <legend>What this worker may do</legend>
             <label className="worker-check"><input type="checkbox" checked={boardRead} onChange={(event) => setBoardRead(event.target.checked)} /><span><strong>Read the whole board</strong><small>It can see every task and its history, so you can ask it what is happening without spending a Queen turn. It still cannot move, assign or approve anything — what it may act on is its own assignment, exactly as before.</small></span></label>
+            {!worker.ephemeral && <label className="worker-check"><input type="checkbox" checked={operatorWord} onChange={(event) => setOperatorWord(event.target.checked)} /><span><strong>Speak for me to Queen</strong><small>Queen does what it tells her as if you had said it: what goes first, who does what, and the go for merges, releases and production changes. When she doubts it, she does it and says so. She holds it and asks you only when it goes against an order or a decision you recorded.</small><small>It is faster, but something this worker misread could reach people before you see it. Your daily notice lists what she did on its word. Cards that ask for your press stay yours, and this worker still changes nothing on the board itself.</small></span></label>}
             <div className="worker-field">
               <label htmlFor={`worker-system-access-${worker.id}`}>Commands it may run without asking</label>
               <select id={`worker-system-access-${worker.id}`} value={systemAccess} onChange={(event) => { setSystemAccess(event.target.value as SystemAccess); setUnderstandsFullAccess(false); }}>

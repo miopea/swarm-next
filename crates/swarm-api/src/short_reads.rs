@@ -164,7 +164,7 @@ pub(crate) fn roster_entry(worker: &WorkerProfile, prompt: Option<&PermissionPro
         for known in ["hive_id", "position", "updated_at", "mark"] {
             fields.remove(known);
         }
-        for mark in ["autostart", "ephemeral", "board_read"] {
+        for mark in ["autostart", "ephemeral", "board_read", "operator_word"] {
             remove_when(fields, mark, &Value::Bool(false));
         }
     }

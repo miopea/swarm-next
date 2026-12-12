@@ -394,8 +394,9 @@ fn what_failed(
     Ok(failures)
 }
 
-/// What Queen did between the two mornings, as counts, then what was undone
-/// and what failed (ADR 0256, 0259). `None` when there is none of it.
+/// What Queen did between the two mornings, as counts, then what she did on a
+/// named worker's word, what was undone and what failed (ADR 0256, 0259,
+/// 0274). `None` when there is none of it.
 fn queen_notice(
     tx: &Transaction<'_>,
     queen: &str,
@@ -412,7 +413,8 @@ fn queen_notice(
     }
     let failures = what_failed(tx, queen, from, to)?;
     let undone = crate::queen_undos::summary_lines(tx, from, to)?;
-    if lines.is_empty() && failures.is_empty() && undone.is_empty() {
+    let asked = crate::worker_word::summary_lines(tx, from, to)?;
+    if lines.is_empty() && failures.is_empty() && undone.is_empty() && asked.is_empty() {
         return Ok(None);
     }
     let head = format!(
@@ -424,6 +426,15 @@ fn queen_notice(
             lines.join("\n")
         }
     );
+    let head = if asked.is_empty() {
+        head
+    } else {
+        body(
+            &format!("{head}\n\nOn the word of a worker you named (ADR 0274):"),
+            &asked,
+            "in task history",
+        )
+    };
     let head = if undone.is_empty() {
         head
     } else {

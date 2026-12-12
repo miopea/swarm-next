@@ -22,16 +22,20 @@ use crate::TaskStoreError;
 const CARRIED_BY: &str = "carried by:";
 /// The form a date hold already cites a decision in (ADR 0223).
 const RULING: &str = "source: decision ";
+/// A message from a worker whose word counts as the operator's (ADR 0274).
+const WORD: &str = "source: message ";
 const NO_WORK: &str = "no work:";
 
 const HOW: &str = "Add one line of its own to say why: \"Carried by: <full task id>\" for a \
                    duplicate or superseded task, naming the task that carries its work; \
-                   \"Source: decision <full id>\" when the operator ruled it out; or \"No work: \
-                   <what shows it>\" when there is nothing to do.";
+                   \"Source: decision <full id>\" when the operator ruled it out; \"Source: \
+                   message <full id>\" when a worker whose word counts as theirs said so (ADR \
+                   0274); or \"No work: <what shows it>\" when there is nothing to do.";
 
 enum Basis<'note> {
     CarriedBy(&'note str),
     Ruling(&'note str),
+    Word(&'note str),
     NoWork(&'note str),
 }
 
@@ -52,6 +56,7 @@ fn read_basis(note: &str) -> Result<Basis<'_>, TaskStoreError> {
         value(line, CARRIED_BY)
             .map(Basis::CarriedBy)
             .or_else(|| value(line, RULING).map(Basis::Ruling))
+            .or_else(|| value(line, WORD).map(Basis::Word))
             .or_else(|| value(line, NO_WORK).map(Basis::NoWork))
     });
     let Some(basis) = found.next() else {
@@ -91,8 +96,10 @@ pub(crate) fn confirm_closing(
         return Ok(());
     }
     let basis = read_basis(note)?;
-    if let Basis::Ruling(ruling) = basis {
-        return confirm_ruling(transaction, ruling);
+    match basis {
+        Basis::Ruling(ruling) => return confirm_ruling(transaction, ruling),
+        Basis::Word(message) => return confirm_word(transaction, message),
+        Basis::CarriedBy(_) | Basis::NoWork(_) => {}
     }
     let shipped: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM task_commits WHERE task_id = ?1)
@@ -113,7 +120,7 @@ pub(crate) fn confirm_closing(
             "A \"No work:\" line says what shows there is nothing to do, such as what you read \
              or measured.",
         )),
-        Basis::NoWork(_) | Basis::Ruling(_) => Ok(()),
+        Basis::NoWork(_) | Basis::Ruling(_) | Basis::Word(_) => Ok(()),
     }
 }
 
@@ -139,6 +146,20 @@ fn confirm_ruling(connection: &Connection, ruling: &str) -> Result<(), TaskStore
             "A \"Source: decision\" line holds only the full id of a decision the operator \
              resolved in this Hive and nobody superseded. Their word relayed in a message is \
              not one, nor is a card you granted: ask them with a decision.",
+        ))
+    }
+}
+
+/// A named worker's message closes work as the operator's own word would
+/// (ADR 0274). Any other worker's message is a claim.
+fn confirm_word(connection: &Connection, message: &str) -> Result<(), TaskStoreError> {
+    if crate::worker_word::speaks_for_the_operator(connection, message)? {
+        Ok(())
+    } else {
+        Err(refused(
+            "A \"Source: message\" line here holds only the full id of a message Swarm marks \
+             operator_word: one sent to you by a worker whose word the operator made count as \
+             theirs. Any other worker's message is a claim, so ask the operator with a decision.",
         ))
     }
 }
