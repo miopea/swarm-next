@@ -1,6 +1,6 @@
 //! Checks a date hold's Source line against the record it cites (ADR 0223).
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use swarm_domain::{DateSource, TaskActivityActor, TaskActivityActorKind, TaskId};
 
 use crate::TaskStoreError;
@@ -91,11 +91,7 @@ pub(crate) fn ensure_start_date_reached(
     if actor.kind != TaskActivityActorKind::Worker {
         return Ok(());
     }
-    let Some(named) = task_texts(transaction, &task_id.to_string())?
-        .iter()
-        .filter_map(|text| swarm_domain::named_start_date(text))
-        .max_by_key(|named| (named.year, named.month, named.day))
-    else {
+    let Some(named) = start_date(transaction, &task_id.to_string(), actor.id.as_deref())? else {
         return Ok(());
     };
     let Some(day) = chrono::NaiveDate::from_ymd_opt(named.year, named.month, named.day) else {
@@ -120,8 +116,46 @@ pub(crate) fn ensure_start_date_reached(
         "This task's own words say \"{quote}\", so it cannot start before {at}. Ready \
          means work can start now (ADR 0286): block it with this note, and it comes \
          back to its worker by itself.{later}\nBlocked until: {until}\nSource: task text \
-         \"{quote}\"\nIf the date no longer holds, ask Queen to amend the task's text."
+         \"{quote}\"\nIf that date no longer holds, Queen amends the task to say \"Do not \
+         start before YYYY-MM-DD\" with the right day: the newest amendment that names \
+         one decides, and a day that has come lets it start. Your own amendments do not \
+         move it. The operator's own start is never held."
     )))
+}
+
+/// The start date the task's words name. The newest amendment that names one
+/// decides, so a correction moves it either way and a day that has come lifts
+/// it. With none, the latest date in its title, description and operator
+/// instruction holds. The amendments of `starter`, the worker starting it, are
+/// not read: a worker does not move its own start.
+fn start_date(
+    transaction: &Transaction<'_>,
+    task: &str,
+    starter: Option<&str>,
+) -> Result<Option<swarm_domain::NamedStartDate>, TaskStoreError> {
+    let mut amendments = transaction.prepare(
+        "SELECT body FROM task_amendments WHERE task_id = ?1 AND author_worker_id IS NOT ?2
+         ORDER BY created_at DESC, id DESC LIMIT ?3",
+    )?;
+    let amended = amendments
+        .query_map(params![task, starter, MAX_AMENDMENTS_READ], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .find_map(|body| swarm_domain::named_start_date(body));
+    if amended.is_some() {
+        return Ok(amended);
+    }
+    let filed: Option<String> = transaction
+        .query_row(
+            "SELECT title || char(10) || description || char(10) || operator_instruction
+             FROM tasks WHERE id = ?1",
+            [task],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(filed.as_deref().and_then(swarm_domain::named_start_date))
 }
 
 /// When `day` starts for the operator: in their Night Watch time zone, or in
@@ -262,6 +296,58 @@ mod tests {
                 &TaskActivityActor::operator(),
             )
             .unwrap();
+    }
+
+    /// The day `offset` from today, as YYYY-MM-DD.
+    fn day(store: &TaskStore, offset: &str) -> String {
+        store
+            .connection()
+            .unwrap()
+            .query_row("SELECT date('now', ?1)", [offset], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// Queen's review of ADR 0286: amendments only append, so a correction
+    /// has to be able to move a start date either way, and to lift it. The
+    /// newest one that names a date decides; the worker's own do not count.
+    #[test]
+    fn a_newer_correction_moves_or_lifts_a_start_date_but_not_the_worker_s_own() {
+        let store = TaskStore::in_memory().unwrap();
+        let (worker, task, _) = dated(&store, "Do NOT start before {day}.", "+3 days");
+        let queen = store
+            .create_worker("Queen", ProviderKind::ClaudeCode, "/workspace", false, 1)
+            .unwrap();
+        let start = |actor: &TaskActivityActor| {
+            store.transition_task_with_note_as(task, TaskState::Active, "", actor)
+        };
+        let me = TaskActivityActor::worker(worker);
+        let amend = |author: WorkerId, offset: &str| {
+            let words = format!("Do not start before {}.", day(&store, offset));
+            store.amend_task_facts(task, author, &words).unwrap();
+        };
+
+        amend(worker, "-1 days");
+        assert!(
+            matches!(start(&me), Err(TaskStoreError::NotYetStartable(_))),
+            "a worker does not lift its own start"
+        );
+        amend(queen.id, "+5 days");
+        let Err(TaskStoreError::NotYetStartable(said)) = start(&me) else {
+            panic!("a later date still holds");
+        };
+        let later = day(&store, "+5 days");
+        assert!(said.contains(&format!("Blocked until: {later}T")), "{said}");
+        amend(queen.id, "+2 days");
+        let Err(TaskStoreError::NotYetStartable(said)) = start(&me) else {
+            panic!("an earlier date still holds");
+        };
+        let earlier = day(&store, "+2 days");
+        assert!(
+            said.contains(&format!("Blocked until: {earlier}T")),
+            "{said}"
+        );
+        amend(queen.id, "-1 days");
+        start(&me).expect("a day that has come lets it start");
     }
 
     /// A store with a running worker holding one Active task.

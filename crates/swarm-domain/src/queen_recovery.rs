@@ -291,7 +291,7 @@ impl QueenRecoveryDisposition {
                 "await_operator requires this exact pending task-linked operator decision; a resolved or unrelated decision does not qualify"
             }
             Self::VerifiedExternalWait { .. } => {
-                "verified_external_wait requires a freshly checked condition, evidence and source for this run, on work that is not Active or Ready; it is not permission to hide actionable work. Active or Ready work that waits on something outside is not being worked and cannot start, so block it with swarm_transition_task: prerequisite_id for a task on the board, decision_id for a pending card, or a note with Waiting on, Needs and Recheck for someone off it. Its worker is then free for other work, and it comes back when its wait ends (ADR 0286)"
+                "verified_external_wait requires a freshly checked condition, evidence and source for this run, on work that is not Active or Ready; it is not permission to hide actionable work. Active or Ready work that waits on something outside is not being worked and cannot start, so block it with swarm_transition_task: prerequisite_id for a task on the board, decision_id for a pending card, or a note with Waiting on, Needs and Recheck for someone off it. Its worker is then free for other work, and it comes back when its wait ends. A wait under an hour gets a Recheck a little over an hour ahead, the shortest a hold takes; once it ends sooner, move the task to Ready or tell its worker, who may take it back itself (ADR 0286)"
             }
         }
     }
@@ -449,9 +449,11 @@ mod tests {
                 "{state:?}"
             );
         }
+        let requirement = wait.evidence_requirement();
+        assert!(requirement.contains("swarm_transition_task"));
         assert!(
-            wait.evidence_requirement()
-                .contains("swarm_transition_task")
+            requirement.contains("a Recheck a little over an hour ahead"),
+            "a wait under an hour has an answer too: {requirement}"
         );
     }
 
