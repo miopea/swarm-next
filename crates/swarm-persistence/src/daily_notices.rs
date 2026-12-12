@@ -213,10 +213,16 @@ type Counted = (
 fn counted() -> [Counted; 10] {
     const ACTIVITY: &str = "SELECT count(DISTINCT task_id) FROM task_activity
          WHERE actor_id = ?3 AND occurred_at >= ?1 AND occurred_at < ?2 AND ";
-    // A GO she sent twice released one merge: 187 messages carried 183
-    // commands on the first day this counted.
-    const GO: &str = "SELECT count(DISTINCT command) FROM queen_go_commands
-         WHERE created_at >= ?1 AND created_at < ?2 AND kind = ";
+    // A GO she sent twice released one thing: 187 messages carried 183 merges
+    // on the first day this counted. A merge names its pull request and head,
+    // so the same text is the same merge. A deploy's text is often the same
+    // every time, so there only the same task's is a repeat.
+    let go = |kind: &str, one: &str| {
+        format!(
+            "SELECT count(DISTINCT {one}) FROM queen_go_commands
+             WHERE created_at >= ?1 AND created_at < ?2 AND kind = '{kind}'"
+        )
+    };
     [
         (
             "Routed",
@@ -270,14 +276,14 @@ fn counted() -> [Counted; 10] {
             "merge",
             "merges",
             " (a GO carrying its command)",
-            format!("{GO}'merge'"),
+            go("merge", "command"),
         ),
         (
             "Released",
             "deploy",
             "deploys",
             " (a GO carrying its command)",
-            format!("{GO}'deploy'"),
+            go("deploy", "task_id || ' ' || command"),
         ),
         (
             "Posted",
@@ -740,7 +746,47 @@ mod tests {
         assert_eq!(notices(&hive.store).len(), 2);
     }
 
-    /// Queen's messages on a task (one delivered with a GO for a merge, one
+    /// The same merge sent twice is one. The same deploy text sent twice on
+    /// one task is one, and on another task it is another deploy.
+    fn gos(hive: &Hive, shipped: TaskId) {
+        let second = hive
+            .store
+            .create_task("Ship the contact page", "/workspace/shop")
+            .unwrap()
+            .id;
+        for (message, task, command, kind) in [
+            ("1", shipped, "gh pr merge 7 --squash", "merge"),
+            ("2", shipped, "gh pr merge 7 --squash", "merge"),
+            ("3", shipped, "gh workflow run deploy.yml", "deploy"),
+            ("4", shipped, "gh workflow run deploy.yml", "deploy"),
+            ("5", second, "gh workflow run deploy.yml", "deploy"),
+        ] {
+            let message = format!("01a20000-0000-7000-8000-00000000010{message}");
+            sql(
+                &hive.store,
+                "INSERT INTO task_messages (id, task_id, sender, recipient, body, created_at)
+                 VALUES (?1, ?2, 'queen', 'worker', 'GO.', ?3)",
+                rusqlite::params![message, task.to_string(), morning() - 7200],
+            );
+            sql(
+                &hive.store,
+                "INSERT INTO queen_go_commands
+                     (message_id, task_id, worker_id, session_id, command, kind, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    message,
+                    task.to_string(),
+                    hive.worker.to_string(),
+                    hive.session.to_string(),
+                    command,
+                    kind,
+                    morning() - 7200
+                ],
+            );
+        }
+    }
+
+    /// Queen's GOs, her messages on a task (one delivered, one
     /// refused) and a worker's refused one, two wakes and their doubt, and
     /// her runs, around the window that ends at the morning.
     fn failures_and_releases(hive: &Hive) {
@@ -780,25 +826,7 @@ mod tests {
                 rusqlite::params![id, state, morning() - 7000, reason],
             );
         }
-        // The same GO sent twice: one merge released.
-        for message in [
-            "01a20000-0000-7000-8000-000000000001",
-            "01a20000-0000-7000-8000-000000000002",
-        ] {
-            sql(
-                &hive.store,
-                "INSERT INTO queen_go_commands
-                     (message_id, task_id, worker_id, session_id, command, kind, created_at)
-                 VALUES (?5, ?1, ?2, ?3, 'gh pr merge 7 --squash', 'merge', ?4)",
-                rusqlite::params![
-                    shipped.to_string(),
-                    hive.worker.to_string(),
-                    hive.session.to_string(),
-                    morning() - 7200,
-                    message
-                ],
-            );
-        }
+        gos(hive, shipped);
         for (key, state, finished) in [
             ("wake-1", "completed", morning() - 1800),
             ("wake-2", "completed", morning() - DAY - 60),
@@ -924,7 +952,11 @@ mod tests {
             "the one Jira refused is not counted: {body}"
         );
         assert!(
-            !body.contains("deploy"),
+            body.contains("- Released 2 deploys (a GO carrying its command)"),
+            "two tasks with one deploy text are two deploys: {body}"
+        );
+        assert!(
+            !body.contains("Granted"),
             "nothing counted is not listed: {body}"
         );
         assert!(

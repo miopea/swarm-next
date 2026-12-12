@@ -56,7 +56,8 @@ own page, never a wait. Nothing posted them on a schedule.
      abandoned;
    - command cards she granted;
    - merges and deploys she released, each a GO carrying its command, counted
-     once however often she sent it;
+     once however often she sent it. Two tasks whose deploys read the same are
+     two deploys;
    - sleeping workers woken for work waiting on them.
 
    A count of nothing is left out. Then what failed: her runs that ended
