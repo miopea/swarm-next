@@ -447,23 +447,9 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                        AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
                        AND NOT ", crate::task_waits::pending_decision_holds!("task"), "
                        AND (task.blocked_until IS NULL OR task.blocked_until <= unixepoch()))
-                   -- Merged work waiting for its release (ADR 0180). The
-                   -- release clears it, by moving the task on; so does any
-                   -- change to the task, which the revision check above sees,
-                   -- and the next pass raises it again if it still waits.
-                   -- So does a card filed for the operator, who then has it
-                   -- in Needs you (ADR 0181), and Swarm's release card for
-                   -- its repository (ADR 0205).
-                   OR (action.kind = 'merged_work_waiting_attention'
-                       AND task.state = 'awaiting_release' AND task.removed_at IS NULL
-                       AND NOT ", crate::release_waits::operator_holds_release!("task"), "
-                       AND NOT ", crate::release_cards::release_card_holds_workspace!("task"), "
-                       -- Nor once production is found carrying its merge
-                       -- (ADR 0216): nothing is left to release.
-                       AND NOT EXISTS(SELECT 1 FROM release_waits served
-                                      WHERE served.task_id = task.id
-                                        AND served.left_at IS NULL
-                                        AND served.served_by IS NOT NULL))
+                   -- Merged work waiting for its release (ADR 0180), read by
+                   -- one rule with whose the task is (ADR 0278).
+                   OR ", crate::release_waits::merged_row_stands!("action", "task"), "
                    OR (action.kind = 'assigned_ready_work_not_started_attention'
                        AND task.assigned_worker_id = action.worker_id
                        AND task.state = 'ready' AND session.ended_at IS NULL
