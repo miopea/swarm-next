@@ -87,6 +87,7 @@ mod runtime;
 mod runtime_storage;
 mod session_history;
 mod session_worktree;
+mod short_reads;
 mod spare_workers;
 mod support_http;
 pub mod support_sender;

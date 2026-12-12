@@ -47,6 +47,11 @@ use swarm_persistence::{
 use tokio::sync::Notify;
 use tower::ServiceExt;
 
+use crate::short_reads::{
+    MOST_EVENTS, USUAL_EVENTS, full_task, history_events, history_messages, left_out,
+    newest_messages, shared_with, without_empty_fields,
+};
+
 /// The MCP server name a worker sees.
 ///
 /// Renaming this removes every running worker's Swarm access at once rather
@@ -3353,11 +3358,11 @@ impl AgentMcp {
         let input = parse::<ReadTaskHistoryInput>(arguments)?;
         let task_id = TaskId::from_str(&input.task_id)
             .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
-        let page = self.tasks.read_task_history(
-            self.principal,
-            task_id,
-            input.limit.unwrap_or(50).clamp(1, 200),
-        )?;
+        let limit = input.limit.map(|limit| limit.clamp(1, MOST_EVENTS));
+        let events_limit = limit.unwrap_or(USUAL_EVENTS);
+        let page = self
+            .tasks
+            .read_task_history(self.principal, task_id, events_limit)?;
         // EVIDENCE IS NOT ACTIVITY, and reading only the log is how an approval
         // that existed got reported as missing. Claiming an exemption,
         // approving one and recording a deployment each write their own table
@@ -3382,39 +3387,63 @@ impl AgentMcp {
         // expose current state so absence from the board cannot be mistaken for
         // the last Ready/Active state remembered from a previous run.
         let current = self.tasks.store().get_task(task_id)?;
+        let (messages, older_messages) = newest_messages(
+            messages,
+            limit,
+            review_request
+                .as_ref()
+                .and_then(|request| request.request_message_id.as_deref()),
+        );
         // The task itself, as the board lists it. A closed task, and an open one
         // past the listing's size bound, is named on the board by id and title
         // only, so its brief and amendments are read here or nowhere.
         let task = self
             .tasks_with_amendments(std::slice::from_ref(&current))?
-            .pop();
-        structured(json!({
-            "task_id": input.task_id,
+            .pop()
+            .map(full_task);
+        let mut reply = json!({
             "task": task,
             "current_task": {
                 "state": current.state,
                 "next_move_owner": current.next_move_owner,
-                "assigned_worker_id": current.assigned_worker_id,
-                "updated_at": current.updated_at,
                 "observed_at": crate::unix_timestamp(),
             },
-            "events": page.events,
+            "events": history_events(&page.events, &current),
             // Says so rather than letting a caller mistake a bounded read for
             // the whole history, which is the same failure this tool exists to
             // fix one level up.
             "truncated": page.truncated,
-            "evidence": evidence,
-            // Shown beside the history, never a reason the history fails.
-            "independent_check": self.independent_check_state_of(task_id).ok().flatten(),
-            "independent_check_note": INDEPENDENT_CHECK_NOTE,
-            "must_not_touch_report": must_not_touch_for_queen(self.tasks.must_not_touch_report(task_id)),
-            "messages": messages,
-            "review_request": review_request,
-            "messages_note": "The Queen-worker exchange on this task, oldest first. A message is not a state change. Read delivery_state, delivered_at and delivered_session_id together. A queued message waits for guarded delivery: queued or held means it has not been typed into the recipient's terminal yet. Uncertain, rejected, cancelled and resolved are different outcomes, not ordinary pending work. held_behind names the recipient's other Active task a queued message waits for: a worker gets messages about its other tasks only between tasks, so it arrives once that task leaves Active. That is a hold, not a failure, and resending does not speed it up. A message about its own task in review or awaiting_release is never held this way (ADR 0149), nor one to the worker you named to release a task in awaiting_release (ADR 0180); it arrives at the worker's next resting prompt. reached_the_current_session only says whether the recorded delivery session remains open. False on a delivered message does NOT prove it was unread: a resumed provider conversation may retain it and work may already have happened. Never resend solely because the session ended, and never treat delivered as proof of comprehension, progress or an answered question. Verify the latest worker answer, task evidence and current terminal observation before deciding what continuation is needed. A null delivery session on older records is missing historical evidence, not permission to replay.",
-            "evidence_note": "Evidence does not appear in `events` and never has: \
-        a claim, its approval and a deployment write their own records, not activity rows. \
-        An empty `evidence` here means none was recorded, NOT that the log is silent about it.",
-        }))
+            "evidence": without_empty_fields(json!(evidence)),
+            "messages": history_messages(&messages, &current),
+        });
+        if let Some(object) = reply.as_object_mut() {
+            // Each is there only when there is something to say, and the
+            // tool's description says what its absence means (ADR 0268).
+            let sometimes = [
+                (
+                    "left_out",
+                    json!(left_out(older_messages, page.truncated, events_limit)),
+                ),
+                // Shown beside the history, never a reason the history fails.
+                (
+                    "independent_check",
+                    json!(self.independent_check_state_of(task_id).ok().flatten()),
+                ),
+                (
+                    "must_not_touch_report",
+                    json!(must_not_touch_for_queen(
+                        self.tasks.must_not_touch_report(task_id)
+                    )),
+                ),
+                ("review_request", json!(review_request)),
+            ];
+            for (name, value) in sometimes {
+                if !value.is_null() {
+                    object.insert(name.to_owned(), value);
+                }
+            }
+        }
+        structured(reply)
     }
 
     /// Why a task is not available to act on, told apart honestly.
@@ -4681,9 +4710,8 @@ impl AgentMcp {
             object.insert(
                 "observed_at_note".into(),
                 json!(
-                    "Unix seconds when this listing was READ. It is a snapshot, not a live view: \
-report it with its time, or re-read before presenting it as current. Counts from an earlier \
-read are not wrong, they are dated — and this board moves within minutes."
+                    "Unix seconds when this listing was read. It is a snapshot: report it with its \
+time, or read again before calling it current."
                 ),
             );
         }
@@ -4703,16 +4731,17 @@ read are not wrong, they are dated — and this board moves within minutes."
     const LISTING_PAGE_BYTES: usize = 40_000;
     /// How many recently closed tasks page 0 of a whole-board listing names
     /// (ADR 0143, ADR 0147). Fifty were 11,507 characters of the refused
-    /// listing.
-    const CLOSED_INDEX_ENTRIES: usize = 20;
+    /// listing, and twenty were a twelfth of every listing Queen read since
+    /// (ADR 0268).
+    const CLOSED_INDEX_ENTRIES: usize = 10;
     /// How much of a blocker note a brief entry carries.
     const BRIEF_NOTE_CHARS: usize = 240;
     /// How many settled decisions one page of the decision index lists
     /// (ADR 0145). Pending ones are never paged.
     const SETTLED_DECISIONS_PER_PAGE: i64 = 20;
 
-    /// How much of page 0 the one-line index of closed tasks may take. Twenty
-    /// entries are about 4,500 bytes; this holds when titles are long.
+    /// How much of page 0 the one-line index of closed tasks may take. Ten
+    /// entries are about 2,000 bytes; this holds when titles are long.
     const CLOSED_INDEX_BYTES: usize = 8 * 1024;
 
     /// The board as a reader lists it: open tasks in full or in brief, a page
@@ -4744,6 +4773,9 @@ read are not wrong, they are dated — and this board moves within minutes."
             self.brief_board_entries(&open)?
         } else {
             self.tasks_with_amendments(&open)?
+                .into_iter()
+                .map(full_task)
+                .collect()
         };
         closed.sort_by_key(|task| std::cmp::Reverse(task.updated_at));
         let closed_total = closed.len();
@@ -4756,7 +4788,6 @@ read are not wrong, they are dated — and this board moves within minutes."
                         "id": task.id,
                         "title": task.title,
                         "state": task.state,
-                        "updated_at": task.updated_at,
                     })
                 })
                 .collect(),
@@ -4767,21 +4798,13 @@ read are not wrong, they are dated — and this board moves within minutes."
             every_page.insert("scope_note".into(), json!(note));
         }
         if brief {
-            every_page.insert(
-                "brief_note".into(),
-                json!(
-                    "Your Active and Ready tasks are in full. Every other open task is in brief \
-(`brief: true`): what it is, who holds it, where it stands and why it waits. Its description, \
-amendments and Jira text are not here; `amendments` counts them. Read any task in full with \
-swarm_read_task_history before acting on it."
-                ),
-            );
+            every_page.insert("brief_note".into(), json!(BRIEF_NOTE));
         }
         let mut first_page = serde_json::Map::new();
         first_page.insert(
             "closed_note".into(),
             json!(format!(
-                "Completed and abandoned tasks are not in `tasks`. `closed` names the {} most recently closed of {closed_total}, newest first; read one in full by id with swarm_read_task_history.",
+                "`closed` names the {} most recently closed of {closed_total}, newest first.",
                 closed.len()
             )),
         );
@@ -4872,7 +4895,10 @@ swarm_read_task_history before acting on it."
             .filter(|task| own(task))
             .cloned()
             .collect::<Vec<_>>();
-        let mut in_full = self.tasks_with_amendments(&mine)?.into_iter();
+        let mut in_full = self
+            .tasks_with_amendments(&mine)?
+            .into_iter()
+            .map(full_task);
         let others = open
             .iter()
             .filter(|task| !own(task))
@@ -4890,7 +4916,7 @@ swarm_read_task_history before acting on it."
             .iter()
             .map(|task| {
                 if own(task) {
-                    return in_full.next().unwrap_or_else(|| json!(task));
+                    return in_full.next().unwrap_or_else(|| full_task(json!(task)));
                 }
                 let mut entry = brief_board_entry(
                     task,
@@ -4902,8 +4928,7 @@ swarm_read_task_history before acting on it."
                 }
                 if let Some(object) = entry.as_object_mut() {
                     if let Some(mark) = routes.shared.remove(&task.id) {
-                        object.insert("shared".into(), json!(mark));
-                        object.insert("shared_note".into(), json!(SHARED_TASK_NOTE));
+                        object.insert("shared".into(), shared_with(&mark));
                     }
                     if let Some(pin) = routes.pins.remove(&task.id) {
                         object.insert("pin".into(), json!(pin));
@@ -5067,14 +5092,7 @@ swarm_read_task_history before acting on it."
                 .iter()
                 .any(|task| !matches!(task.state, TaskState::Active | TaskState::Ready))
             {
-                every_page.insert(
-                    "brief_note".into(),
-                    json!(
-                        "Your Active and Ready tasks are in full. Your other open tasks are in brief \
-(`brief: true`): what each is, where it stands and why it waits. Read one in full with \
-swarm_read_task_history before acting on it."
-                    ),
-                );
+                every_page.insert("brief_note".into(), json!(BRIEF_NOTE));
             }
             return structured(Self::listing_page(
                 entries,
@@ -5682,6 +5700,10 @@ fn review_evidence_next_step(
     }
 }
 
+/// Says that a brief entry is not the task. What each of its fields means is
+/// in the tool's description, once (ADR 0268).
+const BRIEF_NOTE: &str = "An entry with `brief: true` is not the whole task: read it with swarm_read_task_history before acting on it.";
+
 /// One open task in brief: what it is, who holds it, where it stands and why
 /// it waits (ADR 0143). Named fields rather than the task with some removed,
 /// so a field added to a task later does not grow every whole-board listing.
@@ -5693,10 +5715,16 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
     entry.insert("state".into(), json!(task.state));
     entry.insert("priority".into(), json!(task.priority));
     entry.insert("workspace".into(), json!(task.workspace));
-    entry.insert("assigned_worker_id".into(), json!(task.assigned_worker_id));
+    if let Some(worker) = task.assigned_worker_id {
+        entry.insert("assigned_worker_id".into(), json!(worker));
+    }
     entry.insert("next_move_owner".into(), json!(task.next_move_owner));
     entry.insert("updated_at".into(), json!(task.updated_at));
-    if let Some(note) = &task.blocked_note {
+    // A wait says what the task needs, from whom and by when, so the note
+    // written with it would say it twice (ADR 0268).
+    if task.wait.is_none()
+        && let Some(note) = &task.blocked_note
+    {
         let cut = note.chars().count() > AgentMcp::BRIEF_NOTE_CHARS;
         let mut kept = note
             .chars()
@@ -5711,7 +5739,7 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
         entry.insert("blocked_until".into(), json!(until));
     }
     if let Some(wait) = &task.wait {
-        entry.insert("wait".into(), json!(wait));
+        entry.insert("wait".into(), brief_wait(wait));
     }
     if let Some(importance) = &task.importance {
         entry.insert("importance".into(), json!(importance));
@@ -5722,25 +5750,41 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
             json!({ "queue_place": order.queue_place, "reason": order.reason }),
         );
     }
-    let prerequisites = task
+    let (done, waiting): (Vec<_>, Vec<_>) = task
         .prerequisites
         .iter()
         .filter(|prerequisite| !prerequisite.removed)
-        .map(|prerequisite| {
-            json!({
-                "id": prerequisite.prerequisite_id,
-                "title": prerequisite.title,
-                "state": prerequisite.state,
+        .partition(|prerequisite| {
+            matches!(
+                prerequisite.state,
+                TaskState::Completed | TaskState::Abandoned
+            )
+        });
+    if !waiting.is_empty() {
+        let waiting = waiting
+            .into_iter()
+            .map(|prerequisite| {
+                json!({
+                    "id": prerequisite.prerequisite_id,
+                    "title": prerequisite.title,
+                    "state": prerequisite.state,
+                })
             })
-        })
-        .collect::<Vec<_>>();
-    if !prerequisites.is_empty() {
-        entry.insert("prerequisites".into(), json!(prerequisites));
+            .collect::<Vec<_>>();
+        entry.insert("prerequisites".into(), json!(waiting));
     }
-    if let Some(state) = &task.dispatch_state {
+    if !done.is_empty() {
+        entry.insert("prerequisites_closed".into(), json!(done.len()));
+    }
+    // Delivered is the ordinary end of both, so only the others are news.
+    if let Some(state) = &task.dispatch_state
+        && *state != swarm_domain::TaskDispatchState::Delivered
+    {
         entry.insert("dispatch_state".into(), json!(state));
     }
-    if let Some(state) = &task.outcome_delivery_state {
+    if let Some(state) = &task.outcome_delivery_state
+        && *state != swarm_domain::TaskOutcomeDeliveryState::Delivered
+    {
         entry.insert("outcome_delivery_state".into(), json!(state));
     }
     if let Some(park) = &task.park {
@@ -5762,6 +5806,17 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
         entry.insert("jira_description_changed".into(), json!(true));
     }
     Value::Object(entry)
+}
+
+/// A wait in brief: `cleared` only when it has, and nothing that is empty.
+fn brief_wait(wait: &swarm_domain::TaskWaitView) -> Value {
+    let mut entry = without_empty_fields(json!(wait));
+    if !wait.cleared
+        && let Some(fields) = entry.as_object_mut()
+    {
+        fields.remove("cleared");
+    }
+    entry
 }
 
 /// The leading values whose serialized size fits in `budget`. Stops at the
@@ -5804,7 +5859,7 @@ fn page_envelope(
         head.insert(
             "paging_note".into(),
             json!(format!(
-                "Open tasks come a page at a time, each cut to what an agent can read in one reply. This is page {}; pages run 0 to {}, and `next_page` names the next one while there is one. Read every page before saying what the board holds. A page is cut when it is read, so a task can move between pages if the board changes in between: compare `open_total` and `observed_at` across the pages you read.",
+                "Page {} of 0 to {}. Read every page before saying what the board holds. If `open_total` differs between pages, the board changed: start again at 0.",
                 facts.page,
                 facts.pages - 1
             )),
@@ -6636,7 +6691,7 @@ fn request_decision_tool() -> Tool {
 fn list_tasks_tool() -> Tool {
     tool(
         "swarm_list_tasks",
-        "List durable tasks visible to this agent. Queen sees the Hive queue; a worker sees its own open tasks, with the ones it is doing or can pick up (Active and Ready) in full and the rest in brief. A whole-board listing carries your own Active and Ready tasks in full and every other open task in brief (what it is, who holds it, where it stands, why it waits), and page 0 names the 20 most recently closed in `closed` by id and title; read any task in full with swarm_read_task_history before acting on it. Open tasks come a page at a time, in board order, each page cut to what an agent can read in one reply: `pages` says how many there are, `open_total` how many open tasks they hold, and `next_page` the page to pass next while there is one. Read every page before saying what the board holds. The reply carries `observed_at`, the unix-seconds moment it was READ: this is a snapshot and the board moves within minutes, so quote a count with its time or re-read before presenting it as current. A count that disagrees with someone else's is usually two different moments rather than two different boards.",
+        "List durable tasks visible to this agent. Queen sees the Hive queue; a worker sees its own open tasks. Your own Active and Ready tasks are in full. Every other open task is in brief (`brief: true`): what it is, who holds it, where it stands and why it waits. Read any task in full with swarm_read_task_history before acting on it. A field that is not there is empty. In a brief entry, `wait` says what a blocked task needs, from whom and by when, and `blocked_note` is there only without one; `prerequisites` are the ones still open, and `prerequisites_closed` counts the rest; a delivery state is there only when it is not `delivered`; `amendments` counts corrections you have not read. `shared` names the workers of the repository a task is shared by: no worker holds it, Swarm hands it to the first of them to rest with no Active task and no better-placed Ready task of its own, a worker cannot take it itself, and started work is never shared. Open tasks come a page at a time, in board order: `pages` says how many there are, `open_total` how many open tasks they hold, and `next_page` the page to pass next while there is one. Read every page before saying what the board holds. Page 0 of a whole-board listing names the 10 most recently closed of `closed_total` in `closed`. `observed_at` is the unix-seconds moment the reply was READ: the board moves within minutes, so quote a count with its time or re-read before presenting it as current. A count that disagrees with someone else's is usually two different moments rather than two different boards.",
         &json!({
             "type": "object",
             "properties": {
@@ -6896,7 +6951,10 @@ fn decision_card(decision: &swarm_domain::DecisionRequest) -> Value {
 fn read_task_history_tool() -> Tool {
     tool(
         "swarm_read_task_history",
-        "Read one task's activity log, its completion evidence, AND the Queen-worker exchange on it. `task` is the task itself with its amendments, as swarm_list_tasks lists your own Active and Ready work, so a closed or resting task's brief is read here. `events` is every state change and the complete note written with it, including a worker's handoff — outcome notifications carry only an excerpt, so this is where the whole report is. `evidence` is separate and is NOT in the log: a no-deployment claim, its approval, and any recorded deployment each write their own record and no activity row, so a task whose `events` show no evidence may still be fully evidenced. `messages` is the exchange, also separate from the log, and a message with no delivered_at has been recorded but has not yet reached its recipient. Read all three before accepting or rejecting finished work, and treat an empty `evidence` as \"none recorded\" rather than \"the log did not mention it\". A worker reads its own tasks, and any task listed in `read_links` on one of them.",
+        "Read one task in full: the task, its activity log, its completion evidence AND the Queen-worker exchange on it. Read all of them before accepting or rejecting finished work. A worker reads its own tasks, and any task listed in `read_links` on one of them.\n\n\
+         A field that is not there is empty: nothing is recorded for it. `left_out` says what this reply left out and how to read it; without it, every event and message is here. `actor_kind`, `sender` or `recipient` `worker` with no id beside it is the worker the task is assigned to.\n\n\
+         `task` is the task with its amendments, so a closed or resting task's brief is read here. `events` is every state change and the complete note written with it, including a worker's handoff: outcome notifications carry only an excerpt, so this is where the whole report is. `evidence` is NOT in the log: a no-deployment claim, its approval and a recorded deployment write their own records and no event, so `events` that show no evidence do not mean there is none. An empty `evidence` means none was recorded. `independent_check` is the worker's check of its own commits (ADR 0171): not_checked, checked (verdict, what ran, findings) or stale (commits recorded after it, named in since); it is not there when the task built no code, and nothing is refused for a missing, failed or stale one.\n\n\
+         `messages` is oldest first, and a message is not a state change. queued or held has not been typed into the recipient's terminal yet. uncertain, rejected, cancelled and resolved are different outcomes, not ordinary pending work. `held_behind` names the recipient's other Active task a queued message waits for: a worker gets messages about its other tasks only between tasks, so it arrives once that task leaves Active, and resending does not speed it up. A message about its own task in review or awaiting_release is never held this way (ADR 0149), nor one to the worker you named to release a task (ADR 0180). `reached_the_current_session` says only whether the session a message was delivered into is still open: false does NOT prove it was unread, since a resumed conversation may retain it. Never resend solely because the session ended, and never treat delivered as proof of comprehension, progress or an answered question: read the worker's latest answer, the evidence and the terminal first.",
         &json!({
             "type": "object",
             "properties": {
@@ -6905,7 +6963,7 @@ fn read_task_history_tool() -> Tool {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 200,
-                    "description": "How many entries to return, newest last. Defaults to 50."
+                    "description": "How many of the newest events to return, 50 unless you say. Given one, the newest that many messages too, with every older one not yet delivered. Leave it out for every message."
                 }
             },
             "required": ["task_id"],
@@ -7839,8 +7897,6 @@ fn propose_github_review_tool() -> Tool {
 }
 
 const NO_COMMITS_TO_CHECK: &str = "This task has no recorded commits, so there is nothing for a checker to read. Record them with swarm_record_task_commits first.";
-
-const INDEPENDENT_CHECK_NOTE: &str = "The worker's independent check of its own commits (ADR 0171): not_checked, checked (verdict, what ran, findings) or stale (commits recorded after it, named in since). Null when the task built no code. The worker ran the check from an input Swarm built; nothing is refused for a missing, failed or stale one.";
 
 /// A short line for the worker who just moved work to Review, when the check
 /// is missing or stale. Nothing is said about a current check.
@@ -8825,7 +8881,7 @@ mod tests {
     /// ADR 0143, ADR 0147: Queen's listing is the brief board too, and names
     /// only the most recent closed work.
     #[tokio::test]
-    async fn queen_reads_the_board_in_brief_with_the_last_twenty_closed() {
+    async fn queen_reads_the_board_in_brief_with_the_last_ten_closed() {
         let (bridge, store, queen_id, _, _) = setup();
         store
             .create_task_with_details(
@@ -8874,7 +8930,7 @@ mod tests {
         );
         assert_eq!(
             listing["closed"].as_array().map(Vec::len),
-            Some(20),
+            Some(10),
             "{response}"
         );
         assert_eq!(listing["closed_total"], 55, "{response}");
@@ -14227,7 +14283,10 @@ mod tests {
         )
         .await;
         let listing = listed["result"]["structuredContent"].to_string();
-        assert!(listing.contains("\"shared_note\""), "{listed}");
+        assert!(
+            listing.contains(r#""shared":{"label":"fern","workers":["Fern","Fern 2"]}"#),
+            "a row names who it is shared with: {listed}"
+        );
         assert!(listing.contains("needs Claude in Chrome"), "{listed}");
     }
 
