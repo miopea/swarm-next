@@ -40,7 +40,7 @@ fn refused(why: impl std::fmt::Display) -> TaskStoreError {
 }
 
 /// The value of `line` when it starts with `label`, in any case.
-fn value<'note>(line: &'note str, label: &str) -> Option<&'note str> {
+pub(crate) fn value<'note>(line: &'note str, label: &str) -> Option<&'note str> {
     let start = line.get(..label.len())?;
     start
         .eq_ignore_ascii_case(label)

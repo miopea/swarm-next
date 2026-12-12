@@ -72,6 +72,7 @@ mod queen_limits;
 mod queen_releases;
 mod queen_sources;
 mod queen_ticket_updates;
+mod queen_undos;
 pub use permission_prompts::PermissionPrompt;
 mod release_cards;
 pub use release_cards::{
@@ -638,7 +639,9 @@ const SPARE_WORKERS_SCHEMA_MARKER: i64 = 255;
 const DAILY_NOTICES_SCHEMA_MARKER: i64 = 256;
 /// Factual ticket updates Queen posts herself (ADR 0258).
 const QUEEN_TICKET_UPDATES_SCHEMA_MARKER: i64 = 257;
-const CURRENT_SCHEMA_VERSION: i64 = QUEEN_TICKET_UPDATES_SCHEMA_MARKER;
+/// What Queen asked to have undone, and what came of it (ADR 0259).
+const QUEEN_UNDOS_SCHEMA_MARKER: i64 = 258;
+const CURRENT_SCHEMA_VERSION: i64 = QUEEN_UNDOS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5533,6 +5536,17 @@ fn migrate_worker_skill_schema_steps(
         // them.
         crate::spare_workers::migrate_spare_workers(transaction, SPARE_WORKERS_SCHEMA_MARKER)?;
     }
+    migrate_daily_notice_schema_steps(transaction, schema_version)
+}
+
+/// The steps from the operator's daily notices onwards (ADR 0256).
+///
+/// Split from `migrate_worker_skill_schema_steps` for the reason that one was
+/// split from the function before it.
+fn migrate_daily_notice_schema_steps(
+    transaction: &rusqlite::Transaction<'_>,
+    schema_version: i64,
+) -> rusqlite::Result<()> {
     if schema_version < DAILY_NOTICES_SCHEMA_MARKER {
         // Empty: no daily notice was posted before this step.
         crate::daily_notices::migrate_daily_notices(transaction, DAILY_NOTICES_SCHEMA_MARKER)?;
@@ -5544,6 +5558,10 @@ fn migrate_worker_skill_schema_steps(
             transaction,
             QUEEN_TICKET_UPDATES_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < QUEEN_UNDOS_SCHEMA_MARKER {
+        // Empty: no undo was recorded before this step.
+        crate::queen_undos::migrate_queen_undos(transaction, QUEEN_UNDOS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12504,6 +12522,14 @@ mod tests {
                 DROP TABLE queen_ticket_update_settings;",
             probe_sql: "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table'
                 AND name IN ('queen_ticket_updates', 'queen_ticket_update_settings')",
+        },
+        // Each undo Queen asked for or a worker reported (ADR 0259).
+        SchemaStep {
+            table: "queen_undos",
+            artifact: "",
+            undo_sql: "DROP TABLE queen_undos;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'queen_undos')",
         },
     ];
 
