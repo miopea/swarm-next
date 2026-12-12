@@ -55,6 +55,12 @@ worker limits (schema 255). Nothing already stored changes.
   order can now say "no spare workers" as its kind, and Swarm then holds
   every spare worker asleep until the order ends or you lift it. A held wake
   says why on the board.
+- Two notices each morning, at the end of your Night Watch hours: what has
+  waited on you a day or more, oldest first, with what each holds up; and
+  what Queen did since the morning before, as counts of routing, reviews,
+  grants, releases and wakes, with what failed. They are on the Notices
+  page, from Queen, and decide nothing. A morning with nothing to say posts
+  nothing, and a Hive with no Night Watch hours gets neither.
 
 ### Fixes
 

@@ -1,0 +1,926 @@
+//! The operator's two daily notices (ADR 0256): what has waited on them a
+//! day or more, and what Queen did on her own since the morning before.
+//!
+//! Both are ordinary read-later notices (ADR 0209), posted once each morning
+//! at the end of Night Watch (07:00 New York on this Hive), and each is
+//! recorded per morning so a second pass, or a reload, never posts it twice.
+
+use std::fmt::Write as _;
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use swarm_domain::{NOTICE_BODY_MAX_BYTES, NOTICE_TITLE_MAX_CHARS};
+
+use crate::night_watch::NightWatchConfiguration;
+use crate::{OperatorWait, TaskStore, TaskStoreError};
+
+const DAY: i64 = 86_400;
+/// A morning missed by more than this is skipped rather than posted late: a
+/// "this morning" list read in the evening says what was true hours ago.
+const LATE_LIMIT: i64 = 6 * 3_600;
+/// The most items either notice lists; the rest are counted.
+const MAX_ITEMS: usize = 40;
+/// The most open tasks named under one card.
+const MAX_HELD_TASKS: usize = 3;
+
+const WAITING: &str = "waiting";
+const QUEEN: &str = "queen";
+
+pub(crate) fn migrate_daily_notices(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS daily_notices (
+             morning INTEGER NOT NULL CHECK (morning >= 0),
+             kind TEXT NOT NULL CHECK (kind IN ('waiting', 'queen')),
+             notice_id TEXT CHECK (notice_id IS NULL OR length(notice_id) = 36),
+             written_at INTEGER NOT NULL,
+             PRIMARY KEY (morning, kind)
+         );",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
+/// The latest end of Night Watch at or before `at`.
+fn last_morning(clock: &NightWatchConfiguration, at: i64) -> Result<i64, TaskStoreError> {
+    // `next_end` is strictly after its argument, so start two days back and
+    // step forward; a day is never longer than 25 hours, so three steps do.
+    let mut morning = clock.next_end(at.saturating_sub(2 * DAY))?;
+    for _ in 0..3 {
+        let next = clock.next_end(morning)?;
+        if next > at {
+            return Ok(morning);
+        }
+        morning = next;
+    }
+    Err(TaskStoreError::IntegrityFailure(
+        "the Night Watch clock skipped a morning".into(),
+    ))
+}
+
+/// How long something has waited, in whole days, at least one.
+fn days(since: i64, at: i64) -> String {
+    match (at.saturating_sub(since) / DAY).max(1) {
+        1 => "1 day".to_owned(),
+        days => format!("{days} days"),
+    }
+}
+
+/// `lines` under `head`, cut to what a notice carries, naming how many were
+/// left out and where to find them.
+fn body(head: &str, lines: &[String], rest_where: &str) -> String {
+    let mut text = head.to_owned();
+    let mut shown = 0;
+    for line in lines.iter().take(MAX_ITEMS) {
+        // Room for the line, its break and the closing count.
+        if text.len() + line.len() + 200 > NOTICE_BODY_MAX_BYTES {
+            break;
+        }
+        text.push('\n');
+        text.push_str(line);
+        shown += 1;
+    }
+    if shown < lines.len() {
+        let _ = write!(text, "\n…and {} more {rest_where}.", lines.len() - shown);
+    }
+    text
+}
+
+fn title(text: &str) -> String {
+    text.chars().take(NOTICE_TITLE_MAX_CHARS).collect()
+}
+
+/// Every card of the operator's, and every operator wait, that had waited a
+/// day by `morning`, oldest first, with what each holds up (ADR 0256).
+/// `None` when nothing had.
+fn waiting_notice(
+    tx: &Transaction<'_>,
+    waits: &[OperatorWait],
+    morning: i64,
+) -> Result<Option<(String, String)>, TaskStoreError> {
+    let cutoff = morning - DAY;
+    let mut items: Vec<(i64, String)> = Vec::new();
+    let cards = tx
+        .prepare(&format!(
+            "SELECT d.id, d.title, d.created_at, COALESCE(asker.name, 'A worker')
+             FROM decision_requests d
+             LEFT JOIN worker_profiles asker ON asker.id = d.requesting_worker_id
+             WHERE d.state = 'pending' AND d.created_at <= ?1 AND NOT {}
+             ORDER BY d.created_at, d.id",
+            crate::queen_grants::queen_card!("d")
+        ))?
+        .query_map([cutoff], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, card, created_at, asker) in cards {
+        let held = tx
+            .prepare(
+                "SELECT t.title FROM task_decision_membership m JOIN tasks t ON t.id = m.task_id
+                 WHERE m.decision_id = ?1 AND t.removed_at IS NULL
+                   AND t.state NOT IN ('completed', 'abandoned')
+                 ORDER BY t.created_at, t.id LIMIT ?2",
+            )?
+            .query_map(params![id, MAX_HELD_TASKS], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let holds = if held.is_empty() {
+            String::new()
+        } else {
+            format!(" Holds up: {}.", held.join("; "))
+        };
+        items.push((
+            created_at,
+            format!(
+                "- {card}: waiting {}, from {asker}.{holds}",
+                days(created_at, morning)
+            ),
+        ));
+    }
+    for wait in waits
+        .iter()
+        .filter(|wait| wait.queen_late.is_none() && wait.waiting_since <= cutoff)
+    {
+        let worker = wait.worker_name.as_deref().unwrap_or("Its worker");
+        let line = match &wait.silence {
+            Some(silence) => format!(
+                "- No answer from {} on \"{}\": {}. Waiting {}.",
+                silence.party,
+                wait.task_title,
+                wait.needs,
+                days(wait.waiting_since, morning)
+            ),
+            None => format!(
+                "- {}: waiting {}, for {worker}'s task \"{}\".",
+                wait.needs,
+                days(wait.waiting_since, morning),
+                wait.task_title
+            ),
+        };
+        items.push((wait.waiting_since, line));
+    }
+    if items.is_empty() {
+        return Ok(None);
+    }
+    items.sort_by_key(|(since, _)| *since);
+    let count = items.len();
+    let lines: Vec<String> = items.into_iter().map(|(_, line)| line).collect();
+    Ok(Some((
+        title(&if count == 1 {
+            "1 thing has waited on you a day or more".to_owned()
+        } else {
+            format!("{count} things have waited on you a day or more")
+        }),
+        body(
+            "As of this morning, oldest first. This list decides nothing: answer each in Needs you.\n",
+            &lines,
+            "in Needs you",
+        ),
+    )))
+}
+
+/// Counts `sql` over the window: `?1` and `?2` are its bounds, and `?3`,
+/// where the statement names it, is Queen.
+fn count(
+    tx: &Transaction<'_>,
+    sql: &str,
+    queen: &str,
+    from: i64,
+    to: i64,
+) -> Result<i64, TaskStoreError> {
+    let counted = if sql.contains("?3") {
+        tx.query_row(sql, params![from, to, queen], |row| row.get(0))?
+    } else {
+        tx.query_row(sql, params![from, to], |row| row.get(0))?
+    };
+    Ok(counted)
+}
+
+/// One line of Queen's summary: what she did, the noun for one and for
+/// several, what it means, and how it is counted.
+type Counted = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    String,
+);
+
+fn counted() -> [Counted; 9] {
+    const ACTIVITY: &str = "SELECT count(DISTINCT task_id) FROM task_activity
+         WHERE actor_id = ?3 AND occurred_at >= ?1 AND occurred_at < ?2 AND ";
+    const GO: &str = "SELECT count(*) FROM queen_go_commands
+         WHERE created_at >= ?1 AND created_at < ?2 AND kind = ";
+    [
+        (
+            "Routed",
+            "task",
+            "tasks",
+            " (a draft made Ready, or assigned)",
+            format!(
+                "{ACTIVITY}((kind = 'state_changed' AND from_state = 'draft' AND to_state = 'ready')
+                    OR kind = 'assigned')"
+            ),
+        ),
+        (
+            "Reviewed",
+            "task",
+            "tasks",
+            "",
+            format!("{ACTIVITY}kind = 'corrected' AND note LIKE 'Queen review (%'"),
+        ),
+        (
+            "Accepted",
+            "task",
+            "tasks",
+            " into Awaiting release",
+            format!("{ACTIVITY}kind = 'state_changed' AND to_state = 'awaiting_release'"),
+        ),
+        (
+            "Completed",
+            "task",
+            "tasks",
+            "",
+            format!("{ACTIVITY}kind = 'state_changed' AND to_state = 'completed'"),
+        ),
+        (
+            "Abandoned",
+            "task",
+            "tasks",
+            "",
+            format!("{ACTIVITY}kind = 'state_changed' AND to_state = 'abandoned'"),
+        ),
+        (
+            "Granted",
+            "command card",
+            "command cards",
+            "",
+            "SELECT count(*) FROM decision_requests
+             WHERE granted_by_queen = ?3 AND resolved_at >= ?1 AND resolved_at < ?2"
+                .to_owned(),
+        ),
+        (
+            "Released",
+            "merge",
+            "merges",
+            " (a GO carrying its command)",
+            format!("{GO}'merge'"),
+        ),
+        (
+            "Released",
+            "deploy",
+            "deploys",
+            " (a GO carrying its command)",
+            format!("{GO}'deploy'"),
+        ),
+        (
+            "Woke",
+            "sleeping worker",
+            "sleeping workers",
+            " for work waiting on them",
+            "SELECT count(*) FROM coordinator_actions
+             WHERE kind = 'wake_assigned_worker' AND state = 'completed'
+               AND finished_at >= ?1 AND finished_at < ?2"
+                .to_owned(),
+        ),
+    ]
+}
+
+/// What Queen did between the two mornings, as counts, and what failed
+/// (ADR 0256). `None` when nothing is counted and nothing failed.
+fn queen_notice(
+    tx: &Transaction<'_>,
+    queen: &str,
+    from: i64,
+    to: i64,
+) -> Result<Option<(String, String)>, TaskStoreError> {
+    let mut lines = Vec::new();
+    for (did, one, many, meaning, sql) in &counted() {
+        let n = count(tx, sql, queen, from, to)?;
+        if n > 0 {
+            let what = if n == 1 { one } else { many };
+            lines.push(format!("- {did} {n} {what}{meaning}"));
+        }
+    }
+    let mut failures = Vec::new();
+    let incomplete = count(
+        tx,
+        "SELECT count(*) FROM queen_run_history
+         WHERE accepted_outcome = 'incomplete' AND finished_at >= ?1 AND finished_at < ?2",
+        queen,
+        from,
+        to,
+    )?;
+    if incomplete > 0 {
+        failures.push(format!(
+            "- {incomplete} of her runs ended incomplete: work she was woken for was still \
+             on her list when the run ended."
+        ));
+    }
+    let unsure_wakes = count(
+        tx,
+        "SELECT count(*) FROM coordinator_actions
+         WHERE kind = 'wake_assigned_worker' AND state = 'uncertain'
+           AND updated_at >= ?1 AND updated_at < ?2",
+        queen,
+        from,
+        to,
+    )?;
+    if unsure_wakes > 0 {
+        failures.push(format!(
+            "- {unsure_wakes} {} not confirmed to have started.",
+            if unsure_wakes == 1 {
+                "wake was"
+            } else {
+                "wakes were"
+            }
+        ));
+    }
+    let undelivered = tx
+        .prepare(
+            "SELECT t.title, delivery.state, COALESCE(delivery.resolution_reason, '')
+             FROM task_messages message
+             JOIN task_message_deliveries delivery ON delivery.message_id = message.id
+             JOIN tasks t ON t.id = message.task_id
+             WHERE message.sender = 'queen' AND delivery.state IN ('rejected', 'uncertain')
+               AND delivery.updated_at >= ?1 AND delivery.updated_at < ?2
+             ORDER BY delivery.updated_at, message.id",
+        )?
+        .query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    failures.extend(undelivered.iter().map(|(task, state, reason)| {
+        let what = if state == "rejected" {
+            "was refused"
+        } else {
+            "may not have arrived"
+        };
+        let why: String = reason.chars().take(200).collect();
+        if why.is_empty() {
+            format!("- Her message on \"{task}\" {what}.")
+        } else {
+            format!("- Her message on \"{task}\" {what}: {why}")
+        }
+    }));
+    if lines.is_empty() && failures.is_empty() {
+        return Ok(None);
+    }
+    let head = format!(
+        "Counted from the record, from yesterday's morning to this one. Each task's \
+         history has the details.\n\n{}",
+        if lines.is_empty() {
+            "Nothing she did is counted.".to_owned()
+        } else {
+            lines.join("\n")
+        }
+    );
+    let text = if failures.is_empty() {
+        head
+    } else {
+        body(
+            &format!("{head}\n\nWhat failed:"),
+            &failures,
+            "in task history",
+        )
+    };
+    Ok(Some((
+        title("What Queen did since yesterday morning"),
+        text,
+    )))
+}
+
+impl TaskStore {
+    /// When the next daily notices fall due: the next end of Night Watch, or
+    /// `None` on a Hive without Night Watch hours (ADR 0256).
+    ///
+    /// # Errors
+    /// Persistence failures, or a Night Watch clock that cannot be read.
+    pub fn next_daily_notices_at(&self, now: i64) -> Result<Option<i64>, TaskStoreError> {
+        let connection = self.connection()?;
+        crate::night_watch::read(&connection)?
+            .map(|clock| clock.next_end(now))
+            .transpose()
+    }
+
+    /// Posts this morning's daily notices if they are due and not yet posted
+    /// (ADR 0256). Returns how many were posted.
+    ///
+    /// Due from the end of Night Watch until six hours after it. A Hive with
+    /// no Night Watch hours, or no Queen, posts none. A list with nothing in
+    /// it is recorded and not posted.
+    ///
+    /// # Errors
+    /// Persistence failures, or a Night Watch clock that cannot be read.
+    pub fn post_daily_notices(&self, now: i64) -> Result<u32, TaskStoreError> {
+        let (morning, previous) = {
+            let connection = self.connection()?;
+            let Some(clock) = crate::night_watch::read(&connection)? else {
+                return Ok(0);
+            };
+            let morning = last_morning(&clock, now)?;
+            if now.saturating_sub(morning) > LATE_LIMIT {
+                return Ok(0);
+            }
+            let written: i64 = connection.query_row(
+                "SELECT count(*) FROM daily_notices WHERE morning = ?1",
+                [morning],
+                |row| row.get(0),
+            )?;
+            if written >= 2 {
+                return Ok(0);
+            }
+            (morning, last_morning(&clock, morning - 1)?)
+        };
+        // Read before the transaction: the store has one connection.
+        let waits = self.operator_waits(now)?;
+        let mut connection = self.connection()?;
+        let tx = connection.transaction()?;
+        let Some(queen) = tx
+            .query_row(
+                "SELECT id FROM worker_profiles WHERE role = 'queen' AND archived_at IS NULL
+                 ORDER BY created_at, id LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(0);
+        };
+        let mut posted = 0;
+        for kind in [WAITING, QUEEN] {
+            let claimed = tx.execute(
+                "INSERT OR IGNORE INTO daily_notices (morning, kind, written_at) VALUES (?1, ?2, ?3)",
+                params![morning, kind, now],
+            )?;
+            if claimed == 0 {
+                continue;
+            }
+            let notice = if kind == WAITING {
+                waiting_notice(&tx, &waits, morning)?
+            } else {
+                queen_notice(&tx, &queen, previous, morning)?
+            };
+            if let Some((title, body)) = notice {
+                let id = crate::notices::insert(&tx, &queen, &title, &body, None, now)?;
+                tx.execute(
+                    "UPDATE daily_notices SET notice_id = ?3 WHERE morning = ?1 AND kind = ?2",
+                    params![morning, kind, id.to_string()],
+                )?;
+                posted += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(posted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use swarm_domain::{
+        DecisionRequestId, DecisionRequestKind, DecisionUrgency, ProviderKind, TaskActivityActor,
+        TaskId, TaskState, WorkerId, WorkerSessionId,
+    };
+
+    use super::DAY;
+    use crate::night_watch::NightWatchConfiguration;
+    use crate::{NewDecisionRequest, TaskStore};
+
+    fn at(rfc3339: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(rfc3339)
+            .unwrap()
+            .timestamp()
+    }
+
+    /// 07:00 in New York on a December Friday: the end of the night.
+    fn morning() -> i64 {
+        at("2026-12-11T12:00:00Z")
+    }
+
+    struct Hive {
+        store: TaskStore,
+        queen: WorkerId,
+        worker: WorkerId,
+        session: WorkerSessionId,
+    }
+
+    fn hive(nights: bool) -> Hive {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap().id;
+        let worker = store
+            .create_worker(
+                "Shop",
+                ProviderKind::ClaudeCode,
+                "/workspace/shop",
+                false,
+                1,
+            )
+            .unwrap()
+            .id;
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker, session).unwrap();
+        if nights {
+            store
+                .set_night_watch_configuration(
+                    &NightWatchConfiguration::new(true, "America/New_York", 22 * 60, 7 * 60)
+                        .unwrap(),
+                )
+                .unwrap();
+        }
+        Hive {
+            store,
+            queen,
+            worker,
+            session,
+        }
+    }
+
+    fn sql(store: &TaskStore, statement: &str, params: impl rusqlite::Params) {
+        store
+            .connection()
+            .unwrap()
+            .execute(statement, params)
+            .unwrap();
+    }
+
+    fn working(hive: &Hive, title: &str) -> TaskId {
+        let task = hive.store.create_task(title, "/workspace/shop").unwrap().id;
+        hive.store.transition_task(task, TaskState::Ready).unwrap();
+        hive.store.assign_task(task, hive.session).unwrap();
+        hive.store.transition_task(task, TaskState::Active).unwrap();
+        task
+    }
+
+    fn card(hive: &Hive, task: Option<TaskId>, title: &str, filed: i64) -> DecisionRequestId {
+        let actions = ["Use the first".to_owned()];
+        let id = hive
+            .store
+            .create_decision_request(&NewDecisionRequest {
+                requesting_worker_id: hive.worker,
+                task_id: task,
+                kind: DecisionRequestKind::Approval,
+                urgency: DecisionUrgency::Normal,
+                title,
+                summary: "Pick one.",
+                reason: "The worker cannot go on without it.",
+                risk: "",
+                evidence: "",
+                suggested_action: "Use the first",
+                allowed_actions: &actions,
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: None,
+                requested_script: None,
+            })
+            .unwrap()
+            .id;
+        sql(
+            &hive.store,
+            "UPDATE decision_requests SET created_at = ?2 WHERE id = ?1",
+            rusqlite::params![id.to_string(), filed],
+        );
+        id
+    }
+
+    /// Every notice on the page, oldest first, as (title, body).
+    fn notices(store: &TaskStore) -> Vec<(String, String)> {
+        let mut notices: Vec<_> = store
+            .notices(morning() + 3 * DAY, 200)
+            .unwrap()
+            .notices
+            .into_iter()
+            .map(|notice| (notice.posted_at, notice.title, notice.body))
+            .collect();
+        notices.sort_by_key(|(posted_at, _, _)| *posted_at);
+        notices
+            .into_iter()
+            .map(|(_, title, body)| (title, body))
+            .collect()
+    }
+
+    #[test]
+    fn each_morning_lists_once_what_has_waited_on_the_operator_a_day() {
+        let hive = hive(true);
+        let vendor = working(&hive, "Vendor contract");
+        hive.store
+            .transition_task_with_note(
+                vendor,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: Sign the vendor contract",
+            )
+            .unwrap();
+        let checkout = working(&hive, "Checkout rework");
+        card(
+            &hive,
+            Some(checkout),
+            "Which payment provider?",
+            morning() - 2 * DAY - 3600,
+        );
+        card(&hive, None, "Rename the shop?", morning() - 3 * 3600);
+        // A command card Queen may grant is hers until she hands it on.
+        hive.store
+            .set_queen_grants(true, morning() - 3 * DAY)
+            .unwrap();
+        let held = card(&hive, None, "Run the backup once", morning() - 2 * DAY);
+        sql(
+            &hive.store,
+            "UPDATE decision_requests SET requested_command = 'scripts/backup.sh',
+                 operator_reasons = '[]' WHERE id = ?1",
+            [held.to_string()],
+        );
+        sql(
+            &hive.store,
+            "UPDATE task_waits SET created_at = ?2 WHERE task_id = ?1",
+            rusqlite::params![vendor.to_string(), morning() - DAY - 60],
+        );
+        assert_eq!(
+            hive.store.next_daily_notices_at(morning() - 60).unwrap(),
+            Some(morning()),
+            "the pass is woken at the end of the night"
+        );
+
+        assert_eq!(hive.store.post_daily_notices(morning() - 60).unwrap(), 0);
+        assert_eq!(
+            hive.store.post_daily_notices(morning() + 60).unwrap(),
+            1,
+            "Queen did nothing, so only the list is posted"
+        );
+        let posted = notices(&hive.store);
+        assert_eq!(posted.len(), 1);
+        let (title, body) = &posted[0];
+        assert_eq!(title, "2 things have waited on you a day or more");
+        let payment = body.find("Which payment provider?").expect(body);
+        let contract = body.find("Sign the vendor contract").expect(body);
+        assert!(payment < contract, "oldest first: {body}");
+        assert!(
+            body.contains("waiting 2 days, from Shop. Holds up: Checkout rework."),
+            "{body}"
+        );
+        assert!(
+            body.contains("waiting 1 day, for Shop's task \"Vendor contract\""),
+            "{body}"
+        );
+        assert!(!body.contains("Rename the shop?"), "under a day: {body}");
+        assert!(
+            !body.contains("Run the backup once"),
+            "Queen holds it: {body}"
+        );
+
+        assert_eq!(hive.store.post_daily_notices(morning() + 120).unwrap(), 0);
+        assert_eq!(notices(&hive.store).len(), 1, "posted once a morning");
+
+        assert_eq!(
+            hive.store.post_daily_notices(morning() + DAY + 60).unwrap(),
+            1
+        );
+        let next = notices(&hive.store);
+        assert_eq!(next[1].0, "3 things have waited on you a day or more");
+        assert!(next[1].1.contains("Rename the shop?"), "{}", next[1].1);
+
+        assert_eq!(
+            hive.store
+                .post_daily_notices(morning() + 2 * DAY + 7 * 3600)
+                .unwrap(),
+            0,
+            "a morning missed by more than six hours is skipped, not posted late"
+        );
+        assert_eq!(notices(&hive.store).len(), 2);
+    }
+
+    /// Queen's messages on a task (one delivered with a GO for a merge, one
+    /// refused) and a worker's refused one, two wakes and their doubt, and
+    /// her runs, around the window that ends at the morning.
+    fn failures_and_releases(hive: &Hive) {
+        let shipped = working(hive, "Ship the sale page");
+        for (id, sender, state, reason) in [
+            (
+                "01a20000-0000-7000-8000-000000000001",
+                "queen",
+                "delivered",
+                "",
+            ),
+            (
+                "01a20000-0000-7000-8000-000000000002",
+                "queen",
+                "rejected",
+                "the worker's session had exited",
+            ),
+            (
+                "01a20000-0000-7000-8000-000000000003",
+                "worker",
+                "rejected",
+                "not hers",
+            ),
+        ] {
+            sql(
+                &hive.store,
+                "INSERT INTO task_messages (id, task_id, sender, recipient, body, created_at)
+                 VALUES (?1, ?2, ?3, CASE WHEN ?3 = 'queen' THEN 'worker' ELSE 'queen' END,
+                         'Go ahead.', ?4)",
+                rusqlite::params![id, shipped.to_string(), sender, morning() - 7200],
+            );
+            sql(
+                &hive.store,
+                "INSERT OR REPLACE INTO task_message_deliveries
+                     (message_id, state, updated_at, resolution_reason)
+                 VALUES (?1, ?2, ?3, NULLIF(?4, ''))",
+                rusqlite::params![id, state, morning() - 7000, reason],
+            );
+        }
+        sql(
+            &hive.store,
+            "INSERT INTO queen_go_commands
+                 (message_id, task_id, worker_id, session_id, command, kind, created_at)
+             VALUES ('01a20000-0000-7000-8000-000000000001', ?1, ?2, ?3,
+                     'gh pr merge 7 --squash', 'merge', ?4)",
+            rusqlite::params![
+                shipped.to_string(),
+                hive.worker.to_string(),
+                hive.session.to_string(),
+                morning() - 7200
+            ],
+        );
+        for (key, state, finished) in [
+            ("wake-1", "completed", morning() - 1800),
+            ("wake-2", "completed", morning() - DAY - 60),
+            ("wake-3", "uncertain", morning() - 1500),
+        ] {
+            sql(
+                &hive.store,
+                "INSERT INTO coordinator_actions
+                     (id, idempotency_key, kind, worker_id, task_id, state, reason, finished_at,
+                      updated_at)
+                 VALUES (?1, ?1, 'wake_assigned_worker', ?2, ?3, ?4, 'queued work', ?5, ?5)",
+                rusqlite::params![
+                    key,
+                    hive.worker.to_string(),
+                    shipped.to_string(),
+                    state,
+                    finished
+                ],
+            );
+        }
+        for (run, outcome, finished) in [
+            ("run-1", "incomplete", morning() - 600),
+            ("run-2", "incomplete", morning() - 900),
+            ("run-3", "completed", morning() - 1200),
+            ("run-4", "incomplete", morning() - DAY - 60),
+        ] {
+            sql(
+                &hive.store,
+                "INSERT INTO queen_run_history
+                     (run_id, trigger, finished_at, attempts, initial_actionable_count,
+                      requested_outcome, accepted_outcome)
+                 VALUES (?1, 'actionable_work', ?2, 1, 1, ?3, ?3)",
+                rusqlite::params![run, finished, outcome],
+            );
+        }
+    }
+
+    #[test]
+    fn queen_s_summary_counts_her_day_and_lists_what_failed() {
+        let hive = hive(true);
+        let queen = TaskActivityActor::worker(hive.queen);
+        let routed = hive
+            .store
+            .create_task("Route me", "/workspace/shop")
+            .unwrap()
+            .id;
+        hive.store
+            .transition_task_with_note_as(routed, TaskState::Ready, "For Shop.", &queen)
+            .unwrap();
+        let earlier = hive
+            .store
+            .create_task("Routed before", "/workspace/shop")
+            .unwrap()
+            .id;
+        hive.store
+            .transition_task_with_note_as(earlier, TaskState::Ready, "For Shop.", &queen)
+            .unwrap();
+        let by_operator = hive
+            .store
+            .create_task("Operator's", "/workspace/shop")
+            .unwrap()
+            .id;
+        hive.store
+            .transition_task_with_note_as(
+                by_operator,
+                TaskState::Ready,
+                "Mine.",
+                &TaskActivityActor::operator(),
+            )
+            .unwrap();
+        for (task, when) in [
+            (routed, morning() - 3600),
+            (earlier, morning() - DAY - 3600),
+            (by_operator, morning() - 3600),
+        ] {
+            sql(
+                &hive.store,
+                "UPDATE task_activity SET occurred_at = ?2 WHERE task_id = ?1",
+                rusqlite::params![task.to_string(), when],
+            );
+        }
+        failures_and_releases(&hive);
+
+        assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 1);
+        let posted = notices(&hive.store);
+        assert_eq!(posted.len(), 1, "nothing waited a day, so no list");
+        let (title, body) = &posted[0];
+        assert_eq!(title, "What Queen did since yesterday morning");
+        assert!(
+            body.contains("- Routed 1 task (a draft made Ready, or assigned)"),
+            "only hers, and only since yesterday's morning: {body}"
+        );
+        assert!(
+            body.contains("- Released 1 merge (a GO carrying its command)"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("deploy"),
+            "nothing counted is not listed: {body}"
+        );
+        assert!(
+            body.contains("- Woke 1 sleeping worker for work waiting on them"),
+            "{body}"
+        );
+        assert!(body.contains("What failed:"), "{body}");
+        assert!(
+            body.contains("- 1 wake was not confirmed to have started."),
+            "{body}"
+        );
+        assert!(body.contains("- 2 of her runs ended incomplete"), "{body}");
+        assert!(
+            body.contains(
+                "- Her message on \"Ship the sale page\" was refused: the worker's session had exited"
+            ),
+            "{body}"
+        );
+        assert!(
+            !body.contains("not hers"),
+            "a worker's message is not hers: {body}"
+        );
+    }
+
+    #[test]
+    fn a_notice_another_pass_claimed_is_not_posted_again() {
+        let hive = hive(true);
+        card(&hive, None, "Which courier?", morning() - 2 * DAY);
+        let queen = TaskActivityActor::worker(hive.queen);
+        let routed = hive
+            .store
+            .create_task("Route me", "/workspace/shop")
+            .unwrap()
+            .id;
+        hive.store
+            .transition_task_with_note_as(routed, TaskState::Ready, "For Shop.", &queen)
+            .unwrap();
+        sql(
+            &hive.store,
+            "UPDATE task_activity SET occurred_at = ?2 WHERE task_id = ?1",
+            rusqlite::params![routed.to_string(), morning() - 3600],
+        );
+        // A pass that began first has claimed the list and not yet finished.
+        sql(
+            &hive.store,
+            "INSERT INTO daily_notices (morning, kind, written_at) VALUES (?1, 'waiting', ?2)",
+            [morning(), morning() + 30],
+        );
+
+        assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 1);
+        let posted = notices(&hive.store);
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        assert_eq!(posted[0].0, "What Queen did since yesterday morning");
+    }
+
+    #[test]
+    fn nothing_is_posted_without_night_watch_hours_or_with_nothing_to_say() {
+        let quiet = hive(true);
+        assert_eq!(quiet.store.post_daily_notices(morning() + 60).unwrap(), 0);
+        assert!(
+            notices(&quiet.store).is_empty(),
+            "an empty list is not posted"
+        );
+        card(&quiet, None, "Late arrival", morning() - 2 * DAY);
+        assert_eq!(
+            quiet.store.post_daily_notices(morning() + 120).unwrap(),
+            0,
+            "the morning was settled at its first pass"
+        );
+
+        let unset = hive(false);
+        card(&unset, None, "Old question", morning() - 3 * DAY);
+        assert_eq!(unset.store.next_daily_notices_at(morning()).unwrap(), None);
+        assert_eq!(unset.store.post_daily_notices(morning() + 60).unwrap(), 0);
+        assert!(notices(&unset.store).is_empty());
+    }
+}
