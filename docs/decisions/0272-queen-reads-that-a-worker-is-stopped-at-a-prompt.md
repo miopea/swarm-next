@@ -2,8 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-12-12
-- Decided by: Queen, who routed this work on the operator's standing aim that
-  moving tasks on should go more smoothly. She left the other half of the same
+- Decided by: Queen, who routed this work on the operator's standing aim: "we
+  are still seeing friction at the transition points for tasks, so we need to
+  make sure that works more smoothly". She left the other half of the same
   task, what Swarm does about a prompt nobody answers, to the operator.
 - Builds on: ADR 0206 (a worker stopped at a permission prompt is in Needs you),
   ADR 0244 (whose a shared queue is), ADR 0255 (one ask reaches the operator

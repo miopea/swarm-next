@@ -55,11 +55,12 @@ own page, never a wait. Nothing posted them on a schedule.
    - tasks she reviewed, accepted into Awaiting release, completed or
      abandoned;
    - command cards she granted;
-   - merges and deploys she released, each a GO carrying its command;
+   - merges and deploys she released, each a GO carrying its command, counted
+     once however often she sent it;
    - sleeping workers woken for work waiting on them.
 
    A count of nothing is left out. Then what failed: her runs that ended
-   incomplete, wakes not confirmed to have started, and each of her messages
+   incomplete, out of how many, wakes not confirmed to have started, and each of her messages
    that was refused or may not have arrived, with its reason.
 6. **From Queen.** Both notices are posted under Queen's profile, so the page
    shows who they are about without a new kind of poster.

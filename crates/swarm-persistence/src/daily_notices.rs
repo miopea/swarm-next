@@ -213,7 +213,9 @@ type Counted = (
 fn counted() -> [Counted; 10] {
     const ACTIVITY: &str = "SELECT count(DISTINCT task_id) FROM task_activity
          WHERE actor_id = ?3 AND occurred_at >= ?1 AND occurred_at < ?2 AND ";
-    const GO: &str = "SELECT count(*) FROM queen_go_commands
+    // A GO she sent twice released one merge: 187 messages carried 183
+    // commands on the first day this counted.
+    const GO: &str = "SELECT count(DISTINCT command) FROM queen_go_commands
          WHERE created_at >= ?1 AND created_at < ?2 AND kind = ";
     [
         (
@@ -321,9 +323,16 @@ fn what_failed(
         to,
     )?;
     if incomplete > 0 {
+        let runs = count(
+            tx,
+            "SELECT count(*) FROM queen_run_history WHERE finished_at >= ?1 AND finished_at < ?2",
+            queen,
+            from,
+            to,
+        )?;
         failures.push(format!(
-            "- {incomplete} of her runs ended incomplete: work she was woken for was still \
-             on her list when the run ended."
+            "- {incomplete} of her {runs} runs ended incomplete: work she was woken for was \
+             still on her list when the run ended."
         ));
     }
     let unsure_wakes = count(
@@ -771,19 +780,25 @@ mod tests {
                 rusqlite::params![id, state, morning() - 7000, reason],
             );
         }
-        sql(
-            &hive.store,
-            "INSERT INTO queen_go_commands
-                 (message_id, task_id, worker_id, session_id, command, kind, created_at)
-             VALUES ('01a20000-0000-7000-8000-000000000001', ?1, ?2, ?3,
-                     'gh pr merge 7 --squash', 'merge', ?4)",
-            rusqlite::params![
-                shipped.to_string(),
-                hive.worker.to_string(),
-                hive.session.to_string(),
-                morning() - 7200
-            ],
-        );
+        // The same GO sent twice: one merge released.
+        for message in [
+            "01a20000-0000-7000-8000-000000000001",
+            "01a20000-0000-7000-8000-000000000002",
+        ] {
+            sql(
+                &hive.store,
+                "INSERT INTO queen_go_commands
+                     (message_id, task_id, worker_id, session_id, command, kind, created_at)
+                 VALUES (?5, ?1, ?2, ?3, 'gh pr merge 7 --squash', 'merge', ?4)",
+                rusqlite::params![
+                    shipped.to_string(),
+                    hive.worker.to_string(),
+                    hive.session.to_string(),
+                    morning() - 7200,
+                    message
+                ],
+            );
+        }
         for (key, state, finished) in [
             ("wake-1", "completed", morning() - 1800),
             ("wake-2", "completed", morning() - DAY - 60),
@@ -927,7 +942,10 @@ mod tests {
             body.contains("- 1 wake was not confirmed to have started."),
             "{body}"
         );
-        assert!(body.contains("- 2 of her runs ended incomplete"), "{body}");
+        assert!(
+            body.contains("- 2 of her 3 runs ended incomplete"),
+            "{body}"
+        );
         assert!(
             body.contains(
                 "- Her message on \"Ship the sale page\" was refused: the worker's session had exited"
