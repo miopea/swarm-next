@@ -8,6 +8,8 @@
   action is named with it when its input gives one as a single word.
 - Amended by: ADR 0272. Queen reads it as well, wherever she reads about that
   worker or the work behind it.
+- Amended by: ADR 0275. Swarm answers no to a prompt nobody has answered in 30
+  minutes, and the item says when. It still answers nothing yes.
 - Decided by: the operator, on 2026-12-06, on a card "When a worker stops on
   a permission prompt, should Swarm put it in Needs you, naming the tool?":
   they chose "Yes, at once".

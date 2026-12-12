@@ -1,4 +1,4 @@
-import type { Register } from 'claude-code'
+import type { Hook, Register } from 'claude-code'
 
 // Written by Swarm's worker engine for one worker each time it starts
 // (ADR 0129). It lets the worker run a command the operator granted in Swarm,
@@ -6,9 +6,11 @@ import type { Register } from 'claude-code'
 // mode refuses a command, it tells Swarm, which may ask the operator to grant
 // it, and passes on what Swarm says to the worker (ADR 0130). And it refuses a
 // merge of someone else's pull request in the operator's own public
-// repository unless the operator granted that exact merge (ADR 0179).
+// repository unless the operator granted that exact merge (ADR 0179). A
+// permission prompt nobody answers in time, it answers no (ADR 0275).
 const HOST: string = __SWARM_HOST__
 const CONFIG: string = __SWARM_MCP_CONFIG__
+const PROMPT_WAIT_SECONDS: number = __SWARM_PROMPT_WAIT_SECONDS__
 
 // What Swarm said about a refused call, by that call, until its result
 // reaches the worker. A note nobody collects goes with the oldest.
@@ -107,7 +109,116 @@ const MERGE_UNCHECKED =
   'the operator\'s grant for that exact command. Try again; if it is still refused, ask the ' +
   'operator for this exact command with swarm_request_decision. Do not merge it any other way.'
 
+// The tools whose prompt Swarm answers no when nobody has (ADR 0275). The
+// first two ask the operator something, which only they answer. The rest run
+// on beside the worker, and Claude keeps a tool in front of it while a mod
+// listens to its calls.
+const ANSWERED_NO = /^(?!(?:AskUserQuestion|ExitPlanMode|Agent|Task|Workflow|Monitor)$)/
+
+// The calls in flight, by id. `asked` is said when Claude's checks end in
+// asking, and `over` when the call may run or has ended.
+type Prompt = { tool: string; waits: () => boolean; asked: () => void; over: () => void }
+const prompts = new Map<string, Prompt>()
+
+// What the worker reads when Swarm could not be told. Otherwise Swarm's own
+// words come back, with the task they are on.
+const NOT_RECORDED =
+  '[Swarm] Nobody answered this prompt in time, so Swarm answered no. The operator has not ' +
+  'refused it. Go on without it: do not ask for the same thing again, and do not look for ' +
+  'another way to do it. Swarm could not write this down, so say on your task that this ' +
+  'prompt went unanswered and what you could not read or run.'
+
+const actionOf = (input: unknown): string | undefined => {
+  const action = (input as { action?: unknown } | null | undefined)?.action
+  return typeof action === 'string' && action.length <= 64 ? action : undefined
+}
+
+// Tells Swarm nobody answered, and returns what the worker should read.
+async function nobodyAnswered(
+  $: Parameters<Hook<'tool.call'>>[0],
+  tool: string,
+  action: string | undefined,
+): Promise<string> {
+  const told = await $.process
+    .run([HOST, 'provider-unanswered', CONFIG], {
+      stdin: JSON.stringify({ tool, action }),
+      timeoutMs: 60_000,
+    })
+    .catch(() => undefined)
+  return (told?.exitCode === 0 && told.stdout.trim()) || NOT_RECORDED
+}
+
 export const register: Register = on => {
+  // A prompt nobody answers (ADR 0275). Claude's dialog stands meanwhile, and
+  // an answer in it settles the call first. Returning while the call still
+  // waits closes the dialog, and the worker reads the refusal and goes on.
+  on('tool.call', { tool: ANSWERED_NO }, async ($, e, next) => {
+    const id = e.tool_use_id
+    if (id === undefined) return next(e)
+    const action = actionOf(e)
+    let timer: { cancel: () => void } | undefined
+    let isOver = false
+    const over = (): void => {
+      isOver = true
+      timer?.cancel()
+    }
+    const unanswered = new Promise<{ deny: string }>(resolve => {
+      const asked = (): void => {
+        if (isOver || timer !== undefined) return
+        timer = $.clock.after(PROMPT_WAIT_SECONDS * 1000, async () => {
+          const deny = await nobodyAnswered($, e.tool, action)
+          // Answered while Swarm was being told: that answer stands.
+          if (!isOver) resolve({ deny })
+        })
+      }
+      const waits = (): boolean => timer !== undefined && !isOver
+      prompts.set(id, { tool: e.tool, waits, asked, over })
+    })
+    try {
+      return await Promise.race([next(e), unanswered])
+    } finally {
+      over()
+      prompts.delete(id)
+    }
+  }).catch(($, e, next) => next(e))
+
+  on('tool.check', { tool: ANSWERED_NO }, async ($, e, next) => {
+    const verdict = await next(e)
+    if (verdict.decision === 'ask' && e.tool_use_id !== undefined) {
+      prompts.get(e.tool_use_id)?.asked()
+    }
+    return verdict
+  }).catch(($, e, next) => next(e))
+
+  on('tool.run', { tool: ANSWERED_NO }, ($, e, next) => {
+    if (e.tool_use_id !== undefined) prompts.get(e.tool_use_id)?.over()
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // The dialog opens. Swarm's own hook beneath has said which tool asks; this
+  // adds when Swarm answers it, and only for a prompt that is being waited on.
+  on('classic.PermissionRequest', async ($, e, next) => {
+    const answer = await next(e)
+    const isWaitedOn = [...prompts.values()].some(
+      prompt => prompt.tool === e.tool_name && prompt.waits(),
+    )
+    if (answer.decision === undefined && isWaitedOn) {
+      const now = Math.floor((await $.clock.now()) / 1000)
+      await $.process.run([HOST, 'provider-turn'], {
+        stdin: JSON.stringify({
+          hook_event_name: e.hook_event_name,
+          session_id: e.session_id,
+          agent_id: e.agent_id,
+          tool_name: e.tool_name,
+          tool_input: { action: actionOf(e.tool_input) },
+          swarm_no_at: now + PROMPT_WAIT_SECONDS,
+        }),
+        timeoutMs: 5_000,
+      })
+    }
+    return answer
+  }).catch(($, e, next) => next(e))
+
   on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
     const verdict = await next(e)
     // Only a call still waiting on the mode's decider can be granted. An

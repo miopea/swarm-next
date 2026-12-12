@@ -364,7 +364,7 @@ impl TaskStore {
                        AND refusal.session_id = session.session_id AND session.ended_at IS NULL
                        AND assignment.released_at IS NULL AND refusal.cleared_at IS NULL
                      ORDER BY refusal.last_observed_at DESC, refusal.kind LIMIT 1),
-                    prompt.opened_at, prompt.tool
+                    prompt.opened_at, prompt.tool, prompt.no_at
              FROM task_dispatches td
              JOIN tasks t ON t.id = td.task_id
              JOIN worker_profiles w ON w.id = td.worker_id
@@ -418,8 +418,9 @@ impl TaskStore {
             };
             let since: Option<i64> = row.get(15)?;
             let tool = row.get(16)?;
+            let no_at = row.get(17)?;
             Ok(HeldTaskDispatch {
-                at_prompt: since.map(|since| crate::PermissionPrompt { tool, since }),
+                at_prompt: since.map(|since| crate::PermissionPrompt { tool, since, no_at }),
                 task_id: row.get::<_, String>(0)?,
                 title: row.get(1)?,
                 worker_id: row.get::<_, String>(2)?,
@@ -2161,13 +2162,25 @@ mod tests {
         // A worker stopped at a prompt reads as working. It is not (ADR 0272).
         let tool = Some("Artifact (read)".to_owned());
         store
-            .sync_permission_prompts(&[(worker.id, tool.clone())], &[], 900)
+            .sync_permission_prompts(
+                &[crate::SeenPrompt {
+                    worker_id: worker.id,
+                    tool: tool.clone(),
+                    no_at: None,
+                }],
+                &[],
+                900,
+            )
             .unwrap();
         let stopped = store.held_task_dispatches(1_000).unwrap();
         assert_eq!(stopped.len(), held.len());
         assert_eq!(
             stopped[0].at_prompt,
-            Some(crate::PermissionPrompt { tool, since: 900 })
+            Some(crate::PermissionPrompt {
+                tool,
+                since: 900,
+                no_at: None,
+            })
         );
         store
             .sync_permission_prompts(&[], &[worker.id], 950)

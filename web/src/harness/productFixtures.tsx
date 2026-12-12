@@ -144,7 +144,7 @@ export const demoWorkers: Worker[] = [
     attention_state: "awaiting_operator",
     provider_activity: "awaiting_operator",
     // Stopped at a permission dialog, so Needs you shows it (ADR 0206).
-    permission_prompt: { tool: "Artifact", since: now - 180 },
+    permission_prompt: { tool: "Artifact (read)", since: now - 180, swarm_answers_no_at: now + 1_620 },
   },
   {
     id: "0199aaaa-0000-7000-8000-000000000006",

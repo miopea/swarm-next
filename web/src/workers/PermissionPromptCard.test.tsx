@@ -19,6 +19,15 @@ test("a waiting worker is named with the tool it asks about", () => {
   expect(screen.getByText(/It asks to use Artifact\./)).toBeInTheDocument();
 });
 
+test("a dialog Swarm answers itself says when, and one it does not says nothing of it", () => {
+  const noAt = 1_796_601_800;
+  const ends = { ...wren, permission_prompt: { ...wren.permission_prompt, swarm_answers_no_at: noAt } };
+  render(<PermissionPromptCard workers={[ends, lark]} onOpenWorker={vi.fn()} />);
+  const clock = new Date(noAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  expect(screen.getByRole("region", { name: /^Wren/ })).toHaveTextContent(`If nobody answers by ${clock}, Swarm answers no and Wren goes on without it.`);
+  expect(screen.getByRole("region", { name: /^Lark/ })).not.toHaveTextContent("Swarm answers no");
+});
+
 test("each waiting worker has its own card that opens its own terminal, and an unnamed tool says so", () => {
   const onOpenWorker = vi.fn();
   render(<PermissionPromptCard workers={[wren, lark]} onOpenWorker={onOpenWorker} />);

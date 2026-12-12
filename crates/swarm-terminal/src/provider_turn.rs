@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
-use swarm_domain::ProviderConversationId;
+use swarm_domain::{ProviderConversationId, prompt_is_answered_no};
 
 use crate::PlanUsage;
 
@@ -140,6 +140,11 @@ pub struct ProviderTurn {
     /// own call resolving does (ADR 0237). Kept by the host and never sent on.
     #[serde(skip)]
     pub permission_agent: Option<String>,
+    /// When Swarm answers that dialog no if nobody has answered it first (ADR
+    /// 0275). Absent for a question, and from an engine whose sessions wait for
+    /// a person however long it takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_no_at: Option<i64>,
     /// The newest reading of the plan's usage from this session's status line
     /// (ADR 0238). It says nothing about the turn: it rides here because this
     /// report is what the API already reads from every session.
@@ -158,6 +163,7 @@ impl Default for ProviderTurn {
             denial: None,
             permission_tool: None,
             permission_agent: None,
+            permission_no_at: None,
             plan_usage: None,
         }
     }
@@ -189,6 +195,9 @@ pub enum ProviderTurnEvent {
     PermissionAsked {
         tool: String,
         agent: Option<String>,
+        /// When Swarm answers it no, which Swarm's own mod adds: no Claude
+        /// hook says it (ADR 0275).
+        no_at: Option<i64>,
     },
     /// A subagent's `PostToolBatch`: every call in that subagent's batch
     /// resolved, so a dialog it opened is answered (ADR 0237).
@@ -265,9 +274,10 @@ impl ProviderTurn {
                 }
             }
             ProviderTurnEvent::Denied(denial) => self.denial = Some(denial.clone()),
-            ProviderTurnEvent::PermissionAsked { tool, agent } => {
+            ProviderTurnEvent::PermissionAsked { tool, agent, no_at } => {
                 self.permission_tool = Some(tool.clone());
                 self.permission_agent.clone_from(agent);
+                self.permission_no_at = *no_at;
             }
             ProviderTurnEvent::SubagentBatchResolved { agent } => {
                 if self.permission_agent.as_ref() == Some(agent) {
@@ -295,7 +305,7 @@ impl ProviderTurn {
     fn end_main_waits(&mut self) {
         if self.permission_agent.is_none() {
             self.waiting = None;
-            self.permission_tool = None;
+            self.forget_dialog();
         } else if self.waiting != Some(ProviderTurnWait::Permission) {
             self.waiting = None;
         }
@@ -305,7 +315,7 @@ impl ProviderTurn {
     /// asks nothing now. A subagent's dialog is not among its calls.
     fn resolve_main_wait(&mut self) {
         if self.permission_agent.is_none() {
-            self.permission_tool = None;
+            self.forget_dialog();
             if matches!(
                 self.waiting,
                 Some(ProviderTurnWait::Question | ProviderTurnWait::Permission)
@@ -319,11 +329,16 @@ impl ProviderTurn {
 
     fn end_subagent_dialog(&mut self) {
         if self.permission_agent.take().is_some() {
-            self.permission_tool = None;
+            self.forget_dialog();
             if self.waiting == Some(ProviderTurnWait::Permission) {
                 self.waiting = None;
             }
         }
+    }
+
+    fn forget_dialog(&mut self) {
+        self.permission_tool = None;
+        self.permission_no_at = None;
     }
 }
 
@@ -359,6 +374,9 @@ struct ClaudeHook<'a> {
     /// Claude hook carries it (ADR 0238). Held to its bounds as it is read.
     #[serde(default, deserialize_with = "crate::plan_usage::bounded_on_read")]
     plan_usage: Option<PlanUsage>,
+    /// Added by Swarm's own mod, which also answers the dialog (ADR 0275).
+    #[serde(default)]
+    swarm_no_at: Option<i64>,
     // Prompts, messages, tool inputs and responses, paths and every future
     // field are skipped unread.
 }
@@ -451,6 +469,17 @@ fn action_word(action: &str) -> Option<String> {
     word.then(|| action.to_owned())
 }
 
+/// The name Swarm shows for a permission prompt: the tool, with what it asks
+/// for when that is a single short word, as in `Artifact (read)` (ADR 0236).
+#[must_use]
+pub fn permission_prompt_tool(tool: &str, action: Option<&str>) -> String {
+    let name = match action.and_then(action_word) {
+        Some(action) => format!("{tool} ({action})"),
+        None => tool.to_owned(),
+    };
+    bounded(&name, MAX_PERMISSION_TOOL_CHARS)
+}
+
 /// One call in a `PostToolBatch`. Its input and response are skipped unread.
 #[derive(Deserialize)]
 struct ClaudeToolCall<'a> {
@@ -521,19 +550,18 @@ pub fn read_claude_turn_event(input: &[u8]) -> Option<ProviderTurnObservation> {
             }),
             false,
         ),
-        "PermissionRequest" => (
-            ProviderTurnEvent::PermissionAsked {
-                tool: bounded(
-                    &match hook.tool_input.and_then(|input| input.0) {
-                        Some(action) => format!("{} ({action})", tool?),
-                        None => tool?.to_owned(),
-                    },
-                    MAX_PERMISSION_TOOL_CHARS,
-                ),
-                agent,
-            },
-            false,
-        ),
+        "PermissionRequest" => {
+            let action = hook.tool_input.and_then(|input| input.0);
+            let tool = permission_prompt_tool(tool?, action.as_deref());
+            (
+                ProviderTurnEvent::PermissionAsked {
+                    no_at: hook.swarm_no_at.filter(|_| prompt_is_answered_no(&tool)),
+                    tool,
+                    agent,
+                },
+                false,
+            )
+        }
         "PreToolUse" if tool == Some("AskUserQuestion") => {
             (ProviderTurnEvent::Waiting(ProviderTurnWait::Question), true)
         }
@@ -633,7 +661,7 @@ pub fn compact_turn_payload(observation: &ProviderTurnObservation) -> Option<Str
             "tool_use_id": denial.call,
             "reason": denial.reason,
         }),
-        ProviderTurnEvent::PermissionAsked { tool, agent } => {
+        ProviderTurnEvent::PermissionAsked { tool, agent, no_at } => {
             let mut payload = serde_json::json!({
                 "hook_event_name": "PermissionRequest",
                 "session_id": session_id,
@@ -641,6 +669,9 @@ pub fn compact_turn_payload(observation: &ProviderTurnObservation) -> Option<Str
             });
             if let Some(agent) = agent {
                 payload["agent_id"] = agent.as_str().into();
+            }
+            if let Some(no_at) = no_at {
+                payload["swarm_no_at"] = (*no_at).into();
             }
             payload
         }
@@ -898,6 +929,7 @@ mod tests {
             ProviderTurnEvent::PermissionAsked {
                 tool: "Artifact".into(),
                 agent: None,
+                no_at: None,
             }
         );
         assert!(!observation.interview);
@@ -935,6 +967,7 @@ mod tests {
             ProviderTurnEvent::PermissionAsked {
                 tool: "Bash".into(),
                 agent: Some("a1".into()),
+                no_at: None,
             }
         );
         assert!(!format!("{observation:?}").contains("private-file"));
@@ -1040,11 +1073,45 @@ mod tests {
         assert_eq!(denial.tool, "Artifact");
     }
 
+    /// ADR 0275: the mod says when Swarm answers the dialog no, it crosses to
+    /// the host, and it goes with the dialog it was said about.
+    #[test]
+    fn a_dialog_says_when_swarm_answers_it_and_a_question_never_does() {
+        let at = 1_797_001_800;
+        let mut asked = hook("PermissionRequest");
+        asked["tool_name"] = "Artifact".into();
+        asked["tool_input"] = serde_json::json!({"action": "read"});
+        let first = read(&asked).unwrap().event;
+        asked["swarm_no_at"] = at.into();
+        let compact = compact_turn_payload(&read(&asked).unwrap()).unwrap();
+        let received = read_claude_turn_event(compact.as_bytes()).unwrap().event;
+
+        let mut turn = ProviderTurn::default();
+        turn.apply(&ProviderTurnEvent::Submitted);
+        turn.apply(&first);
+        assert_eq!(turn.permission_no_at, None, "until the mod has said so");
+        turn.apply(&received);
+        assert_eq!(turn.permission_tool.as_deref(), Some("Artifact (read)"));
+        assert_eq!(turn.permission_no_at, Some(at));
+        turn.apply(&ProviderTurnEvent::BatchResolved { calls: Vec::new() });
+        assert_eq!(turn.permission_no_at, None);
+
+        for question in ["AskUserQuestion", "ExitPlanMode"] {
+            asked["tool_name"] = question.into();
+            let ProviderTurnEvent::PermissionAsked { no_at, .. } = read(&asked).unwrap().event
+            else {
+                panic!("expected a permission dialog");
+            };
+            assert_eq!(no_at, None, "{question}");
+        }
+    }
+
     #[test]
     fn a_permission_dialogs_tool_lasts_until_its_call_resolves_or_the_turn_ends() {
         let asked = ProviderTurnEvent::PermissionAsked {
             tool: "Artifact".into(),
             agent: None,
+            no_at: None,
         };
         let mut turn = ProviderTurn::default();
         turn.apply(&ProviderTurnEvent::Submitted);
@@ -1165,6 +1232,7 @@ mod tests {
         let asked = ProviderTurnEvent::PermissionAsked {
             tool: "Bash".into(),
             agent: Some("a1".into()),
+            no_at: None,
         };
         let running = |others, workflows| {
             Some(ProviderTurnBackground {
@@ -1201,6 +1269,7 @@ mod tests {
         turn.apply(&ProviderTurnEvent::PermissionAsked {
             tool: "Edit".into(),
             agent: None,
+            no_at: None,
         });
         turn.apply(&ProviderTurnEvent::Ended { background: None });
         assert_eq!(turn.permission_tool, None);
@@ -1619,6 +1688,7 @@ mod tests {
         turn.apply(&ProviderTurnEvent::PermissionAsked {
             tool: "Bash".into(),
             agent: None,
+            no_at: None,
         });
         let before = turn.clone();
         turn.apply(&reading(20, 18));

@@ -28,6 +28,23 @@ pub struct PermissionPrompt {
     pub tool: Option<String>,
     /// When Swarm first saw this wait.
     pub since: i64,
+    /// When Swarm answers it no, if nobody has by then (ADR 0275). `None` when
+    /// it waits for a person however long that takes: a worker that started
+    /// before the engine could answer.
+    #[serde(
+        rename = "swarm_answers_no_at",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub no_at: Option<i64>,
+}
+
+/// A worker one look found waiting at a permission prompt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SeenPrompt {
+    pub worker_id: WorkerId,
+    pub tool: Option<String>,
+    /// When Swarm answers it no, if nobody has by then (ADR 0275).
+    pub no_at: Option<i64>,
 }
 
 /// A worker stopped at a prompt, and what stands behind it (ADR 0272).
@@ -40,6 +57,12 @@ pub struct StoppedWorker {
     pub tool: Option<String>,
     /// When Swarm first saw this wait.
     pub since: i64,
+    /// When Swarm answers it no, if nobody has by then (ADR 0275).
+    #[serde(
+        rename = "swarm_answers_no_at",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub no_at: Option<i64>,
     /// The Active task it stopped in the middle of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
@@ -59,8 +82,8 @@ impl StoppedWorker {
     }
 }
 
-/// Whether the worker with this id stands at a prompt now. Only the operator
-/// answers one, so its stopped work is not Queen's to recover (ADR 0272).
+/// Whether the worker with this id stands at a prompt now. The operator answers
+/// one, or Swarm says no in time (ADR 0275), and never Queen, so its stopped work is not Queen's to recover (ADR 0272).
 macro_rules! stands_at_a_prompt {
     ($worker:literal) => {
         concat!(
@@ -182,16 +205,17 @@ pub(crate) fn migrate_permission_prompts(
 impl TaskStore {
     /// Records what one look at the live sessions saw.
     ///
-    /// `waiting` are the workers seen at a permission prompt, with its tool.
+    /// `waiting` are the workers seen at a permission prompt.
     /// `cleared` are the workers seen not waiting, or with no live session.
     /// Anyone in neither keeps their row. A wait already recorded keeps when
-    /// it was first seen unless its tool changed, which is a new dialog.
+    /// it was first seen unless its tool, or when Swarm answers it, changed:
+    /// that is a new dialog.
     ///
     /// # Errors
     /// Returns database failures.
     pub fn sync_permission_prompts(
         &self,
-        waiting: &[(WorkerId, Option<String>)],
+        waiting: &[SeenPrompt],
         cleared: &[WorkerId],
         now: i64,
     ) -> Result<(), TaskStoreError> {
@@ -200,24 +224,25 @@ impl TaskStore {
         for worker in cleared {
             close_prompt(&transaction, *worker, now)?;
         }
-        for (worker, tool) in waiting {
-            let recorded: Option<Option<String>> = transaction
+        for seen in waiting {
+            let worker = seen.worker_id.to_string();
+            let recorded: Option<(Option<String>, Option<i64>)> = transaction
                 .query_row(
-                    "SELECT tool FROM permission_prompts WHERE worker_id = ?1",
-                    [worker.to_string()],
-                    |row| row.get(0),
+                    "SELECT tool, no_at FROM permission_prompts WHERE worker_id = ?1",
+                    [&worker],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            if recorded.as_ref() == Some(tool) {
+            if recorded.is_some_and(|(tool, no_at)| tool == seen.tool && no_at == seen.no_at) {
                 continue;
             }
-            // Another tool is another dialog, so the one before it closed.
-            close_prompt(&transaction, *worker, now)?;
+            // Another dialog, so the one before it closed.
+            close_prompt(&transaction, seen.worker_id, now)?;
             // A worker deleted since the look has no row to keep.
             transaction.execute(
-                "INSERT INTO permission_prompts (worker_id, tool, opened_at)
-                 SELECT id, ?2, ?3 FROM worker_profiles WHERE id = ?1",
-                params![worker.to_string(), tool, now],
+                "INSERT INTO permission_prompts (worker_id, tool, opened_at, no_at)
+                 SELECT id, ?2, ?3, ?4 FROM worker_profiles WHERE id = ?1",
+                params![worker, seen.tool, now, seen.no_at],
             )?;
         }
         transaction.execute(
@@ -241,7 +266,7 @@ impl TaskStore {
     ) -> Result<HashMap<WorkerId, PermissionPrompt>, TaskStoreError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT prompt.worker_id, prompt.tool, prompt.opened_at
+            "SELECT prompt.worker_id, prompt.tool, prompt.opened_at, prompt.no_at
                  FROM permission_prompts prompt
                  JOIN worker_profiles worker
                    ON worker.id = prompt.worker_id AND worker.archived_at IS NULL",
@@ -252,6 +277,7 @@ impl TaskStore {
                 PermissionPrompt {
                     tool: row.get(1)?,
                     since: row.get(2)?,
+                    no_at: row.get(3)?,
                 },
             ))
         })?;
@@ -286,7 +312,8 @@ impl TaskStore {
     ) -> Result<Vec<StoppedWorker>, TaskStoreError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(concat!(
-            "SELECT worker.id, worker.name, prompt.tool, prompt.opened_at, active.id, active.title,
+            "SELECT worker.id, worker.name, prompt.tool, prompt.opened_at, prompt.no_at,
+                    active.id, active.title,
                     (SELECT COUNT(*) FROM tasks waiting
                       WHERE waiting.state = 'ready' AND waiting.removed_at IS NULL AND ",
             waits_behind!("waiting"),
@@ -312,9 +339,10 @@ impl TaskStore {
                 worker_name: row.get(1)?,
                 tool: row.get(2)?,
                 since: row.get(3)?,
-                task_id: row.get(4)?,
-                task_title: row.get(5)?,
-                ready_behind_it: row.get(6)?,
+                no_at: row.get(4)?,
+                task_id: row.get(5)?,
+                task_title: row.get(6)?,
+                ready_behind_it: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -347,7 +375,7 @@ mod tests {
         NotificationPolicy, PresenceDeviceClass, PresenceDeviceId, PresenceMode, ProviderKind,
     };
 
-    use super::PermissionPrompt;
+    use super::{PermissionPrompt, SeenPrompt};
     use crate::{PushSubscriptionInput, TaskStore};
 
     fn store_with_worker() -> (TaskStore, swarm_domain::WorkerId) {
@@ -362,6 +390,14 @@ mod tests {
             )
             .unwrap();
         (store, worker.id)
+    }
+
+    fn seen(worker_id: swarm_domain::WorkerId, tool: Option<String>) -> SeenPrompt {
+        SeenPrompt {
+            worker_id,
+            tool,
+            no_at: None,
+        }
     }
 
     fn needs_you(store: &TaskStore) -> Vec<(&'static str, String, i64)> {
@@ -380,14 +416,18 @@ mod tests {
         let (store, worker) = store_with_worker();
         let tool = Some("Artifact".to_owned());
         store
-            .sync_permission_prompts(&[(worker, tool.clone())], &[], 100)
+            .sync_permission_prompts(&[seen(worker, tool.clone())], &[], 100)
             .unwrap();
         store
-            .sync_permission_prompts(&[(worker, tool.clone())], &[], 130)
+            .sync_permission_prompts(&[seen(worker, tool.clone())], &[], 130)
             .unwrap();
         assert_eq!(
             store.permission_prompts().unwrap()[&worker],
-            PermissionPrompt { tool, since: 100 },
+            PermissionPrompt {
+                tool,
+                since: 100,
+                no_at: None
+            },
             "the same wait keeps when it was first seen"
         );
         assert_eq!(
@@ -408,14 +448,58 @@ mod tests {
     fn another_tool_is_a_new_dialog_and_a_new_item() {
         let (store, worker) = store_with_worker();
         store
-            .sync_permission_prompts(&[(worker, Some("Artifact".to_owned()))], &[], 100)
+            .sync_permission_prompts(&[seen(worker, Some("Artifact".to_owned()))], &[], 100)
             .unwrap();
         store
-            .sync_permission_prompts(&[(worker, Some("Bash".to_owned()))], &[], 130)
+            .sync_permission_prompts(&[seen(worker, Some("Bash".to_owned()))], &[], 130)
             .unwrap();
         assert_eq!(
             needs_you(&store),
             vec![("permission_prompt", format!("permission:{worker}:130"), 130)]
+        );
+    }
+
+    /// ADR 0275: when Swarm answers the prompt no goes with it wherever it is
+    /// read, and the same tool asking again is another dialog.
+    #[test]
+    fn a_prompt_says_when_swarm_answers_it_and_a_later_one_is_its_own() {
+        let (store, worker) = store_with_worker();
+        let asked = |no_at| SeenPrompt {
+            no_at: Some(no_at),
+            ..seen(worker, Some("Artifact (read)".to_owned()))
+        };
+        store
+            .sync_permission_prompts(&[asked(1_890)], &[], 100)
+            .unwrap();
+        store
+            .sync_permission_prompts(&[asked(1_890)], &[], 130)
+            .unwrap();
+        let prompt = &store.permission_prompts().unwrap()[&worker];
+        assert_eq!((prompt.since, prompt.no_at), (100, Some(1_890)));
+        assert_eq!(store.stopped_workers().unwrap()[0].no_at, Some(1_890));
+        assert_eq!(
+            serde_json::to_value(prompt).unwrap(),
+            serde_json::json!({
+                "tool": "Artifact (read)", "since": 100, "swarm_answers_no_at": 1_890
+            })
+        );
+
+        store
+            .sync_permission_prompts(&[asked(3_700)], &[], 1_920)
+            .unwrap();
+        let prompt = &store.permission_prompts().unwrap()[&worker];
+        assert_eq!((prompt.since, prompt.no_at), (1_920, Some(3_700)));
+        assert_eq!(
+            history(&store),
+            vec![(Some("Artifact (read)".to_owned()), 100, 1_920)]
+        );
+        assert_eq!(
+            needs_you(&store),
+            vec![(
+                "permission_prompt",
+                format!("permission:{worker}:1920"),
+                1_920
+            )]
         );
     }
 
@@ -437,10 +521,10 @@ mod tests {
         let (store, worker) = store_with_worker();
         let tool = Some("Artifact".to_owned());
         store
-            .sync_permission_prompts(&[(worker, tool.clone())], &[], 100)
+            .sync_permission_prompts(&[seen(worker, tool.clone())], &[], 100)
             .unwrap();
         store
-            .sync_permission_prompts(&[(worker, tool.clone())], &[], 130)
+            .sync_permission_prompts(&[seen(worker, tool.clone())], &[], 130)
             .unwrap();
         assert!(
             history(&store).is_empty(),
@@ -463,13 +547,13 @@ mod tests {
     fn another_tool_closes_the_prompt_before_it() {
         let (store, worker) = store_with_worker();
         store
-            .sync_permission_prompts(&[(worker, Some("Artifact".to_owned()))], &[], 100)
+            .sync_permission_prompts(&[seen(worker, Some("Artifact".to_owned()))], &[], 100)
             .unwrap();
         store
-            .sync_permission_prompts(&[(worker, Some("Bash".to_owned()))], &[], 130)
+            .sync_permission_prompts(&[seen(worker, Some("Bash".to_owned()))], &[], 130)
             .unwrap();
         store
-            .sync_permission_prompts(&[(worker, None)], &[], 160)
+            .sync_permission_prompts(&[seen(worker, None)], &[], 160)
             .unwrap();
         assert_eq!(
             history(&store),
@@ -487,11 +571,11 @@ mod tests {
         let day = 24 * 60 * 60;
         let tool = Some("Artifact".to_owned());
         store
-            .sync_permission_prompts(&[(worker, tool.clone())], &[], 0)
+            .sync_permission_prompts(&[seen(worker, tool.clone())], &[], 0)
             .unwrap();
         store.sync_permission_prompts(&[], &[worker], 10).unwrap();
         store
-            .sync_permission_prompts(&[(worker, tool.clone())], &[], 20 * day)
+            .sync_permission_prompts(&[seen(worker, tool.clone())], &[], 20 * day)
             .unwrap();
         store
             .sync_permission_prompts(&[], &[worker], 20 * day + 10)
@@ -505,7 +589,7 @@ mod tests {
         for second in 0..2_100 {
             let now = 31 * day + 2 * second;
             store
-                .sync_permission_prompts(&[(worker, Some("Bash".to_owned()))], &[], now)
+                .sync_permission_prompts(&[seen(worker, Some("Bash".to_owned()))], &[], now)
                 .unwrap();
             store
                 .sync_permission_prompts(&[], &[worker], now + 1)
@@ -524,7 +608,7 @@ mod tests {
     fn a_wait_reported_without_a_tool_is_still_an_item() {
         let (store, worker) = store_with_worker();
         store
-            .sync_permission_prompts(&[(worker, None)], &[], 100)
+            .sync_permission_prompts(&[seen(worker, None)], &[], 100)
             .unwrap();
         assert_eq!(store.permission_prompts().unwrap()[&worker].tool, None);
         assert_eq!(needs_you(&store).len(), 1);
@@ -534,7 +618,7 @@ mod tests {
     fn an_archived_worker_is_neither_listed_nor_counted() {
         let (store, worker) = store_with_worker();
         store
-            .sync_permission_prompts(&[(worker, Some("Artifact".to_owned()))], &[], 100)
+            .sync_permission_prompts(&[seen(worker, Some("Artifact".to_owned()))], &[], 100)
             .unwrap();
         store.archive_worker_profile(worker).unwrap();
         assert!(store.permission_prompts().unwrap().is_empty());
@@ -567,7 +651,7 @@ mod tests {
             .set_manual_presence(Some(PresenceMode::Reachable), 12)
             .unwrap();
         store
-            .sync_permission_prompts(&[(worker, Some("Artifact".to_owned()))], &[], 1_400)
+            .sync_permission_prompts(&[seen(worker, Some("Artifact".to_owned()))], &[], 1_400)
             .unwrap();
 
         store.sweep_attention_notifications(1_500).unwrap();

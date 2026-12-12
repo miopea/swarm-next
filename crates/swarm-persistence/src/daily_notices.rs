@@ -1,5 +1,5 @@
 //! The operator's two daily notices (ADR 0256): what has waited on them a
-//! day or more, and what Queen did on her own since the morning before.
+//! day or more, with the prompts nobody answered (ADR 0275), and what Queen did on her own since the morning before.
 //!
 //! Both are ordinary read-later notices (ADR 0209), posted once each morning
 //! at the end of Night Watch (07:00 New York on this Hive), and each is
@@ -90,14 +90,63 @@ fn title(text: &str) -> String {
     text.chars().take(NOTICE_TITLE_MAX_CHARS).collect()
 }
 
-/// Every card of the operator's, and every operator wait, that had waited a
-/// day by `morning`, oldest first, with what each holds up (ADR 0256).
-/// `None` when nothing had.
+/// What waited on the operator: what still does after a day, then the prompts
+/// nobody answered since the morning before, which Swarm answered no (ADR
+/// 0275). `None` when there is neither.
 fn waiting_notice(
     tx: &Transaction<'_>,
     waits: &[OperatorWait],
+    previous: i64,
     morning: i64,
 ) -> Result<Option<(String, String)>, TaskStoreError> {
+    let waiting = waiting_lines(tx, waits, morning)?;
+    let (unanswered, prompts) = crate::unanswered_prompts::summary_lines(tx, previous, morning)?;
+    let said_no = match unanswered {
+        1 => "Swarm answered no to 1 prompt".to_owned(),
+        count => format!("Swarm answered no to {count} prompts"),
+    };
+    let waited = match waiting.len() {
+        1 => "1 thing has waited on you a day or more".to_owned(),
+        count => format!("{count} things have waited on you a day or more"),
+    };
+    let (heading, text) = match (waiting.is_empty(), prompts.is_empty()) {
+        (true, true) => return Ok(None),
+        (false, true) => (waited, String::new()),
+        (true, false) => (format!("{said_no} nobody answered"), String::new()),
+        (false, false) => (format!("{waited}, and {said_no}"), "\n\n".to_owned()),
+    };
+    let text = if waiting.is_empty() {
+        text
+    } else {
+        body(
+            "As of this morning, oldest first. This list decides nothing: answer each in Needs you.\n",
+            &waiting,
+            "in Needs you",
+        ) + &text
+    };
+    let text = if prompts.is_empty() {
+        text
+    } else {
+        body(
+            &format!(
+                "{text}Nobody answered these prompts in 30 minutes, so Swarm answered no and the \
+                 worker went on without it (ADR 0275). What it could not read or run is on its \
+                 task.\n"
+            ),
+            &prompts,
+            "in task history",
+        )
+    };
+    Ok(Some((title(&heading), text)))
+}
+
+/// Every card of the operator's, and every operator wait, that had waited a
+/// day by `morning`, oldest first, with what each holds up (ADR 0256).
+fn waiting_lines(
+    tx: &Transaction<'_>,
+    waits: &[OperatorWait],
+    morning: i64,
+) -> Result<Vec<String>, TaskStoreError> {
     let cutoff = morning - DAY;
     let mut items: Vec<(i64, String)> = Vec::new();
     let cards = tx
@@ -163,24 +212,8 @@ fn waiting_notice(
         };
         items.push((wait.waiting_since, line));
     }
-    if items.is_empty() {
-        return Ok(None);
-    }
     items.sort_by_key(|(since, _)| *since);
-    let count = items.len();
-    let lines: Vec<String> = items.into_iter().map(|(_, line)| line).collect();
-    Ok(Some((
-        title(&if count == 1 {
-            "1 thing has waited on you a day or more".to_owned()
-        } else {
-            format!("{count} things have waited on you a day or more")
-        }),
-        body(
-            "As of this morning, oldest first. This list decides nothing: answer each in Needs you.\n",
-            &lines,
-            "in Needs you",
-        ),
-    )))
+    Ok(items.into_iter().map(|(_, line)| line).collect())
 }
 
 /// Counts `sql` over the window: `?1` and `?2` are its bounds, and `?3`,
@@ -526,7 +559,7 @@ impl TaskStore {
                 continue;
             }
             let notice = if kind == WAITING {
-                waiting_notice(&tx, &waits, morning)?
+                waiting_notice(&tx, &waits, previous, morning)?
             } else {
                 queen_notice(&tx, &queen, previous, morning)?
             };
@@ -755,6 +788,56 @@ mod tests {
             "a morning missed by more than six hours is skipped, not posted late"
         );
         assert_eq!(notices(&hive.store).len(), 2);
+    }
+
+    /// Reports that this worker's prompt went unanswered at `at`.
+    fn unanswered(hive: &Hive, tool: &str, at: i64) {
+        hive.store
+            .record_unanswered_prompt(
+                &crate::UnansweredPrompt {
+                    id: swarm_domain::PromptAnswerId::new(),
+                    worker_id: hive.worker,
+                    tool,
+                    asked_at: at - 1_800,
+                },
+                at,
+            )
+            .unwrap();
+    }
+
+    /// ADR 0275: each no Swarm gave since the morning before is in the notice,
+    /// on a day nothing else waited too.
+    #[test]
+    fn each_morning_lists_the_prompts_swarm_answered_no() {
+        let hive = hive(true);
+        unanswered(&hive, "Bash", morning() - DAY - 60);
+        unanswered(&hive, "Artifact (list)", morning() - 8 * 3600);
+        working(&hive, "Checkout rework");
+        unanswered(&hive, "Artifact (read)", morning() - 7 * 3600);
+        unanswered(&hive, "Artifact (read)", morning() - 6 * 3600);
+
+        hive.store.post_daily_notices(morning() + 60).unwrap();
+        let (title, body) = notices(&hive.store).remove(0);
+        assert_eq!(title, "Swarm answered no to 3 prompts nobody answered");
+        assert!(body.contains("- Shop: Artifact (list).\n"), "{body}");
+        assert!(
+            body.contains("- Shop: Artifact (read), 2 times, on \"Checkout rework\"."),
+            "{body}"
+        );
+        assert!(!body.contains("Bash"), "that was the day before: {body}");
+        assert!(!body.contains("Needs you"), "nothing else waits: {body}");
+
+        unanswered(&hive, "Bash", morning() + 3600);
+        card(&hive, None, "Rename the shop?", morning() - 3600);
+        hive.store.post_daily_notices(morning() + DAY + 60).unwrap();
+        let (title, body) = notices(&hive.store).pop().unwrap();
+        assert_eq!(
+            title,
+            "1 thing has waited on you a day or more, and Swarm answered no to 1 prompt"
+        );
+        let card = body.find("Rename the shop?").expect(&body);
+        let prompt = body.find("- Shop: Bash, on").expect(&body);
+        assert!(card < prompt, "{body}");
     }
 
     /// The same merge sent twice is one. The same deploy text sent twice on

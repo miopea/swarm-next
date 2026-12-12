@@ -108,8 +108,20 @@ fn flag(section: &Value, field: &str) -> bool {
 }
 
 /// The tool a prompt asks about, or that nobody could name it.
-fn prompt_tool(prompt: &Value) -> &str {
-    prompt["tool"].as_str().unwrap_or("tool not named")
+/// What the worker stands at, and what ends it: the operator, or Swarm's no in
+/// time when the engine it runs under gives one (ADR 0275).
+fn stopped_at(prompt: &Value) -> String {
+    let tool = prompt["tool"].as_str().unwrap_or("tool not named");
+    let no_at = prompt["swarm_answers_no_at"]
+        .as_i64()
+        .and_then(|at| chrono::DateTime::<chrono::Utc>::from_timestamp(at, 0));
+    match no_at {
+        Some(at) => format!(
+            "stopped at a prompt ({tool}) until the operator answers, or Swarm answers no at {}",
+            at.format("%Y-%m-%d %H:%MZ")
+        ),
+        None => format!("stopped at a prompt ({tool}) only the operator can answer"),
+    }
 }
 
 fn never(_: &Value) -> bool {
@@ -141,9 +153,9 @@ const SECTIONS: [Section; 19] = [
         age: Age::Since("since"),
         why: |item| {
             format!(
-                "{} is stopped at a prompt ({}) only the operator can answer; {} Ready behind it",
+                "{} is {}; {} Ready behind it",
                 text(item, "worker_name"),
-                prompt_tool(item),
+                stopped_at(item),
                 text(item, "ready_behind_it")
             )
         },
@@ -357,10 +369,7 @@ const SECTIONS: [Section; 19] = [
             let reason = if prompt.is_null() {
                 text(item, "reason")
             } else {
-                format!(
-                    "stopped at a prompt ({}) only the operator can answer",
-                    prompt_tool(prompt)
-                )
+                stopped_at(prompt)
             };
             format!("Briefing to {} held: {reason}", text(item, "worker_name"))
         },
@@ -603,6 +612,21 @@ fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_swarm_answers_in_time_says_when() {
+        let mut prompt = json!({ "tool": "Artifact (read)", "since": 1_797_055_447 });
+        assert_eq!(
+            stopped_at(&prompt),
+            "stopped at a prompt (Artifact (read)) only the operator can answer"
+        );
+        prompt["swarm_answers_no_at"] = 1_797_057_240.into();
+        assert_eq!(
+            stopped_at(&prompt),
+            "stopped at a prompt (Artifact (read)) until the operator answers, or Swarm answers \
+             no at 2026-12-12 06:34Z"
+        );
+    }
 
     fn facts(state: TaskState, owner: NextMoveOwner, workspace: &str) -> TaskFacts {
         TaskFacts {

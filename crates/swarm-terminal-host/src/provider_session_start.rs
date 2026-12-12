@@ -41,7 +41,7 @@ fn identity(
 // can keep runtime shutdown waiting forever when the provider holds stdin open.
 // This helper exclusively owns stdin. Poll bounds each read without changing
 // shared file-description flags inherited from the provider.
-fn read_input(
+pub(crate) fn read_input(
     input: &mut (impl Read + AsFd),
     deadline: Instant,
     limit: usize,

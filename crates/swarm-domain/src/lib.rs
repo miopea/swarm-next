@@ -67,6 +67,7 @@ mod task_waits;
 mod tasks;
 mod terminal_control;
 mod terminal_history;
+mod unanswered_prompts;
 mod version;
 mod worker_model;
 mod workers;
@@ -138,6 +139,7 @@ pub use task_waits::*;
 pub use tasks::*;
 pub use terminal_control::*;
 pub use terminal_history::*;
+pub use unanswered_prompts::*;
 pub use version::{DevelopmentBuild, SwarmVersion};
 pub use worker_model::*;
 pub use workers::*;
@@ -178,6 +180,7 @@ macro_rules! domain_id {
 }
 
 domain_id!(OperatorId);
+domain_id!(PromptAnswerId);
 domain_id!(OperatorStatementId);
 domain_id!(OperatorSubmissionId);
 domain_id!(HiveId);

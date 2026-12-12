@@ -4977,6 +4977,10 @@ fn api_router(state: AppState) -> Router {
             &format!("/mcp{}", swarm_terminal::COMMAND_REFUSED_PATH_SUFFIX),
             post(command_refused).layer(DefaultBodyLimit::max(MAX_COMMAND_GRANT_BODY_BYTES)),
         )
+        .route(
+            &format!("/mcp{}", swarm_terminal::UNANSWERED_PROMPT_PATH_SUFFIX),
+            post(unanswered_prompt).layer(DefaultBodyLimit::max(MAX_UNANSWERED_PROMPT_BODY_BYTES)),
+        )
         // Discovery for an outside tool. PUBLIC, and deliberately so: these are
         // the documents a client reads to find out how to authenticate, and
         // putting them behind the credential they exist to obtain is a loop.
@@ -6128,6 +6132,8 @@ async fn mcp(State(state): State<Arc<AppState>>, request: axum::extract::Request
 /// Large enough for any command a request may carry, which the store caps at
 /// 4,000 bytes, with room for JSON escaping.
 const MAX_COMMAND_GRANT_BODY_BYTES: usize = 64 * 1024;
+/// An id, a tool name of at most 64 characters, and a time.
+const MAX_UNANSWERED_PROMPT_BODY_BYTES: usize = 1024;
 
 /// A worker's permission hook asking whether this exact command was granted.
 async fn command_grant(
@@ -6151,6 +6157,18 @@ async fn command_refused(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     bridge.report_refused_command(&headers, &body)
+}
+
+/// A worker's grant mod saying nobody answered a prompt in time (ADR 0275).
+async fn unanswered_prompt(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(bridge) = state.agent_bridge.clone() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    bridge.record_unanswered_prompt(&headers, &body)
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
@@ -12203,6 +12221,7 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::InvalidDecisionContent
         | TaskStoreError::InvalidDecisionActions
         | TaskStoreError::InvalidCommandDecision
+        | TaskStoreError::InvalidUnansweredPrompt
         | TaskStoreError::InvalidDecisionDeadline
         | TaskStoreError::InvalidDecisionResolution => ApiError::new(
             StatusCode::BAD_REQUEST,

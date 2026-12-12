@@ -15,6 +15,7 @@ mod mcp_proxy;
 mod merge_gate;
 mod provider_grant;
 mod provider_session_start;
+mod unanswered_prompt;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -47,6 +48,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if env::args().nth(1).as_deref() == Some("provider-refused") {
         provider_grant::run_refused(env::args().nth(2).as_deref()).await;
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("provider-unanswered") {
+        unanswered_prompt::run(env::args().nth(2).as_deref()).await;
         return Ok(());
     }
     if env::args().nth(1).as_deref() == Some("mcp-proxy") {

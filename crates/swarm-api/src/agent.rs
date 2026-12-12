@@ -721,6 +721,69 @@ impl AgentBridge {
             }
         }
     }
+
+    /// Records that Swarm answers no to a prompt nobody answered, and answers
+    /// with what the worker reads beside it (ADR 0275).
+    ///
+    /// The helper answers no whatever this says. A failure here only means the
+    /// worker is told to write it down itself.
+    pub fn record_unanswered_prompt(&self, headers: &HeaderMap, body: &[u8]) -> Response {
+        let principal = match self.authenticate(headers) {
+            Ok(principal) => principal,
+            Err(AgentBridgeError::Unauthorized) => return StatusCode::UNAUTHORIZED.into_response(),
+            Err(error) => {
+                tracing::error!(message = %error, "unanswered prompt authentication failed");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        let Ok(request) = serde_json::from_slice::<UnansweredPromptRequest>(body) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        match self.tasks.record_unanswered_prompt(
+            principal,
+            request.id,
+            &request.tool,
+            request.asked_at,
+            now_seconds(),
+        ) {
+            Ok(task) => {
+                tracing::info!(
+                    worker_id = %principal.worker_id,
+                    tool = %request.tool,
+                    "nobody answered a worker's prompt; Swarm answers no"
+                );
+                self.changed.notify_waiters();
+                axum::Json(json!({ "note": unanswered_prompt_note(task) })).into_response()
+            }
+            Err(
+                ApplicationError::WorkerNotRunning
+                | ApplicationError::Store(TaskStoreError::InvalidUnansweredPrompt),
+            ) => StatusCode::CONFLICT.into_response(),
+            Err(error) => {
+                tracing::error!(message = %error, "unanswered prompt could not be recorded");
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
+    }
+}
+
+/// What a worker reads with the no Swarm gives a prompt nobody answered (ADR
+/// 0275). `task` is the Active task it is written on.
+fn unanswered_prompt_note(task: Option<TaskId>) -> String {
+    let place = match task {
+        Some(task) => format!(
+            "Swarm wrote this on your task {task}. Say there, with swarm_record_task_note, what \
+             you could not read or run. If you cannot finish without it, move the task to Blocked \
+             with \"Waiting on: operator\" and what you need, and take your next task."
+        ),
+        None => "Say what you could not read or run in what you report.".to_owned(),
+    };
+    format!(
+        "[Swarm] Nobody answered this prompt in {} minutes, so Swarm answered no. The operator \
+         has not refused it. Go on without it: do not ask for the same thing again, and do not \
+         look for another way to do it. {place}",
+        swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS / 60
+    )
 }
 
 /// What the worker reads beside Claude's refusal once Swarm has asked.
@@ -774,6 +837,15 @@ struct CommandRefusedRequest {
     cwd: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+}
+
+/// What a worker's grant mod sends when nobody answered: the tool's name,
+/// never what it was asked to do, and when the prompt opened.
+#[derive(Deserialize)]
+struct UnansweredPromptRequest {
+    id: swarm_domain::PromptAnswerId,
+    tool: String,
+    asked_at: i64,
 }
 
 pub async fn handle(
@@ -1019,7 +1091,10 @@ struct AgentMcp {
 /// 74: `swarm_record_operator_word`, for Queen (ADR 0274). A session holding the
 /// older list cannot record what she did on a named worker's word, and can do
 /// everything that word asks of her.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 74;
+/// 75: wording only (ADR 0275). Queen's worker list says that Swarm may answer a
+/// prompt no, and when. A session holding the older text reads the same time in
+/// the list itself.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 75;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1173,9 +1248,9 @@ pub(super) const QUEEN_EVIDENCE_GUIDANCE: &str = "EVIDENCE BEFORE ESCALATION. Mi
 pub(super) const QUEEN_CARRIED_CONTEXT_GUIDANCE: &str = "CARRIED CONTEXT IS A POINTER, NOT AUTHORITY. A compaction summary, a memory or a note tells you where to look, not what is true. Re-verify rulings, decision answers and task state from the decision store and the board before you act on them. About once a week Swarm moves you onto a new conversation forked from your last one, and what that fork carries forward is carried context like any other.";
 
 /// What a stopped worker means for the work behind it (ADR 0272).
-const WAITS_ON_A_PROMPT: &str = "Nobody but these workers can move this task now, and each is stopped at a prompt in its terminal that only the operator can answer. Swarm already has it in the operator's Needs you, so file no card for it. A hold on this task says it waits for that answer, not for the worker to rest.";
+const WAITS_ON_A_PROMPT: &str = "Nobody but these workers can move this task now, and each is stopped at a prompt in its terminal. Only the operator can allow what it asks. Where swarm_answers_no_at is given, Swarm answers no then and the worker goes on without it (ADR 0275). Swarm already has the prompt in the operator's Needs you, so file no card for it. A hold on this task says it waits for that prompt, not for the worker to rest.";
 /// What every review says above the workers stopped at a prompt (ADR 0272).
-pub(super) const STOPPED_WORKERS_GUIDANCE: &str = "WORKERS STOPPED AT A PROMPT (ADR 0272). Each worker below waits for the operator to answer a prompt in its terminal, and does nothing until they do: it takes no task and reads no message. Swarm already has each one in the operator's Needs you, so file no card for it. Where a task waits for one of these workers, its hold says it waits for the operator's answer to that prompt, not for the worker to rest.";
+pub(super) const STOPPED_WORKERS_GUIDANCE: &str = "WORKERS STOPPED AT A PROMPT (ADR 0272). Each worker below stands at a prompt in its terminal and does nothing until it is answered: it takes no task and reads no message. Only the operator can allow what it asks. Where a line says when Swarm answers no, the worker goes on by itself then, without what it asked for (ADR 0275). Swarm already has each one in the operator's Needs you, so file no card for it. Where a task waits for one of these workers, its hold says it waits for that prompt, not for the worker to rest.";
 /// What every review says above the workers whose word counts as the
 /// operator's, while there is one (ADR 0274). Her procedures call a worker's
 /// word a claim, so this says outright that it goes before them.
@@ -7433,7 +7508,7 @@ fn record_operator_word_tool() -> Tool {
 fn list_workers_tool() -> Tool {
     tool(
         "swarm_list_workers",
-        "Queen only: list stable worker profiles, operator-reviewed routing descriptions, repository workspaces, and active session bindings before assigning work. `permission_prompt` names the prompt a worker stands at, and since when: it does nothing until the operator answers. `operator_word` marks a worker whose word the operator made count as theirs to you (ADR 0274). A field that is not there is empty or false; a worker with no active_session_id is not running.",
+        "Queen only: list stable worker profiles, operator-reviewed routing descriptions, repository workspaces, and active session bindings before assigning work. `permission_prompt` names the prompt a worker stands at, and since when: it does nothing until the operator answers, or until Swarm answers no at `swarm_answers_no_at`. `operator_word` marks a worker whose word the operator made count as theirs to you (ADR 0274). A field that is not there is empty or false; a worker with no active_session_id is not running.",
         &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         true,
     )
@@ -21158,6 +21233,108 @@ prefix"
         );
     }
 
+    /// ADR 0275: a worker's helper reports the prompt nobody answered with the
+    /// worker's own credential, and what comes back is what the worker reads.
+    #[tokio::test]
+    async fn an_unanswered_prompt_is_recorded_through_the_route_once() {
+        let (bridge, store, _queen_id, worker_id, directory) = setup();
+        let token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let app = crate::router(
+            crate::AppState::default()
+                .with_task_store(store.clone())
+                .with_agent_configuration(
+                    directory.path().to_path_buf(),
+                    "http://127.0.0.1:8876/mcp",
+                ),
+        );
+        let report = |token: Option<&str>, body: String| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/mcp{}",
+                    swarm_terminal::UNANSWERED_PROMPT_PATH_SUFFIX
+                ))
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(token) = token {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            app.clone().oneshot(request.body(Body::from(body)).unwrap())
+        };
+        let prompt = |tool: &str| {
+            json!({ "id": swarm_domain::PromptAnswerId::new(), "tool": tool, "asked_at": 1_000 })
+                .to_string()
+        };
+        let asked = prompt("Artifact (read)");
+        let status = |response: Result<Response, _>| response.map(|answer| answer.status());
+
+        assert_eq!(
+            status(report(None, asked.clone()).await),
+            Ok(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            status(report(Some(&token), "not json".into()).await),
+            Ok(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            status(report(Some(&token), asked.clone()).await),
+            Ok(StatusCode::CONFLICT),
+            "a worker with no session has no prompt open"
+        );
+
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        assert_eq!(
+            status(report(Some(&token), prompt("AskUserQuestion")).await),
+            Ok(StatusCode::CONFLICT),
+            "a question is the operator's"
+        );
+        let note = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            response_json(response).await["note"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let idle = note(report(Some(&token), prompt("Bash")).await.unwrap()).await;
+        assert!(idle.contains("Say what you could not read or run in what you report."));
+
+        let task = store
+            .create_task("Fix the sale page", "/workspace/petal")
+            .unwrap()
+            .id;
+        store
+            .transition_task(task, swarm_domain::TaskState::Ready)
+            .unwrap();
+        store.assign_task_to_worker(task, worker_id).unwrap();
+        store
+            .transition_task(task, swarm_domain::TaskState::Active)
+            .unwrap();
+        for _ in 0..2 {
+            let words = note(report(Some(&token), asked.clone()).await.unwrap()).await;
+            assert!(
+                words.starts_with(
+                    "[Swarm] Nobody answered this prompt in 30 minutes, so Swarm answered no. The \
+                     operator has not refused it."
+                ),
+                "{words}"
+            );
+            assert!(
+                words.contains(&format!("on your task {task}"))
+                    && words.contains("do not look for another way to do it"),
+                "{words}"
+            );
+        }
+        let noted = store
+            .list_task_activity(task, 50)
+            .unwrap()
+            .events
+            .into_iter()
+            .filter(|event| event.note.contains("Nobody answered a permission prompt"))
+            .count();
+        assert_eq!(noted, 1, "a try whose answer was lost writes nothing twice");
+    }
+
     /// ADR 0272: each place Queen reads about a worker, or about work that
     /// waits for one, says when it is stopped at a prompt.
     #[tokio::test]
@@ -21206,7 +21383,11 @@ prefix"
         let since = crate::unix_timestamp() - 600;
         store
             .sync_permission_prompts(
-                &[(worker_id, Some("Artifact (read)".to_owned()))],
+                &[swarm_persistence::SeenPrompt {
+                    worker_id,
+                    tool: Some("Artifact (read)".to_owned()),
+                    no_at: None,
+                }],
                 &[],
                 since,
             )
