@@ -2,6 +2,9 @@
 
 Status: Accepted implementation decision under QUEEN-01 and QUEUE-01.
 
+Amended by ADR 0271: a message still waiting is also delivered when its
+recipient reads it in the task's history, and is then not typed.
+
 ## Decision
 
 Keep immutable task-message history separate from its delivery lifecycle. A

@@ -190,6 +190,9 @@ changes.
 - Editing a worker in Settings reads top to bottom in one column. Its fields are
   one width and its text one set of sizes, each explanation sits under the field
   it explains, and there is one set of bees instead of two.
+- A message a worker or Queen has already read on its task is no longer typed
+  to them again when they next rest. On one Hive, about one in eight of the
+  messages typed to Queen in a week were ones she had already read.
 
 ## 1.33.0
 

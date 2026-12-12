@@ -181,6 +181,24 @@ pub(crate) fn left_out(messages: usize, older_events: bool, events_limit: usize)
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// What a reader is told about messages this read delivered (ADR 0271). Nothing
+/// types them afterwards, so this is the only word it gets to act on them.
+pub(crate) fn messages_read_now(count: usize, needs_answer: bool) -> String {
+    let (messages, them) = if count == 1 {
+        ("message to you here was", "it")
+    } else {
+        ("messages to you here were", "them")
+    };
+    let mut said = format!(
+        "{count} {messages} still waiting. Reading counts as delivery: Swarm will not type {them} \
+         to you again, so act on {them} now."
+    );
+    if needs_answer {
+        said.push_str(" Queen waits for an answer: your next swarm_message_queen here is it.");
+    }
+    said
+}
+
 /// Who a shared task waits for, as a listing row says it.
 pub(crate) fn shared_with(mark: &SharedTaskMark) -> Value {
     json!({

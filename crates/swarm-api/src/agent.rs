@@ -49,7 +49,7 @@ use tower::ServiceExt;
 
 use crate::short_reads::{
     MOST_EVENTS, USUAL_EVENTS, full_task, history_events, history_messages, left_out,
-    newest_messages, shared_with, without_empty_fields,
+    messages_read_now, newest_messages, shared_with, without_empty_fields,
 };
 
 /// The MCP server name a worker sees.
@@ -996,7 +996,10 @@ struct AgentMcp {
 /// 69: wording only (ADR 0259). `swarm_message_queen` asks for a "Broke:" line
 /// with a "Not undone:" nobody asked for. A session holding the older text
 /// writes it without one, and the answer says what that did.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 69;
+/// 70: wording only (ADR 0271). Reading a message on its task counts as its
+/// delivery. A session holding the older text learns it from `read_now` in the
+/// reply.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 70;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -3466,7 +3469,48 @@ impl AgentMcp {
                 }
             }
         }
+        self.count_as_delivered(&messages, &mut reply);
         structured(reply)
+    }
+
+    /// Counts the reader's own waiting messages in this reply as delivered, and
+    /// says so in it (ADR 0271).
+    ///
+    /// Only when the reply is small enough to reach the model whole: past that
+    /// Claude Code shows a preview and saves the rest to a file, so a message in
+    /// it may never be read. That size is measured on Claude Code alone, so no
+    /// other provider's read counts. Those messages are typed as before, and so
+    /// is everything if recording fails. It is never a reason the history fails.
+    fn count_as_delivered(&self, messages: &[swarm_persistence::TaskMessage], reply: &mut Value) {
+        let waiting = messages
+            .iter()
+            .filter(|message| message.delivery_state == "queued")
+            .collect::<Vec<_>>();
+        if waiting.is_empty() || reply.to_string().len() > Self::LISTING_PAGE_BYTES {
+            return;
+        }
+        let reader = self
+            .tasks
+            .store()
+            .get_worker_profile(self.principal.worker_id);
+        if !reader.is_ok_and(|reader| reader.provider == swarm_domain::ProviderKind::ClaudeCode) {
+            return;
+        }
+        let needs_answer = waiting.iter().any(|message| message.needs_answer);
+        let read = self
+            .tasks
+            .deliver_messages_read_on_task(self.principal, messages, now_seconds())
+            .unwrap_or(0);
+        if read == 0 {
+            return;
+        }
+        self.changed.notify_waiters();
+        if let Some(object) = reply.as_object_mut() {
+            object.insert(
+                "read_now".to_owned(),
+                json!(messages_read_now(read, needs_answer)),
+            );
+        }
     }
 
     /// Why a task is not available to act on, told apart honestly.
@@ -7019,7 +7063,7 @@ fn read_task_history_tool() -> Tool {
         "Read one task in full: the task, its activity log, its completion evidence AND the Queen-worker exchange on it. Read all of them before accepting or rejecting finished work. A worker reads its own tasks, and any task listed in `read_links` on one of them.\n\n\
          A field that is not there is empty or false, and a delivery state that is not there is `delivered`. `left_out` says what this reply left out and how to read it; without it, every event and message is here. `actor_kind`, `sender` or `recipient` `worker` with no id beside it is the worker the task is assigned to.\n\n\
          `task` is the task with its amendments, so a closed or resting task's brief is read here. `events` is every state change and the complete note written with it, including a worker's handoff: outcome notifications carry only an excerpt, so this is where the whole report is. `evidence` is NOT in the log: a no-deployment claim, its approval and a recorded deployment write their own records and no event, so `events` that show no evidence do not mean there is none. An empty `evidence` means none was recorded. `independent_check` is the worker's check of its own commits (ADR 0171): not_checked, checked (verdict, what ran, findings) or stale (commits recorded after it, named in since); it is not there when the task built no code, and nothing is refused for a missing, failed or stale one.\n\n\
-         `messages` is oldest first, and a message is not a state change. queued or held has not been typed into the recipient's terminal yet. uncertain, rejected, cancelled and resolved are different outcomes, not ordinary pending work. `held_behind` names the recipient's other Active task a queued message waits for: a worker gets messages about its other tasks only between tasks, so it arrives once that task leaves Active, and resending does not speed it up. A message about its own task in review or awaiting_release is never held this way (ADR 0149), nor one to the worker you named to release a task (ADR 0180). `reached_the_current_session` says only whether the session a message was delivered into is still open: false does NOT prove it was unread, since a resumed conversation may retain it. Never resend solely because the session ended, and never treat delivered as proof of comprehension, progress or an answered question: read the worker's latest answer, the evidence and the terminal first.",
+         `messages` is oldest first, and a message is not a state change. queued or held has not been typed into the recipient's terminal yet. A message addressed to you that still waits is delivered by this read: `read_now` says so, and Swarm does not type it to you again, so act on it now (ADR 0271). uncertain, rejected, cancelled and resolved are different outcomes, not ordinary pending work. `held_behind` names the recipient's other Active task a queued message waits for: a worker gets messages about its other tasks only between tasks, so it arrives once that task leaves Active, or when the worker reads it here, and resending does not speed it up. A message about its own task in review or awaiting_release is never held this way (ADR 0149), nor one to the worker you named to release a task (ADR 0180). `reached_the_current_session` says only whether the session a message was delivered into is still open: false does NOT prove it was unread, since a resumed conversation may retain it. Never resend solely because the session ended, and never treat delivered as proof of comprehension, progress or an answered question: read the worker's latest answer, the evidence and the terminal first.",
         &json!({
             "type": "object",
             "properties": {
@@ -12224,6 +12268,103 @@ prefix"
                 assert_eq!(task.prerequisites[0].reason, "the paid_at column");
             }
         }
+    }
+
+    /// ADR 0271, through the tool: a worker that reads Queen's waiting message
+    /// on its task is told that this was its delivery, and is not typed it.
+    #[tokio::test]
+    async fn a_message_read_on_its_task_is_not_typed_to_its_worker_again() {
+        let (bridge, store, queen_id, worker_id, _directory) = setup();
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Ship the sale page", "/workspace/petal")
+            .unwrap()
+            .id;
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task, worker_id).unwrap();
+        let ask = |body: &str| {
+            store
+                .send_queen_worker_message(
+                    task,
+                    worker_id,
+                    swarm_domain::WorkerMessagePurpose::AssignedTask,
+                    body,
+                    None,
+                    now_seconds(),
+                )
+                .unwrap();
+        };
+        let read_as = |reader| {
+            let token = bearer_from_path(&bridge.ensure_worker_config(reader).unwrap());
+            let bridge = bridge.clone();
+            async move {
+                let arguments = json!({ "task_id": task });
+                call_review_test_tool(bridge, &token, "swarm_read_task_history", arguments).await
+                    ["result"]["structuredContent"]
+                    .clone()
+            }
+        };
+        let waiting = || store.undelivered_task_messages(worker_id).unwrap().len();
+
+        ask("Merge it once its checks pass.");
+        let queens = read_as(queen_id).await;
+        assert!(queens.get("read_now").is_none(), "{queens}");
+        assert_eq!(waiting(), 1, "her own read of it delivers nothing");
+
+        let first = read_as(worker_id).await;
+        let told = first["read_now"].as_str().unwrap_or_default();
+        assert!(told.starts_with("1 message to you here was"), "{first}");
+        assert_eq!(waiting(), 0);
+        let again = read_as(worker_id).await;
+        assert!(again.get("read_now").is_none(), "{again}");
+
+        // Past what Claude Code shows whole, a message may never be read.
+        for _ in 0..12 {
+            ask(&"Read every line of this. ".repeat(155));
+        }
+        let long = read_as(worker_id).await;
+        assert!(long.get("read_now").is_none(), "{}", long["read_now"]);
+        assert_eq!(waiting(), 12, "they are still typed");
+    }
+
+    /// Nobody has measured how much of a reply another provider shows, so its
+    /// messages are typed however short the history is.
+    #[tokio::test]
+    async fn a_codex_worker_is_still_typed_a_message_it_read_on_its_task() {
+        let (bridge, store, _queen_id, _worker_id, _directory) = setup();
+        let codex = store
+            .create_worker("Fern", ProviderKind::Codex, "/workspace/fern", false, 1)
+            .unwrap()
+            .id;
+        store
+            .bind_worker_session(codex, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Ship the sale page", "/workspace/fern")
+            .unwrap()
+            .id;
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task, codex).unwrap();
+        store
+            .send_queen_worker_message(
+                task,
+                codex,
+                swarm_domain::WorkerMessagePurpose::AssignedTask,
+                "Merge it once its checks pass.",
+                None,
+                now_seconds(),
+            )
+            .unwrap();
+        let token = bearer_from_path(&bridge.ensure_worker_config(codex).unwrap());
+        let arguments = json!({ "task_id": task });
+        let read =
+            call_review_test_tool(bridge, &token, "swarm_read_task_history", arguments).await;
+        let history = &read["result"]["structuredContent"];
+        assert_eq!(history["messages"][0]["delivery_state"], "queued", "{read}");
+        assert!(history.get("read_now").is_none(), "{history}");
+        assert_eq!(store.undelivered_task_messages(codex).unwrap().len(), 1);
     }
 
     /// ADR 0259, through the tool: a "Not undone:" nobody asked for tells the
