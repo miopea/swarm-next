@@ -70,6 +70,7 @@ mod permission_prompts;
 mod queen_grants;
 mod queen_limits;
 mod queen_releases;
+mod queen_sources;
 pub use permission_prompts::PermissionPrompt;
 mod release_cards;
 pub use release_cards::{
@@ -939,6 +940,10 @@ pub enum TaskStoreError {
     /// carry the work (ADR 0227).
     #[error("{0}")]
     InvalidSplit(String),
+    /// Queen deciding without naming what she relies on, or naming something
+    /// that does not hold (ADR 0257). The message says which, with the form.
+    #[error("{0}")]
+    QueenSource(String),
     /// An order the operator's board, or an agent's order card, cannot
     /// record or lift (ADR 0247). The message says what works instead.
     #[error(transparent)]
@@ -3146,6 +3151,7 @@ impl TaskStore {
         if matches!(state.as_str(), "active" | "review") {
             return Err(TaskStoreError::ActiveTaskCannotBeRemoved);
         }
+        queen_sources::confirm_closing(&transaction, id, reason, actor)?;
         transaction.execute(
             "DELETE FROM task_dispatches WHERE assignment_id IN (
                  SELECT id FROM task_assignments WHERE task_id = ?1 AND released_at IS NULL
@@ -3752,6 +3758,9 @@ impl TaskStore {
             task_prerequisites::ensure_draft_move_matches_its_wait(&transaction, id, target)?;
         }
         shared_tasks::ensure_holder_for(&transaction, id, target)?;
+        if target == TaskState::Abandoned {
+            queen_sources::confirm_closing(&transaction, id, note, actor)?;
+        }
         if target == TaskState::Active {
             ensure_worker_has_no_other_active_task(&transaction, id)?;
         }

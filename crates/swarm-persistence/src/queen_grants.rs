@@ -203,15 +203,7 @@ fn require_operator_ruling(
     connection: &Connection,
     ruling: DecisionRequestId,
 ) -> Result<(), TaskStoreError> {
-    let answered: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM decision_requests d
-             JOIN local_hive_identity l ON l.hive_id = d.hive_id AND l.singleton = 1
-             WHERE d.id = ?1 AND d.state = 'resolved'
-               AND d.resolved_by_operator_id IS NOT NULL)",
-        [ruling.to_string()],
-        |row| row.get(0),
-    )?;
-    if answered {
+    if operator_resolved(connection, ruling)? {
         Ok(())
     } else {
         Err(TaskStoreError::QueenGrantRefused(
@@ -220,6 +212,57 @@ fn require_operator_ruling(
              the operator.",
         ))
     }
+}
+
+/// Whether `ruling` is a decision the operator answered in this Hive and
+/// nobody has since recorded as superseded. A card Queen granted is not one:
+/// it names no operator.
+pub(crate) fn operator_resolved(
+    connection: &Connection,
+    ruling: DecisionRequestId,
+) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM decision_requests d
+             JOIN local_hive_identity l ON l.hive_id = d.hive_id AND l.singleton = 1
+             WHERE d.id = ?1 AND d.state = 'resolved'
+               AND d.resolved_by_operator_id IS NOT NULL AND d.superseded_by IS NULL)",
+        [ruling.to_string()],
+        |row| row.get(0),
+    )
+}
+
+/// Holds Queen to asking before she hands a card on because she is unsure
+/// (ADR 0257): the worker that filed it has answered, on a task the card is
+/// about, a question she sent there after it was filed. A card about no task
+/// has nowhere to ask. A worker that never answers holds nothing up, since the
+/// card goes to the operator by itself at her limit (ADR 0249).
+fn require_the_worker_was_asked(
+    connection: &Connection,
+    id: DecisionRequestId,
+) -> Result<(), TaskStoreError> {
+    let (about_a_task, answered): (bool, bool) = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_decision_membership WHERE decision_id = d.id),
+                EXISTS(SELECT 1 FROM task_decision_membership about
+                       JOIN task_messages asked ON asked.task_id = about.task_id
+                       JOIN task_messages answer ON answer.task_id = asked.task_id
+                       WHERE about.decision_id = d.id
+                         AND asked.sender = 'queen' AND asked.created_at >= d.created_at
+                         AND asked.recipient_worker_id = d.requesting_worker_id
+                         AND answer.sender = 'worker' AND answer.id > asked.id
+                         AND answer.sender_worker_id = d.requesting_worker_id)
+         FROM decision_requests d WHERE d.id = ?1",
+        [id.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if about_a_task && !answered {
+        return Err(TaskStoreError::QueenGrantRefused(
+            "ask before you hand a card on as unsure: put your question to the worker that \
+             filed it with swarm_message_worker on the card's task, and hand it on if its \
+             answer leaves you unsure. If it does not answer, Swarm hands the card to the \
+             operator when your limit passes (ADR 0257).",
+        ));
+    }
+    Ok(())
 }
 
 /// Only Queen grants or hands on a card. The service checks the caller's role
@@ -390,6 +433,9 @@ impl TaskStore {
         }
         if let QueenHandOffBasis::OperatorRuling(ruling) = basis {
             require_operator_ruling(&transaction, ruling)?;
+        }
+        if basis == QueenHandOffBasis::Unsure {
+            require_the_worker_was_asked(&transaction, id)?;
         }
         let reason = format!("{}. {reason}", basis.label());
         transaction.execute(
@@ -697,7 +743,7 @@ mod tests {
             .hand_command_to_operator(
                 hive.queen,
                 filed.id,
-                QueenHandOffBasis::Unsure,
+                QueenHandOffBasis::BeyondTheWork,
                 "Theirs.",
                 20,
             )
@@ -708,6 +754,65 @@ mod tests {
                 .unwrap()
                 .contains(&hive.worker)
         );
+    }
+
+    /// "Unsure" is a basis once the worker that filed the card has answered
+    /// her about it (ADR 0257): not before she asks, nor before it answers, and
+    /// what they said before the card was filed is not about it.
+    #[test]
+    fn queen_asks_the_worker_before_she_hands_a_card_on_as_unsure() {
+        use crate::MessageEnd;
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+        let say = |from: MessageEnd, to: MessageEnd, body: &str, at: i64| {
+            hive.store
+                .send_task_message(hive.task, from, to, body, at)
+                .unwrap();
+        };
+        say(
+            MessageEnd::queen(),
+            MessageEnd::worker(hive.worker),
+            "Is the release ready?",
+            5,
+        );
+        say(
+            MessageEnd::worker(hive.worker),
+            MessageEnd::queen(),
+            "It is.",
+            6,
+        );
+        let filed = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        let filed_at = filed.created_at;
+        let unsure = || {
+            hive.store.hand_command_to_operator(
+                hive.queen,
+                filed.id,
+                QueenHandOffBasis::Unsure,
+                "I cannot tell what it restarts.",
+                filed_at + 60,
+            )
+        };
+        assert!(refusal(unsure()).contains("ask before you hand a card on"));
+        say(
+            MessageEnd::queen(),
+            MessageEnd::worker(hive.worker),
+            "What does it restart?",
+            filed_at + 10,
+        );
+        assert!(
+            refusal(unsure()).contains("ask before you hand a card on"),
+            "asked and not yet answered"
+        );
+        say(
+            MessageEnd::worker(hive.worker),
+            MessageEnd::queen(),
+            "The shop, and I do not know what else.",
+            filed_at + 20,
+        );
+        assert!(!unsure().unwrap().awaiting_queen, "the operator's now");
     }
 
     /// Queen acts only on this Hive's cards, as the operator's Allow does.

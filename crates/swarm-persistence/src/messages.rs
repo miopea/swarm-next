@@ -389,6 +389,7 @@ impl TaskStore {
                 }
             }
         }
+        crate::queen_sources::confirm_answer(tx, body)?;
         let message = Self::insert_task_message(
             tx,
             task_id,

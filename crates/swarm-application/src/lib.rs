@@ -10090,7 +10090,7 @@ mod tests {
             .retire_task(
                 AgentPrincipal::from(&queen),
                 task.id,
-                "Operator ruling: the system it measures is gone.",
+                "No work: the system it measures is gone.",
             )
             .unwrap();
 
