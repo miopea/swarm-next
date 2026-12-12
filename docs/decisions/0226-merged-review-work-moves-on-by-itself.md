@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-08
+- Amended by: ADR 0266. A recorded squash that landed after the last handoff
+  moves built code on too; squashed documentation stays with Queen.
 - Decided by: the operator, in an interview on 2026-12-08
   (`docs/specs/blocked-scheduled-and-checks.md`, decision 3). They left the
   mechanism to the build: "merged Review work has to reach Awaiting release

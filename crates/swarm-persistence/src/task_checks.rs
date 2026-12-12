@@ -353,7 +353,7 @@ pub(crate) fn confirm_early_pass(
 }
 
 /// Cuts `text` to at most `bytes`, on a character boundary.
-fn clip(text: &str, bytes: usize) -> String {
+pub(crate) fn clip(text: &str, bytes: usize) -> String {
     if text.len() <= bytes {
         return text.to_owned();
     }
@@ -385,7 +385,7 @@ fn duration_words(seconds: i64) -> String {
 
 /// Writes a state change the way a transition records one, for a task this
 /// module has just made.
-fn record_state(
+pub(crate) fn record_state(
     transaction: &Transaction<'_>,
     task_id: TaskId,
     from: &str,
@@ -404,7 +404,7 @@ fn record_state(
     Ok(())
 }
 
-fn note_on(
+pub(crate) fn note_on(
     transaction: &Transaction<'_>,
     task_id: TaskId,
     note: &str,
@@ -418,15 +418,18 @@ fn note_on(
 }
 
 /// What a filed task needs from the task it comes from.
-struct Origin {
-    hive_id: HiveId,
-    title: String,
-    workspace: String,
-    priority: TaskPriority,
-    worker: Option<WorkerId>,
+pub(crate) struct Origin {
+    pub hive_id: HiveId,
+    pub title: String,
+    pub workspace: String,
+    pub priority: TaskPriority,
+    pub worker: Option<WorkerId>,
 }
 
-fn origin(transaction: &Transaction<'_>, task_id: TaskId) -> Result<Origin, TaskStoreError> {
+pub(crate) fn origin(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+) -> Result<Origin, TaskStoreError> {
     let (hive_id, title, workspace, priority, worker): (
         String,
         String,

@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-08
+- Amended by: ADR 0266. The same links also join a released task to the steps it
+  left, where the released task recorded commits of its own.
 - Decided by: the operator, in an interview on 2026-12-08. The spec records
   it as decision 8 (`docs/specs/blocked-scheduled-and-checks.md`): "When a
   task's work is split into its own tasks, the umbrella closes with links to

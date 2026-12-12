@@ -85,7 +85,7 @@ pub use release_cards::{
     RELEASE_CARD_WITHDRAWAL, ReleaseCardDue, ReleaseCardFiling, ReleaseCardTask,
 };
 mod review_merges;
-pub use review_merges::{MAX_REVIEW_MERGE_READS, ReviewMerge, ReviewMergeRead};
+pub use review_merges::{MAX_REVIEW_MERGE_READS, ReviewLanding, ReviewMerge, ReviewMergeRead};
 mod release_waits;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
@@ -121,6 +121,7 @@ mod ready_routing;
 mod shared_tasks;
 mod silent_rechecks;
 mod spare_workers;
+mod steps_left;
 mod task_block;
 mod task_checks;
 mod task_decision_links;
@@ -965,6 +966,10 @@ pub enum TaskStoreError {
     /// carry the work (ADR 0227).
     #[error("{0}")]
     InvalidSplit(String),
+    /// The steps a released task leaves, written wrongly, or on a record that
+    /// cannot carry them (ADR 0266). The message gives the way through.
+    #[error("{0}")]
+    InvalidStepsLeft(String),
     /// Queen deciding without naming what she relies on, or naming something
     /// that does not hold (ADR 0257). The message says which, with the form.
     #[error("{0}")]

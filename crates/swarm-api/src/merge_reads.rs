@@ -20,14 +20,18 @@
 //!   production record names a commit git places after its merge (ADR 0216).
 //!
 //! The same refs move Review work whose merge landed after its handoff on to
-//! Awaiting release (ADR 0226), with the same restraints: no fetch, no guess,
-//! and a squash or rebase merge leaves the work in Review for Queen.
+//! Awaiting release (ADR 0226), with the same restraints: no fetch, no guess.
+//! A squash counts there as it does here, when it landed after the last
+//! handoff (ADR 0266); a rebase leaves the work in Review for Queen.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use swarm_persistence::{ReleaseWaitDeployment, ReleaseWaitMerge, ReviewMerge};
+use swarm_domain::TaskCommitReport;
+use swarm_persistence::{
+    ReleaseWaitDeployment, ReleaseWaitMerge, ReviewLanding, ReviewMerge, ReviewMergeRead,
+};
 
 use crate::AppState;
 use crate::released_tasks::squash_carriers;
@@ -73,11 +77,16 @@ impl AppState {
             let Some(branch) = branch else {
                 continue;
             };
-            if !all_merged(workspace, &branch, &read.off_default_branch) {
+            let landing = if all_merged(workspace, &branch, &read.off_default_branch) {
+                ReviewLanding::Merged
+            } else if squashed_after_handoff(workspace, &branch, &read) {
+                ReviewLanding::Squashed
+            } else {
                 continue;
-            }
+            };
             let named = branch.strip_prefix("refs/remotes/").unwrap_or(&branch);
-            match store.record_review_merge(read.task_id, &read.off_default_branch, named) {
+            match store.record_review_merge(read.task_id, &read.off_default_branch, landing, named)
+            {
                 Ok(ReviewMerge::Parked) => {
                     tracing::info!(task = %read.task_id, "merged Review work now waits for its release");
                     self.control_room_notify.notify_waiters();
@@ -251,6 +260,31 @@ fn with_serving_deployment(
     }
 }
 
+/// Whether git shows that the build a deployment `reference` names does not
+/// hold all the work `report` recorded (ADR 0266).
+///
+/// This is the one case in which released work rightly goes on waiting. So it
+/// answers true only when git can say so: the recorded work has merged, git
+/// knows a commit the reference names, and that merge is in none of them. A
+/// reference that names no build, or a merge git cannot see, is not that.
+pub(crate) fn release_lacks_recorded_work(report: &TaskCommitReport, reference: &str) -> bool {
+    let workspace = Path::new(report.workspace.as_str());
+    let shas = report
+        .commits
+        .iter()
+        .map(|commit| commit.sha.clone())
+        .collect::<Vec<_>>();
+    let Some(ReleaseWaitMerge::Merged { merge_commit, .. }) =
+        default_branch(workspace).and_then(|branch| merge_of_stay(workspace, &branch, &shas))
+    else {
+        return false;
+    };
+    let held = named_commits(reference)
+        .filter_map(|named| is_ancestor(workspace, &merge_commit, named))
+        .collect::<Vec<_>>();
+    !held.is_empty() && !held.contains(&true)
+}
+
 /// The commit names a reference carries: words of 7 to 40 hex digits. Hex
 /// only, so none can be read as an option or a revision expression.
 fn named_commits(reference: &str) -> impl Iterator<Item = &str> {
@@ -312,6 +346,29 @@ fn merge_of_commit(workspace: &Path, branch: &str, commit: &str) -> Option<Commi
         time.trim().parse().ok()?,
         sha.to_owned(),
     ))
+}
+
+/// Whether a squash that landed after the task's last handoff carries all of
+/// its recorded work (ADR 0266).
+///
+/// ⚠️ THE TIME IS THE GUARD. A task can ship in parts: its first two pull
+/// requests are merged and recorded, and it is handed off again for the GO on
+/// a third, whose commits may not be recorded yet. Every commit it recorded has
+/// landed, and moving it on would take the third out of Queen's sight. What
+/// landed before the last handoff is not what that handoff asked about. Of 28
+/// reviews with a landed commit on 2026-12-12, this let 25 go and held the one
+/// such task, with 2 that were handed off a minute after their merge.
+fn squashed_after_handoff(workspace: &Path, branch: &str, read: &ReviewMergeRead) -> bool {
+    let commits = read
+        .off_default_branch
+        .iter()
+        .chain(&read.on_default_branch)
+        .cloned()
+        .collect::<Vec<_>>();
+    matches!(
+        merge_of_stay(workspace, branch, &commits),
+        Some(ReleaseWaitMerge::Merged { merged_at, .. }) if merged_at >= read.handed_off_at
+    )
 }
 
 /// Whether `name` is a commit name: 7 to 64 hex digits, so it cannot be read
@@ -711,9 +768,117 @@ mod tests {
         task.id
     }
 
+    /// A task whose pull request was squashed moves on once the squash is on
+    /// the remote default branch, through the worker's own record of it. One
+    /// handed off again after its squash asks about something else, so it
+    /// stays in Review (ADR 0266).
+    #[test]
+    fn a_squash_after_the_handoff_moves_review_work_on_and_one_before_it_does_not() {
+        use swarm_domain::{CommitRepositoryState, TaskState};
+        let repository = Repository::new();
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let shipped = review_of_branch(&store, &repository, "export");
+        let asks_again = review_of_branch(&store, &repository, "menu");
+        let state = crate::AppState::default().with_task_store(store.clone());
+        let handed_off_at = store
+            .review_merge_reads()
+            .unwrap()
+            .into_iter()
+            .map(|read| read.handed_off_at)
+            .max()
+            .unwrap();
+
+        for (task, branch, merged_at) in [
+            (shipped, "export", handed_off_at + 60),
+            (asks_again, "menu", handed_off_at - 3_600),
+        ] {
+            repository.git(&["merge", "--quiet", "--squash", branch]);
+            repository.git_at(&["commit", "--quiet", "-m", "squash"], merged_at);
+            let squash = repository.git(&["rev-parse", "HEAD"]);
+            let report = store.task_commit_report(task).unwrap().unwrap();
+            let mut commits = report.commits;
+            let mut landed = commits[0].clone();
+            landed.sha = squash;
+            landed.on_default_branch = Some(true);
+            commits.push(landed);
+            store
+                .record_task_commits(
+                    task,
+                    repository.path().to_str().unwrap(),
+                    CommitRepositoryState::Read,
+                    &commits,
+                    merged_at,
+                )
+                .unwrap();
+        }
+        state.move_merged_reviews();
+        assert_eq!(
+            store.get_task(shipped).unwrap().state,
+            TaskState::Review,
+            "squashed on this machine only"
+        );
+
+        repository.git(&["push", "--quiet", "origin", "main"]);
+        state.move_merged_reviews();
+        assert_eq!(
+            store.get_task(shipped).unwrap().state,
+            TaskState::AwaitingRelease
+        );
+        assert_eq!(
+            store.get_task(asks_again).unwrap().state,
+            TaskState::Review,
+            "it was handed off after that squash landed"
+        );
+    }
+
+    /// The one partial record that still leaves accepted work waiting: git
+    /// shows the build it names does not hold the recorded merge (ADR 0266).
+    #[test]
+    fn a_build_lacks_recorded_work_only_when_git_shows_it() {
+        use swarm_domain::{CommitRepositoryState, CommitVerdict, TaskCommit, TaskCommitReport};
+        let repository = Repository::new();
+        let before = repository.commit("before", 2_000);
+        let work = repository.commit("work", 3_000);
+        let after = repository.commit("after", 4_000);
+        repository.git(&["push", "--quiet", "origin", "main"]);
+        let local = repository.commit("not pushed", 5_000);
+        let report = |sha: &str| TaskCommitReport {
+            task_id: swarm_domain::TaskId::new(),
+            workspace: repository.path().to_str().unwrap().to_owned(),
+            repository_state: CommitRepositoryState::Read,
+            commits: vec![TaskCommit {
+                sha: sha.to_owned(),
+                verdict: CommitVerdict::Present,
+                subject: "work".into(),
+                changed_paths: vec!["src/work.rs".into()],
+                found_in: None,
+                on_default_branch: Some(true),
+            }],
+            reported_at: 4_500,
+        };
+        let lacks = |reference: &str| super::release_lacks_recorded_work(&report(&work), reference);
+
+        assert!(lacks(&format!("main {before}")), "a build before the merge");
+        assert!(!lacks(&format!("main {after}")), "a build that carries it");
+        assert!(
+            !lacks(&format!("was {before}, now {after}")),
+            "one of the commits it names carries it"
+        );
+        for silent in [
+            "run 47919211716",
+            "main 0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(!lacks(silent), "nothing git can place: {silent}");
+        }
+        assert!(
+            !super::release_lacks_recorded_work(&report(&local), &format!("main {before}")),
+            "work that has not merged is not shown missing from a build"
+        );
+    }
+
     /// Review work moves on when a merge carrying its commits reaches the
-    /// remote default branch, and not before. A squash merge carries none of
-    /// them, so its task stays in Review for Queen (ADR 0226).
+    /// remote default branch, and not before. A squash nobody recorded carries
+    /// none of them, so its task stays in Review for Queen (ADR 0226).
     #[test]
     fn review_work_moves_on_once_its_merge_reaches_the_remote_default_branch() {
         use swarm_domain::TaskState;

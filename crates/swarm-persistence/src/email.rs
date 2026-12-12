@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use std::fmt::Write as _;
 
+use crate::steps_left::{Leaving, Release};
 use crate::{
     ControlRoomEventKind, EMAIL_REPLY_FROM_REVIEW_SCHEMA_VERSION, TaskStore, TaskStoreError,
     insert_control_room_event, parse_domain_id, validate_description, validate_text,
@@ -645,7 +646,8 @@ impl TaskStore {
         reference: &str,
         deployed_at: i64,
     ) -> Result<TaskDeploymentRecord, TaskStoreError> {
-        self.record_deployment_delivering(task_id, environment, reference, deployed_at, true)
+        self.record_deployment_delivering(task_id, environment, reference, deployed_at, true, None)
+            .map(|(record, _)| record)
     }
 
     /// Records that PART of this task shipped, without claiming the task is done.
@@ -669,17 +671,19 @@ impl TaskStore {
         reference: &str,
         deployed_at: i64,
     ) -> Result<TaskDeploymentRecord, TaskStoreError> {
-        self.record_deployment_delivering(task_id, environment, reference, deployed_at, false)
+        self.record_deployment_delivering(task_id, environment, reference, deployed_at, false, None)
+            .map(|(record, _)| record)
     }
 
-    fn record_deployment_delivering(
+    pub(crate) fn record_deployment_delivering(
         &self,
         task_id: TaskId,
         environment: &str,
         reference: &str,
         deployed_at: i64,
         delivers_whole_task: bool,
-    ) -> Result<TaskDeploymentRecord, TaskStoreError> {
+        leaving: Option<Leaving<'_>>,
+    ) -> Result<(TaskDeploymentRecord, Vec<TaskId>), TaskStoreError> {
         let environment = environment.trim();
         let reference = reference.trim();
         // A STAGING RECORD NEVER COMPLETES A TASK (ADR 0213), whatever scope
@@ -695,6 +699,7 @@ impl TaskStore {
                 max: MAX_DEPLOYMENT_FIELD_BYTES,
             });
         }
+        let leaving = crate::steps_left::of_whole_work(leaving, delivers_whole_task)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let task_state = transaction
@@ -739,6 +744,9 @@ impl TaskStore {
                 i64::from(delivers_whole_task)
             ],
         )?;
+        if leaving.is_some() {
+            crate::steps_left::make_whole(&transaction, task_id, environment, reference)?;
+        }
         let (record, saved_whole_task) = transaction.query_row(
             "SELECT id, task_id, environment, reference, deployed_at, recorded_at, delivers_whole_task
              FROM task_deployments
@@ -761,6 +769,12 @@ impl TaskStore {
             delivers_whole_task,
             deployed_at,
         )?;
+        let release = Release {
+            environment,
+            reference,
+        };
+        let carriers =
+            crate::steps_left::file(&transaction, task_id, leaving, release, record.recorded_at)?;
         // AWAITING RELEASE SETTLES ITSELF HERE, and this is the whole point of
         // the state. Work parked waiting to ship has already been accepted; the
         // only open question was whether it shipped, and this call answers it.
@@ -787,34 +801,9 @@ impl TaskStore {
         {
             settle_released_work(&transaction, task_id, environment, reference, deployed_at)?;
         }
-        // A DEPLOYMENT CONTRADICTS AN UNAPPROVED CLAIM THAT NOTHING SHIPPED,
-        // and the contradiction is knowable here rather than by someone
-        // stumbling on it later.
-        //
-        // Five tasks on this board carry both right now, none ever looked at.
-        // The sharpest still says "PR #418 is open" for work that merged and
-        // deployed — and that task was later cited as the gate for the step
-        // after it. The record says nothing shipped.
-        //
-        // Superseding is a statement of fact, not a judgement: the claim was
-        // that nothing shipped, and something did. It is deliberately narrow —
-        // an APPROVED exemption is untouched, because Queen accepted that
-        // argument and quietly rewriting an accepted decision is a different
-        // and worse act than leaving a stale claim standing.
-        //
-        // The reason is preserved and prefixed rather than replaced. It was
-        // true when written, and what it said is how anyone later understands
-        // why the task looked finished without shipping anything.
-        transaction.execute(
-            "UPDATE task_completion_exemptions
-                SET reason = 'SUPERSEDED by a recorded deployment. The claim below was true when it was made:'
-                             || char(10) || reason,
-                    superseded_at = ?2
-              WHERE task_id = ?1 AND approved_at IS NULL AND superseded_at IS NULL",
-            params![task_id.to_string(), deployed_at],
-        )?;
+        supersede_unapproved_exemption(&transaction, task_id, deployed_at)?;
         transaction.commit()?;
-        Ok(record)
+        Ok((record, carriers))
     }
 
     /// Creates one reviewed reply draft once the linked work is deployed and
@@ -2367,6 +2356,40 @@ fn settle_released_work(
     // This deployment has started the checks it names. Any left named another
     // environment, which the change reached no later than this one.
     crate::task_checks::settle_closed(transaction, task_id, TaskState::Completed, deployed_at)
+}
+
+/// A DEPLOYMENT CONTRADICTS AN UNAPPROVED CLAIM THAT NOTHING SHIPPED,
+/// and the contradiction is knowable here rather than by someone
+/// stumbling on it later.
+///
+/// Five tasks on this board carry both right now, none ever looked at.
+/// The sharpest still says "PR #418 is open" for work that merged and
+/// deployed — and that task was later cited as the gate for the step
+/// after it. The record says nothing shipped.
+///
+/// Superseding is a statement of fact, not a judgement: the claim was
+/// that nothing shipped, and something did. It is deliberately narrow —
+/// an APPROVED exemption is untouched, because Queen accepted that
+/// argument and quietly rewriting an accepted decision is a different
+/// and worse act than leaving a stale claim standing.
+///
+/// The reason is preserved and prefixed rather than replaced. It was
+/// true when written, and what it said is how anyone later understands
+/// why the task looked finished without shipping anything.
+fn supersede_unapproved_exemption(
+    transaction: &rusqlite::Transaction<'_>,
+    task_id: TaskId,
+    deployed_at: i64,
+) -> Result<(), TaskStoreError> {
+    transaction.execute(
+        "UPDATE task_completion_exemptions
+            SET reason = 'SUPERSEDED by a recorded deployment. The claim below was true when it was made:'
+                         || char(10) || reason,
+                superseded_at = ?2
+          WHERE task_id = ?1 AND approved_at IS NULL AND superseded_at IS NULL",
+        params![task_id.to_string(), deployed_at],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ import TaskSplitList from "./TaskSplitList";
 
 afterEach(cleanup);
 
-test("a split task links each task its work was split into (ADR 0227)", () => {
+test("a closed task links each task that carries on its work (ADR 0227, 0266)", () => {
   const task = {
     state: "completed",
     split_into: [
@@ -15,7 +15,7 @@ test("a split task links each task its work was split into (ADR 0227)", () => {
   } as Task;
   const onOpenTask = vi.fn();
   render(<TaskSplitList task={task} onOpenTask={onOpenTask} />);
-  expect(screen.getByText("Split into 2 tasks")).toBeVisible();
+  expect(screen.getByText("Carried on in 2 tasks")).toBeVisible();
   expect(screen.getByText("awaiting release")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "The export email" }));
   expect(onOpenTask).toHaveBeenCalledExactlyOnceWith("email");

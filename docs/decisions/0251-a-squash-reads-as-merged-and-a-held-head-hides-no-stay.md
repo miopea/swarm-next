@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-11
+- Amended by: ADR 0266. The head is read past work that production already
+  runs, and a hold no longer covers such work.
 - Decided by: the operator, who said on 2026-12-11 that a lot of work is stuck
   in Awaiting Release and that they do not want to fix Queen by hand. Queen
   routed the work ahead of the rest of her scope.
