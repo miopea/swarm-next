@@ -3,8 +3,6 @@
 /// Shared constants rather than three string literals, because the offer, the
 /// execution and the loop guard must agree exactly. They did not: the action was
 /// offered in two places and executed in none.
-const PARKED_WORK_QUESTION_TITLE: &str = "Work left parked by an answer";
-const RELEASE_PARKED_WORK_ACTION: &str = "Release them to the queue";
 /// The reason recorded when the operator assigns a task to one named worker
 /// in a shared repository (ADR 0198, Decision 7).
 const OPERATOR_PIN_REASON: &str = "chosen by the operator";
@@ -43,8 +41,9 @@ use swarm_domain::{
     WorkerSessionId, validate_must_not_touch,
 };
 use swarm_persistence::{
-    FollowedApproval, NewDecisionRequest, RefusalWording, RefusedCommand, RefusedCommandFiling,
-    TaskFiling, TaskStore, TaskStoreError, UnansweredPrompt,
+    FollowedApproval, NewDecisionRequest, PARKED_WORK_QUESTION_TITLE, RELEASE_PARKED_WORK_ACTION,
+    RefusalWording, RefusedCommand, RefusedCommandFiling, TaskFiling, TaskStore, TaskStoreError,
+    UnansweredPrompt,
 };
 use thiserror::Error;
 
@@ -5396,82 +5395,35 @@ impl TaskService {
         let resolved = self
             .store
             .resolve_decision_request_with_images(id, action, note, surface, images)?;
-        self.release_blocks_this_answer_freed(&resolved);
-        self.ask_about_blocks_this_answer_left_parked(&resolved);
+        self.return_work_this_answer_left_parked(&resolved);
         Ok(resolved)
     }
 
-    /// Carries out "Release them to the queue" instead of merely recording it.
-    ///
-    /// ⚠️ THE ACTION WAS OFFERED AND NEVER EXECUTED, WHICH IS WHY THE CARD CAME
-    /// BACK. Measured on this Hive 2026-09-21: fourteen "Work left parked by an
-    /// answer" decisions, four of them inside seventeen seconds — 17:25:16,
-    /// :22, :27 and :33 — every one answered "Release them to the queue", every
-    /// one about the SAME task, each spawning the next within six seconds. The
-    /// operator's report was "This needs you keeps coming back. I tell ur to
-    /// release to the queue", and they were pressing a button that did nothing.
-    ///
-    /// A recorded answer that performs no act is worse than no button: it reads
-    /// as done, and the only evidence otherwise is the question returning.
-    fn release_blocks_this_answer_freed(&self, resolved: &DecisionRequest) {
-        if resolved.resolution_action.as_deref() != Some(RELEASE_PARKED_WORK_ACTION) {
-            return;
-        }
-        let Ok(parked) = self.store.blocks_left_parked_by_resolving(resolved.id) else {
-            return;
-        };
-        for task in parked {
-            // Ready rather than Active: releasing returns work to the queue for
-            // routing, which is what the button says. Starting it would be a
-            // different and larger claim about who should do it.
-            if let Err(error) = self.store.transition_task(task, TaskState::Ready) {
-                tracing::warn!(
-                    message = %error,
-                    decision = %resolved.id,
-                    %task,
-                    "parked work could not be released to the queue"
-                );
-            }
-        }
-    }
-
-    /// Asks the operator about work their answer has just left with no way back.
+    /// Puts back in the queue the blocked work this answer left with nothing
+    /// to bring it back (ADR 0281).
     ///
     /// ⚠️ THE MOMENT AN ANSWER ARRIVES IS WHEN A BLOCK CAN STOP BEING A WAIT.
-    /// A task blocked on a PENDING decision is waiting correctly — the board can
-    /// see what will end it. The instant the operator replies, the event it
-    /// waited for has happened and the task is parked on an answer instead. Its
-    /// row does not change, its state does not change, and so nothing notices.
-    /// Measured: five tasks linked to a decision at 12:52 while it was pending,
-    /// which resolved at 20:06 seven hours later, and sat invisible afterwards.
+    /// A task blocked on a pending decision is waiting correctly: the board can
+    /// see what will end it. The instant the operator replies, that has
+    /// happened, and its row does not change, so nothing notices. Swarm used to
+    /// ask the operator what to do with it, and the answer was the same 79
+    /// times of 79.
+    ///
+    /// Not returned here: work that comes back by itself, which the
+    /// coordination pass does with its own note; and work whose answer said to
+    /// wait, which the store asked about in the same transaction, so it now
+    /// waits on that card. Pressing Release on that card returns all of it.
     ///
     /// ⚠️ A FAILURE HERE MUST NEVER FAIL THE OPERATOR'S ANSWER. Their resolution
     /// is already committed before this runs, and every outcome below is
-    /// swallowed with a warning. Refusing to record an answer because some third
-    /// task's bookkeeping is incomplete would be a far worse defect than the one
-    /// this fixes.
-    ///
-    /// ONE QUESTION FOR THE BATCH, not one per task. The failure this addresses
-    /// is work nobody can see; replacing it with a queue of near-identical cards
-    /// would be the same silence wearing a different coat.
-    fn ask_about_blocks_this_answer_left_parked(&self, resolved: &DecisionRequest) {
-        // ⚠️ DO NOT ASK ABOUT THE CONSEQUENCES OF YOUR OWN QUESTION. This check
-        // raises a follow-up LINKED TO the parked task, which makes that
-        // follow-up a gate on the same task — so resolving it re-triggers this
-        // check, which raises another, forever. That is the loop the operator
-        // hit, and the card's own self-referential title said so: "Answering
-        // 'Work left parked by an answer' left 1 blocked task(s)".
-        //
-        // Belt and braces beside the release above. Releasing moves the task out
-        // of Blocked so there is nothing left to find — but the OTHER option,
-        // "Keep them parked and set a revisit date", has no way to record a date
-        // here, so without this guard that branch would loop exactly as before.
-        if resolved.title == PARKED_WORK_QUESTION_TITLE {
+    /// swallowed with a warning.
+    fn return_work_this_answer_left_parked(&self, resolved: &DecisionRequest) {
+        let asked = resolved.title == PARKED_WORK_QUESTION_TITLE;
+        if asked && resolved.resolution_action.as_deref() != Some(RELEASE_PARKED_WORK_ACTION) {
             return;
         }
-        let parked = match self.store.blocks_left_parked_by_resolving(resolved.id) {
-            Ok(parked) if !parked.is_empty() => parked,
-            Ok(_) => return,
+        let parked = match self.store.work_left_parked_by(resolved.id) {
+            Ok(parked) => parked,
             Err(error) => {
                 tracing::warn!(
                     message = %error,
@@ -5481,59 +5433,45 @@ impl TaskService {
                 return;
             }
         };
-        let Ok(Some(queen)) = self.store.queen_worker_id() else {
+        if !asked
+            && !parked.is_empty()
+            && swarm_domain::answer_says_to_wait(
+                resolved.resolution_action.as_deref().unwrap_or_default(),
+                &resolved.resolution_note,
+            )
+        {
             tracing::warn!(
                 decision = %resolved.id,
                 parked = parked.len(),
-                "an answer left work parked and there is no Queen to raise it to"
+                "an answer says to wait, but the card about its work could not be filed, so the work goes back to the queue"
             );
-            return;
+        }
+        // They pressed it themselves, so the morning notice does not tell them.
+        let note = if asked {
+            format!(
+                "Released to the queue by the operator, on decision {}.",
+                resolved.id
+            )
+        } else {
+            TaskStore::returned_by_an_answer_note(resolved)
         };
-        let titles = parked
-            .iter()
-            .filter_map(|task| self.store.get_task(*task).ok())
-            .map(|task| format!("- {} ({})", task.title, task.id))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let summary = format!(
-            "Answering \"{}\" left {} blocked task(s) with nothing left to wait for. \
-             The decision they were gated on is now resolved, so no event will \
-             bring them back. Give them a date or release them.\n{titles}",
-            resolved.title,
-            parked.len()
-        );
-        let actions = vec![
-            RELEASE_PARKED_WORK_ACTION.to_owned(),
-            "Keep them parked and set a revisit date".to_owned(),
-        ];
-        if let Err(error) = self.store.create_decision_request(&NewDecisionRequest {
-            requesting_worker_id: queen,
-            task_id: parked.first().copied(),
-            kind: swarm_domain::DecisionRequestKind::Input,
-            urgency: swarm_domain::DecisionUrgency::Normal,
-            title: PARKED_WORK_QUESTION_TITLE,
-            summary: &summary,
-            reason: "A block whose only recorded gate was this decision has no terminating \
-                     condition now that it is answered. Nothing will fire to raise it again.",
-            risk: "Left as is, these tasks are invisible until somebody happens to remember \
-                   them, which is the failure this check exists to prevent.",
-            evidence: &summary,
-            suggested_action: RELEASE_PARKED_WORK_ACTION,
-            allowed_actions: &actions,
-            // Neither option is the operator doing the work themselves; both
-            // route the tasks back. Nothing here should park.
-            operator_actions: &[],
-            questions: &[],
-            deadline: None,
-            requested_command: None,
-            requested_script: None,
-        }) {
-            tracing::warn!(
-                message = %error,
-                decision = %resolved.id,
-                parked = parked.len(),
-                "an answer left work parked and the follow-up question could not be raised"
-            );
+        for left in parked {
+            if left.comes_back && !asked {
+                continue;
+            }
+            // Ready rather than Active: this returns work to the queue.
+            // Starting it would be a larger claim about who should do it.
+            if let Err(error) =
+                self.store
+                    .transition_task_with_note(left.task, TaskState::Ready, &note)
+            {
+                tracing::warn!(
+                    message = %error,
+                    decision = %resolved.id,
+                    task = %left.task,
+                    "parked work could not go back to the queue"
+                );
+            }
         }
     }
 
@@ -6045,10 +5983,10 @@ mod tests {
             .transition_task(task.id, TaskState::Blocked)
             .unwrap();
 
-        // Answering the gate leaves the work with nothing to wait for, so the
-        // check asks about it. That part is correct and stays.
+        // The answer says to wait, so Swarm asks about the work it stops
+        // (ADR 0281).
         service
-            .resolve_operator_decision(gate.id, "Proceed", "", "control_room")
+            .resolve_operator_decision(gate.id, "Proceed", "But not yet.", "control_room")
             .unwrap();
         let asked = service
             .store
@@ -6131,7 +6069,7 @@ mod tests {
             .transition_task(task.id, TaskState::Blocked)
             .unwrap();
         service
-            .resolve_operator_decision(gate.id, "Proceed", "", "control_room")
+            .resolve_operator_decision(gate.id, "Proceed", "Hold it until Monday.", "control_room")
             .unwrap();
         let asked = service
             .store
@@ -6150,10 +6088,28 @@ mod tests {
             )
             .unwrap();
 
+        // The card was what it waited on. Unchanged, the next pass would have
+        // brought it straight back, whatever the button said.
+        assert!(
+            service
+                .store
+                .resume_cleared_waits(i64::MAX / 2)
+                .unwrap()
+                .resumed
+                .is_empty()
+        );
+        let kept = service.store.get_task(task.id).unwrap();
         assert_eq!(
-            service.store.get_task(task.id).unwrap().state,
+            kept.state,
             TaskState::Blocked,
             "keeping it parked must leave it parked"
+        );
+        let wait = kept.wait.expect("and somebody owes it a date");
+        assert_eq!(wait.kind, swarm_domain::TaskWaitKind::Queen);
+        assert!(
+            wait.needs.contains(&asked.id.to_string()),
+            "Queen finds what the operator said: {}",
+            wait.needs
         );
         let pending = service
             .store
@@ -7532,15 +7488,246 @@ mod tests {
             .find(|request| request.title == "Work left parked by an answer")
             .expect("the follow-up question exists");
         assert!(
-            raised.summary.contains(&task.id.to_string()),
-            "it must name the task it is about: {}",
-            raised.summary
+            raised.summary.contains("\"Parked by an answer\"")
+                && raised.reason.contains(&task.id.to_string()),
+            "it must name the task it is about: {} {}",
+            raised.summary,
+            raised.reason
         );
         assert_eq!(
             service.store.get_task(task.id).unwrap().state,
             TaskState::Blocked,
             "the task STAYS PARKED — only the question comes back"
         );
+    }
+
+    /// Blocks `task` on Queen, as its worker does when it needs her word.
+    fn wait_on_queen(service: &TaskService, task: TaskId) {
+        service
+            .store
+            .change_block_wait(
+                task,
+                "Waiting on: Queen\nNeeds: a go for the second half",
+                &TaskActivityActor::system(),
+            )
+            .unwrap();
+    }
+
+    /// An answer that does not say to wait sends the work back to the queue,
+    /// and no card asks what the operator answered the same way 79 times of 79
+    /// (ADR 0281). The worker reads what they said from the note.
+    #[test]
+    fn an_answer_puts_the_work_it_left_parked_back_in_the_queue_without_asking() {
+        let (service, queen, worker) = setup();
+        let task = service
+            .create_task(
+                AgentPrincipal::from(&queen),
+                "Parked by an answer",
+                "",
+                TaskPriority::Normal,
+                &worker.workspace,
+            )
+            .unwrap();
+        let decision = park_on_a_pending_decision(&service, &queen, &worker, task.id);
+        wait_on_queen(&service, task.id);
+        let before = service.store.list_decision_requests().unwrap().len();
+
+        service
+            .resolve_operator_decision(decision, "Release it", "", "test")
+            .unwrap();
+
+        assert_eq!(
+            service.store.list_decision_requests().unwrap().len(),
+            before,
+            "nobody is asked"
+        );
+        assert_eq!(
+            service.store.get_task(task.id).unwrap().state,
+            TaskState::Ready
+        );
+        let note = service
+            .store
+            .list_task_activity(task.id, 50)
+            .unwrap()
+            .events
+            .into_iter()
+            .filter(|entry| entry.to_state == Some(TaskState::Ready))
+            .max_by_key(|entry| entry.sequence)
+            .unwrap()
+            .note;
+        assert!(
+            note.contains("they answered \"Park or release?\" with \"Release it\""),
+            "{note}"
+        );
+    }
+
+    /// A block that waited for the card itself comes back by itself, with the
+    /// coordination pass's own note. The check used to race that pass, and
+    /// asked about the tasks it reached first.
+    #[test]
+    fn work_that_waited_on_the_card_itself_is_left_to_come_back_by_itself() {
+        let (service, queen, worker) = setup();
+        let task = service
+            .create_task(
+                AgentPrincipal::from(&queen),
+                "Waits on the card",
+                "",
+                TaskPriority::Normal,
+                &worker.workspace,
+            )
+            .unwrap();
+        let decision = park_on_a_pending_decision(&service, &queen, &worker, task.id);
+        let before = service.store.list_decision_requests().unwrap().len();
+
+        service
+            .resolve_operator_decision(decision, "Release it", "", "test")
+            .unwrap();
+
+        assert_eq!(
+            service.store.list_decision_requests().unwrap().len(),
+            before
+        );
+        assert_eq!(
+            service.store.resume_cleared_waits(3_000).unwrap().resumed,
+            [task.id]
+        );
+    }
+
+    /// What the operator said they would do themselves waits on them, in Needs
+    /// you with Done. Three times in 21 days the card asked about exactly that,
+    /// a moment after they had said so.
+    #[test]
+    fn work_the_operator_took_on_themselves_is_not_put_back_or_asked_about() {
+        let (service, queen, worker) = setup();
+        let task = service
+            .create_task(
+                AgentPrincipal::from(&queen),
+                "Needs a sign-in",
+                "",
+                TaskPriority::Normal,
+                &worker.workspace,
+            )
+            .unwrap();
+        for state in [TaskState::Ready, TaskState::Active] {
+            service.store.transition_task(task.id, state).unwrap();
+        }
+        let actions = vec!["I will sign in later".to_owned()];
+        let card = service
+            .store
+            .create_decision_request(&NewDecisionRequest {
+                requesting_worker_id: worker.id,
+                task_id: Some(task.id),
+                kind: swarm_domain::DecisionRequestKind::Help,
+                urgency: swarm_domain::DecisionUrgency::Normal,
+                title: "Please sign in",
+                summary: "Fixture.",
+                reason: "Fixture.",
+                risk: "",
+                evidence: "",
+                suggested_action: "",
+                allowed_actions: &actions,
+                operator_actions: &actions,
+                questions: &[],
+                deadline: None,
+                requested_command: None,
+                requested_script: None,
+            })
+            .unwrap();
+        let before = service.store.list_decision_requests().unwrap().len();
+
+        service
+            .resolve_operator_decision(card.id, &actions[0], "", "test")
+            .unwrap();
+
+        assert_eq!(
+            service.store.list_decision_requests().unwrap().len(),
+            before,
+            "they are not asked what becomes of it"
+        );
+        let held = service.store.get_task(task.id).unwrap();
+        assert_eq!(held.state, TaskState::Blocked);
+        assert_eq!(
+            held.wait.unwrap().kind,
+            swarm_domain::TaskWaitKind::OperatorAction
+        );
+    }
+
+    /// One card for everything an answer that says to wait has stopped, and
+    /// its one answer settles all of it.
+    #[test]
+    fn one_card_settles_everything_an_answer_that_says_to_wait_has_stopped() {
+        let (service, queen, worker) = setup();
+        let queen_principal = AgentPrincipal::from(&queen);
+        let [first, second] = ["The first", "The second"].map(|title| {
+            service
+                .create_task(
+                    queen_principal,
+                    title,
+                    "",
+                    TaskPriority::Normal,
+                    &worker.workspace,
+                )
+                .unwrap()
+                .id
+        });
+        let decision = park_on_a_pending_decision(&service, &queen, &worker, first);
+        for state in [TaskState::Ready, TaskState::Blocked] {
+            service.store.transition_task(second, state).unwrap();
+        }
+        let revision = service
+            .store
+            .queen_task_review_evidence(second)
+            .unwrap()
+            .evidence_revision;
+        service
+            .store
+            .add_task_decision_link(
+                second,
+                decision,
+                "The same question.",
+                &revision,
+                &TaskActivityActor::worker(queen.id),
+                2_000,
+            )
+            .unwrap();
+
+        service
+            .resolve_operator_decision(decision, "Keep parked", "", "test")
+            .unwrap();
+        let asked = service
+            .store
+            .list_decision_requests()
+            .unwrap()
+            .into_iter()
+            .filter(|card| card.title == PARKED_WORK_QUESTION_TITLE)
+            .collect::<Vec<_>>();
+        assert_eq!(asked.len(), 1);
+        for task in [first, second] {
+            assert!(
+                asked[0].reason.contains(&task.to_string()),
+                "{}",
+                asked[0].reason
+            );
+        }
+        assert!(
+            service
+                .store
+                .resume_cleared_waits(3_000)
+                .unwrap()
+                .resumed
+                .is_empty(),
+            "the card holds both"
+        );
+
+        service
+            .resolve_operator_decision(asked[0].id, RELEASE_PARKED_WORK_ACTION, "", "test")
+            .unwrap();
+        for task in [first, second] {
+            assert_eq!(
+                service.store.get_task(task).unwrap().state,
+                TaskState::Ready
+            );
+        }
     }
 
     /// A former draft blocked behind a decision goes back to Queen when the

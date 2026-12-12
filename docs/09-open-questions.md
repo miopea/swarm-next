@@ -1,16 +1,5 @@
 # Open product questions
 
-## Whether a held release still asks the operator — December 12, 2026
-
-Queen can now record the task that a release waits for (ADR 0280). While it
-waits, nobody else is chased about it.
-
-Open: should the operator's card still come an hour past the limit? They chose
-that card as the floor under all merged work (ADR 0205), so it still comes. It
-now says what the release waits for, and that Release it sends the work out
-without it. The other choice is no card while a recorded hold stands, because
-the needed task has limits of its own.
-
 ## When a change Swarm makes to itself is accepted — December 12, 2026
 
 Swarm has nothing that changes its own rules, prompts or playbooks, and

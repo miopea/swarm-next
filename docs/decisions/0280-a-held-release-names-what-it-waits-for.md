@@ -1,6 +1,7 @@
 # 0280 — A held release names what it waits for
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0281 (held work raises no card to the
+  operator while its hold stands)
 - Date: 2026-12-12
 - Decided by: the builder, on a task Queen filed after one such wait was missed.
   The operator's standing words are "we are still seeing friction at the
@@ -74,8 +75,8 @@ tasks of one release could stop each other for good.
 The operator's card after a missed limit is not changed. They chose it as the
 floor under all merged work (ADR 0205). On held work it now says what the
 release waits for, and that Release it sends the work out without it. Whether
-such a card should come at all is theirs to say, and is in
-`docs/09-open-questions.md`.
+such a card should come at all was theirs to say. They chose that it should not
+(ADR 0281).
 
 ## Alternatives not chosen
 
