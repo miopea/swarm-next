@@ -66,14 +66,14 @@ fn days(since: i64, at: i64) -> String {
     }
 }
 
-/// `lines` under `head`, cut to what a notice carries, naming how many were
-/// left out and where to find them.
-fn body(head: &str, lines: &[String], rest_where: &str) -> String {
+/// `lines` under `head`, cut to `most` bytes, naming how many were left out
+/// and where to find them.
+fn body(head: &str, lines: &[String], rest_where: &str, most: usize) -> String {
     let mut text = head.to_owned();
     let mut shown = 0;
     for line in lines.iter().take(MAX_ITEMS) {
         // Room for the line, its break and the closing count.
-        if text.len() + line.len() + 200 > NOTICE_BODY_MAX_BYTES {
+        if text.len() + line.len() + 200 > most {
             break;
         }
         text.push('\n');
@@ -90,9 +90,10 @@ fn title(text: &str) -> String {
     text.chars().take(NOTICE_TITLE_MAX_CHARS).collect()
 }
 
-/// What waited on the operator: what still does after a day, then the prompts
+/// What waited on the operator: what still does after a day; the prompts
 /// nobody answered since the morning before, which Swarm answered no (ADR
-/// 0275). `None` when there is neither.
+/// 0275); and the parked work their answers put back in the queue, which
+/// Swarm used to ask about (ADR 0281). `None` when there is none of it.
 fn waiting_notice(
     tx: &Transaction<'_>,
     waits: &[OperatorWait],
@@ -101,43 +102,62 @@ fn waiting_notice(
 ) -> Result<Option<(String, String)>, TaskStoreError> {
     let waiting = waiting_lines(tx, waits, morning)?;
     let (unanswered, prompts) = crate::unanswered_prompts::summary_lines(tx, previous, morning)?;
-    let said_no = match unanswered {
-        1 => "Swarm answered no to 1 prompt".to_owned(),
-        count => format!("Swarm answered no to {count} prompts"),
-    };
-    let waited = match waiting.len() {
-        1 => "1 thing has waited on you a day or more".to_owned(),
-        count => format!("{count} things have waited on you a day or more"),
-    };
-    let (heading, text) = match (waiting.is_empty(), prompts.is_empty()) {
-        (true, true) => return Ok(None),
-        (false, true) => (waited, String::new()),
-        (true, false) => (format!("{said_no} nobody answered"), String::new()),
-        (false, false) => (format!("{waited}, and {said_no}"), "\n\n".to_owned()),
-    };
-    let text = if waiting.is_empty() {
-        text
-    } else {
-        body(
+    let returned = crate::parked_answers::summary_lines(tx, previous, morning)?;
+    // Each list that is there gets an equal share of what a notice holds, so
+    // one long list cannot leave the others out.
+    let lists = [&waiting, &prompts, &returned];
+    let share = NOTICE_BODY_MAX_BYTES / lists.iter().filter(|list| !list.is_empty()).count().max(1);
+    let mut heading: Vec<String> = Vec::new();
+    let mut sections: Vec<String> = Vec::new();
+    if !waiting.is_empty() {
+        heading.push(match waiting.len() {
+            1 => "1 thing has waited on you a day or more".to_owned(),
+            count => format!("{count} things have waited on you a day or more"),
+        });
+        sections.push(body(
             "As of this morning, oldest first. This list decides nothing: answer each in Needs you.\n",
             &waiting,
             "in Needs you",
-        ) + &text
-    };
-    let text = if prompts.is_empty() {
-        text
-    } else {
-        body(
-            &format!(
-                "{text}Nobody answered these prompts in 30 minutes, so Swarm answered no and the \
-                 worker went on without it (ADR 0275). What it could not read or run is on its \
-                 task.\n"
-            ),
+            share,
+        ));
+    }
+    if !prompts.is_empty() {
+        let said_no = match unanswered {
+            1 => "Swarm answered no to 1 prompt".to_owned(),
+            count => format!("Swarm answered no to {count} prompts"),
+        };
+        heading.push(if waiting.is_empty() && returned.is_empty() {
+            format!("{said_no} nobody answered")
+        } else {
+            said_no
+        });
+        sections.push(body(
+            "Nobody answered these prompts in 30 minutes, so Swarm answered no and the worker \
+             went on without it (ADR 0275). What it could not read or run is on its task.\n",
             &prompts,
             "in task history",
-        )
+            share,
+        ));
+    }
+    if !returned.is_empty() {
+        heading.push(match returned.len() {
+            1 => "1 task is back in the queue".to_owned(),
+            count => format!("{count} tasks are back in the queue"),
+        });
+        sections.push(body(
+            "You answered the card these stopped on, and nothing else would have brought them \
+             back, so Swarm put them in the queue without asking (ADR 0281).\n",
+            &returned,
+            "in task history",
+            share,
+        ));
+    }
+    let heading = match heading.as_slice() {
+        [] => return Ok(None),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{}, and {last}", first.join(", ")),
     };
-    Ok(Some((title(&heading), text)))
+    Ok(Some((title(&heading), sections.join("\n\n"))))
 }
 
 /// Every card of the operator's, and every operator wait, that had waited a
@@ -466,6 +486,7 @@ fn queen_notice(
             &format!("{head}\n\nOn the word of a worker you named (ADR 0274):"),
             &asked,
             "in task history",
+            NOTICE_BODY_MAX_BYTES,
         )
     };
     let head = if undone.is_empty() {
@@ -475,6 +496,7 @@ fn queen_notice(
             &format!("{head}\n\nUndone (ADR 0259):"),
             &undone,
             "in task history",
+            NOTICE_BODY_MAX_BYTES,
         )
     };
     let text = if failures.is_empty() {
@@ -484,6 +506,7 @@ fn queen_notice(
             &format!("{head}\n\nWhat failed:"),
             &failures,
             "in task history",
+            NOTICE_BODY_MAX_BYTES,
         )
     };
     Ok(Some((
@@ -838,6 +861,83 @@ mod tests {
         let card = body.find("Rename the shop?").expect(&body);
         let prompt = body.find("- Shop: Bash, on").expect(&body);
         assert!(card < prompt, "{body}");
+    }
+
+    /// ADR 0281: the operator chose "Return it to the queue, tell me", so the
+    /// notice names each task their answer put back and the card they answered.
+    #[test]
+    fn each_morning_lists_the_work_an_answer_put_back_in_the_queue() {
+        let hive = hive(true);
+        let returned = |title: &str, card_title: &str, at: i64| {
+            let task = working(&hive, title);
+            let asked = card(&hive, Some(task), card_title, at - 3600);
+            hive.store
+                .transition_task_with_note(
+                    task,
+                    TaskState::Blocked,
+                    "Waiting on: Queen\nNeeds: a go for the second half",
+                )
+                .unwrap();
+            let answered = hive
+                .store
+                .resolve_decision_request(asked, "Use the first", "", "test")
+                .unwrap();
+            hive.store
+                .transition_task_with_note(
+                    task,
+                    TaskState::Ready,
+                    &TaskStore::returned_by_an_answer_note(&answered),
+                )
+                .unwrap();
+            sql(
+                &hive.store,
+                "UPDATE task_activity SET occurred_at = ?2
+                 WHERE task_id = ?1 AND from_state = 'blocked'",
+                rusqlite::params![task.to_string(), at],
+            );
+        };
+        returned("Older work", "An older question?", morning() - DAY - 60);
+        returned("Checkout rework", "Which provider?", morning() - 8 * 3600);
+
+        hive.store.post_daily_notices(morning() + 60).unwrap();
+        let (title, body) = notices(&hive.store).remove(0);
+        assert_eq!(title, "1 task is back in the queue");
+        assert!(
+            body.contains("- Checkout rework: you answered \"Which provider?\"."),
+            "{body}"
+        );
+        assert!(!body.contains("Older work"), "told already: {body}");
+
+        // A day with all three says each in turn.
+        unanswered(&hive, "Bash", morning() + 3600);
+        card(&hive, None, "Rename the shop?", morning() - 3600);
+        returned("The menu", "Which menu?", morning() + 2 * 3600);
+        hive.store.post_daily_notices(morning() + DAY + 60).unwrap();
+        let (title, body) = notices(&hive.store).pop().unwrap();
+        assert_eq!(
+            title,
+            "1 thing has waited on you a day or more, Swarm answered no to 1 prompt, and 1 task \
+             is back in the queue"
+        );
+        let at = |text: &str| body.find(text).expect(&body);
+        assert!(
+            at("Rename the shop?") < at("- Shop: Bash")
+                && at("- Shop: Bash") < at("- The menu: you answered \"Which menu?\"."),
+            "{body}"
+        );
+    }
+
+    /// Three long lists share one notice, which is refused whole when it is
+    /// over its limit: each says how many it left out.
+    #[test]
+    fn long_lists_share_one_notice() {
+        use super::{NOTICE_BODY_MAX_BYTES, body};
+        let line = format!("- {}", "é".repeat(230));
+        let lines = vec![line; 60];
+        let share = NOTICE_BODY_MAX_BYTES / 3;
+        let one = body("Head.\n", &lines, "in task history", share);
+        assert!(one.ends_with("more in task history."), "{one}");
+        assert!([one.as_str(); 3].join("\n\n").len() <= NOTICE_BODY_MAX_BYTES);
     }
 
     /// The same merge sent twice is one. The same deploy text sent twice on

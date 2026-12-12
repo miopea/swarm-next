@@ -11,8 +11,9 @@
   - "Both": raise a row when another task is recorded as waiting on the merged
     work, 30 minutes after the merge, and also when a repository's slow tail
     is passed.
-- Amended by: ADR 0205. An hour past the same threshold, Swarm files the
-  operator one card for the release line, whose Release it is their go.
+- Amended by: ADR 0205 and ADR 0281. A day past the same threshold, when Queen
+  has neither given a go nor recorded what holds it, Swarm files the operator
+  one card for the release line, whose Release it is their go.
 - Amended by: ADR 0278. A row makes its task Queen's, and the operator's answer
   to a card that names the task ends it.
 - Amended by: ADR 0280. Work whose release waits for a task Queen named raises

@@ -3162,9 +3162,10 @@ impl AppState {
     }
 
     /// Names merged work that has waited too long for its release to Queen,
-    /// and reminds whoever releases it, once per stay (ADR 0180). An hour past
-    /// that threshold, the operator gets one card for the release line
-    /// (ADR 0205).
+    /// and reminds whoever releases it, once per stay (ADR 0180). A day past
+    /// that threshold, when Queen has neither given a go nor recorded what
+    /// holds it, the operator gets one card for the release line (ADR 0205,
+    /// ADR 0281).
     ///
     /// Reads only what the release sweep recorded: the git work happens there,
     /// on a blocking thread, and this pass decides from stored facts. It
@@ -3252,8 +3253,8 @@ impl AppState {
     }
 
     /// Takes down release cards whose work has left Awaiting release, then
-    /// files the operator a card for each release line an hour past its
-    /// threshold (ADR 0205).
+    /// files the operator a card for each release line a day past its
+    /// threshold that Queen has not settled (ADR 0205, ADR 0281).
     fn file_release_cards(&self, store: &TaskStore, now: i64) {
         match store.withdraw_released_release_cards(now) {
             Ok(0) => {}

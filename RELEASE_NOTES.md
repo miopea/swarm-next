@@ -240,6 +240,13 @@ already stored changes.
   Done to press as well. What a task waits on you to do is now an item in
   the same list as the cards, oldest first after anything time-sensitive,
   and it carries the instructions its worker wrote, not just the one line.
+- Swarm no longer asks you two things you always answered the same way. Merged
+  work that waits for its release is Queen's for a day: she gives the go or
+  records what holds it, and the card comes only when she has done neither.
+  Blocked work that your answer leaves with nothing to wait for goes back to the
+  queue, and the morning notice lists it. You are asked about that work only
+  when your answer itself says to wait, and keeping it parked then has Queen
+  give it a date.
 - A Check no longer waits for good on finished work that has no deployment to
   record, such as a correction to live data. It now starts when that work's
   task closes. When the task is abandoned instead, its waiting Check closes

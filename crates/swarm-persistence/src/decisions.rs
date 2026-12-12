@@ -267,7 +267,7 @@ const MAX_ACTIONS: usize = 6;
 pub const MAX_RESOLUTION_NOTE_BYTES: usize = 4_000;
 const MAX_DELIVERY_CLAIMS: i64 = 16;
 const MAX_DELIVERY_ATTEMPTS: i64 = 3;
-const OPERATOR_DISMISS_ACTION: &str = "dismissed";
+pub(crate) const OPERATOR_DISMISS_ACTION: &str = "dismissed";
 /// The action recorded when an interview is answered.
 ///
 /// The schema requires every resolved record to name an action, and the audit
@@ -1341,6 +1341,7 @@ impl TaskStore {
             [id.to_string()],
         )?;
         insert_control_room_event(&transaction, ControlRoomEventKind::DecisionsChanged)?;
+        settle_work_it_stops(&transaction, id, action, note)?;
         transaction.commit()?;
         drop(connection);
         self.get_decision_request(id)
@@ -2148,6 +2149,30 @@ pub fn hides_command_text(character: char) -> bool {
             character,
             '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
         )
+}
+
+/// Settles the blocked work this answer stops (ADR 0281), so far as it can.
+///
+/// ⚠️ A FAILURE HERE NEVER UNDOES THE OPERATOR'S ANSWER. It is undone on its
+/// own, in a savepoint. The work then goes back to the queue as it does after
+/// any other answer, and the application says so in the log.
+fn settle_work_it_stops(
+    transaction: &rusqlite::Transaction<'_>,
+    id: DecisionRequestId,
+    action: &str,
+    note: &str,
+) -> Result<(), TaskStoreError> {
+    transaction.execute_batch("SAVEPOINT settle_work_it_stops")?;
+    let settled = crate::parked_answers::settle_in_the_answer(
+        transaction,
+        &crate::parked_answers::Answered { id, action, note },
+    );
+    transaction.execute_batch(if settled.is_ok() {
+        "RELEASE settle_work_it_stops"
+    } else {
+        "ROLLBACK TO settle_work_it_stops; RELEASE settle_work_it_stops"
+    })?;
+    Ok(())
 }
 
 /// Park the linked task when the operator's chosen action is one they marked as

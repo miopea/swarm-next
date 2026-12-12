@@ -3756,9 +3756,12 @@ pub(crate) mod tests {
             .resolve_decision_request(decision.id, "Proceed", "", "test")
             .unwrap();
         assert_eq!(
-            store.blocks_left_parked_by_resolving(decision.id).unwrap(),
-            vec![task.id],
-            "a block Jira made is offered back to the operator as before"
+            store.work_left_parked_by(decision.id).unwrap(),
+            vec![crate::LeftParked {
+                task: task.id,
+                comes_back: false
+            }],
+            "a block Jira made names no wait, so nothing but this brings it back"
         );
     }
 
