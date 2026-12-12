@@ -2683,7 +2683,7 @@ mod tests {
             .remove_task_as(
                 first.id,
                 &swarm_domain::TaskActivityActor::worker(queen.id),
-                "handled already",
+                "No work: handled already",
             )
             .unwrap();
 
@@ -2715,7 +2715,7 @@ mod tests {
             .remove_task_as(
                 task.id,
                 &swarm_domain::TaskActivityActor::worker(queen.id),
-                "handled already",
+                "No work: handled already",
             )
             .unwrap();
 

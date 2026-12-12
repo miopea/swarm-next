@@ -12257,6 +12257,13 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::InvalidSplit(_) => {
             ApiError::new(StatusCode::BAD_REQUEST, "invalid_split", error.to_string())
         }
+        // Queen deciding without naming what she relies on (ADR 0257). The
+        // message gives the line to add.
+        TaskStoreError::QueenSource(_) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "queen_source_refused",
+            error.to_string(),
+        ),
         // A hand-back naming a wait it does not link (ADR 0248). The message
         // names each task and the field that takes it.
         TaskStoreError::HandBackWait(refused) => ApiError::new(
