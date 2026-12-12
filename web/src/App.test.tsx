@@ -2373,6 +2373,7 @@ test("a drafted Jira reply is posted and resolved from Needs you in the operator
     resolution_held: true,
     resolution_waiting: false,
     posted: null,
+    queen_may_post_as: [],
   };
   const fetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);

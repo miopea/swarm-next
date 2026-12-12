@@ -18,7 +18,7 @@ use crate::{TaskStore, TaskStoreError, insert_control_room_event};
 pub const QUEEN_GRANT_SURFACE: &str = "queen_grant";
 
 /// The longest note Queen's grant or hand-off may carry.
-pub const MAX_QUEEN_GRANT_NOTE_BYTES: usize = 2_000;
+pub(crate) const MAX_QUEEN_GRANT_NOTE_BYTES: usize = 2_000;
 
 /// Whether the decision aliased `$decision` is a command card that is Queen's
 /// to grant right now. One definition, read by everything that decides whose
@@ -267,7 +267,10 @@ fn require_the_worker_was_asked(
 
 /// Only Queen grants or hands on a card. The service checks the caller's role
 /// first; this holds the store to it too, so no other path can mint her grant.
-fn require_queen(connection: &Connection, queen: WorkerId) -> Result<(), TaskStoreError> {
+pub(crate) fn require_queen(
+    connection: &Connection,
+    queen: WorkerId,
+) -> Result<(), TaskStoreError> {
     let is_queen: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM worker_profiles
                        WHERE id = ?1 AND role = 'queen' AND archived_at IS NULL)",

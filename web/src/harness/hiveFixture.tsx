@@ -159,6 +159,10 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
   if (path === "/api/v1/runtime/queen-grants") {
     return { enabled: new URLSearchParams(window.location.search).get("queenGrants") === "on" };
   }
+  // ?ticketUpdates=on is a Hive whose Queen posts replies that only state a fact (ADR 0258).
+  if (path === "/api/v1/runtime/queen-ticket-updates") {
+    return { enabled: new URLSearchParams(window.location.search).get("ticketUpdates") === "on" };
+  }
   // Swarm's own skills (ADR 0191). ?swarmSkills=off has the operator's
   // checkpoint turned off.
   if (path === "/api/v1/runtime/worker-skills") {

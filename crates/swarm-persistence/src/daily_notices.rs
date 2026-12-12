@@ -210,7 +210,7 @@ type Counted = (
     String,
 );
 
-fn counted() -> [Counted; 9] {
+fn counted() -> [Counted; 10] {
     const ACTIVITY: &str = "SELECT count(DISTINCT task_id) FROM task_activity
          WHERE actor_id = ?3 AND occurred_at >= ?1 AND occurred_at < ?2 AND ";
     const GO: &str = "SELECT count(*) FROM queen_go_commands
@@ -276,6 +276,19 @@ fn counted() -> [Counted; 9] {
             "deploys",
             " (a GO carrying its command)",
             format!("{GO}'deploy'"),
+        ),
+        (
+            "Posted",
+            "ticket update",
+            "ticket updates",
+            " to a Jira ticket",
+            // Only what Jira took: a reply it refused is back with the
+            // operator (ADR 0258).
+            "SELECT count(*) FROM queen_ticket_updates posted
+             JOIN jira_comment_deliveries comment ON comment.id = posted.comment_id
+             WHERE posted.posted_at >= ?1 AND posted.posted_at < ?2
+               AND comment.state = 'delivered'"
+                .to_owned(),
         ),
         (
             "Woke",
@@ -831,6 +844,20 @@ mod tests {
             );
         }
         failures_and_releases(&hive);
+        for (id, state) in [("taken", "delivered"), ("refused", "conflict")] {
+            sql(
+                &hive.store,
+                "INSERT INTO jira_comment_deliveries (id, task_id, body, state)
+                 VALUES (?1, ?2, 'It is fixed.', ?3)",
+                rusqlite::params![id, routed.to_string(), state],
+            );
+            sql(
+                &hive.store,
+                "INSERT INTO queen_ticket_updates (comment_id, task_id, kind, checked, posted_at)
+                 VALUES (?1, ?2, 'done', 'Read it.', ?3)",
+                rusqlite::params![id, routed.to_string(), morning() - 3600],
+            );
+        }
 
         assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 1);
         let posted = notices(&hive.store);
@@ -844,6 +871,10 @@ mod tests {
         assert!(
             body.contains("- Released 1 merge (a GO carrying its command)"),
             "{body}"
+        );
+        assert!(
+            body.contains("- Posted 1 ticket update to a Jira ticket"),
+            "the one Jira refused is not counted: {body}"
         );
         assert!(
             !body.contains("deploy"),

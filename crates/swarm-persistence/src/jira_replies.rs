@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use swarm_domain::{ControlRoomEventKind, TaskId, WorkerId};
 
 use crate::jira::{MAX_COMMENT_BYTES, queue_comment_in};
-use crate::{TaskStore, TaskStoreError, insert_control_room_event, parse_domain_id};
+use crate::{
+    TaskStore, TaskStoreError, TicketUpdateKind, insert_control_room_event, parse_domain_id,
+};
 
 /// The most replies one read returns. Each is one ticket, so a Hive with more
 /// than this waiting has a backlog the cards already show.
@@ -90,6 +92,9 @@ pub struct JiraReplyAwaiting {
     pub resolution_waiting: bool,
     /// Set once the operator pressed and Jira has not taken it yet.
     pub posted: Option<JiraReplyPosted>,
+    /// What Queen could post this draft as herself (ADR 0258). Empty while
+    /// the operator does not let her, and once somebody has posted it.
+    pub queen_may_post_as: Vec<TicketUpdateKind>,
 }
 
 /// What one press queued.
@@ -211,7 +216,7 @@ impl TaskStore {
             jira_reply_owed!(),
             " ORDER BY draft.drafted_at, task.id LIMIT ?1"
         ))?;
-        statement
+        let mut replies = statement
             .query_map([MAX_JIRA_REPLIES_LISTED], |row| {
                 let posted = match (row.get::<_, Option<String>>(8)?, row.get(10)?) {
                     (Some(state), Some(posted_at)) => Some(JiraReplyPosted {
@@ -234,10 +239,15 @@ impl TaskStore {
                     resolution_held: row.get(7)?,
                     resolution_waiting: row.get(12)?,
                     posted,
+                    queen_may_post_as: Vec::new(),
                 })
             })?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(Into::into)
+            .collect::<Result<Vec<_>, _>>()?;
+        for reply in replies.iter_mut().filter(|reply| reply.posted.is_none()) {
+            reply.queen_may_post_as =
+                crate::queen_ticket_updates::postable_as(&connection, reply.task_id, &reply.body)?;
+        }
+        Ok(replies)
     }
 
     /// The operator's press: queues `body`, their edit of the draft, as a
@@ -269,29 +279,7 @@ impl TaskStore {
         let Some((issue_key, failed)) = postable(&transaction, task_id)? else {
             return Err(TaskStoreError::JiraReplyNotDrafted);
         };
-        // Whether the ticket resolves once Jira has the reply: the held
-        // resolution, when the operator asked for it, or a completion already
-        // queued and waiting on this reply.
-        let resolution_follows = transaction.query_row(
-            "SELECT EXISTS (SELECT 1 FROM jira_transition_deliveries
-                            WHERE task_id = ?1 AND target_task_state = 'completed'
-                              AND (state = 'queued' OR (state = 'held' AND ?2)))",
-            params![task_id.to_string(), resolve],
-            |row| row.get::<_, bool>(0),
-        )?;
-        let comment_id = queue_comment_in(&transaction, task_id, body)?;
-        transaction.execute(
-            "UPDATE jira_reply_drafts
-             SET body = ?2, comment_id = ?3, posted_at = ?4, resolve = ?5
-             WHERE task_id = ?1",
-            params![task_id.to_string(), body, comment_id, now, resolve],
-        )?;
-        if let Some(failed) = failed {
-            transaction.execute(
-                "DELETE FROM jira_comment_deliveries WHERE id = ?1",
-                [failed],
-            )?;
-        }
+        let posted = queue_reply(&transaction, task_id, body, resolve, failed.as_deref(), now)?;
         transaction.execute(
             "INSERT INTO task_activity (task_id, kind, note, actor_kind)
              VALUES (?1, 'details_updated', ?2, 'operator')",
@@ -302,10 +290,7 @@ impl TaskStore {
         )?;
         insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
         transaction.commit()?;
-        Ok(PostedJiraReply {
-            comment_id,
-            resolution_follows,
-        })
+        Ok(posted)
     }
 
     /// The operator chose not to post the draft. Returns false when there is
@@ -341,6 +326,45 @@ impl TaskStore {
         transaction.commit()?;
         Ok(true)
     }
+}
+
+/// Queues `body` as the ticket's comment and marks its draft posted, in the
+/// poster's own transaction. `failed` is an earlier attempt this replaces.
+pub(crate) fn queue_reply(
+    transaction: &rusqlite::Transaction<'_>,
+    task_id: TaskId,
+    body: &str,
+    resolve: bool,
+    failed: Option<&str>,
+    now: i64,
+) -> Result<PostedJiraReply, TaskStoreError> {
+    // Whether the ticket resolves once Jira has the reply: the held
+    // resolution, when the operator asked for it, or a completion already
+    // queued and waiting on this reply.
+    let resolution_follows = transaction.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jira_transition_deliveries
+                        WHERE task_id = ?1 AND target_task_state = 'completed'
+                          AND (state = 'queued' OR (state = 'held' AND ?2)))",
+        params![task_id.to_string(), resolve],
+        |row| row.get::<_, bool>(0),
+    )?;
+    let comment_id = queue_comment_in(transaction, task_id, body)?;
+    transaction.execute(
+        "UPDATE jira_reply_drafts
+         SET body = ?2, comment_id = ?3, posted_at = ?4, resolve = ?5
+         WHERE task_id = ?1",
+        params![task_id.to_string(), body, comment_id, now, resolve],
+    )?;
+    if let Some(failed) = failed {
+        transaction.execute(
+            "DELETE FROM jira_comment_deliveries WHERE id = ?1",
+            [failed],
+        )?;
+    }
+    Ok(PostedJiraReply {
+        comment_id,
+        resolution_follows,
+    })
 }
 
 /// Jira took comment `comment_id`. When it is a reply the operator posted

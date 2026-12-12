@@ -1023,6 +1023,34 @@ pub(super) async fn set_queen_grants(
     Ok(session_choice(enabled))
 }
 
+/// Whether Queen may post a drafted ticket reply that only states a fact (ADR
+/// 0258).
+pub(super) async fn queen_ticket_updates(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let enabled = task_store(&state)?
+        .queen_ticket_updates()
+        .map_err(|error| task_store_error(&error))?;
+    Ok(session_choice(enabled))
+}
+
+/// The operator letting Queen post those, or taking it back. It needs the
+/// operator's own credential, because what it permits reaches other people.
+pub(super) async fn set_queen_ticket_updates(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<SetSessionChoiceRequest>,
+) -> Result<Response, ApiError> {
+    crate::auth::authorize_operator_credential(&state, &headers)?;
+    let enabled = task_store(&state)?
+        .set_queen_ticket_updates(request.enabled, unix_timestamp())
+        .map_err(|error| task_store_error(&error))?;
+    state.control_room_notify.notify_waiters();
+    Ok(session_choice(enabled))
+}
+
 #[cfg(test)]
 mod tests {
     use swarm_terminal::BackgroundWork;

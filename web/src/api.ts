@@ -3134,6 +3134,23 @@ export async function setQueenGrants(operatorToken: string, enabled: boolean): P
   return response.json() as Promise<QueenGrants>;
 }
 
+/** Whether Queen may post a drafted ticket reply that only states a fact (ADR 0258). */
+export type QueenTicketUpdates = { enabled: boolean };
+
+export async function fetchQueenTicketUpdates(operatorToken: string, signal?: AbortSignal): Promise<QueenTicketUpdates> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/runtime/queen-ticket-updates", { signal });
+  return response.json() as Promise<QueenTicketUpdates>;
+}
+
+export async function setQueenTicketUpdates(operatorToken: string, enabled: boolean): Promise<QueenTicketUpdates> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/runtime/queen-ticket-updates", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  return response.json() as Promise<QueenTicketUpdates>;
+}
+
 /** Days of terminal history a Hive keeps (ADR 0118). */
 export type HistoryRetentionDays = 1 | 3 | 7 | 14 | 30;
 /** What the terminal host is doing about it: only "in_effect" means it keeps exactly these days. */

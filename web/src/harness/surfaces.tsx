@@ -18,6 +18,7 @@ import SpareWorkersSettings from "../settings/SpareWorkersSettings";
 import TaskReadsSettings from "../settings/TaskReadsSettings";
 import WorkerSkillsSettings from "../settings/WorkerSkillsSettings";
 import QueenGrantsSettings from "../settings/QueenGrantsSettings";
+import QueenTicketUpdatesSettings from "../settings/QueenTicketUpdatesSettings";
 import WorkerRemoteControlSettings from "../settings/WorkerRemoteControlSettings";
 import TerminalHistorySettings from "../settings/TerminalHistorySettings";
 import TerminalPoolFixture from "./TerminalPoolFixture";
@@ -367,6 +368,7 @@ export const SURFACES: Surface[] = [
   { id: "spare-workers", title: "Spare workers", why: "The defaults, 70 and 85. Nothing is saved.", render: () => <SpareWorkersSettings operatorToken="fixture" /> },
   { id: "queen-releases", title: "Queen releases", why: "Off, as a Hive starts; add ?queenReleases=on for one where Queen's review releases code. Nothing is saved.", render: () => <QueenReleasesSettings operatorToken="fixture" /> },
   { id: "queen-grants", title: "Queen grants", why: "Off, as a Hive starts; add ?queenGrants=on for one whose Queen grants command cards for reviewed work. Nothing is saved.", render: () => <QueenGrantsSettings operatorToken="fixture" /> },
+  { id: "queen-ticket-updates", title: "Ticket updates", why: "Off, as a Hive starts; add ?ticketUpdates=on for one whose Queen posts replies that only state a fact. Nothing is saved.", render: () => <QueenTicketUpdatesSettings operatorToken="fixture" /> },
   { id: "worker-skills", title: "Swarm skills", why: "Both of Swarm's skills on, as a Hive starts; add ?swarmSkills=off for one whose checkpoint is off. Nothing is saved.", render: () => <WorkerSkillsSettings operatorToken="fixture" /> },
   { id: "task-reads", title: "Task reads", why: "Off, as a Hive starts; add ?taskReads=on for one whose workers read production for their task unasked. Nothing is saved.", render: () => <TaskReadsSettings operatorToken="fixture" /> },
   { id: "settings-restart", title: "Settings need a restart", why: "One worker started before Queen releases was turned on; ?settings=several for three workers behind five settings. Nothing is restarted.", render: () => <SettingsRestartFixture /> },
@@ -618,6 +620,7 @@ export const SURFACES: Surface[] = [
                   resolution_held: true,
                   resolution_waiting: false,
                   posted: null,
+                  queen_may_post_as: ["done", "deployed"],
                 },
                 {
                   task_id: "fictional-help-refused",
@@ -631,6 +634,7 @@ export const SURFACES: Surface[] = [
                   resolution_held: false,
                   resolution_waiting: true,
                   posted: { state: "conflict", error: "permission_denied", posted_at: 1_792_700_100, resolve: false },
+                  queen_may_post_as: [],
                 },
               ]}
               results={[{ task_id: "fictional-help-done", issue_key: "HELP-201", state: "delivered", error: null, resolution: "delivered" }]}
