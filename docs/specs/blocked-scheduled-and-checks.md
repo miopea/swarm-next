@@ -62,6 +62,10 @@ Pass when: <the result that counts as the fix working>
 - **Swarm files the task.** It files one Check task linked to the original,
   assigned to the same worker. It is one move, so the check cannot be
   forgotten.
+- **Any worker of the repository may read it.** Where two or more workers
+  share the repository, a Check that comes due goes to whoever is free
+  (ADR 0282). A fourth line, `Stays with me: <what only you have>`, keeps it
+  with the worker that did the work.
 - **Pass when is required.** It is written before any numbers exist. The
   Check task closes by quoting it next to the numbers it read, so a miss
   cannot be reworded as a pass.
@@ -73,8 +77,7 @@ Pass when: <the result that counts as the fix working>
     production deployment".
   - Nobody acts on the Check task itself. The release is tracked on the
     original, in Awaiting release.
-- **When the time comes,** the Check task becomes Ready for its worker, like
-  any dated task.
+- **When the time comes,** the Check task becomes Ready, like any dated task.
 - **A failed check** closes with its numbers and files a follow-up task
   linked to the original, assigned to the same worker. The original keeps
   its history. Completed stays final.

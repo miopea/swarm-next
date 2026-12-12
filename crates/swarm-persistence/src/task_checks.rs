@@ -608,7 +608,7 @@ fn describe(title: &str, checked: TaskId, request: &CheckRequest) -> String {
          Check: {what}\n\
          After: {after} from the {environment} deployment\n\
          Pass when: {pass_when}\n\n\
-         It comes back to you {comes_back}. Read what it names, then move this task to Review \
+         It comes back {comes_back}. Read what it names, then move this task to Review \
          with:\n\n\
          Read: <what you read, with its numbers>\n\
          Pass when: {pass_when}\n\
@@ -1119,6 +1119,56 @@ mod tests {
             store.get_task(check).unwrap().check.unwrap().result,
             Some(swarm_domain::CheckResult::Pass)
         );
+    }
+
+    /// ADR 0282: any worker of the repository may be given a Check, so whoever
+    /// holds it reads the task it checks, and whoever holds a failed one's
+    /// follow-up reads both. Holding neither opens nothing.
+    #[test]
+    fn whoever_holds_a_check_or_its_follow_up_reads_what_it_is_about() {
+        let (store, _worker, checked, check) = started_check(2 * 24 * 3600);
+        let sibling = store
+            .create_worker(
+                "Sibling",
+                ProviderKind::ClaudeCode,
+                "/workspace-2",
+                false,
+                2,
+            )
+            .unwrap();
+        let reads = |task: TaskId| store.worker_reads_linked_task(sibling.id, task).unwrap();
+        assert!(!reads(checked) && !reads(check));
+
+        store.resume_cleared_waits(now(&store)).unwrap();
+        store.assign_task_to_worker(check, sibling.id).unwrap();
+        assert!(reads(checked), "the Check's holder reads what it checks");
+
+        store
+            .bind_worker_session(sibling.id, WorkerSessionId::new())
+            .unwrap();
+        store.transition_task(check, TaskState::Active).unwrap();
+        let bar = store.get_task(check).unwrap().check.unwrap().pass_when;
+        store
+            .transition_task_with_note(
+                check,
+                TaskState::Review,
+                &format!("Read: 900 refusals an hour\nPass when: {bar}\nResult: fail"),
+            )
+            .unwrap();
+        let follow_up = store
+            .get_task(check)
+            .unwrap()
+            .check
+            .unwrap()
+            .follow_up_task_id
+            .unwrap();
+        let third = store
+            .create_worker("Third", ProviderKind::ClaudeCode, "/workspace-3", false, 3)
+            .unwrap();
+        store.assign_task_to_worker(follow_up, third.id).unwrap();
+        for task in [checked, check] {
+            assert!(store.worker_reads_linked_task(third.id, task).unwrap());
+        }
     }
 
     /// The write's own go-live still counts when somebody records it after the

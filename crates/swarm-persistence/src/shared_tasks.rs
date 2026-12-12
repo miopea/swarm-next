@@ -9,8 +9,12 @@
 //! The history lines are the existing `assigned` and `unassigned` kinds with a
 //! sentence on each, so the domain, and with it the worker engine build, is
 //! unchanged. What a line means for routing is kept beside it in
-//! `task_routes`: a pin, which never returns, or a hand-over, which returns
-//! to Shared when its worker stops before starting it.
+//! `task_routes`: a pin, which stays while it holds, or a hand-over, which
+//! stays while its worker is about to start it.
+//!
+//! Ready work nobody has started returns to Shared whatever gave it to one
+//! worker, unless the operator chose that worker or a pin on it still holds
+//! (ADR 0282). Started work never returns.
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -628,8 +632,8 @@ impl TaskStore {
     }
 }
 
-/// A task nobody has started that one worker of a shared repository holds, and
-/// how it came to hold it: Ready, or Blocked behind a pin.
+/// A Ready or Blocked task nobody has started that one worker of a shared
+/// repository holds, and how it came to hold it.
 struct HeldUnstarted {
     task_id: String,
     holder: String,
@@ -710,7 +714,7 @@ fn held_unstarted_work(
          LEFT JOIN task_routes route ON route.activity_sequence = routed.sequence
            AND route.worker_id = t.assigned_worker_id
          WHERE t.removed_at IS NULL
-           AND (t.state = 'ready' OR (t.state = 'blocked' AND route.route = 'pinned'))
+           AND t.state IN ('ready', 'blocked')
            AND NOT EXISTS (SELECT 1 FROM task_activity started
                WHERE started.task_id = t.id AND started.kind = 'state_changed'
                  AND started.to_state IN ('active', 'review', 'awaiting_release'))

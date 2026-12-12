@@ -34,7 +34,8 @@ pub const CHECK_AT_ONCE_SECONDS: i64 = 0;
 /// What a handoff writes to file a Check task.
 pub const CHECK_LINE_FORM: &str = "Check: <what to read>\n\
      After: <how long, or \"at once\" for a count> from the <development|production> deployment\n\
-     Pass when: <the result that counts as the fix working>";
+     Pass when: <the result that counts as the fix working>\n\
+     Stays with me: <optional: what only you have that reading it needs>";
 
 /// What a Check task's own handoff writes to close it.
 pub const CHECK_RESULT_FORM: &str = "Read: <what you read, with its numbers>\n\

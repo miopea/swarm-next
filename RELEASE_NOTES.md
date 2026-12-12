@@ -125,6 +125,11 @@ already stored changes.
   whoever is free can be handed it. Where workers share a repository, shared
   work that matters more now goes before a resting worker's own Ready tasks.
   Holding one small task used to keep all shared work away from that worker.
+- Where workers share a repository, Ready work nobody has started now waits for
+  whoever is free, whatever gave it to one of them: an old assignment, a block
+  put on it before it was started, or a check that has come due. A task stays
+  with one worker when it was started, when you chose that worker, or when a
+  check says what only that worker has.
 - Work that is in production is done, and what is left becomes tasks. When a
   worker or Queen records the deployment, they name each step still owed, such
   as a look by a person or a data load. Swarm files each one as its own task,
