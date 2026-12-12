@@ -4218,6 +4218,32 @@ impl TaskService {
         Ok(self.store.task_messages(task_id)?)
     }
 
+    /// Counts the waiting messages among these as delivered to the agent that
+    /// has just read them, so they are not typed to it again (ADR 0271). Says
+    /// how many. An agent with no running session has nowhere for them to have
+    /// arrived.
+    ///
+    /// # Errors
+    /// Propagates persistence failures; the messages are then typed as before.
+    pub fn deliver_messages_read_on_task(
+        &self,
+        principal: AgentPrincipal,
+        messages: &[swarm_persistence::TaskMessage],
+        now: i64,
+    ) -> Result<usize, ApplicationError> {
+        let Some(session) = principal.active_session_id else {
+            return Ok(0);
+        };
+        let waiting = messages
+            .iter()
+            .filter(|message| message.delivery_state == "queued")
+            .map(|message| message.id.as_str())
+            .collect::<Vec<_>>();
+        Ok(self
+            .store
+            .deliver_messages_read_on_task(principal.worker_id, session, &waiting, now)?)
+    }
+
     /// Reads the completion evidence that sits BESIDE a task's activity log.
     ///
     /// Same visibility rule as the history it accompanies. Separate because it
