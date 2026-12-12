@@ -20,7 +20,8 @@
 //! operator already has it in Needs you, so neither Queen nor the releaser is
 //! told. When the operator answers a card linked to the task during the stay,
 //! the clock starts again from that answer, because only then is the release
-//! back in the hands of Queen and the releaser.
+//! back in the hands of Queen and the releaser. It starts again too when the
+//! last task the release was recorded as waiting for is done (ADR 0280).
 
 /// How long merged work may wait while another task is recorded as waiting on
 /// it, in seconds.
@@ -65,21 +66,22 @@ impl ReleaseWaitTrigger {
     }
 }
 
-/// When a stay's wait starts: the latest of its merge, its park, and the
-/// operator's latest answer to a card linked to the task during the stay.
+/// When a stay's wait starts: the latest of its merge, its park, and what last
+/// started it again during the stay: the operator's answer to a card linked to
+/// the task, or the end of a hold on its release.
 #[must_use]
 pub const fn release_wait_started_at(
     merged_at: i64,
     parked_at: i64,
-    card_answered_at: Option<i64>,
+    restarted_at: Option<i64>,
 ) -> i64 {
     let started = if merged_at > parked_at {
         merged_at
     } else {
         parked_at
     };
-    match card_answered_at {
-        Some(answered) if answered > started => answered,
+    match restarted_at {
+        Some(restarted) if restarted > started => restarted,
         _ => started,
     }
 }

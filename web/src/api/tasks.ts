@@ -231,7 +231,8 @@ export type Task = {
   /**
    * The task a Blocked task waits on, for its row, and that task's own date
    * when it has one (ADR 0240). A Review or a Draft behind a prerequisite
-   * names it too, with who moves that task next (ADR 0248). Absent otherwise.
+   * names it too, with who moves that task next (ADR 0248), and so does
+   * merged work whose release waits for a task (ADR 0280). Absent otherwise.
    */
   lane_through?: { task_id: string; title: string; returns_at?: number | null; moved_by?: WaitMover | null } | null;
   /** What a Check task checks (ADR 0222). Absent on every other task. */

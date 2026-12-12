@@ -3429,6 +3429,31 @@ impl TaskService {
         now: i64,
     ) -> Result<Task, ApplicationError> {
         match change.operation {
+            // Parked work is finished, so nothing stops it from moving. What
+            // waits is its release (ADR 0280).
+            swarm_domain::PrerequisiteOperation::Add
+                if change.whole_release
+                    || self.store.get_task(change.task_id)?.state == TaskState::AwaitingRelease =>
+            {
+                self.store.hold_release(
+                    change.task_id,
+                    &swarm_persistence::ReleaseHold {
+                        needed: change.prerequisite_id,
+                        whole_release: change.whole_release,
+                        reason: &change.reason,
+                    },
+                    actor,
+                    now,
+                )?;
+            }
+            swarm_domain::PrerequisiteOperation::Remove
+                if self.store.let_release_go(
+                    change.task_id,
+                    change.prerequisite_id,
+                    &change.reason,
+                    actor,
+                    now,
+                )? => {}
             swarm_domain::PrerequisiteOperation::Add => self.store.add_task_prerequisite(
                 change.task_id,
                 change.prerequisite_id,
@@ -4460,6 +4485,15 @@ pub enum BlockerLink {
     Decision(swarm_domain::DecisionRequestId),
 }
 
+/// The unfinished task parked work ships after, named on the move that parks
+/// it (ADR 0280).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShipsAfter {
+    pub needed: TaskId,
+    /// Whether everything merged in its repository waits with it.
+    pub whole_release: bool,
+}
+
 impl TaskService {
     /// Records the blocker a worker names while blocking its OWN task.
     ///
@@ -4518,6 +4552,7 @@ impl TaskService {
                         prerequisite_id,
                         operation: swarm_domain::PrerequisiteOperation::Add,
                         reason: need.to_owned(),
+                        whole_release: false,
                     },
                     now,
                 )?;
@@ -4742,33 +4777,51 @@ impl TaskService {
     }
 
     /// Queen parks a task in Awaiting Release and names who releases it
-    /// (ADR 0180), when that is not its assignee.
+    /// (ADR 0180), when that is not its assignee, and the unfinished task it
+    /// ships after (ADR 0280), when there is one.
     ///
-    /// The name decides who Swarm reminds if the merged work waits too long,
-    /// lets that worker tell Queen what the release waits on, and keeps her
-    /// messages about it from waiting behind their own Active work. It
-    /// authorises nothing else.
+    /// The releaser's name decides who Swarm reminds if the merged work waits
+    /// too long, lets that worker tell Queen what the release waits on, and
+    /// keeps her messages about it from waiting behind their own Active work.
+    /// It authorises nothing else.
     ///
     /// # Errors
     /// Refuses anyone but Queen, any move but Awaiting Release, a releaser who
-    /// is not a current worker, and every ordinary transition refusal.
-    pub fn transition_task_naming_releaser(
+    /// is not a current worker, a task it cannot ship after, a note that does
+    /// not say what it needs from that task, and every ordinary transition
+    /// refusal.
+    pub fn park_task(
         &self,
         principal: AgentPrincipal,
         task_id: TaskId,
         target: TaskState,
         note: &str,
-        releaser: WorkerId,
+        releaser: Option<WorkerId>,
+        ships_after: Option<ShipsAfter>,
     ) -> Result<Task, ApplicationError> {
         if principal.role != WorkerRole::Queen {
             return Err(ApplicationError::NotAuthorized);
         }
+        let ships_after = ships_after
+            .map(|after| {
+                swarm_domain::prerequisite_need(note)
+                    .map(|reason| swarm_persistence::ReleaseHold {
+                        needed: after.needed,
+                        whole_release: after.whole_release,
+                        reason,
+                    })
+                    .map_err(|error| ApplicationError::TransitionNotPermitted(error.to_string()))
+            })
+            .transpose()?;
         self.store
-            .transition_task_naming_releaser(
+            .transition_task_parking(
                 task_id,
                 target,
                 note,
-                Some(releaser),
+                swarm_persistence::Parking {
+                    releaser,
+                    ships_after,
+                },
                 &TaskActivityActor::worker(principal.worker_id),
             )
             .map_err(Into::into)
@@ -6154,6 +6207,7 @@ mod tests {
             prerequisite_id: upstream.id,
             operation: swarm_domain::PrerequisiteOperation::Add,
             reason: "Needs the contract".into(),
+            whole_release: false,
         };
         assert!(
             service
@@ -8037,6 +8091,7 @@ mod tests {
             prerequisite_id: sooner.id,
             operation: swarm_domain::PrerequisiteOperation::Add,
             reason: "Low priority; taken after the other cards.".into(),
+            whole_release: false,
         };
 
         match service.change_task_prerequisite(queen_principal, &change, 10) {
@@ -8891,6 +8946,7 @@ mod tests {
                     prerequisite_id: upstream.id,
                     operation: swarm_domain::PrerequisiteOperation::Add,
                     reason: "F follows E".into(),
+                    whole_release: false,
                 },
                 1,
             )

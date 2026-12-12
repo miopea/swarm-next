@@ -117,6 +117,14 @@ describe("who moves the task a task waits on (ADR 0248)", () => {
     expect(moverName({ owner: "release", workspace: "/x" }, workers)).toBe("Shipping");
     expect(moverName({ owner: "blocked", workspace: "/x" }, workers)).toBe("Another wait");
   });
+  it("says what merged work ships after (ADR 0280)", () => {
+    const held = {
+      state: "awaiting_release",
+      lane_through: { task_id: "strings", title: "Write the strings", moved_by: { owner: "worker", worker_id: "worker-p", workspace: "/x" } },
+    } as Task;
+    expect(waitingBehindLine(held, workers)).toBe("Ships after “Write the strings” · Platform");
+    expect(waitingBehindLine({ ...held, lane_through: null } as Task, workers)).toBeNull();
+  });
   it("is a Review's or a Draft's row line, and nothing else's", () => {
     const behind = {
       state: "review", lane_through: { task_id: "seed", title: "Seed", moved_by: { owner: "queen", workspace: "/x" } },

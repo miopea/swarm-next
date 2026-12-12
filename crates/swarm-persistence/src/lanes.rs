@@ -1,6 +1,7 @@
 //! Each blocked task's board lane, and the task it is Blocked by (ADR 0240).
 //! A Review or a Draft behind a prerequisite names that task too, and every
-//! such task carries who moves it next (ADR 0248).
+//! such task carries who moves it next (ADR 0248). Merged work names the task
+//! its release waits for (ADR 0280).
 //!
 //! The rules are the domain's [`BlockedLane::read`] and
 //! [`LaneThrough::behind`]. This module only feeds them: from the tasks a
@@ -35,10 +36,12 @@ fn step_of(task: &Task) -> LaneStep {
     }
 }
 
-/// Whether `task` waits where a reading names what it waits on: Blocked, or a
-/// Review or a Draft behind a prerequisite that can still finish.
-fn names_a_wait(task: &Task) -> bool {
+/// Whether `task` waits where a reading names what it waits on: Blocked, a
+/// Review or a Draft behind a prerequisite that can still finish, or merged
+/// work whose release waits for a task.
+fn names_a_wait(task: &Task, held: &HashMap<TaskId, Vec<TaskId>>) -> bool {
     task.state == TaskState::Blocked
+        || held.contains_key(&task.id)
         || (matches!(task.state, TaskState::Review | TaskState::Draft)
             && task
                 .prerequisites
@@ -48,7 +51,8 @@ fn names_a_wait(task: &Task) -> bool {
 
 /// Sets the lane of every blocked task in `tasks`: Blocked, naming the task
 /// it waits on, while any prerequisite can still finish. A Review or a Draft
-/// behind one names it too, with no lane (ADR 0248).
+/// behind one names it too, with no lane (ADR 0248), and so does merged work
+/// whose release waits for a task (ADR 0280).
 ///
 /// # Errors
 /// Returns a failure to read a prerequisite outside `tasks`.
@@ -56,16 +60,31 @@ pub(crate) fn name_blockers(
     connection: &rusqlite::Connection,
     tasks: &mut [Task],
 ) -> Result<(), TaskStoreError> {
-    if !tasks.iter().any(names_a_wait) {
+    let mut held: HashMap<TaskId, Vec<TaskId>> = HashMap::new();
+    if tasks
+        .iter()
+        .any(|task| task.state == TaskState::AwaitingRelease)
+    {
+        for (parked, needed) in crate::release_holds::held_releases(connection)? {
+            held.entry(parked).or_default().push(needed);
+        }
+    }
+    if !tasks.iter().any(|task| names_a_wait(task, &held)) {
         return Ok(());
     }
     let mut known: HashMap<TaskId, Option<LaneStep>> = tasks
         .iter()
-        .map(|task| (task.id, Some(step_of(task))))
+        .map(|task| {
+            let mut step = step_of(task);
+            if let Some(needed) = held.get(&task.id) {
+                step.waits_on.clone_from(needed);
+            }
+            (task.id, Some(step))
+        })
         .collect();
     let mut failure = None;
     for task in tasks.iter_mut() {
-        if !names_a_wait(task) {
+        if !names_a_wait(task, &held) {
             continue;
         }
         let Some(own) = known.get(&task.id).cloned().flatten() else {

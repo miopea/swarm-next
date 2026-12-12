@@ -22,6 +22,10 @@ pub struct TaskPrerequisiteChange {
     pub prerequisite_id: TaskId,
     pub operation: PrerequisiteOperation,
     pub reason: String,
+    /// On work in Awaiting release, whether its repository's whole release
+    /// waits with it (ADR 0280).
+    #[serde(default)]
+    pub whole_release: bool,
 }
 
 /// Recorded relation and current prerequisite facts, not inferred queue order.
@@ -114,6 +118,11 @@ pub enum TaskPrerequisiteError {
     DraftBlocksOnlyBehindUnfinishedWork,
     /// A draft asked to be ready while it waits on work that can still finish.
     DraftWaitsOnUnfinishedWork,
+    /// A release said to wait for work that is done, will never finish, or
+    /// goes out with it (ADR 0280).
+    ReleaseWaitsOnlyForUnfinishedWork,
+    /// What a release waits for, named on work that waits for none (ADR 0280).
+    OnlyParkedWorkHoldsARelease,
 }
 
 impl std::fmt::Display for TaskPrerequisiteError {
@@ -129,6 +138,8 @@ impl std::fmt::Display for TaskPrerequisiteError {
             Self::Unauthorized => "Only Queen or the operator may change task prerequisites",
             Self::DraftBlocksOnlyBehindUnfinishedWork => "A draft moves to blocked only behind work that can still finish. Name the unfinished task it waits on with prerequisite_id, or the pending operator decision with decision_id, on this same call. If it waits on nothing that can still finish, make it ready (first removing any prerequisite that was abandoned or removed, which can never finish), or abandoned if it should not be done",
             Self::DraftWaitsOnUnfinishedWork => "This draft waits on a prerequisite that can still finish, so it cannot be ready yet. Move it to blocked: its prerequisite is its link, and it comes back to Queen when that finishes. Remove the prerequisite first only if the draft does not really wait on it",
+            Self::ReleaseWaitsOnlyForUnfinishedWork => "A release waits only for a task that can still finish and does not go out with the same release. This one is finished or abandoned, or waits for the same release, so it holds nothing: leave prerequisite_id out",
+            Self::OnlyParkedWorkHoldsARelease => "Only work in Awaiting release says what its release waits for. Move it there first, and name the task with prerequisite_id on that same call",
         })
     }
 }

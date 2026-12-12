@@ -95,6 +95,8 @@ pub use release_cards::{
 };
 mod review_merges;
 pub use review_merges::{MAX_REVIEW_MERGE_READS, ReviewLanding, ReviewMerge, ReviewMergeRead};
+mod release_holds;
+pub use release_holds::{EndedReleaseHolds, Parking, ReleaseHold};
 mod release_waits;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
@@ -677,7 +679,9 @@ const WORKER_WORD_SCHEMA_MARKER: i64 = 264;
 const UNANSWERED_PROMPTS_SCHEMA_MARKER: i64 = 265;
 /// The prompts the operator lets pass without asking them (ADR 0276).
 const PROMPT_PASSES_SCHEMA_MARKER: i64 = 266;
-const CURRENT_SCHEMA_VERSION: i64 = PROMPT_PASSES_SCHEMA_MARKER;
+/// What merged work waits for before it ships (ADR 0280).
+const RELEASE_HOLDS_SCHEMA_MARKER: i64 = 267;
+const CURRENT_SCHEMA_VERSION: i64 = RELEASE_HOLDS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1309,8 +1313,11 @@ pub enum TaskStoreError {
         "the worker named to release this task must be a current worker on this board, not Queen"
     )]
     ReleaserNotAWorker,
-    /// A releaser named on a move that does not park the task.
-    #[error("a releasing worker can be named only when the task moves to Awaiting release")]
+    /// A releaser, or what it ships after, named on a move that does not park
+    /// the task.
+    #[error(
+        "a releasing worker, and the task this one ships after, can be named only when it moves to Awaiting release"
+    )]
     ReleaserOnlyWhenParking,
     #[error("a second opinion may be requested only from this Hive's managed Scout")]
     ScoutSecondOpinionRequiresManagedScout,
@@ -3687,22 +3694,24 @@ impl TaskStore {
         self.transition_task_guarded(id, target, note, reporting_session_id, actor, false)
     }
 
-    /// Queen's transition, naming who releases the task when it parks it in
-    /// Awaiting Release (ADR 0180). The name is written in the transition's
-    /// own transaction, so a task is never parked with half of it recorded.
+    /// Queen's transition, naming who releases the task (ADR 0180) and what it
+    /// ships after (ADR 0280) when it parks it in Awaiting Release. Both are
+    /// written in the transition's own transaction, so a task is never parked
+    /// with half of it recorded.
     ///
     /// # Errors
-    /// Refuses a releaser on any other move, and one who is not a current
-    /// worker, plus every refusal an ordinary transition has.
-    pub fn transition_task_naming_releaser(
+    /// Refuses either on any other move, a releaser who is not a current
+    /// worker and work the release cannot wait for, plus every refusal an
+    /// ordinary transition has.
+    pub fn transition_task_parking(
         &self,
         id: TaskId,
         target: TaskState,
         note: &str,
-        releaser: Option<WorkerId>,
+        parking: Parking<'_>,
         actor: &TaskActivityActor,
     ) -> Result<Task, TaskStoreError> {
-        self.transition_task_releasing(id, target, note, None, actor, false, releaser)
+        self.transition_task_releasing(id, target, note, None, actor, false, parking)
     }
 
     fn transition_task_guarded(
@@ -3721,7 +3730,7 @@ impl TaskStore {
             reporting_session_id,
             actor,
             automatic_settlement,
-            None,
+            Parking::default(),
         )
     }
 
@@ -3738,12 +3747,12 @@ impl TaskStore {
         reporting_session_id: Option<WorkerSessionId>,
         actor: &TaskActivityActor,
         automatic_settlement: bool,
-        releaser: Option<WorkerId>,
+        parking: Parking<'_>,
     ) -> Result<Task, TaskStoreError> {
         if note.len() > MAX_TASK_ACTIVITY_NOTE_BYTES {
             return Err(TaskStoreError::InvalidTaskActivityNote);
         }
-        if releaser.is_some() && target != TaskState::AwaitingRelease {
+        if parking != Parking::default() && target != TaskState::AwaitingRelease {
             return Err(TaskStoreError::ReleaserOnlyWhenParking);
         }
         let mut connection = self.connection()?;
@@ -3882,7 +3891,7 @@ impl TaskStore {
         // A releaser is named for one stay: entering Awaiting Release sets or
         // clears it, and leaving clears it.
         if current == TaskState::AwaitingRelease || target == TaskState::AwaitingRelease {
-            release_waits::name_releaser(&transaction, id, releaser, now)?;
+            release_waits::name_releaser(&transaction, id, parking.releaser, now)?;
         }
         // Work sent back to a worker owes it a briefing again. Queen's only
         // non-completing exit from Review used to be Active, and that
@@ -3956,6 +3965,12 @@ impl TaskStore {
             ],
         )?;
         let activity_sequence = transaction.last_insert_rowid();
+        if target == TaskState::AwaitingRelease {
+            release_holds::begin_stay(&transaction, id)?;
+        }
+        if let Some(hold) = &parking.ships_after {
+            release_holds::hold_in(&transaction, id, hold, actor, now)?;
+        }
         if target == TaskState::Blocked {
             task_waits::record_note_wait(
                 &transaction,
@@ -5676,6 +5691,10 @@ fn migrate_daily_notice_schema_steps(
     }
     if schema_version < PROMPT_PASSES_SCHEMA_MARKER {
         crate::prompt_passes::migrate_prompt_passes(transaction, PROMPT_PASSES_SCHEMA_MARKER)?;
+    }
+    if schema_version < RELEASE_HOLDS_SCHEMA_MARKER {
+        // Empty: what a release waited for was only in words before this step.
+        crate::release_holds::migrate_release_holds(transaction, RELEASE_HOLDS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12633,6 +12652,14 @@ mod tests {
             undo_sql: "DROP TABLE passed_prompts; DROP TABLE prompt_pass_settings;",
             probe_sql: "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table'
                 AND name IN ('prompt_pass_settings', 'passed_prompts')",
+        },
+        // What merged work waits for before it ships (ADR 0280).
+        SchemaStep {
+            table: "release_holds",
+            artifact: "",
+            undo_sql: "DROP TABLE release_holds;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'release_holds')",
         },
     ];
 

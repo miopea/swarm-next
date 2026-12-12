@@ -63,6 +63,7 @@ pub(super) async fn change_prerequisite(
         prerequisite_id: request.prerequisite_id,
         operation: request.operation,
         reason: request.reason,
+        whole_release: false,
     };
     let task = task_service(&state)?
         .change_operator_task_prerequisite(&change, crate::unix_timestamp())

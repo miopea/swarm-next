@@ -6,6 +6,8 @@
   no hold covers it.
 - Amended by: ADR 0278. Work Swarm raises to her as merged and waiting is hers
   at once, not after a day.
+- Amended by: ADR 0280. Work whose release waits for a task she named is not
+  hers while it waits.
 - Decided by: the operator, 2026-12-11 (UTC), in the same approval as ADR
   0244: every task's next move names someone who will act, with a time limit;
   anything past its limit is Queen's; start with shared Ready and Awaiting

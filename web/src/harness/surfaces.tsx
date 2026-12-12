@@ -319,6 +319,12 @@ export const SURFACES: Surface[] = [
     why: "Invented reviews held behind shared work, held work and work past its limit: each row says what it waits on and who moves that",
     render: () => <ReviewsBehindBoard />,
   },
+  {
+    id: "held-releases",
+    title: "Merged work whose release waits (ADR 0280)",
+    why: "Invented parked work: two tasks ship after another repository's task, and one waits for nothing. Each row says what it ships after and who moves that",
+    render: () => <ReviewsBehindBoard tab="awaiting_release" open="held-swap" />,
+  },
   { id: "keeper-observations", title: "Keeper observation recovery", why: "Fictional unavailable, retained and recovered Apiary information.", render: () => <KeeperObservationFixture /> },
   { id: "member-observations", title: "Member observation recovery", why: "Fictional missing status and recovery without reconnecting membership.", render: () => <KeeperObservationFixture member /> },
   { id: "member-sync-settings", title: "Member synchronization stopped", why: "Fictional refused credential: the step it stopped at and when it tries again.", render: () => <MemberSyncSettingsFixture /> },
@@ -1368,20 +1374,28 @@ export const SURFACES: Surface[] = [
 /**
  * The Review tab with three reviews held behind other tasks, opened on the
  * first: shared Ready work, work a worker holds, and work past its own limit,
- * which reads Queen (ADR 0248).
+ * which reads Queen (ADR 0248). Awaiting release holds two tasks whose release
+ * waits for one task, and one that waits for nothing (ADR 0280).
  */
-function ReviewsBehindBoard() {
+function ReviewsBehindBoard({ tab = "review", open = "behind-shared" }: { tab?: TaskView["tab"]; open?: string }) {
   const behind = (id: string, title: string, upstream: string, moved_by: WaitMover): Task => ({
     ...demoTasks[1], id, title, state: "review", next_move_owner: "blocked", dispatch_state: null,
     lane_through: { task_id: `${id}-upstream`, title: upstream, moved_by },
     prerequisites: [{ task_id: id, prerequisite_id: `${id}-upstream`, title: upstream, state: "ready", assigned_worker_id: moved_by.worker_id ?? null, removed: false, reason: "Queen handed this review back waiting on it (ADR 0248).", created_at: now - 600 }],
   });
+  const strings = { task_id: "strings", title: "Write the donate page's strings in six languages", moved_by: { owner: "worker", worker_id: demoWorkers[2].id, workspace: "/home/you/projects/orchard-api" } } satisfies Task["lane_through"];
+  const parked = (id: string, title: string, lane_through: Task["lane_through"]): Task => ({
+    ...demoTasks[1], id, title, state: "awaiting_release", next_move_owner: "release", dispatch_state: null, prerequisites: [], lane_through,
+  });
   const tasks: Task[] = [...demoTasks,
     behind("behind-shared", "Afrikaans choir page spells sheet music the Dutch way", "Write the Afrikaans seed for the choir page", { owner: "worker", workspace: "/home/you/projects/orchard-api" }),
     behind("behind-held", "Download label ends in three full stops in four languages", "One guarded seed for the download labels", { owner: "worker", worker_id: demoWorkers[2].id, workspace: "/home/you/projects/orchard-api" }),
     behind("behind-late", "Donate page statement for signed-in visitors", "Ingest six new strings for the donate page", { owner: "queen", workspace: "/home/you/projects/orchard-api" }),
+    parked("held-swap", "Move the donate page to the new checkout", strings),
+    parked("held-fix", "Keep a visitor's amount when they change the currency", strings),
+    parked("held-none", "Sort the choir pages by name", null),
   ];
-  const [view, setView] = useState<TaskView>({ ...DEFAULT_TASK_VIEW, tab: "review", open: "behind-shared" });
+  const [view, setView] = useState<TaskView>({ ...DEFAULT_TASK_VIEW, tab, open });
   return <TaskBoard tasks={tasks} jiraTaskLinks={[]} operatorToken="harness" sessions={[]} workers={demoWorkers} busy={false}
     view={view} onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
     onCreate={asyncNoop} onUpdate={asyncNoop} onRemove={asyncNoop} onRestore={asyncNoop} onTransition={asyncNoop}

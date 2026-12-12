@@ -16,9 +16,10 @@ use swarm_domain::{
     rank_ready_work,
 };
 
+use crate::release_holds::release_is_held;
 use crate::shared_tasks::{parse_task_id, ready_since};
 use crate::task_importance::{read_due_date, read_impact};
-use crate::{TaskStore, TaskStoreError, insert_control_room_event};
+use crate::{TaskStore, TaskStoreError, insert_control_room_event, release_holds};
 
 /// The longest reason a placing keeps.
 const MAX_PLACING_REASON_CHARS: usize = 500;
@@ -122,8 +123,9 @@ fn details(place: &ReadyPlace) -> Result<String, TaskStoreError> {
         .map_err(|error| TaskStoreError::IntegrityFailure(format!("ready place: {error}")))
 }
 
-/// Ready, Active and Blocked work. A Draft lends nothing to what it waits on:
-/// Queen has not accepted its priority. Reviewed work waits on nothing.
+/// Ready, Active and Blocked work, and merged work whose release waits for a
+/// task (ADR 0280). A Draft lends nothing to what it waits on: Queen has not
+/// accepted its priority. Other reviewed work waits on nothing.
 pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStoreError> {
     let mut statement = transaction.prepare(concat!(
         "SELECT t.id, t.priority, placing.placed_by, placing.sequence,
@@ -139,10 +141,13 @@ pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>
         ready_since!("t"),
         " END,
                 COALESCE(t.shared_repository, t.assigned_worker_id),
-                known.due_on, known.impact
+                known.due_on, known.impact, t.state = 'awaiting_release'
          FROM tasks t LEFT JOIN task_placings placing ON placing.task_id = t.id
          LEFT JOIN task_importance known ON known.task_id = t.id
-         WHERE t.removed_at IS NULL AND t.state IN ('ready', 'active', 'blocked')"
+         WHERE t.removed_at IS NULL AND (t.state IN ('ready', 'active', 'blocked')
+            OR (t.state = 'awaiting_release' AND ",
+        release_is_held!("t"),
+        "))"
     ))?;
     let rows = statement
         .query_map([], |row| {
@@ -153,7 +158,7 @@ pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>
                 row.get::<_, Option<i64>>(3)?,
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, Option<String>>(5)?,
-                (row.get(6)?, row.get(7)?),
+                (row.get(6)?, row.get(7)?, row.get(8)?),
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -174,31 +179,35 @@ pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>
                     sequence,
                 }),
                 ready: since.map(|since| ReadyEntry { since, queue }),
+                awaiting_release: known.2,
             })
         })
         .collect()
 }
 
-/// Each open task waiting on another open one: the waiting task first.
+/// Each open task waiting on another open one: the waiting task first. Merged
+/// work waits with its release, and a task that needs it to ship waits too.
 pub(crate) fn open_waits(
     transaction: &Transaction<'_>,
 ) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
-    transaction
+    let mut waits = release_holds::held_releases(transaction)?;
+    for (waiting, needed) in transaction
         .prepare(
             "SELECT p.task_id, p.prerequisite_id FROM task_prerequisites p
              JOIN tasks waiting ON waiting.id = p.task_id
              JOIN tasks needed ON needed.id = p.prerequisite_id
              WHERE waiting.removed_at IS NULL AND needed.removed_at IS NULL
                AND waiting.state IN ('ready', 'active', 'blocked')
-               AND needed.state IN ('ready', 'active', 'blocked')",
+               AND needed.state IN ('ready', 'active', 'blocked', 'awaiting_release')",
         )?
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .map(|(waiting, needed)| Ok((parse_task_id(&waiting)?, parse_task_id(&needed)?)))
-        .collect()
+    {
+        waits.push((parse_task_id(&waiting)?, parse_task_id(&needed)?));
+    }
+    Ok(waits)
 }
 
 /// Ends the placing of a task that moved on. A placing says what to take first,

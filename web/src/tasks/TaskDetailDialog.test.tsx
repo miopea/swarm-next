@@ -59,6 +59,15 @@ test("a review behind another task names who moves that task, and Queen once its
   expect(screen.getByLabelText("Task summary")).toHaveTextContent("Next moveQueen, on “Write the af seed”");
 });
 
+test("merged work says what its release waits for (ADR 0280)", () => {
+  const parked = { ...task, state: "awaiting_release", assigned_worker_id: "worker-1", next_move_owner: "release" } as Task;
+  const held = { ...parked, lane_through: { task_id: "strings", title: "Write the strings", moved_by: { owner: "worker", workspace: "/home/me/rcg-platform" } } } as Task;
+  const { rerender } = render(<TaskDetailDialog task={held} operatorToken="token" busy={false} onClose={vi.fn()} onSave={vi.fn()} onRemove={vi.fn()} />);
+  expect(screen.getByLabelText("Task summary")).toHaveTextContent("Next moveShipping waits for rcg-platform workers, on “Write the strings”");
+  rerender(<TaskDetailDialog task={parked} operatorToken="token" busy={false} onClose={vi.fn()} onSave={vi.fn()} onRemove={vi.fn()} />);
+  expect(screen.getByLabelText("Task summary")).toHaveTextContent(/Next moveShipping(?! waits)/);
+});
+
 test("a task waiting on Queen says so, and says when she has answered (ADR 0166)", () => {
   const wait = { kind: "queen", needs: "her GO on the exact head", party: null, resume_at: null, done_at: null, cleared: false } as const;
   const blocked = { ...task, state: "blocked", assigned_worker_id: "worker-1", next_move_owner: "queen", wait } as Task;

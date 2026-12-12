@@ -163,15 +163,19 @@ export function moverName(mover: WaitMover, workers: readonly Worker[]): string 
   }
 }
 
+const behindVerbs: Partial<Record<Task["state"], string>> = {
+  review: "Waits on", draft: "Waits on", awaiting_release: "Ships after",
+};
+
 /**
- * A Review or a Draft behind another task, in a few words for its row: what
- * it waits on and who moves that (ADR 0248). Null for any other task.
+ * A Review or a Draft behind another task, or merged work whose release waits
+ * for one, in a few words for its row: what it waits on and who moves that
+ * (ADR 0248, ADR 0280). Null for any other task.
  */
 export function waitingBehindLine(task: Task, workers: readonly Worker[]): string | null {
-  if (task.state !== "review" && task.state !== "draft") return null;
+  const verb = behindVerbs[task.state];
   const through = task.lane_through;
-  if (!through) return null;
-  return through.moved_by
-    ? `Waits on “${through.title}” · ${moverName(through.moved_by, workers)}`
-    : `Waits on “${through.title}”`;
+  if (!verb || !through) return null;
+  const line = `${verb} “${through.title}”`;
+  return through.moved_by ? `${line} · ${moverName(through.moved_by, workers)}` : line;
 }
