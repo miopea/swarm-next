@@ -2,7 +2,7 @@
 use std::borrow::Cow;
 
 use serde::Deserialize;
-use swarm_domain::{MAX_OPERATOR_ANSWER_BYTES, ProviderConversationId};
+use swarm_engine_types::{MAX_OPERATOR_ANSWER_BYTES, ProviderConversationId};
 
 /// Not an operator receipt. Other hooks may still reject this submission, and
 /// Swarm automation also submits prompts through the same provider interface.

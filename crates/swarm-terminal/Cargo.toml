@@ -11,7 +11,7 @@ portable-pty.workspace = true
 nix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-swarm-domain = { path = "../swarm-domain" }
+swarm-engine-types = { path = "../swarm-engine-types" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync"] }
 tracing.workspace = true

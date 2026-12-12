@@ -9,7 +9,7 @@ license.workspace = true
 nix = { workspace = true, features = ["poll"] }
 reqwest.workspace = true
 serde_json.workspace = true
-swarm-domain = { path = "../swarm-domain" }
+swarm-engine-types = { path = "../swarm-engine-types" }
 swarm-terminal = { path = "../swarm-terminal" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-std", "io-util", "sync"] }

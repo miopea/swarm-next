@@ -687,7 +687,7 @@ async fn recover_unconfirmed_writes_on(
     // The policy check every coordination write passes, Enter included.
     if !store
         .operator_presence(unix_timestamp())
-        .is_ok_and(|presence| provider.permits_automation_in(presence.mode))
+        .is_ok_and(|presence| swarm_domain::permits_automation_in(provider, presence.mode))
     {
         return false;
     }
@@ -934,7 +934,7 @@ pub(super) async fn submit_coordination_message(
     // Unavailable presence is not permission to send; deferral retains the outbox.
     if !store
         .operator_presence(unix_timestamp())
-        .is_ok_and(|presence| provider.permits_automation_in(presence.mode))
+        .is_ok_and(|presence| swarm_domain::permits_automation_in(provider, presence.mode))
     {
         return Ok(TerminalSubmission::Deferred(DeferralReason::ProviderPolicy));
     }
@@ -2616,7 +2616,7 @@ async fn submit_stranded_review(
 ) -> bool {
     if !store
         .operator_presence(unix_timestamp())
-        .is_ok_and(|presence| provider.permits_automation_in(presence.mode))
+        .is_ok_and(|presence| swarm_domain::permits_automation_in(provider, presence.mode))
         || activity_deferral(activity, BusyPolicy::Wait).is_some()
         || store
             .coordination_is_cooling_down(session_id, unix_timestamp())

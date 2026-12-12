@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use swarm_domain::{PromptAnswerId, PromptPassKind};
+use swarm_engine_types::{PromptAnswerId, PromptPassKind};
 use swarm_terminal::permission_prompt_tool;
 
 use crate::provider_grant::{post, read_input};

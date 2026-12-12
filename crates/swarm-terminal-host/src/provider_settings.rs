@@ -358,7 +358,10 @@ pub(super) fn startup_settings(
         return Err("settings exceed limit".into());
     }
     let target = mcp_config.with_extension("startup.settings.json");
-    let temporary = target.with_extension(format!("{}.tmp", swarm_domain::WorkerSessionId::new()));
+    let temporary = target.with_extension(format!(
+        "{}.tmp",
+        swarm_engine_types::WorkerSessionId::new()
+    ));
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -411,7 +414,7 @@ pub(super) fn grant_mod(mcp_config: &Path, executable: &Path) -> Result<PathBuf,
         .replace("__SWARM_MCP_CONFIG__", &literal(mcp_config)?)
         .replace(
             "__SWARM_PROMPT_WAIT_SECONDS__",
-            &swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS.to_string(),
+            &swarm_engine_types::PROMPT_WAITS_FOR_A_PERSON_SECONDS.to_string(),
         );
     let manifest = json!({
         "name": "swarm-command-grant",
@@ -440,7 +443,10 @@ fn write_private(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .mode(0o700)
             .create(parent)?;
     }
-    let temporary = target.with_extension(format!("{}.tmp", swarm_domain::WorkerSessionId::new()));
+    let temporary = target.with_extension(format!(
+        "{}.tmp",
+        swarm_engine_types::WorkerSessionId::new()
+    ));
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -680,7 +686,7 @@ console.log(JSON.stringify(results))
     #[test]
     fn the_grant_mod_answers_no_to_a_prompt_nobody_answers() {
         let ends = prompts_through_the_grant_mod();
-        let wait = swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS;
+        let wait = swarm_engine_types::PROMPT_WAITS_FOR_A_PERSON_SECONDS;
 
         let nobody = &ends["nobody"];
         assert_eq!(nobody["answer"], json!({"deny": "Swarm answered no."}));

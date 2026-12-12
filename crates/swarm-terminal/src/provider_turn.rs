@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
-use swarm_domain::{ProviderConversationId, prompt_is_answered_no};
+use swarm_engine_types::{ProviderConversationId, prompt_is_answered_no};
 
 use crate::PlanUsage;
 

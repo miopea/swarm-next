@@ -12,7 +12,7 @@ use std::{
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
-use swarm_domain::{
+use swarm_engine_types::{
     ConversationRecoveryAttempt, FederationStewardTakeoverLeaseId, ProviderKind,
     TerminalControlError, TerminalControlGrant, TerminalControlIdentity, WorkerSessionId,
 };
@@ -275,7 +275,7 @@ pub struct SessionResourceState {
     pub last_output_at: i64,
     pub recovery_attempt: Option<ConversationRecoveryAttempt>,
     pub provider_start: Option<crate::ProviderSessionStartObservation>,
-    pub provider_selection: Option<swarm_domain::ProviderConversationSelection>,
+    pub provider_selection: Option<swarm_engine_types::ProviderConversationSelection>,
     pub continuation_unavailable: bool,
     pub continuation_recovery: Option<ContinuationRecoveryOutcome>,
     /// The executable the session's process is running now.
@@ -554,7 +554,7 @@ impl ProcessTerminalSession {
         if recorded
             && !matches!(
                 attempt.step,
-                swarm_domain::ConversationRecoveryStep::Continue
+                swarm_engine_types::ConversationRecoveryStep::Continue
             )
             && let Ok(mut capture) = self.startup_failure.lock()
         {
@@ -574,8 +574,8 @@ impl ProcessTerminalSession {
         };
         if !matches!(
             attempt.step,
-            swarm_domain::ConversationRecoveryStep::Continue
-        ) || swarm_domain::ConversationRecovery::from_attempt(attempt).is_none()
+            swarm_engine_types::ConversationRecoveryStep::Continue
+        ) || swarm_engine_types::ConversationRecovery::from_attempt(attempt).is_none()
             || self.reader_running()
         {
             return Ok(false);
@@ -611,8 +611,8 @@ impl ProcessTerminalSession {
             && self.recovery_attempt().is_some_and(|attempt| {
                 matches!(
                     attempt.step,
-                    swarm_domain::ConversationRecoveryStep::Continue
-                ) && swarm_domain::ConversationRecovery::from_attempt(attempt).is_some()
+                    swarm_engine_types::ConversationRecoveryStep::Continue
+                ) && swarm_engine_types::ConversationRecovery::from_attempt(attempt).is_some()
             })
             && self.continuation_launch.set(launch).is_ok()
     }
@@ -651,7 +651,8 @@ impl ProcessTerminalSession {
     /// Returns an error if the lifecycle lock is poisoned.
     pub fn provider_selection(
         &self,
-    ) -> Result<Option<swarm_domain::ProviderConversationSelection>, SessionRegistryError> {
+    ) -> Result<Option<swarm_engine_types::ProviderConversationSelection>, SessionRegistryError>
+    {
         Ok(lock(&self.provider_lifecycle)?
             .as_ref()
             .and_then(crate::ProviderLifecycleGate::selection))
@@ -746,7 +747,7 @@ impl ProcessTerminalSession {
     pub fn observe_resume_end(
         &self,
         capability: &[u8; 32],
-        previous: swarm_domain::ProviderConversationId,
+        previous: swarm_engine_types::ProviderConversationId,
     ) -> Result<bool, SessionRegistryError> {
         let mut child = lock(&self.child)?;
         let mut gate = lock(&self.provider_lifecycle)?;
@@ -1231,7 +1232,7 @@ fn is_claude_executable(executable: &std::path::Path) -> bool {
 fn configure_provider_lifecycle(
     session: WorkerSessionId,
     provider: Option<ProviderKind>,
-    fork: Option<swarm_domain::ProviderConversationId>,
+    fork: Option<swarm_engine_types::ProviderConversationId>,
     command: &mut CommandBuilder,
 ) -> Result<Option<crate::ProviderLifecycleGate>, SessionRegistryError> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -1473,20 +1474,24 @@ impl SessionRegistry {
         if let Some(refusal) = refuse_recovery(session.reader_running(), &capture, exit) {
             return Err(SessionRegistryError::RecoveryRefused(refusal));
         }
-        let mut recovery = swarm_domain::ConversationRecovery::from_attempt(attempt).ok_or(
+        let mut recovery = swarm_engine_types::ConversationRecovery::from_attempt(attempt).ok_or(
             SessionRegistryError::RecoveryRefused(RecoveryRefusal::LadderExhausted),
         )?;
         recovery.observe(
             attempt,
-            swarm_domain::ConversationRecoveryEvidence::ContextUnavailable,
+            swarm_engine_types::ConversationRecoveryEvidence::ContextUnavailable,
         );
-        let swarm_domain::ConversationRecoveryState::Attempt { attempt: fresh } = recovery.state()
+        let swarm_engine_types::ConversationRecoveryState::Attempt { attempt: fresh } =
+            recovery.state()
         else {
             return Err(SessionRegistryError::RecoveryRefused(
                 RecoveryRefusal::LadderExhausted,
             ));
         };
-        if !matches!(fresh.step, swarm_domain::ConversationRecoveryStep::Fresh) {
+        if !matches!(
+            fresh.step,
+            swarm_engine_types::ConversationRecoveryStep::Fresh
+        ) {
             return Err(SessionRegistryError::RecoveryRefused(
                 RecoveryRefusal::LadderExhausted,
             ));
@@ -1991,7 +1996,7 @@ impl SessionRegistry {
         session_id: WorkerSessionId,
         capability: &[u8; 32],
         payload: &[u8],
-    ) -> Result<Option<swarm_domain::OperatorSubmissionId>, SessionRegistryError> {
+    ) -> Result<Option<swarm_engine_types::OperatorSubmissionId>, SessionRegistryError> {
         self.with_native_interview(
             session_id,
             capability,
@@ -2007,7 +2012,7 @@ impl SessionRegistry {
         &self,
         session_id: WorkerSessionId,
         capability: &[u8; 32],
-        ticket: swarm_domain::OperatorSubmissionId,
+        ticket: swarm_engine_types::OperatorSubmissionId,
         payload: &[u8],
     ) -> Result<bool, SessionRegistryError> {
         self.with_native_interview(
@@ -2084,7 +2089,7 @@ impl SessionRegistry {
     /// Returns an error if the evidence owner is unavailable.
     pub fn acknowledge_native_interview(
         &self,
-        id: swarm_domain::OperatorSubmissionId,
+        id: swarm_engine_types::OperatorSubmissionId,
     ) -> Result<(), SessionRegistryError> {
         lock(&self.native_interviews)?.acknowledge(id);
         Ok(())
@@ -2495,7 +2500,7 @@ mod stalled_input_tests;
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) mod control_tests {
     use super::*;
-    use swarm_domain::{PresenceDeviceId, TerminalViewId};
+    use swarm_engine_types::{PresenceDeviceId, TerminalViewId};
 
     fn identity() -> TerminalControlIdentity {
         TerminalControlIdentity {
@@ -2883,11 +2888,11 @@ pub(crate) mod control_tests {
 mod lifecycle_environment_tests {
     #[test]
     fn provider_lifecycle_environment_is_private_to_the_selected_claude_process() {
-        let session = swarm_domain::WorkerSessionId::new();
+        let session = swarm_engine_types::WorkerSessionId::new();
         let mut command = portable_pty::CommandBuilder::new("unused");
         let gate = super::configure_provider_lifecycle(
             session,
-            Some(swarm_domain::ProviderKind::ClaudeCode),
+            Some(swarm_engine_types::ProviderKind::ClaudeCode),
             None,
             &mut command,
         )
@@ -2922,12 +2927,12 @@ mod lifecycle_environment_tests {
     /// else, so the gate its process gets must already know the id (ADR 0160).
     #[test]
     fn a_process_launched_as_a_fork_settles_its_startup_on_that_fork() {
-        let session = swarm_domain::WorkerSessionId::new();
-        let into = swarm_domain::ProviderConversationId::new();
+        let session = swarm_engine_types::WorkerSessionId::new();
+        let into = swarm_engine_types::ProviderConversationId::new();
         let mut command = portable_pty::CommandBuilder::new("unused");
         let mut gate = super::configure_provider_lifecycle(
             session,
-            Some(swarm_domain::ProviderKind::ClaudeCode),
+            Some(swarm_engine_types::ProviderKind::ClaudeCode),
             Some(into),
             &mut command,
         )
@@ -2945,7 +2950,7 @@ mod lifecycle_environment_tests {
 
         let fork = crate::ProviderSessionStartObservation {
             conversation: into,
-            kind: swarm_domain::ProviderSessionStartKind::Forked,
+            kind: swarm_engine_types::ProviderSessionStartKind::Forked,
         };
         assert_eq!(
             gate.observe(session, &capability, fork),
@@ -2980,7 +2985,7 @@ mod tests {
     /// forking Claude reports to already knows the id (ADR 0160).
     #[test]
     fn a_spawned_fork_settles_its_startup_on_the_fork_it_reports() {
-        let into = swarm_domain::ProviderConversationId::new();
+        let into = swarm_engine_types::ProviderConversationId::new();
         let mut command = shell_command(
             "printf 'capability=%s.end' \"$SWARM_PROVIDER_START_CAPABILITY\"; read value",
         );
@@ -2988,7 +2993,7 @@ mod tests {
         // the fork's own arguments ride along unused.
         command.arguments.extend([
             "--resume".into(),
-            swarm_domain::ProviderConversationId::new().to_string(),
+            swarm_engine_types::ProviderConversationId::new().to_string(),
             "--fork-session".into(),
             "--session-id".into(),
             into.to_string(),
@@ -3014,7 +3019,7 @@ mod tests {
 
         let fork = crate::ProviderSessionStartObservation {
             conversation: into,
-            kind: swarm_domain::ProviderSessionStartKind::Forked,
+            kind: swarm_engine_types::ProviderSessionStartKind::Forked,
         };
         assert_eq!(
             session.observe_provider_start(&capability, fork).unwrap(),
@@ -3510,8 +3515,8 @@ mod tests {
         let session = registry
             .spawn(&shell_command("sleep 5"), TerminalSize::default())
             .unwrap();
-        let swarm_domain::ConversationRecoveryState::Attempt { attempt } =
-            swarm_domain::ConversationRecovery::new(None, true).state()
+        let swarm_engine_types::ConversationRecoveryState::Attempt { attempt } =
+            swarm_engine_types::ConversationRecovery::new(None, true).state()
         else {
             panic!("expected attempt");
         };
@@ -3527,8 +3532,8 @@ mod tests {
         *session.provider_lifecycle.lock().unwrap() =
             Some(crate::ProviderLifecycleGate::new(session.id(), [173; 32]));
         let observation = crate::ProviderSessionStartObservation {
-            conversation: swarm_domain::ProviderConversationId::new(),
-            kind: swarm_domain::ProviderSessionStartKind::Resumed,
+            conversation: swarm_engine_types::ProviderConversationId::new(),
+            kind: swarm_engine_types::ProviderSessionStartKind::Resumed,
         };
         assert_eq!(
             session
@@ -3554,7 +3559,7 @@ mod tests {
                 .unwrap()
         );
         let switched = crate::ProviderSessionStartObservation {
-            conversation: swarm_domain::ProviderConversationId::new(),
+            conversation: swarm_engine_types::ProviderConversationId::new(),
             ..observation
         };
         assert_eq!(
@@ -3596,8 +3601,8 @@ mod tests {
             provider,
         )
         .unwrap();
-        let swarm_domain::ConversationRecoveryState::Attempt { attempt } =
-            swarm_domain::ConversationRecovery::new(None, true).state()
+        let swarm_engine_types::ConversationRecoveryState::Attempt { attempt } =
+            swarm_engine_types::ConversationRecovery::new(None, true).state()
         else {
             panic!("attempt");
         };
@@ -3728,8 +3733,8 @@ mod tests {
                             .observe_provider_start(
                                 &[42; 32],
                                 crate::ProviderSessionStartObservation {
-                                    conversation: swarm_domain::ProviderConversationId::new(),
-                                    kind: swarm_domain::ProviderSessionStartKind::Resumed,
+                                    conversation: swarm_engine_types::ProviderConversationId::new(),
+                                    kind: swarm_engine_types::ProviderSessionStartKind::Resumed,
                                 }
                             )
                             .unwrap(),
@@ -3788,8 +3793,8 @@ mod tests {
                 Some(ProviderKind::ClaudeCode),
             )
             .unwrap();
-        let swarm_domain::ConversationRecoveryState::Attempt { attempt } =
-            swarm_domain::ConversationRecovery::new(None, true).state()
+        let swarm_engine_types::ConversationRecoveryState::Attempt { attempt } =
+            swarm_engine_types::ConversationRecovery::new(None, true).state()
         else {
             panic!("attempt");
         };
@@ -3892,7 +3897,10 @@ mod tests {
         let fresh = next.recovery_attempt().unwrap();
         assert_eq!(fresh.recovery_id, attempt.recovery_id);
         assert_eq!(fresh.number, attempt.number + 1);
-        assert_eq!(fresh.step, swarm_domain::ConversationRecoveryStep::Fresh);
+        assert_eq!(
+            fresh.step,
+            swarm_engine_types::ConversationRecoveryStep::Fresh
+        );
         assert!(next.is_running().unwrap(), "no task input was replayed");
         assert_eq!(old.recovery_successor(), Some(successor));
         assert_eq!(registry.session_resource_states().unwrap().len(), 2);
@@ -3941,7 +3949,7 @@ mod tests {
                     old.stop().unwrap();
                 }
                 "wrong-attempt" => {
-                    attempt.recovery_id = swarm_domain::ConversationRecoveryId::new();
+                    attempt.recovery_id = swarm_engine_types::ConversationRecoveryId::new();
                 }
                 _ => {}
             }

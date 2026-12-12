@@ -10,7 +10,7 @@ use std::{
     time::Instant,
 };
 
-use swarm_domain::{
+use swarm_engine_types::{
     TerminalControl, TerminalControlError, TerminalControlGrant, TerminalControlIdentity,
     TerminalControlPresence,
 };
@@ -325,7 +325,7 @@ impl MaintenanceGuard<'_> {
 mod tests {
     use super::*;
     use std::{cell::Cell, sync::TryLockError, time::Duration};
-    use swarm_domain::{PresenceDeviceId, TerminalViewId};
+    use swarm_engine_types::{PresenceDeviceId, TerminalViewId};
 
     fn identity() -> TerminalControlIdentity {
         TerminalControlIdentity {

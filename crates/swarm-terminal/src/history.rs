@@ -12,7 +12,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use swarm_domain::WorkerSessionId;
+use swarm_engine_types::WorkerSessionId;
 use thiserror::Error;
 
 use crate::TerminalSnapshot;

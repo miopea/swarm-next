@@ -157,6 +157,9 @@ let pass (schema 266). Nothing already stored changes.
 
 ### Fixes
 
+- Swarm asks you to update the worker engine only when the update changes what
+  the workers run. A change to a board rule, such as which task goes first, used
+  to ask too, and applying it stopped every worker for nothing.
 - Queen's review prompt no longer sends her into a refused step when a draft
   waits on other work, and Swarm's check and checkpoint texts follow GitHub's
   test run instead of asking for the whole suite again.

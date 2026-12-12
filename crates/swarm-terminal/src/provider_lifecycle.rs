@@ -1,6 +1,6 @@
 //! Content-minimizing provider hook boundary. Parsing is not authentication.
 use serde::{Deserialize, Serialize};
-use swarm_domain::{ProviderConversationId, ProviderSessionStartKind};
+use swarm_engine_types::{ProviderConversationId, ProviderSessionStartKind};
 
 pub const MAX_PROVIDER_LIFECYCLE_BYTES: usize = 64 * 1024;
 

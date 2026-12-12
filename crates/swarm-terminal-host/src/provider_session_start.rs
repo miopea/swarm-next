@@ -8,7 +8,7 @@ use std::{
 };
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use swarm_domain::WorkerSessionId;
+use swarm_engine_types::WorkerSessionId;
 use swarm_terminal::{
     HostClient, HostRequest, HostResponse, MAX_PROVIDER_LIFECYCLE_BYTES,
     ProviderLifecycleCapability, default_terminal_socket_path, read_claude_session_start,
@@ -346,8 +346,8 @@ mod tests {
             session_id,
             capability: capability.clone(),
             observation: swarm_terminal::ProviderSessionStartObservation {
-                conversation: swarm_domain::ProviderConversationId::new(),
-                kind: swarm_domain::ProviderSessionStartKind::Resumed,
+                conversation: swarm_engine_types::ProviderConversationId::new(),
+                kind: swarm_engine_types::ProviderSessionStartKind::Resumed,
             },
         };
         let interview = HostRequest::ProviderInterview {
@@ -443,8 +443,8 @@ mod tests {
             session_id,
             capability: ProviderLifecycleCapability([173; 32]),
             observation: swarm_terminal::ProviderSessionStartObservation {
-                conversation: swarm_domain::ProviderConversationId::new(),
-                kind: swarm_domain::ProviderSessionStartKind::Resumed,
+                conversation: swarm_engine_types::ProviderConversationId::new(),
+                kind: swarm_engine_types::ProviderSessionStartKind::Resumed,
             },
         };
         let server = async {
@@ -493,9 +493,9 @@ mod tests {
         let socket = directory.path().join("interview.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let session_id = WorkerSessionId::new();
-        let ticket = swarm_domain::OperatorSubmissionId::new();
+        let ticket = swarm_engine_types::OperatorSubmissionId::new();
         let payload = swarm_terminal::NativeInterviewPayload(serde_json::json!({
-            "hook_event_name":"PreToolUse", "session_id":swarm_domain::ProviderConversationId::new(),
+            "hook_event_name":"PreToolUse", "session_id":swarm_engine_types::ProviderConversationId::new(),
             "tool_name":"AskUserQuestion", "tool_use_id":"toolu_fixture",
             "tool_input":{"questions":[{"question":"Which fictional jar?", "header":"Jar",
                 "options":[{"label":"Amber"},{"label":"Blue"}]}]}

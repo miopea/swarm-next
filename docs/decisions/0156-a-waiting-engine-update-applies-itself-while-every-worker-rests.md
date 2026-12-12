@@ -13,6 +13,8 @@
   by restarting that one resting worker, and the card lists every holder.
 - Amended by: ADR 0164. Nothing is tried before the API listens or while a
   package step holds its lock, and a drain nobody owns is lifted.
+- Amended by: ADR 0277. The engine's build id no longer covers the board's
+  rules, so fewer updates wait.
 
 ## Context
 

@@ -1,6 +1,6 @@
 //! All-session admission, not a screen census or a reusable permission token.
 use serde::{Deserialize, Serialize};
-use swarm_domain::WorkerSessionId;
+use swarm_engine_types::WorkerSessionId;
 
 use crate::control_gate::{MaintenanceHoldError, TerminalControlGate};
 
@@ -142,7 +142,7 @@ mod tests {
     use super::*;
     use crate::control_gate::ControlGateError;
     use std::{cell::Cell, sync::Barrier};
-    use swarm_domain::{PresenceDeviceId, TerminalControlIdentity, TerminalViewId};
+    use swarm_engine_types::{PresenceDeviceId, TerminalControlIdentity, TerminalViewId};
 
     fn controls(gates: &[TerminalControlGate]) -> Vec<(WorkerSessionId, &TerminalControlGate)> {
         gates

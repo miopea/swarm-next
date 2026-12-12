@@ -109,7 +109,7 @@ reverse-engineered from TUI output that changes without warning.
 
 ### What already exists — verified in the tree
 
-- `ProviderKind` (`crates/swarm-domain/src/workers.rs:109`) — today `ClaudeCode`
+- `ProviderKind` (`crates/swarm-engine-types/src/provider_kind.rs`) — today `ClaudeCode`
   and `Codex`
 - `ProviderCommand { executable, arguments, working_directory }` and the
   `ProviderTerminalAdapter` trait (`crates/swarm-terminal/src/provider.rs:23,39`),

@@ -31,45 +31,38 @@ crlf_checkout=$(build_id)
   exit 1
 }
 
-# THIS ASSERTION USED TO RUN THE OTHER WAY, and reversing it was the whole
-# point of the change. It read "task-domain-only edits must not request a worker
-# engine restart" and required a swarm-domain edit to leave the id alone.
+# WHAT THE ENGINE LINKS MOVES THE ID, AND WHAT IT DOES NOT LINK CANNOT.
 #
-# That was defensible when it was written -- the terminal host does not use
-# TaskState, so a task-domain edit really is harmless to it -- but the property
-# it asserted is a fact about the current contents of swarm-domain, not about
-# the engine, and nothing fires at the moment it stops being true.
+# The id once left swarm-domain out by name while the engine linked it, so a
+# real change there went unnoticed for four releases. Then it covered the whole
+# of swarm-domain, and 9 of the 10 builds before 2026-12-12 changed only board
+# rules that live there, each offered to the operator as an update that stops
+# every worker. Leaving files out by a list would bring the first fault back.
 #
-# It has already stopped being true once. Measured 2026-09-02 by building
-# swarm-terminal-host --release twice per row, deterministically (an identical
-# source rebuild is byte-identical, so a difference means something):
-#
-#   swarm-domain tasks.rs, semantics changed      binary IDENTICAL
-#   swarm-domain ProviderKind::as_str changed     binary IDENTICAL
-#   swarm-domain WorkerSessionId::new changed     binary DIFFERS
-#
-# The host links WorkerSessionId::new, WorkerId::new, PresenceDeviceId and
-# FederationStewardTakeoverLeaseId -- all of them in swarm-domain. So a
-# swarm-domain edit can and does change the compiled engine, and the old
-# assertion forbade the fingerprint from noticing.
-#
-# The cost is deliberate and is the cheaper side of the trade: the fingerprint
-# now moves for swarm-domain edits that do NOT change the binary, so some
-# restarts are unnecessary. An engine reconcile defers while any session is
-# mid-turn and surfaces on the worker engine card, so an unnecessary restart
-# waits for idle -- while a missed one runs the wrong engine silently.
-printf '\n// Linked-crate test edit.\n' >> "$scratch/crates/swarm-domain/src/lib.rs"
-domain_edit=$(build_id)
-[ "$domain_edit" != "$baseline" ] || {
-  echo "an edit to a workspace crate the engine links must move the build id" >&2
-  exit 1
-}
-# Put it back; every assertion below compares against the baseline.
-cp "$repo_root/crates/swarm-domain/src/lib.rs" "$scratch/crates/swarm-domain/src/lib.rs"
-[ "$(build_id)" = "$baseline" ] || {
-  echo "restoring the linked-crate edit did not restore the build id" >&2
-  exit 1
-}
+# So what both use is a crate of its own, swarm-engine-types, and the engine
+# does not link swarm-domain at all (ADR 0277). The compiler holds that line.
+# If the second check below fails, the engine has come to link swarm-domain:
+# move what it needs into swarm-engine-types, and do not change the check.
+for linked in swarm-engine-types swarm-terminal; do
+  printf '\n// Linked-crate test edit.\n' >> "$scratch/crates/$linked/src/lib.rs"
+  [ "$(build_id)" != "$baseline" ] || {
+    echo "an edit to $linked, which the engine links, must move the build id" >&2
+    exit 1
+  }
+  # Put it back; every assertion below compares against the baseline.
+  cp "$repo_root/crates/$linked/src/lib.rs" "$scratch/crates/$linked/src/lib.rs"
+  [ "$(build_id)" = "$baseline" ] || {
+    echo "restoring the edit to $linked did not restore the build id" >&2
+    exit 1
+  }
+done
+for unlinked in swarm-domain swarm-persistence swarm-api; do
+  printf '\n// Unlinked-crate test edit.\n' >> "$scratch/crates/$unlinked/src/lib.rs"
+  [ "$(build_id)" = "$baseline" ] || {
+    echo "an edit to $unlinked must not request a worker engine restart" >&2
+    exit 1
+  }
+done
 
 # A release number is not a fact about the engine. This was the whole cause of
 # every app update asking to restart every worker: cargo tree prints the
@@ -128,12 +121,12 @@ fi
 # The crate list is derived from cargo rather than written down, so the failure
 # to guard against is no longer "the list is stale" but "the derivation resolved
 # to nothing". A crate cargo names whose directory holds no source must refuse.
-rm -f "$scratch/crates/swarm-domain/src/"*.rs "$scratch/crates/swarm-domain/Cargo.toml"
+rm -f "$scratch/crates/swarm-engine-types/src/"*.rs "$scratch/crates/swarm-engine-types/Cargo.toml"
 if build_id >/dev/null 2>&1; then
   echo "a dependency contributing no source still produced a build id" >&2
   exit 1
 fi
-cp -R "$repo_root/crates/swarm-domain" "$scratch/crates/"
+cp -R "$repo_root/crates/swarm-engine-types" "$scratch/crates/"
 
 rm -rf "$scratch/crates/swarm-terminal-host"
 if build_id >/dev/null 2>&1; then

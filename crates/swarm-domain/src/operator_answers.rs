@@ -2,7 +2,8 @@
 //! The application must establish first-party origin before using these rules.
 
 use crate::{
-    DecisionQuestion, DecisionRequestId, WorkerId, WorkerSessionId, valid_decision_questions,
+    DecisionQuestion, DecisionRequestId, MAX_OPERATOR_ANSWER_BYTES, WorkerId, WorkerSessionId,
+    valid_decision_questions,
 };
 
 /// A complete question snapshot prevents a reused header from matching changed
@@ -42,8 +43,6 @@ impl std::fmt::Debug for OperatorAnswerEvidence {
             .finish_non_exhaustive()
     }
 }
-
-pub const MAX_OPERATOR_ANSWER_BYTES: usize = 16 * 1024;
 
 /// Allows the existing 16K UTF-16 composer draft without truncating UTF-8 text.
 pub const MAX_OPERATOR_SUBMISSION_BYTES: usize = 64 * 1024;

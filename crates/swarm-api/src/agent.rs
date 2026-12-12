@@ -2811,7 +2811,7 @@ impl AgentMcp {
         let presence = store
             .operator_presence(crate::unix_timestamp())
             .map_err(ApplicationError::Store)?;
-        if !profile.provider.permits_automation_in(presence.mode) {
+        if !swarm_domain::permits_automation_in(profile.provider, presence.mode) {
             return Err(ApplicationError::Refused(
                 "Experimental providers cannot be started by Queen during Night Watch. Keep the assigned work and provider unchanged until the policy permits startup.".to_owned(),
             ));

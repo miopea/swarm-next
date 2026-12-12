@@ -2,11 +2,11 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use swarm_domain::{
+use swarm_engine_types::{
     MAX_DECISION_QUESTIONS, MAX_OPERATOR_ANSWER_BYTES, ProviderConversationId,
     valid_native_interview_questions,
 };
-pub use swarm_domain::{NativeInterviewOption, NativeInterviewQuestion};
+pub use swarm_engine_types::{NativeInterviewOption, NativeInterviewQuestion};
 
 const MAX_TOOL_USE_ID_BYTES: usize = 128;
 
@@ -106,7 +106,7 @@ impl NativeInterviewObservation {
         if batch.hook_event_name != "PostToolBatch"
             || batch.agent_id.is_some()
             || batch.session_id.parse::<ProviderConversationId>().ok() != Some(self.conversation)
-            || batch.tool_calls.len() > swarm_domain::MAX_NATIVE_INTERVIEW_BATCH
+            || batch.tool_calls.len() > swarm_engine_types::MAX_NATIVE_INTERVIEW_BATCH
         {
             return false;
         }
@@ -212,7 +212,7 @@ pub(crate) fn final_batch_conversation(bytes: &[u8]) -> Option<ProviderConversat
     let batch: FinalBatch = serde_json::from_slice(bytes).ok()?;
     if batch.hook_event_name != "PostToolBatch"
         || batch.agent_id.is_some()
-        || batch.tool_calls.len() > swarm_domain::MAX_NATIVE_INTERVIEW_BATCH
+        || batch.tool_calls.len() > swarm_engine_types::MAX_NATIVE_INTERVIEW_BATCH
     {
         return None;
     }
@@ -239,7 +239,7 @@ pub(crate) fn final_batch_answers_invocation(
     };
     batch.hook_event_name == "PostToolBatch"
         && batch.agent_id.is_none()
-        && batch.tool_calls.len() <= swarm_domain::MAX_NATIVE_INTERVIEW_BATCH
+        && batch.tool_calls.len() <= swarm_engine_types::MAX_NATIVE_INTERVIEW_BATCH
         && batch.session_id.parse::<ProviderConversationId>().ok() == Some(conversation)
         && batch
             .tool_calls
@@ -927,7 +927,7 @@ mod tests {
         let completion = read_claude_interview(bytes).expect("2.1.270 shape now reads");
         assert_eq!(completion.phase, NativeInterviewPhase::Completed);
         let mut capture = crate::native_interview_capture::NativeInterviewCapture::default();
-        let session = swarm_domain::WorkerSessionId::new();
+        let session = swarm_engine_types::WorkerSessionId::new();
         assert!(
             !capture.observe_at_revision(session, 1, completion),
             "a completion with no clean request behind it must not become evidence"

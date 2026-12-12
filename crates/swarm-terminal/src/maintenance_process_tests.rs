@@ -6,7 +6,7 @@ use crate::{
     ProviderLifecycleGate, ProviderSessionStartObservation, ProviderTurnBackground,
     ProviderTurnEvent, ProviderTurnFailure, ProviderTurnObservation, ProviderTurnWait,
 };
-use swarm_domain::{
+use swarm_engine_types::{
     PresenceDeviceId, ProviderConversationId, ProviderSessionStartKind, TerminalViewId,
 };
 

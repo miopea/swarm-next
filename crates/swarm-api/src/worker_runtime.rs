@@ -73,7 +73,7 @@ pub(super) fn automation_admitted(state: &AppState, provider: ProviderKind) -> b
             .operator_presence(crate::unix_timestamp())
             .map_err(|error| task_store_error(&error))
     }) {
-        Ok(presence) => provider.permits_automation_in(presence.mode),
+        Ok(presence) => swarm_domain::permits_automation_in(provider, presence.mode),
         Err(error) => {
             tracing::warn!(message = %error.message, "automatic startup deferred: presence unavailable");
             false

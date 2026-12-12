@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
-use uuid::Uuid;
+
+// What the worker engine is built from too (ADR 0277). Everything in this
+// crate is the board's, and no change to it makes a new engine build.
+pub use swarm_engine_types::*;
 
 mod apiary;
 mod workspace_settings;
@@ -10,10 +13,7 @@ mod apiary_policy;
 mod apiary_prerequisite;
 mod apiary_watch;
 mod check_gate;
-mod claude_transcripts;
 mod control_room;
-mod conversation_recovery;
-mod conversation_selection;
 mod date_sources;
 mod decision_clarification;
 mod decisions;
@@ -39,7 +39,6 @@ mod operator_orders;
 mod ops_tickets;
 mod prerequisite_need;
 mod presence_policy;
-mod prompt_passes;
 mod queen_limits;
 mod queen_recovery;
 mod queen_review;
@@ -66,9 +65,7 @@ mod task_read_links;
 mod task_splits;
 mod task_waits;
 mod tasks;
-mod terminal_control;
 mod terminal_history;
-mod unanswered_prompts;
 mod version;
 mod worker_model;
 mod workers;
@@ -79,12 +76,7 @@ pub use apiary_policy::*;
 pub use apiary_prerequisite::*;
 pub use apiary_watch::*;
 pub use check_gate::*;
-pub use claude_transcripts::{
-    claude_conversations_newest_first, claude_project_directory, claude_project_slugs,
-};
 pub use control_room::*;
-pub use conversation_recovery::*;
-pub use conversation_selection::*;
 pub use date_sources::*;
 pub use decision_clarification::*;
 pub use decisions::*;
@@ -112,7 +104,6 @@ pub use operator_orders::*;
 pub use ops_tickets::*;
 pub use prerequisite_need::*;
 pub use presence_policy::*;
-pub use prompt_passes::*;
 pub use queen_limits::*;
 pub use queen_recovery::*;
 pub use queen_review::*;
@@ -139,52 +130,13 @@ pub use task_read_links::*;
 pub use task_splits::*;
 pub use task_waits::*;
 pub use tasks::*;
-pub use terminal_control::*;
 pub use terminal_history::*;
-pub use unanswered_prompts::*;
 pub use version::{DevelopmentBuild, SwarmVersion};
 pub use worker_model::*;
 pub use workers::*;
 
-macro_rules! domain_id {
-    ($name:ident) => {
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-        #[serde(transparent)]
-        pub struct $name(Uuid);
-
-        impl $name {
-            #[must_use]
-            pub fn new() -> Self {
-                Self(Uuid::now_v7())
-            }
-        }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self::new()
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.fmt(formatter)
-            }
-        }
-
-        impl FromStr for $name {
-            type Err = uuid::Error;
-
-            fn from_str(value: &str) -> Result<Self, Self::Err> {
-                Uuid::parse_str(value).map(Self)
-            }
-        }
-    };
-}
-
 domain_id!(OperatorId);
-domain_id!(PromptAnswerId);
 domain_id!(OperatorStatementId);
-domain_id!(OperatorSubmissionId);
 domain_id!(HiveId);
 domain_id!(ApiaryId);
 domain_id!(ApiaryInvitationId);
@@ -200,11 +152,8 @@ domain_id!(FederationStewardTaskCommandId);
 domain_id!(FederationStewardAssistCommandId);
 domain_id!(FederationStewardAssistRequestId);
 domain_id!(FederationStewardTakeoverCommandId);
-domain_id!(FederationStewardTakeoverLeaseId);
 domain_id!(ApiaryWatchId);
 domain_id!(StewardshipId);
-domain_id!(ProviderConversationId);
-domain_id!(ConversationRecoveryId);
 domain_id!(WorkerRevivalAttemptId);
 domain_id!(NoticeId);
 
@@ -214,8 +163,6 @@ pub enum WorkerReturnAttention {
     Failed,
     Unconfirmed,
 }
-domain_id!(PresenceDeviceId);
-domain_id!(TerminalViewId);
 domain_id!(JiraProjectBindingId);
 domain_id!(DeploymentGrantId);
 domain_id!(DeploymentAuthorizationId);
@@ -1114,7 +1061,7 @@ impl DecisionRequest {
             && self
                 .questions
                 .iter()
-                .map(NativeInterviewQuestion::from_decision)
+                .map(native_interview_question)
                 .collect::<Option<Vec<_>>>()
                 .is_some()
     }
@@ -1218,7 +1165,7 @@ mod tests {
     #[test]
     fn night_watch_provider_policy_requires_builder_promotion() {
         for provider in [ProviderKind::ClaudeCode, ProviderKind::Codex] {
-            assert!(provider.permits_automation_in(PresenceMode::NightWatch));
+            assert!(permits_automation_in(provider, PresenceMode::NightWatch));
         }
         for provider in [
             ProviderKind::Gemini,
@@ -1226,9 +1173,9 @@ mod tests {
             ProviderKind::OpenCode,
             ProviderKind::Unsupported,
         ] {
-            assert!(!provider.permits_automation_in(PresenceMode::NightWatch));
-            assert!(provider.permits_automation_in(PresenceMode::AtHive));
-            assert!(provider.permits_automation_in(PresenceMode::Reachable));
+            assert!(!permits_automation_in(provider, PresenceMode::NightWatch));
+            assert!(permits_automation_in(provider, PresenceMode::AtHive));
+            assert!(permits_automation_in(provider, PresenceMode::Reachable));
         }
     }
 

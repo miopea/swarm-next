@@ -1,7 +1,7 @@
 use super::*;
 use crate::{ProviderLifecycleAcceptance, ProviderLifecycleGate, ProviderSessionStartObservation};
 use serde_json::json;
-use swarm_domain::{
+use swarm_engine_types::{
     PresenceDeviceId, ProviderConversationId, ProviderSessionStartKind, TerminalViewId,
 };
 
@@ -255,7 +255,7 @@ fn an_answer_whose_question_carries_claudes_metadata_is_kept_as_operator_evidenc
     assert_eq!(evidence[0].devices, vec![grant.identity.device]);
     assert_eq!(
         evidence[0].final_result,
-        Some(swarm_domain::NativeInterviewFinalResult::ExactBatch),
+        Some(swarm_engine_types::NativeInterviewFinalResult::ExactBatch),
         "kept unconfirmed, so it could never resolve a card"
     );
 }
@@ -502,7 +502,7 @@ fn an_answer_that_cannot_be_read_is_reported_by_its_final_batch() {
     assert_eq!(evidence.len(), 1);
     assert_eq!(
         evidence[0].final_result,
-        Some(swarm_domain::NativeInterviewFinalResult::NeverCompleted)
+        Some(swarm_engine_types::NativeInterviewFinalResult::NeverCompleted)
     );
     assert!(evidence[0].answers.is_empty());
 }

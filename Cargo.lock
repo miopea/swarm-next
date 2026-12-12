@@ -2623,6 +2623,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "swarm-engine-types",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "swarm-engine-types"
+version = "1.33.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "tempfile",
  "uuid",
 ]
@@ -2686,7 +2697,7 @@ dependencies = [
  "portable-pty",
  "serde",
  "serde_json",
- "swarm-domain",
+ "swarm-engine-types",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -2701,7 +2712,7 @@ dependencies = [
  "nix",
  "reqwest",
  "serde_json",
- "swarm-domain",
+ "swarm-engine-types",
  "swarm-terminal",
  "tempfile",
  "thiserror 2.0.20",
