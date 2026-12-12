@@ -11,13 +11,16 @@
 use rusqlite::{Transaction, params};
 use swarm_domain::{NOTICE_TITLE_MAX_CHARS, TaskId, WorkerId};
 
-use crate::{TaskStoreError, queen_sources::value};
+use crate::{TaskMessage, TaskStore, TaskStoreError, queen_sources::value};
 
 /// "Undo now" and not "Undo": her messages and the workers' already use an
 /// "Undo:" line to say how a change could be put back.
 const UNDO: &str = "undo now:";
 const UNDONE: &str = "undone:";
 const NOT_UNDONE: &str = "not undone:";
+/// What a worker adds to "Not undone:" when Queen has not asked: without it,
+/// the line says only that nothing had to be put back.
+const BROKE: &str = "broke:";
 
 /// What a worker that is asked for an undo is told, since nothing else in its
 /// session says how to answer.
@@ -93,6 +96,11 @@ pub(crate) fn record_ask(
 /// operator. A worker that swapped a bad release back before anyone asked
 /// reports the same way.
 ///
+/// "Not undone:" answers a breakage somebody named: Queen, or the worker on a
+/// "Broke:" line. Without one it records nothing. Workers also write it to say
+/// that a release passed its check, and the operator was told of four failed
+/// undos on the first morning though nothing had broken.
+///
 /// # Errors
 /// Refuses a line that says nothing, and persistence failures.
 pub(crate) fn record_report(
@@ -114,15 +122,19 @@ pub(crate) fn record_report(
                 .to_owned(),
         ));
     }
-    let open: Option<(i64, String)> = transaction
+    let asked: Option<String> = transaction
         .prepare(
-            "SELECT id, broke FROM queen_undos
+            "SELECT broke FROM queen_undos
              WHERE task_id = ?1 AND reported_at IS NULL ORDER BY id DESC LIMIT 1",
         )?
-        .query_map([task.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([task.to_string()], |row| row.get(0))?
         .next()
         .transpose()?;
-    if open.is_some() {
+    let found = line(body, BROKE).filter(|broke| !broke.is_empty());
+    if asked.is_none() && !undone && found.is_none() {
+        return Ok(());
+    }
+    if asked.is_some() {
         // Every ask still open on the task is about the same breakage.
         transaction.execute(
             "UPDATE queen_undos SET undone = ?2, report = ?3, reported_at = ?4
@@ -130,10 +142,21 @@ pub(crate) fn record_report(
             params![task.to_string(), undone, report, now],
         )?;
     } else {
+        // What the worker found broken is kept as an ask is, from the moment it
+        // said so.
         transaction.execute(
-            "INSERT INTO queen_undos (task_id, worker_id, undone, report, reported_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![task.to_string(), worker.to_string(), undone, report, now],
+            "INSERT INTO queen_undos
+                 (task_id, worker_id, broke, asked_at, undone, report, reported_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                task.to_string(),
+                worker.to_string(),
+                found,
+                found.map(|_| now),
+                undone,
+                report,
+                now
+            ],
         )?;
     }
     let title: String = transaction.query_row(
@@ -145,10 +168,11 @@ pub(crate) fn record_report(
         .chars()
         .take(NOTICE_TITLE_MAX_CHARS)
         .collect();
-    let broke = open.map_or_else(
-        || "The worker undid this itself, before Queen asked.".to_owned(),
-        |(_, broke)| format!("What broke, in Queen's words: {broke}"),
-    );
+    let broke = match (asked, found) {
+        (Some(broke), _) => format!("What broke, in Queen's words: {broke}"),
+        (None, Some(broke)) => format!("What broke, in the worker's words: {broke}"),
+        (None, None) => "The worker undid this itself, before Queen asked.".to_owned(),
+    };
     let after = if undone {
         "What was put back, in the worker's words"
     } else {
@@ -165,8 +189,28 @@ pub(crate) fn record_report(
     Ok(())
 }
 
+impl TaskStore {
+    /// Whether this worker's message says "Not undone:" of a change nobody said
+    /// was broken, so that nothing was recorded and its worker can be told.
+    ///
+    /// # Errors
+    /// Propagates persistence failures.
+    pub fn undo_line_left_out(&self, message: &TaskMessage) -> Result<bool, TaskStoreError> {
+        if line(&message.body, NOT_UNDONE).is_none() {
+            return Ok(false);
+        }
+        Ok(self.connection()?.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM queen_undos WHERE task_id = ?1 AND reported_at = ?2)",
+            params![message.task_id.to_string(), message.created_at],
+            |row| row.get(0),
+        )?)
+    }
+}
+
 /// The undos for Queen's daily summary: each reported in the window, and each
-/// still waiting for its report while its task is open.
+/// still waiting for its report while its task is open. A failed undo that names
+/// nothing broken is left out: before "Broke:" was asked for, that was how a
+/// worker said that nothing had to be put back.
 pub(crate) fn summary_lines(
     transaction: &Transaction<'_>,
     from: i64,
@@ -176,7 +220,8 @@ pub(crate) fn summary_lines(
         .prepare(
             "SELECT task.title, undo.undone, COALESCE(undo.report, undo.broke)
              FROM queen_undos undo JOIN tasks task ON task.id = undo.task_id
-             WHERE (undo.reported_at >= ?1 AND undo.reported_at < ?2)
+             WHERE (undo.reported_at >= ?1 AND undo.reported_at < ?2
+                    AND (undo.undone = 1 OR undo.broke IS NOT NULL))
                 OR (undo.reported_at IS NULL AND undo.asked_at < ?2 AND task.removed_at IS NULL
                     AND task.state NOT IN ('completed', 'abandoned'))
              ORDER BY COALESCE(undo.reported_at, undo.asked_at), undo.id",
@@ -338,6 +383,55 @@ mod tests {
         let told = notices(&hive);
         assert_eq!(told[0].0, "Undone: Ship the sale page");
         assert!(told[0].1.contains("before Queen asked"), "{}", told[0].1);
+    }
+
+    #[test]
+    fn not_undone_because_nothing_broke_tells_the_operator_nothing() {
+        let hive = hive();
+        let body = "The release is live.\nNot undone: every check passed.";
+        let sent = hive
+            .store
+            .message_queen_from_worker(hive.task, hive.worker, body, None, 1_100)
+            .unwrap();
+        assert!(notices(&hive).is_empty());
+        assert!(summary(&hive, 1_050, 1_200).is_empty());
+        assert!(hive.store.undo_line_left_out(&sent).unwrap());
+
+        // Rows written before "Broke:" was asked for are still in the store.
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO queen_undos (task_id, worker_id, undone, report, reported_at)
+                 VALUES (?1, ?2, 0, 'every check passed', 1100)",
+                [hive.task.to_string(), hive.worker.to_string()],
+            )
+            .unwrap();
+        assert!(summary(&hive, 1_050, 1_200).is_empty());
+    }
+
+    #[test]
+    fn a_failed_undo_nobody_asked_for_says_what_broke() {
+        let hive = hive();
+        let body = "Broke: checkout answers 500.\nNot undone: the swap back was refused.";
+        let sent = hive
+            .store
+            .message_queen_from_worker(hive.task, hive.worker, body, None, 1_100)
+            .unwrap();
+        assert!(!hive.store.undo_line_left_out(&sent).unwrap());
+        let told = notices(&hive);
+        assert_eq!(told[0].0, "Not undone: Ship the sale page");
+        assert!(
+            told[0]
+                .1
+                .contains("What broke, in the worker's words: checkout answers 500"),
+            "{}",
+            told[0].1
+        );
+        assert_eq!(
+            summary(&hive, 1_050, 1_200),
+            ["- \"Ship the sale page\" could not be undone: the swap back was refused"]
+        );
     }
 
     #[test]

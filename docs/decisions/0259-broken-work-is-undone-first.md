@@ -29,7 +29,9 @@ gap in her daily summary for it.
 2. **The worker reports on a line of its own**, in its message to Queen on that
    task: `Undone: <what was put back, and what shows it>` or
    `Not undone: <why>`. A worker that swapped a bad release back before anyone
-   asked reports the same way.
+   asked reports the same way. When Queen has not asked, `Not undone:` needs
+   `Broke: <what is broken>` beside it, or it records nothing (see "Corrected on
+   its first day").
 3. **The operator is told when the report arrives.** Swarm posts a notice
    holding what broke, in Queen's words, and what was put back or why it was
    not, in the worker's. The daily summary lists each one, and any ask on an
@@ -43,6 +45,23 @@ gap in her daily summary for it.
 6. **The steps are in each review's prompt** and in her `coordinate` skill,
    including that a go for a production release asks the worker to check the
    live site and swap back if it fails.
+
+## Corrected on its first day
+
+Within ten hours of the reload, four notices told the operator that an undo had
+failed. Nothing had broken in any of the four. Queen's messages said "if it
+breaks, answer `Undone:` or `Not undone:`", and workers closed a release that had
+passed its check with "Not undone: every check passed".
+
+- `Not undone:` now records an undo only when it answers a breakage somebody
+  named: Queen's `Undo now:`, or the worker's own `Broke:` line. The operator is
+  told what broke in the words of whoever said it.
+- Without one the message still reaches Queen. Nothing is recorded, no notice is
+  posted, and the tool's answer tells the worker so, with the two lines to send
+  if something is broken. It is not refused: the message is true, and a refusal
+  would cost a second send after each good release.
+- Her daily summary leaves out the four rows already stored.
+- Her guidance asks for neither line when nothing broke.
 
 ## Choices
 
@@ -74,6 +93,9 @@ gap in her daily summary for it.
   summary of its own morning;
 - an undo that failed says so in the notice and the summary;
 - a worker that swapped back unasked reports the same way;
+- "Not undone:" with nothing said to be broken posts no notice, is in no summary
+  and is told to its worker; with a "Broke:" line it posts one that says what
+  broke;
 - an empty line is refused; an "Undo:" line, and a message that only mentions
   undoing, record nothing.
 
