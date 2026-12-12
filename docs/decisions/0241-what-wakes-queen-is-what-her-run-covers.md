@@ -7,6 +7,8 @@
   done, and asked for Queen to be fixed rather than the tasks cleared by hand.
 - Amends: ADR 0135 (holds now reach the attention rows), ADR 0119 (the
   blocked-work alarm reads every gate, not only typed waits).
+- Amended by: ADR 0284. The row on finished work never closed waits, like its
+  sibling row, while its worker owes Queen an answer.
 
 ## Context
 

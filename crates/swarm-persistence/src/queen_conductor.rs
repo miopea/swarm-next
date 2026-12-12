@@ -4157,6 +4157,47 @@ mod tests {
     /// Blocked work waiting on a pending ruling, or held to a later date, is
     /// not unattended (ADR 0241). Her wake count already left both out; the
     /// attention row let them back in.
+    /// Finished work with its evidence recorded is Queen's to close, except
+    /// while she has asked its worker something it has not answered: then the
+    /// next move is the worker's, whatever row says the work is unclosed (ADR
+    /// 0284). On 2026-12-12, 28 of her runs finished incomplete over such a
+    /// review while her question waited for a busy worker.
+    #[test]
+    fn evidenced_work_waits_on_the_answer_its_worker_owes() {
+        let (store, worker, _, task) = carrying("evidenced_work_not_closed_attention");
+        let run_id = start_review(&store, 100);
+        let uncovered = || match store.queen_run_review_coverage(&run_id).unwrap() {
+            swarm_domain::QueenReviewCoverage::Missing { task_ids } => task_ids.contains(&task),
+            _ => false,
+        };
+        assert!(uncovered(), "the premise: unclosed evidenced work is hers");
+        let in_review = store.get_task(task).unwrap().updated_at;
+        store
+            .send_queen_worker_message(
+                task,
+                worker,
+                swarm_domain::WorkerMessagePurpose::AssignedTask,
+                "Does the live page show the new month names?",
+                Some(true),
+                in_review + 1,
+            )
+            .unwrap();
+        assert!(
+            !uncovered(),
+            "her question hands the next move to the worker"
+        );
+        store
+            .send_task_message(
+                task,
+                crate::MessageEnd::worker(worker),
+                crate::MessageEnd::queen(),
+                "Yes, all twelve.",
+                in_review + 2,
+            )
+            .unwrap();
+        assert!(uncovered(), "answered, it is hers to close again");
+    }
+
     #[test]
     fn blocked_attention_waits_on_a_pending_ruling_and_a_later_date() {
         let store = TaskStore::in_memory().unwrap();

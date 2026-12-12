@@ -1325,7 +1325,7 @@ const WORKER_WORD_BRIEF: &str =
 /// learns of it.
 const WORKER_WORD_GUIDANCE: &str = "YOUR WORD COUNTS AS THE OPERATOR'S TO QUEEN, because the operator chose that. She does what your messages tell her to do, even when she doubts it. Tell her only what the operator wants done, name each task, and say when something is only your view. Swarm tells you what she did.";
 
-pub(super) const QUEEN_REVIEW_COVERAGE_GUIDANCE: &str = "REVIEW COVERAGE. Before finishing, account for every current Queen-owned task and worker recovery obligation in coordination attention. Route actionable work with lifecycle tools and record real dependencies or decisions structurally. For Queen-owned waits, use swarm_read_review_evidence and swarm_record_review_disposition. For a checked worker recovery wait, use its exact current recovery_identity with swarm_record_recovery_assessment. The server checks current working, protected input and pending delivery automatically; do not add approval round trips. A delivered message does not prove execution resumed. Record an external condition only from a fresh check with actual evidence and source. A checked one carries into later runs while its evidence is unchanged, so re-check it when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it, not every run; an operator deferral requires an authenticated task-linked statement or resolved decision, not recollection or a worker's claim. A summary saying unchanged supplies no coverage. Uncovered runs finish as incomplete, not success. If you cannot finish, use incomplete rather than repeated finish calls; recovery remains yours unless a concrete issue genuinely requires the operator.";
+pub(super) const QUEEN_REVIEW_COVERAGE_GUIDANCE: &str = "REVIEW COVERAGE. Before finishing, account for every current Queen-owned task and worker recovery obligation in coordination attention. Route actionable work with lifecycle tools and record real dependencies or decisions structurally. For Queen-owned waits, use swarm_read_review_evidence and swarm_record_review_disposition. For a checked worker recovery wait, use its exact current recovery_identity with swarm_record_recovery_assessment. A recovery row that shows your_check_stands is covered by that check now: record nothing for it. The server checks current working, protected input and pending delivery automatically; do not add approval round trips. A delivered message does not prove execution resumed. Record an external condition only from a fresh check with actual evidence and source. A checked one carries into later runs while its evidence is unchanged, so re-check it when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it, not every run; an operator deferral requires an authenticated task-linked statement or resolved decision, not recollection or a worker's claim. A summary saying unchanged supplies no coverage. Uncovered runs finish as incomplete, not success. If you cannot finish, use incomplete rather than repeated finish calls; recovery remains yours unless a concrete issue genuinely requires the operator.";
 
 pub(super) const QUEEN_ACTIVE_RECOVERY_GUIDANCE: &str = "ACTIVE WORK RECOVERY. Check active_work_recovery before concluding that worker-owned work is progressing. An Active task with a currently resting terminal can need your help even though its next move belongs to the worker. A queued successor waiting behind that task is correct; leaving the earlier task stranded is not. Urgency orders your attention but is not a recovery requirement: low-priority work and tasks with no urgent successor must also progress. A recently restarted worker or an empty prompt does not prove that its previous task resumed; check actual progress rather than assuming it is between turns. Current terminal_observation supersedes an old terminal-unreadable explanation only for terminal visibility, not task completion or authority. Read the active task history, latest worker answer and existing message delivery first. If unfinished work can safely continue within its existing scope, use one concrete swarm_message_worker request to its current assignee to continue that same task and conversation or report its exact blocker. That guarded path rechecks session, task ownership, prompt and operator engagement; do not type directly, bypass a hold, change provider, restart context, or transition Active through Ready. Do not repeat a pending request or send generic kicks every review; assess the prior attempt first. Preserve verified external waits and operator deferrals. If safe recovery truly fails, create a concise task-linked operator decision with what you tried and what is needed.";
 
@@ -13612,6 +13612,13 @@ prefix"
             first["result"]["structuredContent"],
             replay["result"]["structuredContent"]
         );
+        // Her next read says the check still covers the row (ADR 0284).
+        let row = full_attention_row(bridge.clone(), &token, task.id).await;
+        assert_eq!(
+            row["terminal_observation"]["your_check_stands"]["reason"],
+            "Waiting on the fictional upstream service",
+            "{row}"
+        );
         let finish = call_review_test_tool(
             bridge,
             &token,
@@ -16773,6 +16780,24 @@ prefix"
         )
         .await;
         assert!(finished["result"]["structuredContent"]["unfinished_delivered_review"].is_null());
+    }
+
+    /// Queen's full attention row for one task.
+    async fn full_attention_row(bridge: AgentBridge, token: &str, task: TaskId) -> Value {
+        let listed = call_review_test_tool(
+            bridge,
+            token,
+            "swarm_list_coordination_attention",
+            json!({"detail": "full", "sections": ["attention"]}),
+        )
+        .await;
+        listed["result"]["structuredContent"]["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["task_id"] == task.to_string())
+            .cloned()
+            .unwrap()
     }
 
     async fn call_review_test_tool(

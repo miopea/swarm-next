@@ -329,7 +329,7 @@ use events::insert_control_room_event;
 use events::{MAX_CONTROL_ROOM_EVENT_PAGE, MAX_CONTROL_ROOM_EVENTS};
 pub use fleet_version::{FleetVersionReport, HiveVersionStanding};
 pub use hive_capability::{StoredHiveCapability, verify_hive_capability_update};
-pub use queen_recovery::RepeatedRecovery;
+pub use queen_recovery::{RepeatedRecovery, StandingRecoveryCheck};
 pub use queen_review::{
     MAX_UNASKED_STILL_SECONDS, RepeatedReview, UnaskedStalledWork, UnroutedReadyWork,
 };

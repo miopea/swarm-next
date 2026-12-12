@@ -279,6 +279,10 @@ already stored changes.
   itself is in Needs you, as before.
 - Queen is no longer asked to recover work whose worker is stopped at such a
   prompt. Her reviews used to end incomplete over it until you answered.
+- A question Queen sends a busy worker about its finished work no longer leaves
+  her reviews unfinished while it waits to reach that worker. And when a check
+  she made on a stalled worker still holds, her list now says so, so she stops
+  recording the same check again in every review.
 - Queen's reviews no longer repeat her 13 procedures every time. She gets them
   once in a conversation, and again after each compaction or when their text
   changes, which takes about 40% off the text of her reviews.

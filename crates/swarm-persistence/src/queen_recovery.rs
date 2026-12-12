@@ -52,6 +52,14 @@ pub struct RepeatedRecovery {
     pub last_seen_at: i64,
 }
 
+/// A check of Queen's that still covers its recovery row, and when she
+/// recorded it (ADR 0284).
+#[derive(Debug, Clone)]
+pub struct StandingRecoveryCheck {
+    pub recorded_at: i64,
+    pub record: QueenRecoveryRecord,
+}
+
 /// Count the repetition that was previously overwritten on every pass.
 ///
 /// `first_seen_at` rather than a bare counter, for the same reason schema 179
@@ -287,6 +295,48 @@ impl TaskStore {
         let identity = recovery_identity(&transaction, attention_id)?;
         transaction.commit()?;
         Ok(identity)
+    }
+
+    /// Queen's recorded check that her finish counts as covering this recovery
+    /// row as it is observed now, or None (ADR 0284).
+    ///
+    /// ⚠️ SHE RE-RECORDED WHAT STILL STOOD. A check carries to later runs while
+    /// the task and the screen are unchanged (ADR 0105), and nothing she read
+    /// said so. In the week to 2026-12-12, 330 of her 589 saved checks
+    /// repeated one that still covered its row, a median 83 seconds after it.
+    /// The same receipt and test as her finish decide it, so the two cannot
+    /// disagree about the same observation.
+    ///
+    /// # Errors
+    /// Returns persistence failures and unreadable saved checks.
+    pub fn queen_recovery_check_standing(
+        &self,
+        observed: &QueenRecoveryFacts,
+        now: i64,
+    ) -> Result<Option<StandingRecoveryCheck>, TaskStoreError> {
+        let connection = self.connection()?;
+        let Some(mut current) = recovery_identity(&connection, &observed.identity.attention_id)?
+        else {
+            return Ok(None);
+        };
+        current
+            .terminal_revision
+            .clone_from(&observed.identity.terminal_revision);
+        let Some((saved, recorded_at)) = saved_check(&connection, &current)? else {
+            return Ok(None);
+        };
+        let mut fresh = observed.clone();
+        refresh_durable_facts(&connection, &mut fresh, now)?;
+        fresh.verified_external_wait = matches!(
+            saved.disposition,
+            swarm_domain::QueenRecoveryDisposition::VerifiedExternalWait { .. }
+        );
+        let covers = assess_queen_recovery(&current, &fresh, &saved.disposition)
+            != QueenRecoveryAssessment::Uncovered;
+        Ok(covers.then_some(StandingRecoveryCheck {
+            recorded_at,
+            record: saved,
+        }))
     }
 
     /// Save a bounded, fenced assessment, not a task transition or authorization.
@@ -541,52 +591,7 @@ pub(super) fn recovery_coverage(
         if let Some(decision_id) = fresh.pending_decision_id {
             dispositions.push(QueenRecoveryDisposition::AwaitOperator { decision_id });
         }
-        let receipt: Option<String> = connection
-            .query_row(
-                // ⚠️ NO `run_id` HERE, AND THAT IS THE FIX. This clause used to
-                // read `AND run_id=?2`, which is the same defect removed from
-                // review coverage on 2026-09-18: a receipt counted only inside
-                // the run that wrote it, so the next run found the obligation
-                // uncovered and the conductor forced Incomplete.
-                //
-                // Measured on this Hive 2026-09-20: 2109 runs before that review
-                // fix, 2108 of them Incomplete. Afterwards the review gate went
-                // healthy and 54 of 75 runs were STILL Incomplete, because this
-                // gate is checked with `||` beside it. Across all 2184 runs the
-                // Hive had recorded FOUR recovery receipts, each under a
-                // different run_id, so not one of them could ever cover
-                // anything.
-                //
-                // ⚠️ WHAT STILL UNCOVERS IT, and this is why dropping the run is
-                // safe where dropping the revisions would not be. The verdict
-                // holds only while the task evidence AND the terminal output are
-                // both byte-identical. A worker that writes one line, or a task
-                // that gains any activity, uncovers immediately and returns to
-                // Queen. The run was never what made this judgment current;
-                // these two revisions are.
-                //
-                // ⚠️ NO BOUND ON THIS PATH. `times_seen` is counted and reported
-                // through `recoveries_repeating_without_progress`, but it never
-                // certifies coverage the way the review path lets it. A recovery
-                // obligation means a worker is not moving, so a count that rises
-                // while nothing changes is the symptom, and covering it would
-                // hide the stall instead of ending it.
-                "SELECT input_payload FROM queen_recovery_receipts
-            WHERE task_id=?1 AND attention_id=?2 AND worker_id=?3 AND session_id=?4
-            AND accepted_revision=?5 AND terminal_revision IS ?6",
-                params![
-                    current.task_id.to_string(),
-                    current.attention_id,
-                    current.worker_id.to_string(),
-                    current.session_id.to_string(),
-                    current.evidence_revision,
-                    current.terminal_revision
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(payload) = receipt {
-            let saved = read_saved_recovery(&payload)?;
+        if let Some((saved, _)) = saved_check(connection, &current)? {
             // The query fences this judgment to the current task, session and
             // terminal identity. It carries across runs while all three are
             // unchanged, and stops the moment any of them moves.
@@ -613,6 +618,61 @@ pub(super) fn recovery_coverage(
     } else {
         QueenReviewCoverage::Missing { task_ids: missing }
     })
+}
+
+/// Queen's saved check on this recovery row, and when she recorded it, while
+/// the row's task, session and terminal are as they were when she checked.
+fn saved_check(
+    connection: &Connection,
+    current: &QueenRecoveryIdentity,
+) -> Result<Option<(QueenRecoveryRecord, i64)>, TaskStoreError> {
+    let receipt: Option<(String, i64)> = connection
+        .query_row(
+            // ⚠️ NO `run_id` HERE, AND THAT IS THE FIX. This clause used to
+            // read `AND run_id=?2`, which is the same defect removed from
+            // review coverage on 2026-09-18: a receipt counted only inside
+            // the run that wrote it, so the next run found the obligation
+            // uncovered and the conductor forced Incomplete.
+            //
+            // Measured on this Hive 2026-09-20: 2109 runs before that review
+            // fix, 2108 of them Incomplete. Afterwards the review gate went
+            // healthy and 54 of 75 runs were STILL Incomplete, because this
+            // gate is checked with `||` beside it. Across all 2184 runs the
+            // Hive had recorded FOUR recovery receipts, each under a
+            // different run_id, so not one of them could ever cover
+            // anything.
+            //
+            // ⚠️ WHAT STILL UNCOVERS IT, and this is why dropping the run is
+            // safe where dropping the revisions would not be. The verdict
+            // holds only while the task evidence AND the terminal output are
+            // both byte-identical. A worker that writes one line, or a task
+            // that gains any activity, uncovers immediately and returns to
+            // Queen. The run was never what made this judgment current;
+            // these two revisions are.
+            //
+            // ⚠️ NO BOUND ON THIS PATH. `times_seen` is counted and reported
+            // through `recoveries_repeating_without_progress`, but it never
+            // certifies coverage the way the review path lets it. A recovery
+            // obligation means a worker is not moving, so a count that rises
+            // while nothing changes is the symptom, and covering it would
+            // hide the stall instead of ending it.
+            "SELECT input_payload, recorded_at FROM queen_recovery_receipts
+            WHERE task_id=?1 AND attention_id=?2 AND worker_id=?3 AND session_id=?4
+            AND accepted_revision=?5 AND terminal_revision IS ?6",
+            params![
+                current.task_id.to_string(),
+                current.attention_id,
+                current.worker_id.to_string(),
+                current.session_id.to_string(),
+                current.evidence_revision,
+                current.terminal_revision
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    receipt
+        .map(|(payload, recorded_at)| Ok((read_saved_recovery(&payload)?, recorded_at)))
+        .transpose()
 }
 
 fn refresh_durable_facts(
@@ -1317,6 +1377,67 @@ mod tests {
                 task_ids: vec![input.identity.task_id]
             },
             "a terminal that moved must return to Queen even in the same run"
+        );
+    }
+
+    /// Queen is told her check still stands, by the test her finish applies,
+    /// so she does not record it again, and is told nothing once the row moves
+    /// (ADR 0284).
+    #[test]
+    fn a_standing_check_says_so_until_the_row_moves() {
+        let store = TaskStore::in_memory().unwrap();
+        let (mut input, mut facts) = fixture(&store);
+        needs_a_stored_verdict(&mut facts);
+        external_wait(&mut input);
+        let standing = |facts: &QueenRecoveryFacts| {
+            store
+                .queen_recovery_check_standing(facts, NOW + 60)
+                .unwrap()
+        };
+        assert!(standing(&facts).is_none(), "nothing recorded yet");
+        facts.identity = store
+            .record_queen_recovery(&input, &facts, &TaskActivityActor::operator(), NOW)
+            .unwrap();
+        let check = standing(&facts).expect("her check stands");
+        assert_eq!(check.recorded_at, NOW);
+        assert_eq!(check.record.disposition, input.disposition);
+        assert_eq!(
+            store
+                .queen_recovery_coverage("a later run", &[facts.clone()], true, NOW + 60)
+                .unwrap(),
+            swarm_domain::QueenReviewCoverage::Covered {
+                waiting_obligations: 1
+            },
+            "and her finish agrees"
+        );
+        let mut moved = facts.clone();
+        moved.identity.terminal_revision = Some("c".repeat(64));
+        assert!(standing(&moved).is_none(), "a moved screen is hers again");
+    }
+
+    /// A saved check that no longer holds on what is observed now is not
+    /// offered as standing, though the row is unchanged: a working verdict
+    /// on a terminal now read as resting (ADR 0284).
+    #[test]
+    fn a_saved_check_that_no_longer_holds_is_not_standing() {
+        let store = TaskStore::in_memory().unwrap();
+        let (input, mut facts) = fixture(&store);
+        facts.identity = store
+            .record_queen_recovery(&input, &facts, &TaskActivityActor::operator(), NOW)
+            .unwrap();
+        assert!(
+            store
+                .queen_recovery_check_standing(&facts, NOW)
+                .unwrap()
+                .is_some(),
+            "the premise: working, it stands"
+        );
+        facts.activity = RecoveryTerminalActivity::Resting;
+        assert!(
+            store
+                .queen_recovery_check_standing(&facts, NOW)
+                .unwrap()
+                .is_none()
         );
     }
 
