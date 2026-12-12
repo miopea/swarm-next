@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 
 /// The longest a Check line's reading or bar may be, in characters.
 pub const MAX_CHECK_TEXT_CHARS: usize = 600;
+/// The longest a Check may say why it stays with the worker that did the
+/// work, in characters: what a pin's reason holds (ADR 0198).
+pub const MAX_CHECK_STAYS_CHARS: usize = 500;
 /// The shortest wait a Check may name: an hour, as a wait's Recheck.
 pub const MIN_CHECK_AFTER_SECONDS: i64 = 60 * 60;
 /// The longest: thirty days, as a wait's Recheck.
@@ -31,7 +34,8 @@ pub const CHECK_AT_ONCE_SECONDS: i64 = 0;
 /// What a handoff writes to file a Check task.
 pub const CHECK_LINE_FORM: &str = "Check: <what to read>\n\
      After: <how long, or \"at once\" for a count> from the <development|production> deployment\n\
-     Pass when: <the result that counts as the fix working>";
+     Pass when: <the result that counts as the fix working>\n\
+     Stays with me: <optional: what only you have that reading it needs>";
 
 /// What a Check task's own handoff writes to close it.
 pub const CHECK_RESULT_FORM: &str = "Read: <what you read, with its numbers>\n\
@@ -116,6 +120,9 @@ pub struct CheckRequest {
     pub after_seconds: i64,
     pub environment: CheckEnvironment,
     pub pass_when: String,
+    /// What only the worker that did the work has, when the Check needs it
+    /// (ADR 0282). Without it, any worker of the repository may read it.
+    pub stays_because: Option<String>,
 }
 
 /// Why a handoff's Check line was refused.
@@ -129,6 +136,9 @@ pub enum CheckLineError {
     AfterOutOfRange,
     /// The reading or the bar is longer than the limit.
     TooLong,
+    /// The line that keeps the Check with its worker gives no reason, or one
+    /// over the limit.
+    StaysUnreadable,
 }
 
 impl CheckLineError {
@@ -140,6 +150,7 @@ impl CheckLineError {
             Self::AfterUnreadable => "\"After:\" needs a time and a deployment, such as \"24 hours from the production deployment\".".to_owned(),
             Self::AfterOutOfRange => "\"After:\" must be between an hour and thirty days, or \"at once\" when the bar is a count read at one moment.".to_owned(),
             Self::TooLong => format!("\"Check:\" and \"Pass when:\" may be at most {MAX_CHECK_TEXT_CHARS} characters each."),
+            Self::StaysUnreadable => format!("\"Stays with me:\" says what only you have that the check needs, in at most {MAX_CHECK_STAYS_CHARS} characters. Leave it out when another worker of the repository could read the same thing."),
         };
         format!("{why} Write it as:\n{CHECK_LINE_FORM}")
     }
@@ -162,9 +173,14 @@ fn labelled<'a>(note: &'a str, label: &str) -> Option<&'a str> {
 /// handoffs used one for CI results and script names, and none of them is a
 /// Check.
 ///
+/// A fourth line, "Stays with me:", is optional. It says what only this worker
+/// has, and keeps the Check with it where other workers share the repository
+/// (ADR 0282).
+///
 /// # Errors
 /// Refuses a Check line with a part missing, an After that names no time or
-/// deployment or falls outside an hour to thirty days, or text over the limit.
+/// deployment or falls outside an hour to thirty days, text over the limit, or
+/// a "Stays with me:" line with no reason.
 pub fn parse_check_line(note: &str) -> Result<Option<CheckRequest>, CheckLineError> {
     let what = labelled(note, "check");
     let after = labelled(note, "after");
@@ -186,12 +202,19 @@ pub fn parse_check_line(note: &str) -> Result<Option<CheckRequest>, CheckLineErr
     {
         return Err(CheckLineError::TooLong);
     }
+    let stays_because = labelled(note, "stays with me");
+    if stays_because
+        .is_some_and(|why| why.is_empty() || why.chars().count() > MAX_CHECK_STAYS_CHARS)
+    {
+        return Err(CheckLineError::StaysUnreadable);
+    }
     let (after_seconds, environment) = parse_after(after)?;
     Ok(Some(CheckRequest {
         what: what.to_owned(),
         after_seconds,
         environment,
         pass_when: pass_when.to_owned(),
+        stays_because: stays_because.map(str::to_owned),
     }))
 }
 
@@ -483,6 +506,32 @@ mod tests {
         assert_eq!(
             restated_after("After: soon"),
             Some(Err(CheckLineError::AfterUnreadable))
+        );
+    }
+
+    #[test]
+    fn a_check_line_may_say_why_it_stays_with_its_worker() {
+        let note = |stays: &str| {
+            format!("Check: x\nAfter: 1d from production\nPass when: 0 such tasks{stays}")
+        };
+        let stays = |text: &str| {
+            parse_check_line(&note(text)).map(|check| check.and_then(|check| check.stays_because))
+        };
+        assert_eq!(stays(""), Ok(None));
+        assert_eq!(
+            stays("\nStays with me: the signed-in browser profile"),
+            Ok(Some("the signed-in browser profile".into()))
+        );
+        let too_long = format!("\nStays with me: {}", "y".repeat(501));
+        for refused in ["\nStays with me:", too_long.as_str()] {
+            let error = stays(refused).unwrap_err();
+            assert_eq!(error, CheckLineError::StaysUnreadable);
+            assert!(error.message().contains("what only you have"));
+        }
+        assert_eq!(
+            parse_check_line("Merged. Stays with me: the folder"),
+            Ok(None),
+            "the line alone is ordinary text"
         );
     }
 
