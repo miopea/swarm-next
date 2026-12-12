@@ -1946,8 +1946,10 @@ impl AppState {
         // calling it every supervisor pass costs the new bytes and nothing more.
         if let Ok(store) = task_store(self) {
             provider_usage::refresh_if_stale(self, store, unix_timestamp());
+            // This and the standing down below come after the look above, which
+            // carries the newest usage reading.
+            spare_workers::record_held(self, store, unix_timestamp()).await;
         }
-        // After the look above, which carries the newest usage reading.
         spare_workers::stand_down_above_limit(self).await;
         if let Err(error) = worker_runtime::recover_worker_returns_if_idle(self) {
             tracing::warn!(message = %error.message, "interrupted worker returns could not be recovered");

@@ -659,7 +659,9 @@ const TASK_IMPORTANCE_SCHEMA_MARKER: i64 = 260;
 const DUE_FIT_SCHEMA_MARKER: i64 = 261;
 /// Which of Queen's messages need an answer (ADR 0269).
 const MESSAGE_ANSWERS_SCHEMA_MARKER: i64 = 262;
-const CURRENT_SCHEMA_VERSION: i64 = MESSAGE_ANSWERS_SCHEMA_MARKER;
+/// The spare workers Swarm would refuse to wake (ADR 0273).
+const HELD_SPARE_WORKERS_SCHEMA_MARKER: i64 = 263;
+const CURRENT_SCHEMA_VERSION: i64 = HELD_SPARE_WORKERS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5632,6 +5634,13 @@ fn migrate_daily_notice_schema_steps(
     if schema_version < MESSAGE_ANSWERS_SCHEMA_MARKER {
         crate::messages::migrate_message_answers(transaction, MESSAGE_ANSWERS_SCHEMA_MARKER)?;
     }
+    if schema_version < HELD_SPARE_WORKERS_SCHEMA_MARKER {
+        // Empty: the first supervisor pass fills it.
+        crate::spare_workers::migrate_held_spare_workers(
+            transaction,
+            HELD_SPARE_WORKERS_SCHEMA_MARKER,
+        )?;
+    }
     Ok(())
 }
 
@@ -7965,7 +7974,7 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     // Swarm hands it to the first of its repository's workers to rest
     // (ADR 0198). Index 31 is empty when the move is Queen's instead: none of
     // them is live, or its queue's head waited past its limit while one of
-    // them sleeps (ADR 0244).
+    // them sleeps that she may wake (ADR 0244, ADR 0273).
     let has_assignee = assigned_worker_id.is_some() || row.get::<_, Option<String>>(31)?.is_some();
     let dispatch_state: Option<String> = row.get(9)?;
     let outcome_delivery_state: Option<String> = row.get(10)?;
@@ -12554,6 +12563,14 @@ mod tests {
             artifact: "needs_answer",
             undo_sql: "ALTER TABLE task_messages DROP COLUMN needs_answer;",
             probe_sql: "",
+        },
+        // The spare workers Swarm would refuse to wake (ADR 0273).
+        SchemaStep {
+            table: "held_spare_workers",
+            artifact: "",
+            undo_sql: "DROP TABLE held_spare_workers;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'held_spare_workers')",
         },
     ];
 

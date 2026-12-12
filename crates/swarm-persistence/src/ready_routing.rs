@@ -69,13 +69,24 @@ impl TaskStore {
     /// Returns `None` when there is nothing to route: the task is not Ready,
     /// already has a holder, or is already Shared.
     ///
+    /// Ranks the Ready work too, so whether the task heads its queue, and with
+    /// it whose move it is, reads the same now as after the next pass
+    /// (ADR 0273).
+    ///
     /// # Errors
     /// Returns an error when storage is unavailable, and every error assigning
     /// returns.
-    pub fn route_ready_task(&self, id: TaskId) -> Result<Option<ReadyRouting>, TaskStoreError> {
+    pub fn route_ready_task(
+        &self,
+        id: TaskId,
+        now: i64,
+    ) -> Result<Option<ReadyRouting>, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let routing = route_within(&transaction, id)?;
+        if routing.as_ref().is_some_and(ReadyRouting::routed) {
+            crate::ready_order::refresh_and_announce(&transaction, now)?;
+        }
         transaction.commit()?;
         Ok(routing)
     }
@@ -118,7 +129,11 @@ impl TaskStore {
         let mut routed = Vec::with_capacity(candidates.len());
         for task_id in candidates {
             let id = parse_task_id(&task_id)?;
-            if let Some(routing) = self.route_ready_task(id)?
+            let mut connection = self.connection()?;
+            let transaction = connection.transaction()?;
+            let routing = route_within(&transaction, id)?;
+            transaction.commit()?;
+            if let Some(routing) = routing
                 && routing.routed()
             {
                 routed.push((id, routing));
@@ -280,7 +295,7 @@ mod tests {
         hive(&store);
         let task = ready(&store, "Second folder's work", "/projects/petal-2");
 
-        let routing = store.route_ready_task(task).unwrap();
+        let routing = store.route_ready_task(task, 1_000).unwrap();
 
         let Some(ReadyRouting::Shared(mark)) = routing else {
             panic!("expected Shared, got {routing:?}");
@@ -308,7 +323,7 @@ mod tests {
             .unwrap();
         let task = ready(&store, "Moss's work", "/projects/moss");
 
-        let routing = store.route_ready_task(task).unwrap();
+        let routing = store.route_ready_task(task, 1_000).unwrap();
 
         assert_eq!(
             routing,
@@ -345,11 +360,11 @@ mod tests {
         let orphaned = ready(&store, "An archived worker's folder", "/projects/moss");
 
         assert_eq!(
-            store.route_ready_task(nowhere).unwrap(),
+            store.route_ready_task(nowhere, 1_000).unwrap(),
             Some(ReadyRouting::NoWorker)
         );
         assert_eq!(
-            store.route_ready_task(orphaned).unwrap(),
+            store.route_ready_task(orphaned, 1_000).unwrap(),
             Some(ReadyRouting::NoWorker)
         );
         for task in [nowhere, orphaned] {
@@ -373,7 +388,7 @@ mod tests {
         store.transition_task(task.id, TaskState::Ready).unwrap();
 
         assert_eq!(
-            store.route_ready_task(task.id).unwrap(),
+            store.route_ready_task(task.id, 1_000).unwrap(),
             Some(ReadyRouting::StartedInSharedRepository {
                 label: "petal".to_owned()
             })
@@ -397,11 +412,11 @@ mod tests {
         store.assign_task_to_worker(held.id, petal.id).unwrap();
         store.transition_task(held.id, TaskState::Ready).unwrap();
         let shared = ready(&store, "Shared", "/projects/petal");
-        store.route_ready_task(shared).unwrap();
+        store.route_ready_task(shared, 1_000).unwrap();
         let draft = store.create_task("Draft", "/projects/petal").unwrap();
 
         for task in [held.id, shared, draft.id] {
-            assert_eq!(store.route_ready_task(task).unwrap(), None);
+            assert_eq!(store.route_ready_task(task, 1_000).unwrap(), None);
         }
         assert_eq!(row(&store, held.id).0, Some(petal.id.to_string()));
     }
