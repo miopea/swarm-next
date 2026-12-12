@@ -115,9 +115,20 @@ Nothing already stored changes.
   whoever is free can be handed it. Where workers share a repository, shared
   work that matters more now goes before a resting worker's own Ready tasks.
   Holding one small task used to keep all shared work away from that worker.
+- Work that is in production is done, and what is left becomes tasks. When a
+  worker or Queen records the deployment, they name each step still owed, such
+  as a look by a person or a data load. Swarm files each one as its own task,
+  in the same repository, with the same priority and due date, and completes
+  the released one. A step that is yours shows in Needs you. The finished
+  task's card links to the tasks that carry on its work.
 
 ### Fixes
 
+- Awaiting release now holds only work that waits for a release. Work already in
+  production used to stay there for as long as anything else was owed, and Queen
+  wrote the same reason on it again and again. She now has to close it and name
+  what is left. Merged code also leaves Review by itself when its pull request
+  was squashed.
 - Work in Awaiting release no longer piles up out of sight. A pull request
   merged by squash now counts as merged once its worker has recorded the
   squash commit, so merged work waiting on a release is named to Queen and

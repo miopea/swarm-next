@@ -50,6 +50,10 @@ use crate::{TaskStore, TaskStoreError};
 /// head is read past it (ADR 0251). On 2026-12-11 every head she owned was one
 /// she held, and the 51 stays behind one of them named nobody.
 ///
+/// Work that production already carries is hers at once, held or not (ADR
+/// 0266): no release is coming, so what is left has to be named, and a hold
+/// only wrote the same reason on it again. The head is read past it too.
+///
 /// The task projection reads this for the next move's owner, and Queen's wake
 /// reads it for her list, so the two cannot disagree.
 macro_rules! awaiting_release_for_queen {
@@ -61,7 +65,10 @@ macro_rules! awaiting_release_for_queen {
               AND NOT ",
             $crate::release_waits::operator_holds_release!($task),
             "
-              AND ",
+              AND (",
+            $crate::steps_left::production_carries!($task),
+            "
+                OR ",
             $crate::release_waits::release_wait_since!($task),
             " <= ",
             $now,
@@ -82,10 +89,13 @@ macro_rules! awaiting_release_for_queen {
                     AND NOT ",
             $crate::release_waits::queen_holds_release!("head"),
             "
+                    AND NOT ",
+            $crate::steps_left::production_carries!("head"),
+            "
                   ORDER BY ",
             $crate::release_waits::release_wait_since!("head"),
             ", head.id
-                  LIMIT 1)))"
+                  LIMIT 1))))"
         )
     };
 }
@@ -1813,6 +1823,46 @@ mod tests {
                 .is_empty(),
             "and nothing is raised or reminded again"
         );
+    }
+
+    /// Work production already carries waits for no release, so naming what
+    /// is left is Queen's move at once, and a stay behind it is not held by
+    /// it (ADR 0266). The operator's card still holds it.
+    #[test]
+    fn work_production_already_carries_is_queens_at_once_and_heads_no_queue() {
+        let hive = hive();
+        let now: i64 = hive
+            .store
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap();
+        let hour = 3_600;
+        let served = park(&hive, "In production, a look is left", now - 30 * hour);
+        let behind = park(&hive, "Parked after it", now - 26 * hour);
+        let fresh = park(&hive, "Just shipped, a load is left", now - hour);
+        let owner = |task: TaskId| hive.store.get_task(task).unwrap().next_move_owner;
+        let actionable = || {
+            crate::queen_conductor::actionable_count(&hive.store.connection().unwrap(), now)
+                .unwrap()
+        };
+        assert_eq!(owner(behind), NextMoveOwner::Release, "the premise");
+        assert_eq!(owner(fresh), NextMoveOwner::Release, "the premise");
+        let before = actionable();
+
+        serve(&hive, served, now - 2 * hour, now);
+        serve(&hive, fresh, now - 60, now);
+        assert_eq!(owner(served), NextMoveOwner::Queen);
+        assert_eq!(owner(fresh), NextMoveOwner::Queen, "no day to wait out");
+        assert_eq!(
+            owner(behind),
+            NextMoveOwner::Queen,
+            "it heads the queue now"
+        );
+        assert_eq!(actionable(), before + 2, "her wake sees the same stays");
+
+        operator_card(&hive, fresh, "Turn it on for everyone");
+        assert_eq!(owner(fresh), NextMoveOwner::Release, "the card holds it");
     }
 
     /// The same stay read again without a serving record waits again: what

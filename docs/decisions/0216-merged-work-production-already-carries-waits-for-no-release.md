@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-07
+- Amended by: ADR 0266. Such work is closed by naming what is left, and it is
+  Queen's until then.
 - Amends:
   - ADR 0180. Merged work counts as waiting for its release only while no
     production deployment is known to carry its merge.

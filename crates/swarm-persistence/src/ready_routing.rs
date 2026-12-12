@@ -128,7 +128,7 @@ impl TaskStore {
     }
 }
 
-fn route_within(
+pub(crate) fn route_within(
     transaction: &rusqlite::Transaction<'_>,
     id: TaskId,
 ) -> Result<Option<ReadyRouting>, TaskStoreError> {

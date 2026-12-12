@@ -12,13 +12,17 @@
 //!   straight onto the default branch was merged before anyone reviewed it, so
 //!   its merge accepts nothing, and moving it stays Queen's.
 //! - **Only when every recorded commit is on the default branch now.** The
-//!   caller asks git. A squash or rebase merge leaves the recorded commits off
-//!   it, so that work stays in Review for Queen: the safe direction.
+//!   caller asks git. A squash leaves the recorded commits off it, so it counts
+//!   only through a recorded commit that landed and carries their change, and
+//!   only when that landed after the last handoff (ADR 0266). A rebase, or a
+//!   squash nobody recorded, stays in Review for Queen: the safe direction.
 //! - **Not while a review answer or a message to the worker is owed.** The
 //!   move would cancel either, so the next pass looks again.
 //! - **Documentation is not parked.** Its commits are marked as on the default
 //!   branch, and the settle sweep completes it as nothing to deploy, as it does
-//!   documentation merged before its report (ADR 0189).
+//!   documentation merged before its report (ADR 0189). Squashed documentation
+//!   is left to Queen: completing it would drop what it still owes, such as a
+//!   write of the values it holds.
 
 use rusqlite::{OptionalExtension as _, params};
 use swarm_domain::{CommitSettlement, TaskActivityActor, TaskId, TaskState, commit_settlement};
@@ -28,13 +32,25 @@ use crate::{TaskStore, TaskStoreError};
 /// The most Review tasks one pass reads, newest handoff first.
 pub const MAX_REVIEW_MERGE_READS: usize = 64;
 
-/// A Review task whose merge may have landed: its workspace, and the recorded
-/// commits its default branch did not hold when they were reported.
+/// A Review task whose merge may have landed: its workspace, when it was last
+/// handed off, and its recorded commits by whether its default branch held
+/// them when they were reported.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReviewMergeRead {
     pub task_id: TaskId,
     pub workspace: String,
+    pub handed_off_at: i64,
     pub off_default_branch: Vec<String>,
+    pub on_default_branch: Vec<String>,
+}
+
+/// How a Review task's merge landed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewLanding {
+    /// The default branch holds each recorded commit.
+    Merged,
+    /// It holds a recorded squash that carries them.
+    Squashed,
 }
 
 /// What recording a landed merge did.
@@ -62,7 +78,10 @@ impl TaskStore {
         let connection = self.connection()?;
         let tasks = connection
             .prepare(
-                "SELECT task.id, report.workspace
+                "SELECT task.id, report.workspace,
+                        COALESCE((SELECT max(handed.occurred_at) FROM task_activity handed
+                                  WHERE handed.task_id = task.id AND handed.to_state = 'review'
+                                    AND handed.kind = 'state_changed'), task.updated_at)
                  FROM tasks task
                  JOIN task_commit_reports report
                    ON report.task_id = task.id AND report.repository_state = 'read'
@@ -76,32 +95,47 @@ impl TaskStore {
             )?
             .query_map(
                 [i64::try_from(MAX_REVIEW_MERGE_READS).unwrap_or(i64::MAX)],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
             )?
             .collect::<Result<Vec<_>, _>>()?;
         let mut reads = Vec::with_capacity(tasks.len());
-        for (task_id, workspace) in tasks {
+        for (task_id, workspace, handed_off_at) in tasks {
             let Ok(task_id) = task_id.parse::<TaskId>() else {
                 continue;
             };
-            let off_default_branch = connection
-                .prepare(
-                    "SELECT sha FROM task_commits
-                     WHERE task_id = ?1 AND on_default_branch = 0 ORDER BY sha",
-                )?
-                .query_map([task_id.to_string()], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
+            let commits = |on_default_branch: bool| {
+                connection
+                    .prepare(
+                        "SELECT sha FROM task_commits
+                         WHERE task_id = ?1 AND on_default_branch = ?2 ORDER BY sha",
+                    )?
+                    .query_map(params![task_id.to_string(), on_default_branch], |row| {
+                        row.get::<_, String>(0)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            let off_default_branch = commits(false)?;
+            let on_default_branch = commits(true)?;
             reads.push(ReviewMergeRead {
                 task_id,
                 workspace,
+                handed_off_at,
                 off_default_branch,
+                on_default_branch,
             });
         }
         Ok(reads)
     }
 
     /// Records that `merged`, commits a Review task's default branch did not
-    /// hold when they were reported, are on it now (ADR 0226).
+    /// hold when they were reported, have landed on it now (ADR 0226), as
+    /// themselves or in a squash (ADR 0266).
     ///
     /// When that leaves every recorded commit on the default branch, built code
     /// moves to Awaiting release, and documentation is marked as merged for the
@@ -114,6 +148,7 @@ impl TaskStore {
         &self,
         task_id: TaskId,
         merged: &[String],
+        landing: ReviewLanding,
         branch: &str,
     ) -> Result<ReviewMerge, TaskStoreError> {
         let Some(mut report) = self.task_commit_report(task_id)? else {
@@ -132,12 +167,26 @@ impl TaskStore {
         {
             return Ok(ReviewMerge::Unchanged);
         }
+        // A squash carries what the branch commits hold, so what landed says
+        // what was built. A commit that only joined main onto the branch
+        // reports no paths, and would leave the whole report unestablished.
+        if landing == ReviewLanding::Squashed {
+            report
+                .commits
+                .retain(|commit| !merged.contains(&commit.sha));
+        }
         match commit_settlement(Some(&report)) {
             CommitSettlement::BuiltCode => {
-                let note = format!(
-                    "Merged: every commit recorded for this task is now on {branch}, so it \
-                     waits for its release (ADR 0226)."
-                );
+                let note = match landing {
+                    ReviewLanding::Merged => format!(
+                        "Merged: every commit recorded for this task is now on {branch}, so it \
+                         waits for its release (ADR 0226)."
+                    ),
+                    ReviewLanding::Squashed => format!(
+                        "Merged: a squash on {branch} carries every commit recorded for this \
+                         task, so it waits for its release (ADR 0266)."
+                    ),
+                };
                 match self.transition_task_guarded(
                     task_id,
                     TaskState::AwaitingRelease,
@@ -158,6 +207,9 @@ impl TaskStore {
                     ) => Ok(ReviewMerge::Unchanged),
                     Err(error) => Err(error),
                 }
+            }
+            CommitSettlement::DocumentationOnly if landing == ReviewLanding::Squashed => {
+                Ok(ReviewMerge::Unchanged)
             }
             CommitSettlement::DocumentationOnly => {
                 let mut connection = self.connection()?;
@@ -198,11 +250,12 @@ mod tests {
         WorkerSessionId,
     };
 
-    use super::ReviewMerge;
+    use super::{ReviewLanding, ReviewMerge};
     use crate::{MessageEnd, TaskStore};
 
     const CODE: &str = "1111111111111111111111111111111111111111";
     const MORE: &str = "2222222222222222222222222222222222222222";
+    const JOIN: &str = "3333333333333333333333333333333333333333";
 
     fn commit(sha: &str, path: &str, on_default_branch: Option<bool>) -> TaskCommit {
         TaskCommit {
@@ -265,7 +318,12 @@ mod tests {
         assert_eq!(reads[0].off_default_branch, [CODE]);
 
         let moved = store
-            .record_review_merge(task, &[CODE.to_owned()], "refs/remotes/origin/main")
+            .record_review_merge(
+                task,
+                &[CODE.to_owned()],
+                ReviewLanding::Merged,
+                "refs/remotes/origin/main",
+            )
             .unwrap();
         assert_eq!(moved, ReviewMerge::Parked);
         assert_eq!(
@@ -288,7 +346,12 @@ mod tests {
             commit(MORE, "crates/app/src/menu.rs", Some(false)),
         ]);
         let moved = store
-            .record_review_merge(task, &[CODE.to_owned()], "refs/remotes/origin/main")
+            .record_review_merge(
+                task,
+                &[CODE.to_owned()],
+                ReviewLanding::Merged,
+                "refs/remotes/origin/main",
+            )
             .unwrap();
         assert_eq!(moved, ReviewMerge::Unchanged);
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Review);
@@ -317,7 +380,12 @@ mod tests {
             "not before its merge"
         );
         let marked = store
-            .record_review_merge(task, &[CODE.to_owned()], "refs/remotes/origin/main")
+            .record_review_merge(
+                task,
+                &[CODE.to_owned()],
+                ReviewLanding::Merged,
+                "refs/remotes/origin/main",
+            )
             .unwrap();
         assert_eq!(marked, ReviewMerge::MarkedMerged);
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Review);
@@ -329,6 +397,66 @@ mod tests {
             [task]
         );
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Completed);
+    }
+
+    /// A squash counts as the merge of the code it carries (ADR 0266). Of
+    /// documentation it does not: completing it would close over what the
+    /// documentation still owes, such as a write of the values it holds.
+    #[test]
+    fn squashed_code_moves_on_and_squashed_documentation_stays_queens() {
+        // The branch was joined with main once: a merge reports no paths.
+        let mut join = commit(JOIN, "", Some(false));
+        join.changed_paths.clear();
+        let (store, task) = in_review(&[
+            commit(CODE, "crates/app/src/export.rs", Some(false)),
+            join.clone(),
+            commit(MORE, "crates/app/src/export.rs", Some(true)),
+        ]);
+        let read = store.review_merge_reads().unwrap().remove(0);
+        assert_eq!(read.off_default_branch, [CODE, JOIN]);
+        assert_eq!(read.on_default_branch, [MORE], "the squash git is asked of");
+        let handed_off_at: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT max(occurred_at) FROM task_activity
+                 WHERE task_id = ?1 AND to_state = 'review'",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(read.handed_off_at, handed_off_at);
+        let squashed = |store: &TaskStore, task| {
+            store
+                .record_review_merge(
+                    task,
+                    &[CODE.to_owned(), JOIN.to_owned()],
+                    ReviewLanding::Squashed,
+                    "refs/remotes/origin/main",
+                )
+                .unwrap()
+        };
+        assert_eq!(squashed(&store, task), ReviewMerge::Parked);
+        assert_eq!(
+            store.get_task(task).unwrap().state,
+            TaskState::AwaitingRelease
+        );
+
+        let (store, task) = in_review(&[
+            commit(CODE, "docs/export.md", Some(false)),
+            join,
+            commit(MORE, "docs/export.md", Some(true)),
+        ]);
+        assert_eq!(squashed(&store, task), ReviewMerge::Unchanged);
+        assert!(
+            store
+                .settle_reviewed_work_without_deployment_page(2_000, None)
+                .unwrap()
+                .closed
+                .is_empty(),
+            "nothing it recorded was marked merged"
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Review);
     }
 
     /// A move would cancel a message to the worker that it has not read, so
@@ -347,7 +475,12 @@ mod tests {
             )
             .unwrap();
         let held = store
-            .record_review_merge(task, &[CODE.to_owned()], "refs/remotes/origin/main")
+            .record_review_merge(
+                task,
+                &[CODE.to_owned()],
+                ReviewLanding::Merged,
+                "refs/remotes/origin/main",
+            )
             .unwrap();
         assert_eq!(held, ReviewMerge::Unchanged);
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Review);

@@ -4617,35 +4617,12 @@ impl TaskService {
         // named wrongly is refused with the format, which every running
         // session sees, because it is a tool result and not a schema.
         match swarm_domain::parse_block_wait(note, now) {
-            // A decision named as an operator action reaches Needs you as a
-            // to-do whose Done carries no answer. On a task whose decision is
-            // already pending it is let through, and waits on that decision.
-            Ok(Some(wait))
-                if wait.kind == swarm_domain::TaskWaitKind::OperatorAction
-                    && swarm_domain::asks_the_operator_to_decide(&wait.needs)
-                    && !self.store.task_has_pending_decision(task_id)? =>
-            {
-                return Err(ApplicationError::TransitionNotPermitted(
-                    swarm_domain::DECISION_NAMED_AS_AN_ACTION.into(),
-                ));
+            Ok(Some(wait)) => {
+                return self.refuse_a_wait_on_the_wrong_party(
+                    &wait,
+                    self.store.task_has_pending_decision(task_id)?,
+                );
             }
-            // Another worker on the board is not someone off it. Its wait
-            // would rest until the Recheck and come back unchanged, as the
-            // waits on Queen did (ADR 0166). Its task is a prerequisite.
-            Ok(Some(wait))
-                if wait.kind == swarm_domain::TaskWaitKind::Outside
-                    && self
-                        .store
-                        .is_board_worker_name(wait.party.as_deref().unwrap_or_default())? =>
-            {
-                return Err(ApplicationError::TransitionNotPermitted(format!(
-                    "\"{}\" {}\n\n{}",
-                    wait.party.as_deref().unwrap_or_default(),
-                    swarm_domain::BOARD_WORKER_NAMED_AS_A_WAIT,
-                    swarm_domain::TASK_WAIT_FORMAT
-                )));
-            }
-            Ok(Some(_)) => return Ok(()),
             Ok(None) => {}
             Err(error) => return Err(ApplicationError::TransitionNotPermitted(error.to_string())),
         }
@@ -4662,6 +4639,62 @@ impl TaskService {
             )));
         }
         Ok(())
+    }
+
+    /// Refuses a wait that reaches nobody who can end it.
+    fn refuse_a_wait_on_the_wrong_party(
+        &self,
+        wait: &swarm_domain::TaskWait,
+        decision_pending: bool,
+    ) -> Result<(), ApplicationError> {
+        // A decision named as an operator action reaches Needs you as a to-do
+        // whose Done carries no answer. On a task whose decision is already
+        // pending it is let through, and waits on that decision.
+        if wait.kind == swarm_domain::TaskWaitKind::OperatorAction
+            && swarm_domain::asks_the_operator_to_decide(&wait.needs)
+            && !decision_pending
+        {
+            return Err(ApplicationError::TransitionNotPermitted(
+                swarm_domain::DECISION_NAMED_AS_AN_ACTION.into(),
+            ));
+        }
+        // Another worker on the board is not someone off it. Its wait would
+        // rest until the Recheck and come back unchanged, as the waits on
+        // Queen did (ADR 0166). Its task is a prerequisite.
+        let party = wait.party.as_deref().unwrap_or_default();
+        if wait.kind == swarm_domain::TaskWaitKind::Outside
+            && self.store.is_board_worker_name(party)?
+        {
+            return Err(ApplicationError::TransitionNotPermitted(format!(
+                "\"{party}\" {}\n\n{}",
+                swarm_domain::BOARD_WORKER_NAMED_AS_A_WAIT,
+                swarm_domain::TASK_WAIT_FORMAT
+            )));
+        }
+        Ok(())
+    }
+
+    /// Reads the steps a deployment record says are left, and holds each wait
+    /// to what a block on it is held to (ADR 0266).
+    ///
+    /// # Errors
+    /// Refuses a step written wrongly, and a wait on nobody who can end it.
+    pub fn steps_left(
+        &self,
+        steps: &[String],
+        now: i64,
+    ) -> Result<Vec<swarm_domain::StepLeft>, ApplicationError> {
+        let steps = swarm_domain::read_steps_left(steps, now)
+            .map_err(|error| TaskStoreError::InvalidStepsLeft(error.to_string()))?;
+        for step in &steps {
+            if let swarm_domain::StepLeft::File {
+                wait: Some(wait), ..
+            } = step
+            {
+                self.refuse_a_wait_on_the_wrong_party(wait, false)?;
+            }
+        }
+        Ok(steps)
     }
 
     /// Applies a domain-valid state transition within the caller's authority.

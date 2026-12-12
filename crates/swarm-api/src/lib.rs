@@ -12296,6 +12296,13 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::InvalidSplit(_) => {
             ApiError::new(StatusCode::BAD_REQUEST, "invalid_split", error.to_string())
         }
+        // What a released task leaves, named wrongly or not at all (ADR 0266).
+        // The message says how to name it.
+        TaskStoreError::InvalidStepsLeft(_) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_steps_left",
+            error.to_string(),
+        ),
         // Queen deciding without naming what she relies on (ADR 0257). The
         // message gives the line to add.
         TaskStoreError::QueenSource(_) => ApiError::new(

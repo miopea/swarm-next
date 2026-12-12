@@ -173,6 +173,35 @@ pub(super) fn migrate(transaction: &rusqlite::Transaction<'_>) -> rusqlite::Resu
     )
 }
 
+/// Whether the task waits in Awaiting release for a release that production
+/// already carries (ADR 0266).
+fn released_already(connection: &rusqlite::Connection, task: TaskId) -> rusqlite::Result<bool> {
+    connection.query_row(
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM tasks task
+                 WHERE task.id = ?1 AND task.state = 'awaiting_release' AND ",
+            crate::steps_left::production_carries!("task"),
+            ")"
+        ),
+        [task.to_string()],
+        |row| row.get(0),
+    )
+}
+
+/// Why this assessment cannot be recorded on the task as it stands.
+fn refusal(
+    connection: &rusqlite::Connection,
+    input: &QueenReviewDispositionInput,
+    task: &swarm_domain::Task,
+) -> rusqlite::Result<Option<&'static str>> {
+    if let Some(reason) = input.refusal(task.state, task.next_move_owner) {
+        return Ok(Some(reason));
+    }
+    let holds = input.kind != QueenReviewDispositionKind::InsufficientEvidence;
+    Ok((holds && released_already(connection, task.id)?)
+        .then_some(swarm_domain::RELEASED_WORK_IS_NOT_A_WAIT))
+}
+
 /// The two refusals that stop a review repeating instead of escalating.
 ///
 /// Both are placed AFTER the replay check by their caller, so an exact replay
@@ -791,7 +820,7 @@ impl TaskStore {
             [&id],
             crate::task_from_row,
         )?;
-        if let Some(reason) = input.refusal(task.state, task.next_move_owner) {
+        if let Some(reason) = refusal(&transaction, input, &task)? {
             return Err(TaskStoreError::IntegrityFailure(reason.into()));
         }
         if let Some(sequence) = input.operator_activity_sequence {
@@ -972,6 +1001,12 @@ pub(super) fn review_coverage(
             };
             kind.covers(task.state, task.next_move_owner)
         });
+        // Nor one that waits for a release production already carries
+        // (ADR 0266): what is left has to be named.
+        let saved = match saved {
+            Some(_) if released_already(connection, task.id)? => None,
+            saved => saved,
+        };
         if let Some((accepted_revision, times_seen, _)) = saved {
             receipts.push(VerifiedQueenReviewReceipt {
                 task_id: task.id,
@@ -3514,6 +3549,96 @@ mod tests {
             store.queen_run_review_coverage(&run_id).unwrap(),
             QueenReviewCoverage::Covered { .. }
         ));
+    }
+
+    /// Released work waits for nothing a hold describes (ADR 0266): her hold
+    /// is refused with the way to close it, and one saved before production
+    /// carried it stops covering it.
+    #[test]
+    fn work_production_already_carries_takes_no_hold() {
+        let store = TaskStore::in_memory().unwrap();
+        let task = in_review(&store, "Merged fixture change");
+        store
+            .record_task_commits(
+                task,
+                "/workspace/demo",
+                swarm_domain::CommitRepositoryState::Read,
+                &[swarm_domain::TaskCommit {
+                    sha: "1111111111111111111111111111111111111111".into(),
+                    verdict: swarm_domain::CommitVerdict::Present,
+                    subject: "The fixture change".into(),
+                    changed_paths: vec!["src/lib.rs".into()],
+                    found_in: None,
+                    on_default_branch: Some(true),
+                }],
+                90,
+            )
+            .unwrap();
+        store
+            .transition_task(task, TaskState::AwaitingRelease)
+            .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = unixepoch() - 2 * 86400
+                 WHERE task_id = ?1 AND to_state = 'awaiting_release'",
+                [task.to_string()],
+            )
+            .unwrap();
+        let run_id = start_review(&store, 100);
+        let hold = |condition: &str| {
+            store.record_queen_review_disposition(
+                &QueenReviewDispositionInput {
+                    task_id: task,
+                    run_id: run_id.clone(),
+                    expected_revision: store
+                        .queen_task_review_evidence(task)
+                        .unwrap()
+                        .evidence_revision,
+                    kind: QueenReviewDispositionKind::ExternalCondition,
+                    condition: condition.into(),
+                    evidence: "Read the fictional release plan".into(),
+                    source: "Fictional release plan".into(),
+                    operator_activity_sequence: None,
+                    operator_decision_id: None,
+                },
+                &TaskActivityActor::operator(),
+                101,
+            )
+        };
+        assert!(
+            hold("The production swap is booked").unwrap().covers_wait,
+            "the premise: before it ships, a hold covers it"
+        );
+
+        let shipped = store
+            .record_partial_task_deployment(task, "production", "main 3333cccc", 102)
+            .unwrap();
+        let read = store.release_wait_reads(103).unwrap().remove(0);
+        store
+            .record_release_waits(
+                &[(
+                    read,
+                    crate::ReleaseWaitMerge::Merged {
+                        merged_at: 100,
+                        merge_commit: "3333cccc".into(),
+                        served_by: Some(shipped.id),
+                    },
+                )],
+                103,
+            )
+            .unwrap();
+        assert_eq!(
+            uncovered(&store, &run_id),
+            vec![task],
+            "the saved hold covers released work no more"
+        );
+        let refused = hold("A person has to look at it").unwrap_err();
+        assert!(
+            refused.to_string().contains("steps_left"),
+            "the refusal says how to close it: {refused}"
+        );
     }
 
     /// A stay she holds stays hers, and the head is read past it (ADR 0251).

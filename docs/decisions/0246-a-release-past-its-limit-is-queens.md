@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-11
+- Amended by: ADR 0266. Work that production already runs is hers at once, and
+  no hold covers it.
 - Decided by: the operator, 2026-12-11 (UTC), in the same approval as ADR
   0244: every task's next move names someone who will act, with a time limit;
   anything past its limit is Queen's; start with shared Ready and Awaiting
