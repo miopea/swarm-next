@@ -254,3 +254,23 @@ test("a permanent worker is offered providers other than the one it runs", () =>
   expect(screen.queryByRole("menuitem", { name: "Adopt into the Hive" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Release" })).toBeNull();
 });
+
+test("a worker that shares a repository shows its shared Ready number and opens the list", () => {
+  const onOpenReady = vi.fn();
+  const daisy: Worker = { ...queen, id: "worker", name: "Daisy", role: "worker", running: false, active_session_id: null, attention_state: "sleeping" };
+  render(<WorkerRosterItem worker={daisy} selected={false} detail="Sleeping" workSummary="9 blocked · 2 ready" sharedReady={{ count: 70, repository: "shop" }} busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} onOpenReady={onOpenReady} />);
+
+  // Beside its own count, which keeps the work it has started.
+  expect(screen.getByText("9 blocked · 2 ready")).toBeInTheDocument();
+  expect(screen.getByText("70 shared ready")).toHaveAttribute("title", expect.stringContaining("every worker of shop"));
+  fireEvent.click(screen.getByRole("button", { name: "Actions for Daisy" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Show its Ready tasks" }));
+  expect(onOpenReady).toHaveBeenCalledOnce();
+});
+
+test("a worker with no shared Ready work has no such line", () => {
+  render(<WorkerRosterItem worker={queen} selected detail="Always active" busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} />);
+  expect(screen.queryByText(/shared ready/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Actions for Queen" }));
+  expect(screen.queryByRole("menuitem", { name: "Show its Ready tasks" })).not.toBeInTheDocument();
+});

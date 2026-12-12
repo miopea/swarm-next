@@ -1,7 +1,8 @@
 # 0211 — The Tasks page: a tab per state over one compact list, its view in the address
 
 - Status: Accepted; amended by ADR 0219 (a Waiting on others tab after
-  Scheduled)
+  Scheduled) and on 2026-12-12 (decision 7: the Worker filter has the work
+  its repository shares)
 - Date: 2026-12-07
 - Decided by: the operator, on 2026-12-06. They agreed a tab per state with
   counts over one compact list, each tab's own order, the view kept in the
@@ -66,6 +67,12 @@ the filters and the order the operator had chosen.
    one, so Back leaves the page instead of stepping through filters.
    Anything the address names that the board does not know reads as the
    default.
+7. **The Worker filter has the work that worker's repository shares.** Added
+   on 2026-12-12. Shared work belongs to no worker (ADR 0198), so the filter
+   hid it, and a worker's Ready list was the few tasks it had started. The
+   list now has both, in ranked order (ADR 0262). The worker's own rows say
+   "<name>'s own", and a shared row gives its place in the shared queue. A
+   worker's menu opens this list with "Show its Ready tasks".
 
 ## Alternatives considered
 

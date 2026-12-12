@@ -22,6 +22,10 @@ const WORKERS = [
 ];
 
 const orchardWeb: SharedRepository = { repository: "/home/you/projects/orchard-web/.git", label: "orchard-web" };
+/** Two workers of one repository: one running, one asleep. */
+export const LARGE_BOARD_SHARERS = [WORKERS[0], WORKERS[2]];
+/** The repository they share. */
+export const LARGE_BOARD_SHARED = orchardWeb;
 const REPOSITORIES: { workspace: string; repository?: SharedRepository }[] = [
   { workspace: "/home/you/projects/orchard-web", repository: orchardWeb },
   // A second checkout of the same repository is the same repository.
@@ -102,7 +106,8 @@ export function largeBoardTasks(now: number): Task[] {
         closed_on_evidence: state === "completed" ? true : undefined,
         worked_here: true,
       };
-      if (state === "ready" && index % 7 === 3) task.shared = { ...orchardWeb, workers: [{ id: WORKERS[0], name: "Orchard Web" }] };
+      // No worker holds shared work (ADR 0198).
+      if (state === "ready" && index % 7 === 3) Object.assign(task, { assigned_worker_id: null, workspace: orchardWeb.repository.replace("/.git", ""), repository: orchardWeb, shared: { ...orchardWeb, workers: LARGE_BOARD_SHARERS.map((id) => ({ id, name: "Orchard worker" })) } });
       if (state === "blocked") Object.assign(task, blockedShape(within, now));
       // An umbrella handed off with a Split line, before the settle sweep closes it (ADR 0227).
       if (state === "review" && within === 0) {

@@ -390,3 +390,30 @@ test("Shared and waiting on you narrow open work only", () => {
   expect(ids(yours.rows)).toEqual(["mine"]);
   expect(ids(yours.completed)).toEqual(["closed"]);
 });
+
+test("a worker's Ready list has the work its repository shares, ranked with its own", () => {
+  const shop = { repository: "/projects/shop/.git", label: "shop" };
+  const sharer: Worker = { ...worker, shared_repository: shop };
+  const second: Worker = { ...sharer, id: "worker-b", name: "Clover" };
+  const elsewhere: Worker = { ...worker, id: "worker-c", name: "Fern" };
+  const ready = (id: string, place: number, patch: Partial<Task>): Task => ({
+    ...tasks[1], id, position: 9 - place, assigned_worker_id: null,
+    ready_order: { place, queue_place: place, tier: "normal", frees: 0, placed_by: null, reason: "normal priority" }, ...patch,
+  });
+  const mark = { ...shop, workers: [{ id: worker.id, name: "Daisy" }, { id: "worker-b", name: "Clover" }] };
+  const board = [
+    ready("shared-third", 3, { shared: mark }),
+    ready("own-second", 2, { assigned_worker_id: worker.id }),
+    ready("shared-first", 1, { shared: mark }),
+    ready("others", 4, { assigned_worker_id: "worker-b" }),
+    ready("another-repository", 5, { shared: { ...mark, repository: "/projects/barn/.git" } }),
+    ready("shared-blocked", 6, { shared: mark, state: "blocked" }),
+  ];
+  const list = (id: string) => ids(buildTaskBoardView(board, [], [sharer, second, elsewhere], { ...baseQuery, sort: "default", worker: id }).rows);
+  expect(list(sharer.id)).toEqual(["shared-first", "own-second", "shared-third"]);
+  expect(list("worker-b")).toEqual(["shared-first", "shared-third", "others"]);
+  // A worker that shares nothing has its own work alone.
+  expect(list("worker-c")).toEqual([]);
+  // The operator, 2026-12-04: "Ready and blocked should be seen across the work trees".
+  expect(ids(buildTaskBoardView(board, [], [sharer, second], { ...baseQuery, worker: sharer.id, tab: "blocked" }).rows)).toEqual(["shared-blocked"]);
+});

@@ -384,6 +384,8 @@ export default function TaskBoard({
   // (ADR 0262). It moves within its own queue: another queue's order says
   // nothing about it.
   const ranked = view.tab === "ready";
+  /** One worker's list, with the work its repository shares beside its own. */
+  const listsSharedWork = rows.some((task) => task.shared) && workers.some((worker) => worker.id === view.worker);
   // Elsewhere a filter hides tasks, and a move among hidden ones lands
   // somewhere the operator cannot see. Only a whole tab, in queue order,
   // reorders.
@@ -710,6 +712,7 @@ export default function TaskBoard({
                       open={open}
                       cardId={`task-card-${task.id}`}
                       now={now}
+                      own={listsSharedWork && !task.shared}
                       onToggle={() => onViewChange?.({ open: open ? null : task.id })}
                       onOpenNeedsYou={onOpenNeedsYou}
                       draggable={canReorder && !busy && (!ranked || Boolean(task.ready_order))}

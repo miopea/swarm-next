@@ -69,3 +69,10 @@ test("a sleeping worker, Queen, and a worker with you or blocked keep their own 
   expect(workerTitleLine({ ...worker, attention_state: "with_operator" }, [], [])).toBeUndefined();
   expect(workerTitleLine({ ...worker, turn_failure: "rate_limit" }, [], [])).toBeUndefined();
 });
+
+test("a resting worker whose repository has shared work Ready does not say nothing waits", () => {
+  const shop = { repository: "/projects/shop/.git", label: "shop" };
+  const shared = task("shared", { assigned_worker_id: null, shared: { ...shop, workers: [] } });
+  expect(workerTitleLine({ ...worker, shared_repository: shop }, [shared], [])).toEqual({ text: "Nothing of its own waiting" });
+  expect(workerTitleLine(worker, [shared], [])).toEqual({ text: "Nothing waiting" });
+});

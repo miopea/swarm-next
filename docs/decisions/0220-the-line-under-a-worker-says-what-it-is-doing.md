@@ -1,6 +1,7 @@
 # 0220 — The line under a worker's name says what it is doing
 
-- Status: Accepted
+- Status: Accepted; amended on 2026-12-12 (decision 6: the number its
+  repository's workers share)
 - Date: 2026-12-08
 - Decided by: the operator, in an interview on 2026-12-08
   (`docs/specs/blocked-scheduled-and-checks.md`, decision 9). They asked for
@@ -44,6 +45,15 @@ task read like any other.
    and the picker flag untracked work alike.
 5. **The counts line is unchanged.** It already keeps every task type, and
    ADR 0219 added Waiting on others to it.
+6. **Each worker of a shared repository shows its shared Ready number.**
+   Added on 2026-12-12. One of three workers read "2 ready" while 70 tasks
+   waited for any of them, and the operator said that all shared workers
+   should share the number. Under the counts line, a line of its own says
+   "70 shared ready". It is the repository's number, so each of its workers
+   shows the same one, asleep or not. A task a worker has started stays in
+   that worker's counts, so no task is in both. The line stands alone
+   because a narrow rail cuts the counts line short. A resting worker whose
+   repository has shared work Ready reads "Nothing of its own waiting".
 
 ## Alternatives considered
 

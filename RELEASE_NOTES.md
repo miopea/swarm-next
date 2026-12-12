@@ -154,6 +154,10 @@ let pass (schema 266). Nothing already stored changes.
   still show what is in its hidden files. Each switch shows how many prompts
   passed in the last 7 days. If Claude does not take Swarm's yes, the prompt
   asks you as before. (after the worker engine update)
+- Every worker of a shared repository shows how much Ready work waits for any
+  of them, such as "70 shared ready", whether it is awake or asleep. Choose
+  Show its Ready tasks in a worker's menu to see that work in the order Swarm
+  hands it out, with the worker's own tasks marked.
 
 ### Fixes
 

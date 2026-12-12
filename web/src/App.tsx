@@ -191,7 +191,7 @@ import { PresenceController, deviceClass, presenceDeviceId, type LockDetectionSt
 import { NotificationController, type NotificationCapabilityState } from "./notifications/NotificationController";
 import TaskBoardControls from "./tasks/TaskBoardControls";
 import { repositoryChoices, tabOf } from "./tasks/taskBoardModel";
-import { useTaskView } from "./tasks/taskView";
+import { DEFAULT_TASK_VIEW, useTaskView } from "./tasks/taskView";
 import { SHARED_CHOICE_PREFIX } from "./tasks/TaskAssignment";
 import TerminalLoadBoundary from "./terminal/TerminalLoadBoundary";
 import { initialMobileKeysVisibility, rememberMobileKeysVisibility } from "./terminal/MobileTerminalComposer";
@@ -199,8 +199,9 @@ import { terminalWorkspace } from "./terminal/TerminalWorkspace";
 import WorkerRosterItem from "./workers/WorkerRosterItem";
 import WorkerAvatar from "./workers/WorkerAvatar";
 import WorkerContextBar from "./workers/WorkerContextBar";
+import SharedReadyLine from "./workers/SharedReadyLine";
 import { workerTitleLine } from "./workers/workerTitleLine";
-import { workerWork } from "./workers/workerWork";
+import { sharedReady, workerWork } from "./workers/workerWork";
 import { normalizeRosterQuery, orphanSessionMatchesRosterQuery, repositoryName, workerMatchesRosterQuery } from "./workers/workerRoster";
 import { useWorkerRailWidth } from "./layout/useWorkerRailWidth";
 import { hasActiveModal, useModalFocus } from "./shared/useModalFocus";
@@ -2130,6 +2131,11 @@ export function App() {
     }
     setSurface("tasks");
   }
+  /** Shows a worker's Ready tasks: its own, and the ones its repository shares. No other filter stays, so the list is as long as the number that opened it. */
+  function openWorkerReady(workerId: string) {
+    changeTaskView({ ...DEFAULT_TASK_VIEW, worker: workerId, tab: "ready" });
+    setSurface("tasks");
+  }
   const workByWorker = useMemo(() => {
     const grouped = new Map<string, Task[]>();
     tasks.forEach((task) => {
@@ -2140,6 +2146,7 @@ export function App() {
     });
     return new Map([...grouped].map(([workerId, assigned]) => [workerId, workerWork(assigned)]));
   }, [tasks]);
+  const sharedReadyByWorker = useMemo(() => new Map(workers.map((worker) => [worker.id, sharedReady(worker, tasks)])), [workers, tasks]);
   const activeWorkerWork = activeWorker ? workByWorker.get(activeWorker.id) : undefined;
   /** What each running worker is doing, for the line under its name (ADR 0220). */
   const titleLines = useMemo(
@@ -2502,11 +2509,13 @@ export function App() {
                         detail={worker.runtime_error ?? line?.text ?? task?.title ?? (worker.role === "queen" ? "Always-active command terminal" : worker.running ? `${repositoryName(worker.workspace)} · Ready for work` : `${repositoryName(worker.workspace)} · Sleeping`)}
                         untracked={!worker.runtime_error && line?.untracked === true}
                         workSummary={work?.summary}
+                        sharedReady={sharedReadyByWorker.get(worker.id)}
                         busy={busy}
                         busyReason={busyLabel}
                         onOpen={() => sessionId && openWorker(sessionId)}
                         onStart={() => void startExistingWorker(worker)}
                         onStop={() => sessionId && void stopSession(sessionId)}
+                        onOpenReady={worker.role === "queen" ? undefined : () => openWorkerReady(worker.id)}
                         onOpenShell={() => void openShellForWorker(worker)}
                         onSpawnTemporary={(provider) => void spawnTemporary(worker, provider)}
                         onAdopt={() => void adoptTemporary(worker)}
@@ -2823,6 +2832,7 @@ export function App() {
                           </small>
                         )}
                         {work?.summary ? <span className="worker-work-summary" title={`${worker.name}'s open work: ${work.summary}`}>Open work · {work.summary}</span> : null}
+                        <SharedReadyLine shared={sharedReadyByWorker.get(worker.id)} />
                       </span>
                       <span className={`presence ${detail.presence}`} aria-label={detail.state} />
                     </button>
