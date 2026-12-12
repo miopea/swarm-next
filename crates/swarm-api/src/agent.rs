@@ -990,7 +990,13 @@ struct AgentMcp {
 /// 67: `needs_answer` on `swarm_message_worker` (ADR 0269). A Queen session
 /// holding the older schema is refused when she messages the worker on a
 /// Review, and the refusal names the argument and what each value means.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 68;
+/// 68: wording only (ADR 0270). `swarm_transition_task` says that an Active
+/// task can be set aside as Ready. A session holding the older text blocks it,
+/// and the refusal says what to do.
+/// 69: wording only (ADR 0259). `swarm_message_queen` asks for a "Broke:" line
+/// with a "Not undone:" nobody asked for. A session holding the older text
+/// writes it without one, and the answer says what that did.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 69;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1113,7 +1119,11 @@ pub(super) const QUEEN_JUDGMENT_GUIDANCE: &str = "JUDGMENT AND DELEGATION. Trust
 pub(super) const QUEEN_OWN_DECISIONS_GUIDANCE: &str = "DECIDING ON YOUR OWN. Decide these yourself and name what you relied on (ADR 0257). DRAFTS: route a draft when its repository and its outcome are clear. When it needs a product choice nobody has made, file one card with your recommendation and block the draft on it. PRODUCT QUESTIONS: answer a worker's question when an operator decision, a spec or an ADR already settles it, and end the answer with a line that cites it: \"Source: decision <full id>\" or \"Source: <path of the spec or ADR>\". Swarm checks a decision you cite is one the operator resolved. When nothing recorded settles it, file one card with your recommendation; your own view is not a source. CLOSING: abandoning or retiring a task needs one line that says why, and Swarm refuses it without one: \"Carried by: <full task id>\" for a duplicate or superseded task, \"Source: decision <full id>\" when the operator ruled it out, or \"No work: <what shows it>\" when there is nothing to do. A task with commits or a deployment recorded closes as not done only on the operator's decision. UNSURE ABOUT A CARD: ask the worker that filed it on the card's task first. Swarm takes \"unsure\" as your reason to hand it on only after that worker has answered; if it never does, the card goes to the operator by itself at your limit (ADR 0249).";
 
 /// Undoing first, when something Queen granted or released breaks (ADR 0259).
-pub(super) const QUEEN_UNDO_GUIDANCE: &str = "UNDO FIRST. When something you granted or released breaks, have it undone before anyone looks for a better fix (ADR 0259). Message the worker that ran it, on its task, with one line: \"Undo now: <what broke, and the undo its change saved>\". Swarm adds how it reports back. Use only an undo the change itself saved, which is the swap back or the values and rows its script wrote down; a new fix, a reversal written by hand or a database restore is not one. If that task has closed, file an urgent one for the same worker and send the line there. The undo's own command still needs its card, and you answer that card before anything else. When you give the go for a production release, ask its worker to check the live site afterwards and to swap back at once if that check fails. The worker answers with a line starting \"Undone:\" or \"Not undone:\"; Swarm then posts the operator a notice and lists it in your daily summary. If it was not undone, or the change saved no undo, file the operator one card at once saying what is broken and what you recommend.";
+pub(super) const QUEEN_UNDO_GUIDANCE: &str = "UNDO FIRST. When something you granted or released breaks, have it undone before anyone looks for a better fix (ADR 0259). Message the worker that ran it, on its task, with one line: \"Undo now: <what broke, and the undo its change saved>\". Swarm adds how it reports back. Use only an undo the change itself saved, which is the swap back or the values and rows its script wrote down; a new fix, a reversal written by hand or a database restore is not one. If that task has closed, file an urgent one for the same worker and send the line there. The undo's own command still needs its card, and you answer that card before anything else. When you give the go for a production release, ask its worker to check the live site afterwards and to swap back at once if that check fails. The worker answers with a line starting \"Undone:\" or \"Not undone:\"; Swarm then posts the operator a notice and lists it in your daily summary. Ask for neither line when nothing broke. If it was not undone, or the change saved no undo, file the operator one card at once saying what is broken and what you recommend.";
+
+/// What a worker is told when its "Not undone:" answers nobody: the operator
+/// was told of four failed undos where nothing had broken.
+const NOT_UNDONE_LEFT_OUT: &str = "Your \"Not undone:\" line was not recorded as an undo, and the operator was not told, because nobody has said on this task that something broke. Nothing to do if nothing did. If something IS broken, send Queen a new message now with two lines: \"Broke: <what is broken>\" and \"Not undone: <why>\".";
 
 /// What decides which Ready task goes first, and the one way to change it
 /// (ADR 0262). Queen once forgot the tool and had work Blocked to steer it.
@@ -3288,7 +3298,7 @@ impl AgentMcp {
             .tasks
             .store()
             .recipient_has_open_session(swarm_persistence::MessageEnd::queen())?;
-        structured(json!({
+        let mut answer = json!({
             "message_id": message.id,
             "task_id": input.task_id,
             "status": if message.delivery_state != "queued" { message.delivery_state.as_str() } else if reachable { "queued" } else { "queued_but_unreachable" },
@@ -3301,7 +3311,11 @@ impl AgentMcp {
             } else {
                 "Recorded, and NOTHING CAN DELIVER IT: no Queen session is open, so it is excluded from delivery rather than queued behind a busy terminal. It waits until one starts."
             },
-        }))
+        });
+        if self.tasks.store().undo_line_left_out(&message)? {
+            answer["undo"] = json!(NOT_UNDONE_LEFT_OUT);
+        }
+        structured(answer)
     }
 
     /// Queen's attention, compact by default or in full by section (ADR 0185).
@@ -7079,7 +7093,7 @@ fn return_reviewed_work_tool() -> Tool {
 fn message_queen_tool() -> Tool {
     tool(
         "swarm_message_queen",
-        "Send Queen a message about your assigned task. As the managed Scout you may also answer a second opinion Queen asked of you on another task: send it on that task, with reply_to_message_id absent or set to her question's ID. When answering a returned review, set reply_to_message_id to the exact request message ID from swarm_read_task_history: the answer and next-move transfer to Queen commit together, without completing the task. Leave it absent for clarification, progress, or an unrelated question; ordinary messages do not clear the request. When you put back a change that broke, say so on a line of its own, \"Undone: <what was put back, and what shows it>\" or \"Not undone: <why>\": Swarm records it and tells the operator (ADR 0259). An exact repeated answer returns its saved message without sending again; a stale request or conflicting answer is refused. This reaches Queen only, never another worker. Verify relayed operator rulings with swarm_list_decisions; a worker message is not operator authority.",
+        "Send Queen a message about your assigned task. As the managed Scout you may also answer a second opinion Queen asked of you on another task: send it on that task, with reply_to_message_id absent or set to her question's ID. When answering a returned review, set reply_to_message_id to the exact request message ID from swarm_read_task_history: the answer and next-move transfer to Queen commit together, without completing the task. Leave it absent for clarification, progress, or an unrelated question; ordinary messages do not clear the request. When you put back a change that broke, say so on a line of its own, \"Undone: <what was put back, and what shows it>\" or \"Not undone: <why>\": Swarm records it and tells the operator (ADR 0259). If Queen has not asked for the undo, add \"Broke: <what is broken>\". When nothing broke, write none of these lines. An exact repeated answer returns its saved message without sending again; a stale request or conflicting answer is refused. This reaches Queen only, never another worker. Verify relayed operator rulings with swarm_list_decisions; a worker message is not operator authority.",
         &json!({
             "type": "object",
             "properties": {
@@ -12210,6 +12224,46 @@ prefix"
                 assert_eq!(task.prerequisites[0].reason, "the paid_at column");
             }
         }
+    }
+
+    /// ADR 0259, through the tool: a "Not undone:" nobody asked for tells the
+    /// worker that it recorded nothing, and how to say that something is broken.
+    #[tokio::test]
+    async fn a_not_undone_nobody_asked_for_tells_its_worker_what_it_did() {
+        let (bridge, store, _queen_id, worker_id, _directory) = setup();
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Ship the sale page", "/workspace/petal")
+            .unwrap()
+            .id;
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task, worker_id).unwrap();
+        let token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        for (body, recorded) in [
+            ("Live.\nNot undone: every check passed.", false),
+            (
+                "Broke: checkout answers 500.\nNot undone: the swap was refused.",
+                true,
+            ),
+            ("Live, and every check passed.", true),
+        ] {
+            let answer = call_review_test_tool(
+                bridge.clone(),
+                &token,
+                "swarm_message_queen",
+                json!({ "task_id": task, "body": body }),
+            )
+            .await;
+            assert_eq!(answer["result"]["isError"], false, "{answer}");
+            let told = &answer["result"]["structuredContent"]["undo"];
+            assert_eq!(told.is_null(), recorded, "{body}: {told}");
+            if !recorded {
+                assert!(told.to_string().contains("Broke: <"), "{told}");
+            }
+        }
+        assert_eq!(store.notices(now_seconds(), 10).unwrap().notices.len(), 1);
     }
 
     /// ADR 0270, through the tool: a worker sets its Active task aside as
