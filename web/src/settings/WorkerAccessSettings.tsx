@@ -2,7 +2,7 @@ import type { Worker } from "../api";
 import { WorkerCapabilities } from "./WorkerSettings";
 
 function holdsRaisedAccess(worker: Worker): boolean {
-  return worker.board_read || worker.system_access !== "none";
+  return worker.board_read || Boolean(worker.operator_word) || worker.system_access !== "none";
 }
 
 /**
@@ -27,7 +27,7 @@ export default function WorkerAccessSettings({ workers, onShowWorker }: {
     <section id="settings-worker-access" className="settings-card worker-access-settings" aria-labelledby="worker-access-heading">
       <div><p className="eyebrow">Worker access</p><h3 id="worker-access-heading">Workers that may do more than their own task</h3></div>
       {raised.length === 0 ? (
-        <p>No worker can read the whole board or run machine commands without asking you.</p>
+        <p>No worker can read the whole board, run machine commands without asking you, or speak for you to Queen.</p>
       ) : (
         <ul className="worker-access-list">
           {raised.map((worker) => (

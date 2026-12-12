@@ -9,6 +9,8 @@
 - Builds on: ADR 0209 (read-later notices), ADR 0247 (recorded orders and
   the Hive's morning), ADR 0249 (Queen's own limits), ADR 0250 (spare
   workers), ADR 0255 (one ask reaches the operator once).
+- Amended by: ADR 0274. Queen's notice also lists what she did on the word of a
+  worker the operator named.
 
 ## Context
 

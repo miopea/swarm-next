@@ -59,6 +59,13 @@ export type Worker = {
   shared_repository?: SharedRepository;
   autostart: boolean;
   board_read: boolean;
+  /**
+   * Queen takes this worker's word as the operator's (ADR 0274).
+   *
+   * Optional so a response from a build that predates it reads as false rather
+   * than failing to type.
+   */
+  operator_word?: boolean;
   /** How far into the machine this worker may reach without being asked. */
   system_access: SystemAccess;
   position: number;
@@ -159,6 +166,11 @@ export type UpdateWorkerInput = {
    * the worker may ACT on is still its own assignment.
    */
   board_read?: boolean;
+  /**
+   * Whether Queen takes this worker's word as the operator's (ADR 0274). Sent
+   * only when it changed: each one sent is kept as a change the operator made.
+   */
+  operator_word?: boolean;
 };
 
 export type RepositoryState = {

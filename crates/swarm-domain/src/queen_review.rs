@@ -435,10 +435,11 @@ impl QueenReviewDispositionInput {
             return Err("operator activity sequence must identify an existing source event");
         }
         let sources = usize::from(self.operator_activity_sequence.is_some())
-            + usize::from(self.operator_decision_id.is_some());
+            + usize::from(self.operator_decision_id.is_some())
+            + usize::from(self.cited_message().is_some());
         match self.kind {
             QueenReviewDispositionKind::OperatorDeferral if sources != 1 => Err(
-                "an operator deferral requires exactly one authenticated task-linked operator source",
+                "an operator deferral requires exactly one authenticated operator source: operator_activity_sequence, operator_decision_id, or a line in source reading \"Source: message <full id>\" that names a message Swarm marks operator_word (ADR 0274)",
             ),
             QueenReviewDispositionKind::ExternalCondition
             | QueenReviewDispositionKind::InsufficientEvidence
@@ -448,6 +449,28 @@ impl QueenReviewDispositionInput {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The message a deferral stands on when neither field names the
+    /// operator's own statement: the id on a "Source: message" line in
+    /// `source` (ADR 0274). Persistence checks whose word it carries.
+    ///
+    /// A line and not a field, because a running session keeps the arguments
+    /// it connected with (ADR 0053).
+    #[must_use]
+    pub fn cited_message(&self) -> Option<&str> {
+        const LABEL: &str = "source: message ";
+        if self.kind != QueenReviewDispositionKind::OperatorDeferral
+            || self.operator_activity_sequence.is_some()
+            || self.operator_decision_id.is_some()
+        {
+            return None;
+        }
+        self.source.lines().map(str::trim).find_map(|line| {
+            let start = line.get(..LABEL.len())?;
+            let id = line[start.len()..].trim().trim_end_matches('.');
+            (start.eq_ignore_ascii_case(LABEL) && id.parse::<uuid::Uuid>().is_ok()).then_some(id)
+        })
     }
 
     /// Why this assessment cannot be recorded on a task in `state`, or `None`

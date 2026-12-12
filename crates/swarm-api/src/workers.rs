@@ -19,9 +19,10 @@ use swarm_domain::{
 use swarm_terminal::{HostRequest, ProviderActivity, TerminalSize};
 
 use super::{
-    ApiError, AppState, WorkerViewFacts, authorize, default_provider, default_terminal_columns,
-    default_terminal_rows, parse_worker_id, provider_activity, require_valid_size, task_store,
-    task_store_error,
+    ApiError, AppState, WorkerViewFacts,
+    auth::authorize_operator_credential,
+    authorize, default_provider, default_terminal_columns, default_terminal_rows, parse_worker_id,
+    provider_activity, require_valid_size, task_store, task_store_error,
     terminal_host::request_host,
     terminal_socket::VIEWING_ENGAGEMENT_LEASE_SECONDS,
     unix_timestamp,
@@ -73,6 +74,12 @@ pub(super) struct UpdateWorkerRequest {
     /// author. If an agent-facing path ever sets this, it must pass its own
     /// author rather than inheriting this one.
     system_access: Option<SystemAccess>,
+    /// Whether Queen takes this worker's word as the operator's (ADR 0274).
+    ///
+    /// ⚠️ TAKES THE OPERATOR'S OWN CREDENTIAL, which nothing else here asks for:
+    /// every agent on the machine shares the loopback trust the rest accepts,
+    /// and this is the one setting by which one could speak for the operator.
+    operator_word: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1101,6 +1108,90 @@ mod experimental_binding_tests {
         assert_eq!(updated.provider, ProviderKind::Gemini);
         assert_eq!(updated.name, "Renamed");
     }
+
+    /// ADR 0274: an agent on this machine reaches the rest of this route on
+    /// loopback trust. Naming whose word counts as the operator's takes their
+    /// own credential, and is refused before anything in the request is done.
+    #[tokio::test]
+    async fn only_the_operator_s_credential_says_whose_word_counts_as_theirs() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = TaskStore::in_memory().unwrap();
+        store.ensure_queen("/workspace/queen").unwrap();
+        let worker = store
+            .create_worker(
+                "Lookout",
+                ProviderKind::ClaudeCode,
+                "/workspace/lookout",
+                false,
+                1,
+            )
+            .unwrap()
+            .id;
+        let state = || {
+            AppState::default()
+                .with_task_store(store.clone())
+                .with_terminal_host(
+                    HostClient::new(directory.path().join("absent.sock")),
+                    "test-operator",
+                )
+        };
+        let uri = format!("/api/v1/workers/{worker}");
+        let local = |body: serde_json::Value| {
+            crate::router(state()).oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(&uri)
+                    .header("host", "127.0.0.1:8766")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            local(serde_json::json!({"description": "Watches the board"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK,
+            "the rest of the route still takes a local caller"
+        );
+        assert_eq!(
+            local(serde_json::json!({"operator_word": true, "name": "Renamed"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let untouched = store.get_worker_profile(worker).unwrap();
+        assert!(!untouched.operator_word);
+        assert_eq!(untouched.name, "Lookout");
+
+        assert_eq!(
+            send(
+                state(),
+                "PATCH",
+                &uri,
+                serde_json::json!({"operator_word": true})
+            )
+            .await,
+            StatusCode::OK,
+            "the one setting on its own is a whole request"
+        );
+        assert!(store.get_worker_profile(worker).unwrap().operator_word);
+        assert_eq!(
+            send(
+                state(),
+                "PATCH",
+                &uri,
+                serde_json::json!({"operator_word": false, "board_read": true})
+            )
+            .await,
+            StatusCode::OK
+        );
+        let back = store.get_worker_profile(worker).unwrap();
+        assert!(!back.operator_word);
+        assert!(back.board_read, "what came with it is not dropped");
+    }
 }
 
 async fn require_provider_admission(
@@ -1400,6 +1491,9 @@ pub(super) async fn update_worker(
     Json(request): Json<UpdateWorkerRequest>,
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers)?;
+    if request.operator_word.is_some() {
+        authorize_operator_credential(&state, &headers)?;
+    }
     let worker_id = parse_worker_id(&worker_id)?;
     // Serialize the current-provider check and mutation with other updates and
     // lifecycle operations, so a stale unchanged-binding exemption cannot win.
@@ -1434,13 +1528,21 @@ pub(super) async fn update_worker(
             .set_worker_mark(worker_id, Some(mark))
             .map_err(|error| task_store_error(&error))?;
     }
-    let only_the_mark = request.mark.is_some()
+    // ADR 0274, on its own for the same reason.
+    if let Some(counts) = request.operator_word {
+        task_store(&state)?
+            .set_worker_word(worker_id, counts, unix_timestamp())
+            .map_err(|error| task_store_error(&error))?;
+    }
+    let already_set = (request.mark.is_some() || request.operator_word.is_some())
         && request.name.is_none()
         && request.description.is_none()
         && request.provider.is_none()
         && request.autostart.is_none()
+        && request.board_read.is_none()
+        && request.system_access.is_none()
         && workspace.is_none();
-    let profile = if only_the_mark {
+    let profile = if already_set {
         task_store(&state)?
             .get_worker_profile(worker_id)
             .map_err(|error| task_store_error(&error))?

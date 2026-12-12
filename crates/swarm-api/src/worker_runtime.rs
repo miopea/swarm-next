@@ -3984,6 +3984,7 @@ mod tests {
             ephemeral: false,
             mark: None,
             board_read: false,
+            operator_word: false,
             system_access: swarm_domain::SystemAccess::None,
         }
     }

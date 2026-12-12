@@ -202,6 +202,23 @@ fn refusal(
         .then_some(swarm_domain::RELEASED_WORK_IS_NOT_A_WAIT))
 }
 
+/// Refuses a deferral that rests on a message which does not carry the
+/// operator's word (ADR 0274).
+fn confirm_cited_message(
+    connection: &rusqlite::Connection,
+    input: &QueenReviewDispositionInput,
+) -> Result<(), TaskStoreError> {
+    match input.cited_message() {
+        Some(message) if !crate::worker_word::speaks_for_the_operator(connection, message)? => {
+            Err(TaskStoreError::IntegrityFailure(
+                "the cited message does not carry the operator's word: Swarm marks one that does with operator_word (ADR 0274)"
+                    .into(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The two refusals that stop a review repeating instead of escalating.
 ///
 /// Both are placed AFTER the replay check by their caller, so an exact replay
@@ -854,6 +871,7 @@ impl TaskStore {
                 return Err(TaskStoreError::IntegrityFailure("the cited decision is not an authenticated resolved operator decision for this task".into()));
             }
         }
+        confirm_cited_message(&transaction, input)?;
         let kind = match input.kind {
             QueenReviewDispositionKind::InsufficientEvidence => "insufficient_evidence",
             QueenReviewDispositionKind::ExternalCondition => "external_condition",
@@ -2818,6 +2836,52 @@ mod tests {
                 .unwrap()
                 .status,
             swarm_domain::QueenReviewAssessmentStatus::CoveredForCurrentRun,
+        );
+    }
+
+    /// ADR 0274: "leave that until Monday" from a worker the operator named is
+    /// the operator's deferral, and from any other worker it is a claim.
+    #[test]
+    fn a_deferral_may_stand_on_a_named_worker_s_message() {
+        let store = TaskStore::in_memory().unwrap();
+        let mut input = external_wait(&store);
+        let worker = store
+            .create_worker(
+                "Lookout",
+                swarm_domain::ProviderKind::ClaudeCode,
+                "/workspace/lookout",
+                false,
+                3,
+            )
+            .unwrap()
+            .id;
+        let desk = store.create_task("Watch", "/workspace/lookout").unwrap().id;
+        store
+            .transition_task(desk, swarm_domain::TaskState::Ready)
+            .unwrap();
+        store.assign_task_to_worker(desk, worker).unwrap();
+        let said = |at| {
+            store
+                .message_queen_from_worker(desk, worker, "Leave that until Monday.", None, at)
+                .unwrap()
+                .id
+        };
+        input.kind = QueenReviewDispositionKind::OperatorDeferral;
+        input.condition = "It waits until Monday".into();
+        input.source = format!("Source: message {}", said(90));
+        assert!(
+            store
+                .record_queen_review_disposition(&input, &TaskActivityActor::operator(), 101)
+                .is_err(),
+            "sent before the operator named its sender"
+        );
+        store.set_worker_word(worker, true, 95).unwrap();
+        input.source = format!("What it said on its task.\nSource: message {}.", said(96));
+        assert!(
+            store
+                .record_queen_review_disposition(&input, &TaskActivityActor::operator(), 101)
+                .unwrap()
+                .covers_wait
         );
     }
 

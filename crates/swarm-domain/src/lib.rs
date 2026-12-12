@@ -1275,6 +1275,7 @@ mod tests {
             ephemeral: false,
             mark: None,
             board_read: false,
+            operator_word: false,
             system_access: crate::SystemAccess::None,
         };
         assert_eq!(profile.role, WorkerRole::Queen);

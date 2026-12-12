@@ -12,6 +12,7 @@ use swarm_domain::{TaskId, WorkerId, WorkerMessagePurpose};
 use uuid::Uuid;
 
 use super::{TaskStore, TaskStoreError};
+use crate::worker_word::word_counts;
 
 /// Who an end of an exchange is.
 ///
@@ -167,6 +168,10 @@ pub struct TaskMessage {
     /// Her GO always needs one: the report (ADR 0254).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_answer: bool,
+    /// Sent to Queen by a worker whose word the operator made count as theirs,
+    /// and has not taken back (ADR 0274). Swarm's mark, never the sender's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub operator_word: bool,
 }
 
 /// Records which of Queen's messages need an answer (ADR 0269).
@@ -307,7 +312,9 @@ pub(super) const MESSAGE_COLUMNS: &str = concat!(
     held_behind_active_task!("id"),
     ", ",
     held_behind_active_task!("title"),
-    ", m.needs_answer"
+    ", m.needs_answer, m.operator_word = 1 AND ",
+    word_counts!("m.sender_worker_id"),
+    " = 1"
 );
 
 impl TaskStore {
@@ -553,10 +560,15 @@ impl TaskStore {
         }
         let id = Uuid::now_v7().to_string();
         connection.execute(
-            "INSERT INTO task_messages
+            concat!(
+                "INSERT INTO task_messages
                  (id, task_id, sender, recipient, sender_worker_id, recipient_worker_id,
-                  body, created_at, delivered_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
+                  body, created_at, delivered_at, operator_word)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL,
+                     ?3 = 'worker' AND ?4 = 'queen' AND ",
+                word_counts!("?5"),
+                " = 1)"
+            ),
             params![
                 id,
                 task_id.to_string(),
@@ -716,6 +728,8 @@ pub struct TaskMessageDispatch {
     pub repeats_write: Option<String>,
     /// Queen waits for the recipient's answer to it (ADR 0269).
     pub needs_answer: bool,
+    /// From a worker whose word counts as the operator's (ADR 0274).
+    pub operator_word: bool,
 }
 
 impl TaskStore {
@@ -756,7 +770,7 @@ impl TaskStore {
                     m.body, recipient.id,
                     CASE WHEN delivery.resolution_reason = '{redelivered}'
                          THEN delivery.claim_id END,
-                    m.needs_answer
+                    m.needs_answer, m.operator_word = 1 AND {word_counts} = 1
              FROM task_messages m
              JOIN task_message_deliveries delivery ON delivery.message_id = m.id
              JOIN tasks task ON task.id = m.task_id AND task.removed_at IS NULL
@@ -775,6 +789,7 @@ impl TaskStore {
                    WHERE active.state = 'dispatching' AND active.session_id = session.session_id)
              ORDER BY ROW_NUMBER() OVER (PARTITION BY recipient.id ORDER BY m.created_at, m.id),
                  MIN(delivery.attempts) OVER (PARTITION BY recipient.id), m.created_at, m.id LIMIT {limit}",
+            word_counts = word_counts!("m.sender_worker_id"),
             handed_off = handed_off_by_recipient!(),
             limit = crate::TASK_MESSAGE_BATCH_LIMIT,
             redelivered = crate::REDELIVERED_AFTER_AN_UNCONFIRMED_WRITE,
@@ -800,6 +815,7 @@ impl TaskStore {
                         .map_err(|_| rusqlite::Error::InvalidQuery)?,
                     repeats_write: row.get(8)?,
                     needs_answer: row.get(9)?,
+                    operator_word: row.get(10)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -888,6 +904,7 @@ pub(super) fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task
             _ => None,
         },
         needs_answer: row.get(16)?,
+        operator_word: row.get(17)?,
     })
 }
 

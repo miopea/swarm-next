@@ -9,6 +9,8 @@
   and undoing first each get their own ADR.
 - Builds on: ADR 0223 (who set a date), ADR 0227 (a Split line), ADR 0243 (a
   card Queen hands on names its basis), ADR 0249 (Queen's own limits).
+- Amended by: ADR 0274. A message from a worker the operator named closes work
+  as their own decision does.
 
 ## Context
 

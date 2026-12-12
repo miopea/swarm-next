@@ -12574,6 +12574,7 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::DuplicateWorkerName
         | TaskStoreError::QueenAlreadyExists
         | TaskStoreError::QueenProfileImmutable
+        | TaskStoreError::TemporaryWorkerWord
         | TaskStoreError::ScoutIdentityImmutable => {
             ApiError::new(StatusCode::CONFLICT, "worker_conflict", error.to_string())
         }
