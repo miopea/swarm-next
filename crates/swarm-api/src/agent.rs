@@ -128,10 +128,9 @@ impl AgentBridge {
         // effect the moment it wakes. A failure to read the profile leaves the
         // list empty -- fewer permissions, never more, which is the only
         // direction this may fail in.
-        let level = self
-            .tasks
-            .store()
-            .get_worker_profile(worker_id)
+        let profile = self.tasks.store().get_worker_profile(worker_id).ok();
+        let level = profile
+            .as_ref()
             .map(|profile| profile.system_access)
             .unwrap_or_default();
         for entry in level.allow_entries() {
@@ -139,6 +138,9 @@ impl AgentBridge {
             if !allow.contains(&entry) {
                 allow.push(entry);
             }
+        }
+        if profile.is_some_and(|profile| profile.role == WorkerRole::Queen) {
+            allow.extend(self.queen_grant_rules(worker_id));
         }
         // ⚠️ THIS FILE HAS TWO WRITERS AND ONLY ONE OF THEM USED TO KNOW IT.
         //
@@ -191,6 +193,29 @@ impl AgentBridge {
             .map_err(|error| AgentBridgeError::Io(std::io::Error::other(error)))?;
         write_private_atomic(&path, &payload)?;
         Ok(if allow.is_empty() { None } else { Some(path) })
+    }
+
+    /// The allow rules for Queen's grant and hand-off tools while the operator
+    /// lets her grant command cards (ADR 0260), and none while they do not.
+    ///
+    /// ⚠️ EXACT TOOL NAMES, NEVER A PATTERN. Claude settles such a rule before
+    /// its auto mode classifier is asked, so a name here is one the classifier
+    /// no longer reads. Swarm's own checks on both tools are unchanged and
+    /// still decide. Her messages to workers are left to the classifier.
+    ///
+    /// Read at every start, under the server name her config uses. A setting
+    /// that cannot be read adds no rule.
+    fn queen_grant_rules(&self, queen: WorkerId) -> Vec<String> {
+        if !self.tasks.store().queen_grants().unwrap_or(false) {
+            return Vec::new();
+        }
+        let server = std::fs::read_to_string(self.config_root.join(format!("{queen}.json")))
+            .ok()
+            .and_then(|contents| config_server_name(&contents))
+            .unwrap_or(CONFIG_SERVER_NAME);
+        ["swarm_grant_command", "swarm_hand_command_to_operator"]
+            .map(|tool| format!("mcp__{server}__{tool}"))
+            .to_vec()
     }
 
     /// Puts the Hive's worker model beside a repository worker's config before
@@ -9945,6 +9970,48 @@ mod tests {
             "and it must not invent a permissions block for a worker with no \
              grants: {settings}"
         );
+    }
+
+    /// ADR 0260: while the operator lets Queen grant command cards, her
+    /// session starts with exactly two tools allowed. Turned off, the next
+    /// start takes them away, and no worker ever gets them.
+    #[test]
+    fn queens_grant_tools_are_allowed_only_for_her_and_only_while_she_may_grant() {
+        let (bridge, store, queen_id, worker_id, _directory) = setup();
+        let allowed = |id: WorkerId| -> Value {
+            bridge.ensure_worker_settings(id).unwrap();
+            serde_json::from_str::<Value>(&written_settings(&bridge, id))
+                .map_or(Value::Null, |settings| settings["permissions"].clone())
+        };
+        // A config written before the rename files the server as swarm-next.
+        let config = bridge.ensure_worker_config(queen_id).unwrap();
+        let contents = std::fs::read_to_string(&config).unwrap();
+        assert_eq!(
+            allowed(queen_id),
+            Value::Null,
+            "off until the operator says"
+        );
+
+        store.set_queen_grants(true, 10).unwrap();
+        assert_eq!(
+            allowed(queen_id),
+            json!({"allow": [
+                "mcp__swarm__swarm_grant_command",
+                "mcp__swarm__swarm_hand_command_to_operator",
+            ]})
+        );
+        std::fs::write(&config, contents.replace("\"swarm\":", "\"swarm-next\":")).unwrap();
+        assert_eq!(
+            allowed(queen_id),
+            json!({"allow": [
+                "mcp__swarm-next__swarm_grant_command",
+                "mcp__swarm-next__swarm_hand_command_to_operator",
+            ]})
+        );
+        assert_eq!(allowed(worker_id), Value::Null, "a worker never grants");
+
+        store.set_queen_grants(false, 20).unwrap();
+        assert_eq!(allowed(queen_id), Value::Null);
     }
 
     #[test]

@@ -81,6 +81,9 @@ the ticket replies Queen posted (schema 257), and what was undone (schema
   back first, using only the undo that change saved. You get a notice when the
   worker reports, saying what broke and what was put back, and Queen's daily
   summary lists it. If it could not be put back, she sends you one card.
+- Claude's auto mode no longer refuses a command card Queen grants or hands to
+  you, while you let her grant them. Swarm's own checks still decide which
+  cards are hers. It takes effect when Queen's session next starts.
 
 ### Fixes
 
