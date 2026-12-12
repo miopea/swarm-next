@@ -326,6 +326,8 @@ fn recovery_fact(observation: &Value) -> Option<swarm_domain::QueenRecoveryFacts
         pending_message_id: None,
         pending_decision_id: None,
         verified_external_wait: false,
+        // Re-read by the store before anything is judged on it.
+        task_state: None,
     })
 }
 

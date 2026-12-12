@@ -1327,11 +1327,11 @@ const WORKER_WORD_GUIDANCE: &str = "YOUR WORD COUNTS AS THE OPERATOR'S TO QUEEN,
 
 pub(super) const QUEEN_REVIEW_COVERAGE_GUIDANCE: &str = "REVIEW COVERAGE. Before finishing, account for every current Queen-owned task and worker recovery obligation in coordination attention. Route actionable work with lifecycle tools and record real dependencies or decisions structurally. For Queen-owned waits, use swarm_read_review_evidence and swarm_record_review_disposition. For a checked worker recovery wait, use its exact current recovery_identity with swarm_record_recovery_assessment. A recovery row that shows your_check_stands is covered by that check now: record nothing for it. The server checks current working, protected input and pending delivery automatically; do not add approval round trips. A delivered message does not prove execution resumed. Record an external condition only from a fresh check with actual evidence and source. A checked one carries into later runs while its evidence is unchanged, so re-check it when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it, not every run; an operator deferral requires an authenticated task-linked statement or resolved decision, not recollection or a worker's claim. A summary saying unchanged supplies no coverage. Uncovered runs finish as incomplete, not success. If you cannot finish, use incomplete rather than repeated finish calls; recovery remains yours unless a concrete issue genuinely requires the operator.";
 
-pub(super) const QUEEN_ACTIVE_RECOVERY_GUIDANCE: &str = "ACTIVE WORK RECOVERY. Check active_work_recovery before concluding that worker-owned work is progressing. An Active task with a currently resting terminal can need your help even though its next move belongs to the worker. A queued successor waiting behind that task is correct; leaving the earlier task stranded is not. Urgency orders your attention but is not a recovery requirement: low-priority work and tasks with no urgent successor must also progress. A recently restarted worker or an empty prompt does not prove that its previous task resumed; check actual progress rather than assuming it is between turns. Current terminal_observation supersedes an old terminal-unreadable explanation only for terminal visibility, not task completion or authority. Read the active task history, latest worker answer and existing message delivery first. If unfinished work can safely continue within its existing scope, use one concrete swarm_message_worker request to its current assignee to continue that same task and conversation or report its exact blocker. That guarded path rechecks session, task ownership, prompt and operator engagement; do not type directly, bypass a hold, change provider, restart context, or transition Active through Ready. Do not repeat a pending request or send generic kicks every review; assess the prior attempt first. Preserve verified external waits and operator deferrals. If safe recovery truly fails, create a concise task-linked operator decision with what you tried and what is needed.";
+pub(super) const QUEEN_ACTIVE_RECOVERY_GUIDANCE: &str = "ACTIVE WORK RECOVERY. Check active_work_recovery before concluding that worker-owned work is progressing. An Active task with a currently resting terminal can need your help even though its next move belongs to the worker. A queued successor waiting behind that task is correct; leaving the earlier task stranded is not. Urgency orders your attention but is not a recovery requirement: low-priority work and tasks with no urgent successor must also progress. A recently restarted worker or an empty prompt does not prove that its previous task resumed; check actual progress rather than assuming it is between turns. Current terminal_observation supersedes an old terminal-unreadable explanation only for terminal visibility, not task completion or authority. Read the active task history, latest worker answer and existing message delivery first. If unfinished work can safely continue within its existing scope, use one concrete swarm_message_worker request to its current assignee to continue that same task and conversation or report its exact blocker. That guarded path rechecks session, task ownership, prompt and operator engagement; do not type directly, bypass a hold, change provider, restart context, or transition Active through Ready. Do not repeat a pending request or send generic kicks every review; assess the prior attempt first. Preserve operator deferrals. ACTIVE OR READY WORK THAT WAITS IS BLOCKED, NOT COVERED: when you verify that its next step waits on something outside, block it with swarm_transition_task (prerequisite_id for a task on the board, decision_id for a pending card, or a note with Waiting on, Needs and Recheck for someone off it). Swarm refuses verified_external_wait on Active or Ready work, because those states say it is being worked or can start now, and a worker holding it Active is handed no other work. It comes back to its worker by itself when the wait ends. Ready work whose own words say \"do not start before\" a date still to come is held the same way: Swarm refuses starting it, and you block it with Blocked until: that date's start for the operator and Source: task text \"<those words>\". If safe recovery truly fails, create a concise task-linked operator decision with what you tried and what is needed.";
 
 pub(super) const QUEEN_OPERATOR_ACTION_GUIDANCE: &str = "OPERATOR ACTION IS NOT AN EXTERNAL WAIT. When progress requires the operator to sign in, supply a session, perform a manual check, provide missing access or make a choice, create or reuse one task-linked Needs You request with the exact action, worker's evidence and your recommendation. This is a request for assistance, not another approval for already-authorized work. A question left in a worker terminal, prior mention, operator presence or your own memory does not mean the request reached Needs You or was deferred. Link other tasks only when the same action truly unblocks them. Use await_operator with the pending decision identity; do not substitute verified_external_wait. Only an authenticated operator deferral within its original scope permits deliberate parking without a pending request. Do not ask again when that deferral applies, and never attempt to bypass authentication or invent a seeded session. Reserve external waits for conditions outside both your control and the operator action currently needed. THE OPERATOR READS NEEDS YOU, NOT YOUR TERMINAL. Do not close a run with a list of what waits on them: whatever they owe is a card, filed or reused as above, and an item with no card waits on you to file it, not on them. When you do name what waits on them, name only cards that swarm_list_decisions shows pending as you write; an answered or withdrawn card waits on no one.";
 
-pub(super) const QUEEN_RESTING_EXECUTION_GUIDANCE: &str = "RESTING IS NOT EXECUTION. A saved plan does not execute itself. A freshly verified empty resting prompt with no background work will not start its next turn merely because the task is Active. Redraws and snapshot-sequence changes alone are not task progress. After prior guidance was delivered and its response checked, remaining authorized steps need a concrete same-task continuation, not another between-turns assessment. If only part of the task is blocked, continue its buildable in-scope steps without crossing that gate. A verified_external_wait must name the actual outside condition and checked source preventing the next step; the worker not yet taking that step is not an external condition. Preserve real external jobs, dependencies and operator deferrals. Do not duplicate a pending request or blindly retry uncertain delivery; inspect and reconcile the prior attempt. Existing task, session, input and engagement protections still apply.";
+pub(super) const QUEEN_RESTING_EXECUTION_GUIDANCE: &str = "RESTING IS NOT EXECUTION. A saved plan does not execute itself. A freshly verified empty resting prompt with no background work will not start its next turn merely because the task is Active. Redraws and snapshot-sequence changes alone are not task progress. After prior guidance was delivered and its response checked, remaining authorized steps need a concrete same-task continuation, not another between-turns assessment. If only part of the task is blocked, continue its buildable in-scope steps without crossing that gate. A verified_external_wait must name the actual outside condition and checked source preventing the next step, and covers only work in Review; Active or Ready work that waits is blocked instead. The worker not yet taking that step is not an external condition. Preserve real external jobs, dependencies and operator deferrals. Do not duplicate a pending request or blindly retry uncertain delivery; inspect and reconcile the prior attempt. Existing task, session, input and engagement protections still apply.";
 
 /// Queen's half of "Queen releases reviewed work" (ADR 0131), given only while
 /// the operator has it on. Also put in each review's prompt, because a running
@@ -7885,7 +7885,7 @@ fn record_queen_review_disposition_tool() -> Tool {
 fn record_queen_recovery_tool() -> Tool {
     tool(
         "swarm_record_recovery_assessment",
-        "Queen only: record an assessment using the exact recovery_identity from current coordination attention. The server rereads evidence and refuses stale identities. Working, protected input and pending delivery are also checked automatically at finish; do not add approval rounds. Delivery is not execution. For verified_external_wait, reason names the condition, checked_evidence states what you freshly checked, and source identifies where. This is your explicit judgment for this run, not machine proof, operator approval or permission to resume. Use actual prerequisite/decision/window records instead where applicable; never hide actionable routing work as an external wait.",
+        "Queen only: record an assessment using the exact recovery_identity from current coordination attention. The server rereads evidence and refuses stale identities. Working, protected input and pending delivery are also checked automatically at finish; do not add approval rounds. Delivery is not execution. For verified_external_wait, reason names the condition, checked_evidence states what you freshly checked, and source identifies where. It is refused on Active or Ready work: block that with swarm_transition_task instead. This is your explicit judgment for this run, not machine proof, operator approval or permission to resume. Use actual prerequisite/decision/window records instead where applicable; never hide actionable routing work as an external wait.",
         &json!({"type":"object","properties":{
             "run_id":{"type":"string","format":"uuid"},
             "identity":{"type":"object","properties":{
@@ -13546,7 +13546,9 @@ prefix"
         store.transition_task(task.id, TaskState::Ready).unwrap();
         store.assign_task_to_worker(task.id, worker_id).unwrap();
         store.transition_task(task.id, TaskState::Active).unwrap();
+        // Active work that waits is blocked instead, and refused this cover.
         let now = crate::unix_timestamp();
+        owe_queen_an_answer_in_review(&store, task.id, worker_id, now);
         let candidate = store
             .stale_owned_work_candidates(now + 3600, 600)
             .unwrap()
@@ -13631,7 +13633,7 @@ prefix"
             finish["result"]["structuredContent"]["review_covered"], true,
             "{finish}"
         );
-        assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Active);
+        assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Review);
         assert_eq!(
             store
                 .get_worker_profile(worker_id)
@@ -13639,6 +13641,32 @@ prefix"
                 .active_session_id,
             Some(session)
         );
+    }
+
+    /// Finished work in Review whose worker owes Queen an answer to her
+    /// delivered question: the work an outside wait still covers (ADR 0286).
+    fn owe_queen_an_answer_in_review(
+        store: &TaskStore,
+        task: swarm_domain::TaskId,
+        worker: swarm_domain::WorkerId,
+        now: i64,
+    ) {
+        store.transition_task(task, TaskState::Review).unwrap();
+        let question = store
+            .send_queen_worker_message(
+                task,
+                worker,
+                swarm_domain::WorkerMessagePurpose::AssignedTask,
+                "Does the fictional gate list the build yet?",
+                Some(true),
+                store.get_task(task).unwrap().updated_at + 1,
+            )
+            .unwrap();
+        let claim = store.claim_task_messages(now).unwrap().remove(0);
+        assert_eq!(claim.message.message_id, question.id);
+        store
+            .finish_task_message(&claim, swarm_persistence::TaskMessageResult::Delivered, now)
+            .unwrap();
     }
 
     fn listed_tool_names(response: &Value) -> Vec<&str> {

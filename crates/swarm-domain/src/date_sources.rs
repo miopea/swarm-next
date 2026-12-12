@@ -149,11 +149,104 @@ pub fn fold_for_quote(text: &str) -> String {
         .to_lowercase()
 }
 
+/// The words that say a task may not start before a date (ADR 0286), read in
+/// text folded by [`fold_for_quote`].
+const START_PHRASES: [&str; 4] = [
+    "do not start before ",
+    "don't start before ",
+    "do not start until ",
+    "don't start until ",
+];
+
+/// A date a task's own words say its work may not start before (ADR 0286).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NamedStartDate {
+    /// The words that name it, folded, as a Source line quotes them.
+    pub quote: String,
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+}
+
+/// The latest date a text says its work may not start before.
+///
+/// Only "do not start before" or "until" followed by an ISO date is read, so
+/// a start is refused only where the text says so plainly: a date read from
+/// any other wording could stop work that can go on.
+#[must_use]
+pub fn named_start_date(text: &str) -> Option<NamedStartDate> {
+    let folded = fold_for_quote(text);
+    START_PHRASES
+        .iter()
+        .flat_map(|phrase| {
+            folded
+                .match_indices(phrase)
+                .map(|(at, phrase)| (at, at + phrase.len()))
+        })
+        .filter_map(|(at, date_at)| {
+            let (year, month, day) = iso_date(folded.get(date_at..date_at + 10)?)?;
+            Some(NamedStartDate {
+                quote: folded[at..date_at + 10].to_owned(),
+                year,
+                month,
+                day,
+            })
+        })
+        .max_by_key(|named| (named.year, named.month, named.day))
+}
+
+/// Reads YYYY-MM-DD with a month and day that can exist.
+fn iso_date(date: &str) -> Option<(i32, u32, u32)> {
+    let bytes = date.as_bytes();
+    let digits = [0, 1, 2, 3, 5, 6, 8, 9];
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !digits.iter().all(|&at| bytes[at].is_ascii_digit())
+    {
+        return None;
+    }
+    let year = date[..4].parse().ok()?;
+    let month = date[5..7].parse().ok()?;
+    let day = date[8..].parse().ok()?;
+    ((1..=12).contains(&month) && (1..=31).contains(&day)).then_some((year, month, day))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const ID: &str = "0199aaaa-0000-7000-8000-000000000001";
+
+    /// The two tasks that showed it, on 2026-12-12, in their own words.
+    #[test]
+    fn a_start_date_is_read_only_where_the_text_says_so_plainly() {
+        let named = named_start_date(
+            "Publish the page.\n\nDO NOT START BEFORE 2026-12-16. Do not change the saved list.",
+        )
+        .unwrap();
+        assert_eq!((named.year, named.month, named.day), (2026, 12, 16));
+        assert_eq!(named.quote, "do not start before 2026-12-16");
+        let latest = named_start_date(
+            "Do NOT start before 2026-12-15.\nIf it slips: don\u{2019}t  start until 2026-12-18",
+        )
+        .unwrap();
+        assert_eq!(
+            (latest.month, latest.day),
+            (12, 18),
+            "the latest date holds"
+        );
+        assert_eq!(latest.quote, "don't start until 2026-12-18");
+        for text in [
+            "Not before 12/15, the draft goes out.",
+            "Do not publish before 2026-12-16.",
+            "Do not start before Dec 16.",
+            "Do not start before 2026-13-01.",
+            "Do not start before 2026-12-1",
+        ] {
+            assert_eq!(named_start_date(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn a_date_hold_cites_a_decision_a_message_or_the_task_s_own_words() {
