@@ -654,7 +654,9 @@ const TASK_IMPORTANCE_SCHEMA_MARKER: i64 = 260;
 /// Work due that will not fit (ADR 0264): each repository's closed days, the
 /// repositories that are short now, and the cards filed about them.
 const DUE_FIT_SCHEMA_MARKER: i64 = 261;
-const CURRENT_SCHEMA_VERSION: i64 = DUE_FIT_SCHEMA_MARKER;
+/// Which of Queen's messages need an answer (ADR 0269).
+const MESSAGE_ANSWERS_SCHEMA_MARKER: i64 = 262;
+const CURRENT_SCHEMA_VERSION: i64 = MESSAGE_ANSWERS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1264,6 +1266,12 @@ pub enum TaskStoreError {
         "that task is {state}, and a message on a closed task is dropped before its worker can read it, so nothing was sent. Send it with swarm_message_worker on an open task of that worker, or tell the operator if none is open"
     )]
     QueenMessageTaskClosed { state: String },
+    /// Queen messaged the worker on a Review without saying whether it owes her
+    /// an answer (ADR 0269).
+    #[error(
+        "that task is in Review, so say whether its worker owes you something after reading this. needs_answer true: it owes an answer, a read-back, a claim or other work, and the next move is the worker's until its next message to you on this task. needs_answer false: it is news, and the next move stays yours. Nothing was sent: send it again with one of the two"
+    )]
+    QueenMessageAnswerUnsaid,
     /// The other leg of the rule above: a worker messages Queen on its own
     /// assignment, and the managed Scout also on a task Queen asked it about.
     #[error(
@@ -5603,6 +5611,9 @@ fn migrate_daily_notice_schema_steps(
     if schema_version < DUE_FIT_SCHEMA_MARKER {
         // Empty: the first pass counts the last week's days from the history.
         crate::due_fit::migrate_due_fit(transaction, DUE_FIT_SCHEMA_MARKER)?;
+    }
+    if schema_version < MESSAGE_ANSWERS_SCHEMA_MARKER {
+        crate::messages::migrate_message_answers(transaction, MESSAGE_ANSWERS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12513,6 +12524,13 @@ mod tests {
                 DROP TABLE repository_days;",
             probe_sql: "SELECT COUNT(*) = 3 FROM sqlite_master WHERE type = 'table'
                 AND name IN ('repository_days', 'due_shortages', 'due_shortage_cards')",
+        },
+        // Which of Queen's messages need an answer (ADR 0269).
+        SchemaStep {
+            table: "task_messages",
+            artifact: "needs_answer",
+            undo_sql: "ALTER TABLE task_messages DROP COLUMN needs_answer;",
+            probe_sql: "",
         },
     ];
 

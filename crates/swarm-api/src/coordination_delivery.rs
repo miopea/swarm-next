@@ -2844,6 +2844,15 @@ pub(super) fn task_message_message(messages: &[TaskMessageDispatch]) -> Coordina
                 message.message_id
             );
         }
+        // The worker's next message is the answer (ADR 0269), so a progress note
+        // sent first would hand the task back to Queen with nothing to act on.
+        if message.needs_answer {
+            let _ = writeln!(
+                text,
+                "Queen waits for your answer to message {}. Your next swarm_message_queen on this task counts as it, so send it when you have the answer or the result, or to say what stops you.",
+                message.message_id
+            );
+        }
         if message.sender == swarm_persistence::MessageParty::Queen {
             let _ = writeln!(
                 text,
@@ -4540,6 +4549,29 @@ mod tests {
         );
     }
 
+    /// The worker's next message is its answer to a message that needs one (ADR
+    /// 0269), so it is told that where it reads the message.
+    #[test]
+    fn a_message_that_needs_an_answer_says_the_next_message_is_it() {
+        let told = |needs_answer: bool| {
+            let message = task_message_message(&[TaskMessageDispatch {
+                message_id: "m-ask".to_owned(),
+                task_id: TaskId::new(),
+                task_title: "Ship it".to_owned(),
+                session_id: WorkerSessionId::new(),
+                sender: swarm_persistence::MessageParty::Queen,
+                sender_name: "Queen".to_owned(),
+                body: "Read the 14 languages back.".to_owned(),
+                recipient_worker_id: WorkerId::new(),
+                repeats_write: None,
+                needs_answer,
+            }]);
+            String::from_utf8(message.bytes.clone()).unwrap()
+        };
+        assert!(told(true).contains("Queen waits for your answer to message m-ask."));
+        assert!(!told(false).contains("waits for your answer"));
+    }
+
     /// A message sent again says so, by id, so its reader acts on it once.
     #[test]
     fn a_message_sent_again_tells_its_reader_it_may_be_a_repeat() {
@@ -4553,6 +4585,7 @@ mod tests {
             body: "Ready for review.".to_owned(),
             recipient_worker_id: WorkerId::new(),
             repeats_write: repeats_write.map(str::to_owned),
+            needs_answer: false,
         };
         let again = task_message_message(&[dispatch(Some("earlier-claim"))]);
         let text = std::str::from_utf8(&again.bytes).unwrap();
@@ -5655,6 +5688,7 @@ mod tests {
                     body: "Which SHA did this ship as?".to_owned(),
                     recipient_worker_id: WorkerId::new(),
                     repeats_write: None,
+                    needs_answer: false,
                 }])
                 .cadence,
             ),
@@ -5784,6 +5818,7 @@ mod tests {
                     body: "Which SHA did this ship as?".to_owned(),
                     recipient_worker_id: WorkerId::new(),
                     repeats_write: None,
+                    needs_answer: false,
                 }]),
             ),
             (
@@ -5912,6 +5947,7 @@ mod tests {
             body: "Which SHA did this ship as?".to_owned(),
             recipient_worker_id: WorkerId::new(),
             repeats_write: None,
+            needs_answer: false,
         }]);
         assert_eq!(
             message.bytes.last(),
@@ -5936,6 +5972,7 @@ mod tests {
                 body: "Check the current task and its remaining gate.".to_owned(),
                 recipient_worker_id: WorkerId::new(),
                 repeats_write: None,
+                needs_answer: false,
             }]);
             let text = std::str::from_utf8(&message.bytes).unwrap();
             assert!(!text.contains("This is a question, not an instruction"));
@@ -5973,6 +6010,7 @@ mod tests {
             body: "Swarm reminder, not an instruction.".to_owned(),
             recipient_worker_id: WorkerId::new(),
             repeats_write: None,
+            needs_answer: false,
         }]);
         let text = std::str::from_utf8(&message.bytes).unwrap();
         assert!(text.contains("\n[Swarm — task "), "{text}");
@@ -5994,6 +6032,7 @@ mod tests {
                 body: "Provide the missing verification.".into(),
                 recipient_worker_id: WorkerId::new(),
                 repeats_write: None,
+                needs_answer: false,
             })
             .collect::<Vec<_>>();
         let message = task_message_message(&messages);

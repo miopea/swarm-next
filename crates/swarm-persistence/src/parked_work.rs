@@ -567,6 +567,7 @@ mod tests {
                 builder,
                 WorkerMessagePurpose::AssignedTask,
                 "Nobody set that date. Go on with it.",
+                None,
                 now(&store),
             )
             .unwrap();
@@ -703,6 +704,7 @@ mod tests {
                 builder,
                 WorkerMessagePurpose::AssignedTask,
                 "Those are steps before it, not its pieces.",
+                None,
                 now(&store),
             )
             .unwrap();

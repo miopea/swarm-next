@@ -987,7 +987,10 @@ struct AgentMcp {
 /// 66: wording only (ADR 0268). What each part of a task history or a listing
 /// means is in those two tools' descriptions, and no longer in every reply. A
 /// session holding the older text reads the same replies with less about them.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 66;
+/// 67: `needs_answer` on `swarm_message_worker` (ADR 0269). A Queen session
+/// holding the older schema is refused when she messages the worker on a
+/// Review, and the refusal names the argument and what each value means.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 67;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -997,7 +1000,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 66;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 65. Revision 66 moved wording only.
+/// The served surface as of revision 67.
 /// Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
@@ -1007,7 +1010,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 66;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "ee3bb7f348aa06306e11201f064a668e3dd8bb7d7260d32764e3b0aed79b03ff";
+    "0ca5cde7c177d5edcd7a868e52ceb25e94714429375623a5484e1b2a8cb39510";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -3140,6 +3143,7 @@ impl AgentMcp {
                     worker_id,
                     purpose,
                     &input.body,
+                    input.needs_answer,
                     now_seconds(),
                 )?,
                 None,
@@ -3170,10 +3174,11 @@ impl AgentMcp {
             ),
             (None, true) => "Queued, NOT delivered — this returns before delivery, so it is never delivered at this point. It reaches that worker when its terminal is next resting, rather than interrupting a turn. To find out whether it landed, read swarm_read_task_history: the message carries a delivered_at once it arrives, and that is the only live answer.".to_owned(),
         };
-        // ⚠️ A MESSAGE HANDS NOTHING BACK (ADR 0135). Queen answered a worker's
+        // ⚠️ NEWS HANDS NOTHING BACK (ADR 0135). Queen answered a worker's
         // reply to a returned review with "it stays with you" in a message, and
-        // the task stayed hers for every run after. The message is already
-        // recorded, so a failed read only leaves these out.
+        // the task stayed hers for every run after. One that needs an answer
+        // does hand it over (ADR 0269). The message is already recorded, so a
+        // failed read only leaves these out.
         let task = self.tasks.store().get_task(task_id).ok();
         let still_yours = task
             .as_ref()
@@ -3181,12 +3186,13 @@ impl AgentMcp {
                 task.state == TaskState::Review
                     && task.next_move_owner == swarm_domain::NextMoveOwner::Queen
             })
-            .map(|_| swarm_domain::A_MESSAGE_HANDS_NOTHING_BACK);
+            .map(|_| swarm_domain::NEWS_HANDS_NOTHING_BACK);
         structured(json!({
             "message_id": message.id,
             "task_id": input.task_id,
             "next_move_owner": task.map(|task| task.next_move_owner),
             "still_yours": still_yours,
+            "needs_answer": message.needs_answer,
             "purpose": purpose,
             "status": match (&message.held_behind, reachable) {
                 (_, false) => "queued_but_unreachable",
@@ -6214,6 +6220,10 @@ struct MessageWorkerInput {
     #[serde(default)]
     purpose: Option<WorkerMessagePurpose>,
     body: String,
+    /// Whether the worker owes something after reading this. Said on every
+    /// message about a Review (ADR 0269).
+    #[serde(default)]
+    needs_answer: Option<bool>,
     /// The one exact command this GO lets the worker run once, with no card
     /// (ADR 0203).
     #[serde(default)]
@@ -6985,7 +6995,7 @@ fn now_seconds() -> i64 {
 fn message_worker_tool() -> Tool {
     tool(
         "swarm_message_worker",
-        "Queen only: ask the task's current assignee a question without interrupting it. The only cross-worker exception is purpose=scout_second_opinion addressed to the managed Scout; Swarm admits that only while Scout has an open session, no active assignment, and no operator engagement. Do not wake Scout just for an opinion and never recruit another peer. Scout answers with swarm_message_queen on that same task, the one write it may make there. The message waits until the recipient's terminal is resting and guarded delivery rechecks work and engagement, so it cannot land mid-turn and take the thread with it. The exchange is recorded on the task AT THE MOMENT YOU SEND IT, and readable with swarm_read_task_history straight away, so a later reader can see why the work changed direction — it appears under `messages`, NOT under `events`, because a message is not a state change. The reply is a snapshot taken before delivery and always reports queued at that instant. Delivery shows as `delivered_at` in swarm_read_task_history, which is the only live answer. Use swarm_return_reviewed_work for missing review evidence and create/assign a separate task for dependent work.",
+        "Queen only: ask the task's current assignee a question without interrupting it. The only cross-worker exception is purpose=scout_second_opinion addressed to the managed Scout; Swarm admits that only while Scout has an open session, no active assignment, and no operator engagement. Do not wake Scout just for an opinion and never recruit another peer. Scout answers with swarm_message_queen on that same task, the one write it may make there. The message waits until the recipient's terminal is resting and guarded delivery rechecks work and engagement, so it cannot land mid-turn and take the thread with it. The exchange is recorded on the task AT THE MOMENT YOU SEND IT, and readable with swarm_read_task_history straight away, so a later reader can see why the work changed direction — it appears under `messages`, NOT under `events`, because a message is not a state change. The reply is a snapshot taken before delivery and always reports queued at that instant. Delivery shows as `delivered_at` in swarm_read_task_history, which is the only live answer. On a task in Review, needs_answer says whose move follows: true hands it to the worker until its next message to you there, false leaves it yours, and a message without it is refused (ADR 0269). Use swarm_return_reviewed_work when work or evidence is missing, and create/assign a separate task for dependent work.",
         &json!({
             "type": "object",
             "properties": {
@@ -6993,6 +7003,7 @@ fn message_worker_tool() -> Tool {
                 "worker_id": { "type": "string", "description": "The worker to ask. A message naming no worker has no inbox to arrive in and is refused." },
                 "purpose": { "type": "string", "enum": ["assigned_task", "scout_second_opinion"], "default": "assigned_task", "description": "assigned_task requires the current task assignee. scout_second_opinion requires the protected managed Scout to be available." },
                 "body": { "type": "string", "maxLength": 4000, "description": "A question, an answer, or a request for something missing. When a recorded ruling, spec or ADR settles a question you answer, end with a line citing it: \"Source: decision <full id>\", which Swarm checks is one the operator resolved, or \"Source: <path>\" (ADR 0257). Not a second description: anything that changes what the work IS belongs in swarm_amend_task_facts or a new task." },
+                "needs_answer": { "type": "boolean", "description": "Required on a task in Review. true when the worker owes something after reading this: an answer, a read-back, a record or another step. Its next move is then the worker's until its next message to you on the task, and the stalled-work alarm follows it. false for news, thanks or an answer that asks for nothing: the next move stays yours. A GO with allow_command always needs its report, whatever you put here." },
                 "allow_command": { "type": ["string", "null"], "maxLength": 1000, "description": "With your GO to release reviewed work (ADR 0131): the one exact command it needs, so the task's worker runs it once in its current session with no command card (ADR 0203). Swarm adds it to your message. Only `gh pr merge <number>` with one of --merge, --squash or --rebase and --match-head-commit <the head's full SHA> (--repo and --delete-branch allowed), or `gh workflow run <workflow>` (--ref, --repo and -f or -F key=value allowed), on one line with single spaces and no quotes. Not for a deploy whose workflow swaps a production slot or runs a migration: that still goes through a command card, which you answer. Never a GO for a pull request the merging account did not open in its own public repository (ADR 0179): only the operator's own grant runs that. Refused while the operator does not let you grant command cards, and while the worker has no open session." }
             },
             "required": ["task_id", "worker_id", "body"],
@@ -15934,14 +15945,19 @@ prefix"
         store.assign_task_to_worker(task.id, worker_id).unwrap();
         store.transition_task(task.id, TaskState::Active).unwrap();
         store.transition_task(task.id, TaskState::Review).unwrap();
-        let message = || {
+        let send = |needs_answer: Option<bool>| {
+            let mut arguments = json!({"task_id": task.id, "worker_id": worker_id, "body": "Agreed: it stays with you."});
+            if let Some(needs_answer) = needs_answer {
+                arguments["needs_answer"] = json!(needs_answer);
+            }
             call_review_test_tool(
                 bridge.clone(),
                 &queen_token,
                 "swarm_message_worker",
-                json!({"task_id": task.id, "worker_id": worker_id, "body": "Agreed: it stays with you."}),
+                arguments,
             )
         };
+        let message = || send(Some(false));
         let return_it = |request: &'static str| {
             call_review_test_tool(
                 bridge.clone(),
@@ -15984,6 +16000,34 @@ prefix"
             store.get_task(task.id).unwrap().next_move_owner,
             swarm_domain::NextMoveOwner::Queen,
             "and the message really did leave it hers"
+        );
+
+        // ⚠️ SHE MUST SAY (ADR 0269). Left unsaid, nothing is sent.
+        let before = store.task_messages(task.id).unwrap().len();
+        let unsaid = send(None).await;
+        assert_eq!(unsaid["result"]["isError"], true, "{unsaid}");
+        let text = unsaid["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("needs_answer true"), "{text}");
+        assert!(text.contains("needs_answer false"), "{text}");
+        assert_eq!(store.task_messages(task.id).unwrap().len(), before);
+
+        // One that needs an answer hands it over until the worker's next
+        // message, which need not name it.
+        let asked = send(Some(true)).await["result"]["structuredContent"].clone();
+        assert_eq!(asked["next_move_owner"], "worker", "{asked}");
+        assert_eq!(asked["needs_answer"], true, "{asked}");
+        assert!(asked["still_yours"].is_null(), "{asked}");
+        let reported = call_review_test_tool(
+            bridge.clone(),
+            &worker_token,
+            "swarm_message_queen",
+            json!({"task_id": task.id.to_string(), "body": "Understood: the import is mine."}),
+        )
+        .await;
+        assert_eq!(reported["result"]["isError"], false, "{reported}");
+        assert_eq!(
+            store.get_task(task.id).unwrap().next_move_owner,
+            swarm_domain::NextMoveOwner::Queen
         );
 
         // The exit it names works after an answer, so the hint is true.

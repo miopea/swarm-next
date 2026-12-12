@@ -706,6 +706,7 @@ mod tests {
                 scout.id,
                 WorkerMessagePurpose::ScoutSecondOpinion,
                 "Is the builder exported?",
+                None,
                 10,
             )
             .unwrap();

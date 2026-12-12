@@ -243,6 +243,7 @@ mod tests {
                 hive.worker,
                 WorkerMessagePurpose::AssignedTask,
                 body,
+                None,
                 1_000,
             )
             .map(|message| message.body)

@@ -24,8 +24,9 @@ operator's recorded orders (schema 254), an order's kind and the spare
 worker limits (schema 255), which daily notices were written (schema 256),
 the ticket replies Queen posted (schema 257), what was undone (schema 258),
 the order Ready work goes in (schema 259), due dates and who a task affects
-(schema 260), and what each repository finishes in a day (schema 261).
-Nothing already stored changes.
+(schema 260), what each repository finishes in a day (schema 261), and which
+of Queen's messages need an answer (schema 262). Nothing already stored
+changes.
 
 ### New features
 
@@ -124,6 +125,13 @@ Nothing already stored changes.
 
 ### Fixes
 
+- A task in Review that Queen has asked its worker about now shows the worker
+  as the next to move, until that worker answers. It used to show Queen, and
+  her reviews ended incomplete over work that was not hers. She now says with
+  each such message whether it needs an answer.
+- Swarm notices a worker that goes quiet after Queen approves its work. When
+  nothing comes back within 30 minutes of her approval or question arriving,
+  and the worker is resting, Queen is told.
 - Awaiting release now holds only work that waits for a release. Work already in
   production used to stay there for as long as anything else was owed, and Queen
   wrote the same reason on it again and again. She now has to close it and name

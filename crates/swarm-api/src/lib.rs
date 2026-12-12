@@ -11832,6 +11832,7 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         ),
         TaskStoreError::QueenMessageRecipientNotAssigned
         | TaskStoreError::QueenMessageTaskClosed { .. }
+        | TaskStoreError::QueenMessageAnswerUnsaid
         | TaskStoreError::ScoutSecondOpinionRequiresManagedScout
         | TaskStoreError::ScoutSecondOpinionScoutSleeping
         | TaskStoreError::ScoutSecondOpinionOperatorEngaged

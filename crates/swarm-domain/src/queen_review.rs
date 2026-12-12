@@ -358,7 +358,7 @@ pub const fn moves_off_queens_list(
     }
 }
 
-const REVIEW_LEAVES_YOUR_LIST: &str = "It stays yours until one of these happens. Approved and only waiting to ship: move it to awaiting_release. Finished and verified: completed. The worker still owes work or an answer: swarm_return_reviewed_work, which works again after they have answered an earlier return. Waits on another task: add that task as a prerequisite. Needs the operator's judgment: swarm_request_decision. A message or an insufficient_evidence record leaves it yours.";
+const REVIEW_LEAVES_YOUR_LIST: &str = "It stays yours until one of these happens. Approved and only waiting to ship: move it to awaiting_release. Finished and verified: completed. Work or evidence is missing: swarm_return_reviewed_work, which works again after they have answered an earlier return. You need an answer or one more step from the worker: swarm_message_worker with needs_answer true, and it is theirs until their next message to you on it. Waits on another task: add that task as a prerequisite. Needs the operator's judgment: swarm_request_decision. A message with needs_answer false or an insufficient_evidence record leaves it yours.";
 
 const DRAFT_LEAVES_YOUR_LIST: &str = "It stays yours until one of these happens. Make it ready and assign it if nobody holds it, or abandoned if it should not be done. Cannot start without another task: move it to blocked naming that task with prerequisite_id and a \"Needs from it: <what>\" line. Not to start before a date: move it to blocked with \"Blocked until: <UTC time>\". Waits on the operator: ask once with swarm_request_decision, then act on the answer or cite it as an operator_deferral. An insufficient_evidence record leaves it yours.";
 
@@ -367,8 +367,9 @@ const READY_LEAVES_YOUR_LIST: &str = "It stays yours until one of these happens.
 const AWAITING_RELEASE_LEAVES_YOUR_LIST: &str = "It stays yours until it ships or you record why it waits. A production deployment already recorded on it: nothing is left to release, so record that deployment again with swarm_record_deployment, with the same environment and reference, naming each thing still owed in steps_left; the task closes, and Swarm files each step as its own task (ADR 0266). When nothing is owed, record a whole-task deployment whose reference says what shows it. Not shipped yet: tell whoever releases it to ship it with swarm_message_worker, waking them with swarm_start_worker if they sleep and no order of the operator's keeps them asleep. If a production step needs the operator, file that card. If the release waits on something you cannot move, record an external_condition with swarm_record_review_disposition; a hold covers Awaiting release work that names you (ADR 0246). Unfinished after all: move it to active. An insufficient_evidence record leaves it yours.";
 
 /// Said when Queen messages the worker on a Review task that is still hers
-/// (ADR 0135). A message never changes who owes the next move.
-pub const A_MESSAGE_HANDS_NOTHING_BACK: &str = "This task is in Review and its next move is still yours: a message hands nothing back. If the worker owes more work or an answer, return it with swarm_return_reviewed_work, which works again after they have answered an earlier return. If it is approved and only waits to ship, move it to awaiting_release.";
+/// (ADR 0135): news hands nothing over, and a message that needs an answer
+/// does (ADR 0269).
+pub const NEWS_HANDS_NOTHING_BACK: &str = "This task is in Review and its next move is still yours: you sent this as news, which hands nothing back. If the worker owes an answer or one more step, ask for it with needs_answer true. If work or evidence is missing, return it with swarm_return_reviewed_work, which works again after they have answered an earlier return. If it is approved and only waits to ship, move it to awaiting_release.";
 
 /// Which duty a run did not account for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -952,7 +953,8 @@ mod tests {
             "works again after they have answered",
             "prerequisite",
             "swarm_request_decision",
-            "A message or an insufficient_evidence record leaves it yours",
+            "swarm_message_worker with needs_answer true",
+            "A message with needs_answer false or an insufficient_evidence record leaves it yours",
         ] {
             assert!(review_moves.contains(exit), "{exit}: {review_moves}");
         }
