@@ -114,7 +114,7 @@ fn never(_: &Value) -> bool {
 /// Every section of the full answer, in its order. A test holds this list to
 /// the keys the full answer actually has, so a new section cannot be left out
 /// of the compact answer unnoticed.
-const SECTIONS: [Section; 17] = [
+const SECTIONS: [Section; 18] = [
     Section {
         key: "unfinished_delivered_review",
         items: "/unfinished_delivered_review",
@@ -295,6 +295,23 @@ const SECTIONS: [Section; 17] = [
                 "Proposed: {}. {}",
                 text(item, "proposed"),
                 text(item, "reason")
+            )
+        },
+        truncated: never,
+    },
+    Section {
+        key: "due_work_over",
+        items: "/due_work_over",
+        reference: &["decision_id"],
+        title: None,
+        age: Age::Since("since"),
+        why: |item| {
+            format!(
+                "More due than {} finishes: {} tasks by {}, and about {} fit",
+                text(item, "repository"),
+                text(item, "due"),
+                text(item, "due_on"),
+                text(item, "fits")
             )
         },
         truncated: never,
@@ -635,6 +652,33 @@ mod tests {
             .iter()
             .find(|summary| summary["section"] == key)
             .unwrap()
+    }
+
+    /// A repository with more due than it finishes has no one task, so its row
+    /// says which repository, the numbers, and the card the operator has.
+    #[test]
+    fn due_work_that_will_not_fit_says_where_and_by_how_much() {
+        let short = swarm_persistence::DueWorkOver {
+            repository: "petal".into(),
+            due_on: "2026-12-14".parse().unwrap(),
+            due: 9,
+            fits: 5,
+            handed_in: 14,
+            days: 7,
+            over: Vec::new(),
+            since: 9_000,
+            decision_id: None,
+        };
+        let full = json!({"due_work_over": [short]});
+        let answer = compact(&full, &board(), &AttentionQuery::default(), 10_000);
+        assert_eq!(
+            answer["rows"],
+            json!([{
+                "section": "due_work_over",
+                "age_seconds": 1_000,
+                "why": "More due than petal finishes: 9 tasks by 2026-12-14, and about 5 fit",
+            }])
+        );
     }
 
     /// Every item becomes one short row with whose move it is, its age and why.

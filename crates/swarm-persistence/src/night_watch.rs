@@ -64,6 +64,27 @@ impl NightWatchConfiguration {
             .date_naive())
     }
 
+    /// When `day` starts in the configured zone, Unix seconds. A midnight the
+    /// clocks skip is taken an hour later, and one they repeat the first time.
+    ///
+    /// # Errors
+    /// Rejects unsupported timestamps or invalid persisted configuration.
+    pub(crate) fn start_of_day(&self, day: chrono::NaiveDate) -> Result<i64, TaskStoreError> {
+        let invalid = || {
+            TaskStoreError::IntegrityFailure("invalid Night Watch clock or configuration".into())
+        };
+        let zone = self.timezone.parse::<Tz>().map_err(|_| invalid())?;
+        let midnight = day.and_time(chrono::NaiveTime::MIN);
+        zone.from_local_datetime(&midnight)
+            .earliest()
+            .or_else(|| {
+                zone.from_local_datetime(&(midnight + chrono::TimeDelta::hours(1)))
+                    .earliest()
+            })
+            .map(|start| start.timestamp())
+            .ok_or_else(invalid)
+    }
+
     /// The first end of a Night Watch window after `now`, in the configured
     /// zone: when an order given with no end ends (ADR 0247). It reads the
     /// hours whether or not Night Watch is switched on, because the hours
@@ -190,6 +211,21 @@ pub(super) fn read(
         }),
         (own, _) => own,
     })
+}
+
+/// The clock the operator's days go by: the zone of their Night Watch hours,
+/// or UTC where none are set.
+pub(crate) fn operators_clock(
+    connection: &rusqlite::Connection,
+) -> Result<NightWatchConfiguration, TaskStoreError> {
+    Ok(
+        read(connection)?.unwrap_or_else(|| NightWatchConfiguration {
+            enabled: false,
+            timezone: "UTC".to_owned(),
+            start_minute: 0,
+            end_minute: 1,
+        }),
+    )
 }
 
 fn required_hours(
@@ -353,6 +389,23 @@ mod tests {
 
     fn instant(value: &str) -> i64 {
         DateTime::parse_from_rfc3339(value).unwrap().timestamp()
+    }
+
+    /// A day starts at the operator's midnight, and the days the clocks change
+    /// are an hour shorter or longer. Havana skips midnight itself.
+    #[test]
+    fn a_day_starts_at_midnight_on_the_operators_clock() {
+        let hours = |zone: &str, day: &str| {
+            let clock = NightWatchConfiguration::new(false, zone, 0, 1).unwrap();
+            let day = day.parse::<chrono::NaiveDate>().unwrap();
+            let start = clock.start_of_day(day).unwrap();
+            assert_eq!(clock.local_day(start).unwrap(), day);
+            (clock.start_of_day(day.succ_opt().unwrap()).unwrap() - start) / 3600
+        };
+        assert_eq!(hours("America/New_York", "2026-12-12"), 24);
+        assert_eq!(hours("America/New_York", "2026-03-08"), 23);
+        assert_eq!(hours("America/New_York", "2026-11-01"), 25);
+        assert_eq!(hours("America/Havana", "2026-03-08"), 23);
     }
 
     #[test]

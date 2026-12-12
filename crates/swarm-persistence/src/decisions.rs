@@ -747,6 +747,10 @@ impl TaskStore {
         if crate::release_cards::is_release_card(&transaction, id)? {
             return Err(TaskStoreError::ReleaseCardIsSwarms);
         }
+        // The same for the card about due work that will not fit (ADR 0264).
+        if crate::due_fit::is_due_card(&transaction, id)? {
+            return Err(TaskStoreError::DueCardIsSwarms);
+        }
         let updated = transaction.execute(
             "UPDATE decision_requests SET state = 'withdrawn', withdrawn_at = unixepoch(),
              withdrawn_by_worker_id = ?2, withdrawal_reason = ?3, updated_at = unixepoch()

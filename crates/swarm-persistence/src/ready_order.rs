@@ -105,12 +105,7 @@ pub(crate) fn refresh_and_announce(
 fn ranked_at(transaction: &Transaction<'_>, now: i64) -> Result<RankedAt, TaskStoreError> {
     let unreadable = || TaskStoreError::IntegrityFailure(format!("no calendar day at {now}"));
     let moment = now.clamp(0, LAST_CALENDAR_MOMENT);
-    let today = match crate::night_watch::read(transaction)? {
-        Some(clock) => clock.local_day(moment)?,
-        None => chrono::DateTime::from_timestamp(moment, 0)
-            .ok_or_else(unreadable)?
-            .date_naive(),
-    };
+    let today = crate::night_watch::operators_clock(transaction)?.local_day(moment)?;
     let soon = today
         .checked_add_days(chrono::Days::new(u64::from(DUE_SOON_DAYS)))
         .ok_or_else(unreadable)?;
@@ -129,7 +124,7 @@ fn details(place: &ReadyPlace) -> Result<String, TaskStoreError> {
 
 /// Ready, Active and Blocked work. A Draft lends nothing to what it waits on:
 /// Queen has not accepted its priority. Reviewed work waits on nothing.
-fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStoreError> {
+pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStoreError> {
     let mut statement = transaction.prepare(concat!(
         "SELECT t.id, t.priority, placing.placed_by, placing.sequence,
                 CASE WHEN t.state = 'ready'
@@ -185,7 +180,9 @@ fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStore
 }
 
 /// Each open task waiting on another open one: the waiting task first.
-fn open_waits(transaction: &Transaction<'_>) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
+pub(crate) fn open_waits(
+    transaction: &Transaction<'_>,
+) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
     transaction
         .prepare(
             "SELECT p.task_id, p.prerequisite_id FROM task_prerequisites p

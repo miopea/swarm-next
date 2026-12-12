@@ -125,8 +125,9 @@ Low work pays for it, and its wait stays bounded.
 Each comes as its own change:
 
 - a due date and who is affected, as fields Queen confirms, each with its own
-  step in the ranking;
-- a warning when due work will not fit the rate a repository finishes at;
+  step in the ranking (added by ADR 0263);
+- a warning when due work will not fit the rate a repository finishes at (added
+  by ADR 0264);
 - asking why when a task is blocked on another only to order it.
 
 ## Tests

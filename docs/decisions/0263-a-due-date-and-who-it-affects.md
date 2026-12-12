@@ -113,7 +113,8 @@ there. A week full of due work would be different.
 
 ## Not addressed here
 
-- A warning when due work will not fit the rate a repository finishes at.
+- A warning when due work will not fit the rate a repository finishes at (added
+  by ADR 0264).
 - Asking why when a task is blocked on another only to order it.
 
 ## Tests

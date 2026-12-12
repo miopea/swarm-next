@@ -182,7 +182,7 @@ pub fn rank_ready_work(
 
 /// Every open task waiting on `needed`, directly or through a chain. A task
 /// met twice counts once, so a loop of links ends.
-fn everyone_waiting<'a>(
+pub(crate) fn everyone_waiting<'a>(
     needed: TaskId,
     waiting_on: &HashMap<TaskId, Vec<TaskId>>,
     by_id: &HashMap<TaskId, &'a RankedWork>,
