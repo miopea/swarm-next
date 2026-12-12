@@ -78,25 +78,88 @@ pub(crate) fn ensure_date_source(
     }
 }
 
+/// Refuses an agent starting Ready work whose own words say it may not start
+/// yet (ADR 0286). Ready means it can start now, so work with a later start
+/// date is held until then and comes back to its worker by itself. The
+/// operator may start it anyway, and Swarm's own moves are not checked.
+pub(crate) fn ensure_start_date_reached(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+    actor: &TaskActivityActor,
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    if actor.kind != TaskActivityActorKind::Worker {
+        return Ok(());
+    }
+    let Some(named) = task_texts(transaction, &task_id.to_string())?
+        .iter()
+        .filter_map(|text| swarm_domain::named_start_date(text))
+        .max_by_key(|named| (named.year, named.month, named.day))
+    else {
+        return Ok(());
+    };
+    let Some(day) = chrono::NaiveDate::from_ymd_opt(named.year, named.month, named.day) else {
+        return Ok(());
+    };
+    let starts_at = start_of_day(transaction, day)?;
+    // Within the hour it is near enough: a hold must reach at least an hour.
+    if starts_at - now < swarm_domain::MIN_WAIT_SECONDS {
+        return Ok(());
+    }
+    let quote = &named.quote;
+    let at = swarm_domain::format_rfc3339_seconds(starts_at);
+    let until = swarm_domain::format_rfc3339_seconds(
+        starts_at.min(now + swarm_domain::MAX_WAIT_SECONDS - 60),
+    );
+    let later = if until == at {
+        String::new()
+    } else {
+        " A hold reaches at most 30 days, so it is looked at again then.".to_owned()
+    };
+    Err(TaskStoreError::NotYetStartable(format!(
+        "This task's own words say \"{quote}\", so it cannot start before {at}. Ready \
+         means work can start now (ADR 0286): block it with this note, and it comes \
+         back to its worker by itself.{later}\nBlocked until: {until}\nSource: task text \
+         \"{quote}\"\nIf the date no longer holds, ask Queen to amend the task's text."
+    )))
+}
+
+/// When `day` starts for the operator: in their Night Watch time zone, or in
+/// UTC while they have not set one.
+fn start_of_day(
+    transaction: &Transaction<'_>,
+    day: chrono::NaiveDate,
+) -> Result<i64, TaskStoreError> {
+    match crate::night_watch::own_configuration(transaction)? {
+        Some(config) => config.start_of_day(day),
+        None => Ok(day
+            .and_hms_opt(0, 0, 0)
+            .map_or(0, |midnight| midnight.and_utc().timestamp())),
+    }
+}
+
 /// Whether the task's title, description, operator instruction or an
 /// amendment says `quote`, folded for spacing, case and quote marks.
 fn says(transaction: &Transaction<'_>, task: &str, quote: &str) -> Result<bool, TaskStoreError> {
-    let texts: Vec<String> = {
-        let mut statement = transaction.prepare(
-            "SELECT title || char(10) || description || char(10) || operator_instruction
-             FROM tasks WHERE id = ?1
-             UNION ALL
-             SELECT body FROM (SELECT body FROM task_amendments WHERE task_id = ?1
-                               ORDER BY created_at DESC LIMIT ?2)",
-        )?;
-        statement
-            .query_map(params![task, MAX_AMENDMENTS_READ], |row| row.get(0))?
-            .collect::<Result<_, _>>()?
-    };
     let quote = swarm_domain::fold_for_quote(quote);
-    Ok(texts
+    Ok(task_texts(transaction, task)?
         .iter()
         .any(|text| swarm_domain::fold_for_quote(text).contains(&quote)))
+}
+
+/// The task's own words: its title, description and operator instruction,
+/// then its newest amendments.
+fn task_texts(transaction: &Transaction<'_>, task: &str) -> Result<Vec<String>, TaskStoreError> {
+    let mut statement = transaction.prepare(
+        "SELECT title || char(10) || description || char(10) || operator_instruction
+         FROM tasks WHERE id = ?1
+         UNION ALL
+         SELECT body FROM (SELECT body FROM task_amendments WHERE task_id = ?1
+                           ORDER BY created_at DESC LIMIT ?2)",
+    )?;
+    Ok(statement
+        .query_map(params![task, MAX_AMENDMENTS_READ], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 #[cfg(test)]
@@ -107,6 +170,99 @@ mod tests {
     };
 
     use crate::{NewDecisionRequest, TaskStore, TaskStoreError};
+
+    /// A worker with a Ready task of its own, not yet started, whose words
+    /// are `description` with `{day}` read as the date `offset` from today.
+    fn dated(store: &TaskStore, description: &str, offset: &str) -> (WorkerId, TaskId, String) {
+        let day: String = store
+            .connection()
+            .unwrap()
+            .query_row("SELECT date('now', ?1)", [offset], |row| row.get(0))
+            .unwrap();
+        let worker = store
+            .create_worker(
+                &format!("Builder {offset}"),
+                ProviderKind::ClaudeCode,
+                "/workspace",
+                false,
+                1,
+            )
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Open the winter sale", "/workspace")
+            .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET description = ?2 WHERE id = ?1",
+                [task.id.to_string(), description.replace("{day}", &day)],
+            )
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        (worker.id, task.id, day)
+    }
+
+    /// Ready means work can start now (ADR 0286; the operator, 2026-12-12).
+    /// Work whose own words date its start later is not started: the refusal
+    /// hands over the hold that fits, and that hold is accepted as written.
+    #[test]
+    fn ready_work_its_own_words_date_later_is_held_not_started() {
+        let store = TaskStore::in_memory().unwrap();
+        let zone = crate::NightWatchConfiguration::new(false, "America/New_York", 22 * 60, 7 * 60);
+        store.set_night_watch_configuration(&zone.unwrap()).unwrap();
+        let (worker, task, day) =
+            dated(&store, "Launch it.\nDO NOT START BEFORE {day}.", "+3 days");
+        let actor = TaskActivityActor::worker(worker);
+        let Err(TaskStoreError::NotYetStartable(said)) =
+            store.transition_task_with_note_as(task, TaskState::Active, "", &actor)
+        else {
+            panic!("a dated start is refused");
+        };
+        // Midnight where the operator is: five hours after UTC's in December.
+        assert!(
+            said.contains(&format!("Blocked until: {day}T05:00:00Z")),
+            "{said}"
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        let note = said
+            .lines()
+            .skip_while(|line| !line.starts_with("Blocked until:"))
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("\n");
+        store
+            .transition_task_with_note_as(task, TaskState::Blocked, &note, &actor)
+            .unwrap();
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Blocked);
+    }
+
+    #[test]
+    fn a_start_date_that_has_come_or_the_operator_s_own_start_holds_nothing() {
+        let store = TaskStore::in_memory().unwrap();
+        let (worker, passed, _) = dated(&store, "Do not start before {day}.", "-1 days");
+        store
+            .transition_task_with_note_as(
+                passed,
+                TaskState::Active,
+                "",
+                &TaskActivityActor::worker(worker),
+            )
+            .unwrap();
+        let (_, later, _) = dated(&store, "Do not start before {day}.", "+3 days");
+        store
+            .transition_task_with_note_as(
+                later,
+                TaskState::Active,
+                "",
+                &TaskActivityActor::operator(),
+            )
+            .unwrap();
+    }
 
     /// A store with a running worker holding one Active task.
     fn working(description: &str) -> (TaskStore, WorkerId, TaskId) {

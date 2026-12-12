@@ -237,6 +237,13 @@ fn required_hours(
 }
 
 /// This Hive's operator's own schedule, before any Apiary requirement.
+/// The operator's own Night Watch settings, read inside a caller's transaction.
+pub(crate) fn own_configuration(
+    connection: &rusqlite::Connection,
+) -> Result<Option<NightWatchConfiguration>, TaskStoreError> {
+    read_own(connection)
+}
+
 fn read_own(
     connection: &rusqlite::Connection,
 ) -> Result<Option<NightWatchConfiguration>, TaskStoreError> {

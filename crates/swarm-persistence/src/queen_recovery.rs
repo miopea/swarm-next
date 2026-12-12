@@ -680,6 +680,14 @@ fn refresh_durable_facts(
     facts: &mut QueenRecoveryFacts,
     now: i64,
 ) -> Result<(), TaskStoreError> {
+    facts.task_state = connection
+        .query_row(
+            "SELECT state FROM tasks WHERE id=?1",
+            [facts.identity.task_id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|state| state.parse().ok());
     facts.operator_engaged = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM worker_engagements
         WHERE worker_id=?1 AND expires_at>?2)",
@@ -928,6 +936,20 @@ mod tests {
     }
 
     fn fixture(store: &TaskStore) -> (QueenRecoveryRecord, QueenRecoveryFacts) {
+        fixture_in(store, false)
+    }
+
+    /// A row on finished work in Review whose worker owes Queen an answer: the
+    /// one recovery row an outside wait may still cover (ADR 0286). Her question
+    /// is already delivered, so no pending delivery covers it by itself.
+    fn owed_review_fixture(store: &TaskStore) -> (QueenRecoveryRecord, QueenRecoveryFacts) {
+        fixture_in(store, true)
+    }
+
+    fn fixture_in(
+        store: &TaskStore,
+        owed_review: bool,
+    ) -> (QueenRecoveryRecord, QueenRecoveryFacts) {
         let worker = store
             .create_worker(
                 "Recovery fixture",
@@ -948,6 +970,28 @@ mod tests {
             .assign_task_to_worker_as(task.id, worker.id, &TaskActivityActor::operator())
             .unwrap();
         store.transition_task(task.id, TaskState::Active).unwrap();
+        if owed_review {
+            store.transition_task(task.id, TaskState::Review).unwrap();
+            let in_review = store.get_task(task.id).unwrap().updated_at;
+            let question = store
+                .send_queen_worker_message(
+                    task.id,
+                    worker.id,
+                    swarm_domain::WorkerMessagePurpose::AssignedTask,
+                    "Does the fixture page still list all twelve entries?",
+                    Some(true),
+                    in_review + 1,
+                )
+                .unwrap();
+            let session = store
+                .get_worker_profile(worker.id)
+                .unwrap()
+                .active_session_id
+                .unwrap();
+            store
+                .mark_task_message_delivered(&question.id, session, in_review + 2)
+                .unwrap();
+        }
         let candidate = store
             .stale_owned_work_candidates(NOW, 600)
             .unwrap()
@@ -990,6 +1034,7 @@ mod tests {
             pending_message_id: None,
             pending_decision_id: None,
             verified_external_wait: false,
+            task_state: None,
         };
         (
             QueenRecoveryRecord {
@@ -1090,7 +1135,7 @@ mod tests {
     fn external_judgment_is_checked_bounded_and_valid_for_its_evidence_across_runs() {
         let directory = tempfile::tempdir().unwrap();
         let store = TaskStore::open(directory.path().join("external.sqlite3")).unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         facts.activity = RecoveryTerminalActivity::Resting;
         input.reason = "Fictional upstream endpoint is unavailable".into();
         input.source = "Fictional endpoint status response".into();
@@ -1148,7 +1193,8 @@ mod tests {
         ));
         assert_eq!(
             store.get_task(input.identity.task_id).unwrap().state,
-            TaskState::Active
+            TaskState::Review,
+            "a recorded judgment moves no task"
         );
     }
 
@@ -1323,13 +1369,42 @@ mod tests {
         };
     }
 
+    /// Active work Queen checks as waiting on something outside is refused that
+    /// cover, and told how to block it, so the board says it waits and its
+    /// worker can be given other work (ADR 0286). On 2026-12-12 a worker sat
+    /// idle beside 23 startable shared tasks under such a check.
+    #[test]
+    fn an_outside_wait_on_active_work_is_refused_with_how_to_block_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let (mut input, mut facts) = fixture(&store);
+        needs_a_stored_verdict(&mut facts);
+        external_wait(&mut input);
+        let refusal = store
+            .record_queen_recovery(&input, &facts, &TaskActivityActor::operator(), NOW)
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("not Active or Ready"), "{refusal}");
+        assert!(refusal.contains("swarm_transition_task"), "{refusal}");
+        assert!(matches!(
+            store
+                .queen_recovery_coverage(&input.run_id, &[facts], true, NOW)
+                .unwrap(),
+            swarm_domain::QueenReviewCoverage::Missing { .. }
+        ));
+        assert_eq!(
+            store.get_task(input.identity.task_id).unwrap().state,
+            TaskState::Active,
+            "the refusal moves nothing: blocking it is Queen's move"
+        );
+    }
+
     /// ⚠️ THE REGRESSION TEST FOR THE RUN FENCE. Recorded under one run, asked
     /// about under another. Before the fence came out this was Missing, which is
     /// what forced 54 of 75 runs to Incomplete after the review gate was healthy.
     #[test]
     fn a_recovery_verdict_survives_the_run_that_reached_it() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         facts.identity = store
@@ -1361,7 +1436,7 @@ mod tests {
     #[test]
     fn a_moved_terminal_uncovers_the_carried_verdict() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         facts.identity = store
@@ -1386,7 +1461,7 @@ mod tests {
     #[test]
     fn a_standing_check_says_so_until_the_row_moves() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         let standing = |facts: &QueenRecoveryFacts| {
@@ -1448,7 +1523,7 @@ mod tests {
     #[test]
     fn a_repeating_recovery_is_reported_and_still_never_covers() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         for pass in 0..8 {
@@ -1490,7 +1565,7 @@ mod tests {
     #[test]
     fn the_recovery_repeat_count_resets_when_the_task_moves() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         for pass in 0..3 {
@@ -1515,7 +1590,7 @@ mod tests {
         drop(connection);
 
         store
-            .transition_task(input.identity.task_id, TaskState::Blocked)
+            .transition_task(input.identity.task_id, TaskState::Active)
             .unwrap();
         let mut connection = store.connection().unwrap();
         let tx = connection.transaction().unwrap();

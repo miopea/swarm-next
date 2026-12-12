@@ -2041,6 +2041,52 @@ mod tests {
         );
     }
 
+    /// Work that waits is blocked, and its worker is handed shared work at once
+    /// (ADR 0286). Held Active while it waited, it kept the worker from all of
+    /// it: on 2026-12-12 one sat idle beside 23 startable shared tasks.
+    #[test]
+    fn a_worker_whose_waiting_work_is_blocked_is_handed_shared_work() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let waiting = ready_task(&store, "Its own, waiting on another team's purge");
+        store
+            .assign_task_to_worker(waiting.id, family.first.id)
+            .unwrap();
+        store
+            .transition_task(waiting.id, TaskState::Active)
+            .unwrap();
+        let shared = ready_task(&store, "Shared, ready to start");
+        store
+            .route_task_as(shared.id, family.second.id, None, &family.queen)
+            .unwrap();
+
+        let while_active = store
+            .settle_shared_work(50, &HashSet::from([first]))
+            .unwrap();
+        assert_eq!(while_active.handed_over, Vec::new());
+
+        let now: i64 = store
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap();
+        store
+            .transition_task_with_note(
+                waiting.id,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on: the public site's edge purge\nNeeds: the purge to finish\nRecheck: {}",
+                    swarm_domain::format_rfc3339_seconds(now + 7_200)
+                ),
+            )
+            .unwrap();
+        let once_blocked = store
+            .settle_shared_work(51, &HashSet::from([first]))
+            .unwrap();
+        assert_eq!(once_blocked.handed_over, vec![(shared.id, family.first.id)]);
+    }
+
     #[test]
     fn two_hive_processes_cannot_hand_one_task_to_two_workers() {
         let directory = tempfile::tempdir().unwrap();

@@ -183,6 +183,10 @@ already stored changes.
 
 ### Fixes
 
+- Work that waits on something outside is now blocked, not left Active, so its
+  worker gets other work. Queen used to record that she had checked the wait,
+  and the worker sat idle beside shared work it could start. A task whose own
+  words say "do not start before" a date is held until then, not started.
 - A worker engine update that waits now shows how long it has really waited. A
   newer build in its place used to start the count again, so the card that
   appears after a day could stay away.

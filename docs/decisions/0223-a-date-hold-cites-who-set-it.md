@@ -5,6 +5,9 @@
 - Decided by: the operator, in an interview on 2026-12-08
   (`docs/specs/blocked-scheduled-and-checks.md`, decision 4). In their
   words, a date is there only because a date is assigned to the task.
+- Amended by: ADR 0286. A task whose own words say "do not start before" a
+  date still to come cannot be started by a worker or Queen. The refusal gives
+  the hold that cites those words.
 
 ## Context
 
