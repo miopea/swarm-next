@@ -21,8 +21,9 @@ else the release carries.
 
 This release has database updates: it adds the tables that hold the
 operator's recorded orders (schema 254), an order's kind and the spare
-worker limits (schema 255), and which daily notices were written (schema
-256). Nothing already stored changes.
+worker limits (schema 255), which daily notices were written (schema 256),
+and the ticket replies Queen posted (schema 257). Nothing already stored
+changes.
 
 ### New features
 
@@ -69,6 +70,13 @@ worker limits (schema 255), and which daily notices were written (schema
   When she answers a worker by citing a decision of yours, Swarm checks that
   you made it. She asks the worker that filed a command card before she hands
   it to you as unsure.
+- You can let Queen post a worker's drafted Jira reply when all it says is
+  that the work is done, is deployed, or needs information, at night too.
+  Turn on "Queen posts ticket updates" in Settings, under Authority; it
+  starts off. Swarm checks the fact before anything is sent. A reply that
+  promises, refuses or apologises stays with you, and so does resolving a
+  ticket you are asked about. The reply's card in Needs you says when Queen
+  could post it.
 
 ### Fixes
 

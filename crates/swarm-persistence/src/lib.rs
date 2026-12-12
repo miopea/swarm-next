@@ -71,6 +71,7 @@ mod queen_grants;
 mod queen_limits;
 mod queen_releases;
 mod queen_sources;
+mod queen_ticket_updates;
 pub use permission_prompts::PermissionPrompt;
 mod release_cards;
 pub use release_cards::{
@@ -213,6 +214,7 @@ pub use migration::{
     LegacyWorkerMigrationReceipt, LegacyWorkerMigrationRollback, LegacyWorkerPreview,
     LegacyWorkerRecord,
 };
+pub use queen_ticket_updates::{TicketReplyDraft, TicketUpdateKind};
 mod conversation_recovery;
 mod dogfood_evidence;
 mod message_delivery;
@@ -634,7 +636,9 @@ const SPARE_WORKERS_SCHEMA_MARKER: i64 = 255;
 /// Each morning's two daily notices are recorded once posted, so a second
 /// pass or a reload never posts them again (ADR 0256).
 const DAILY_NOTICES_SCHEMA_MARKER: i64 = 256;
-const CURRENT_SCHEMA_VERSION: i64 = DAILY_NOTICES_SCHEMA_MARKER;
+/// Factual ticket updates Queen posts herself (ADR 0258).
+const QUEEN_TICKET_UPDATES_SCHEMA_MARKER: i64 = 257;
+const CURRENT_SCHEMA_VERSION: i64 = QUEEN_TICKET_UPDATES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5532,6 +5536,14 @@ fn migrate_worker_skill_schema_steps(
     if schema_version < DAILY_NOTICES_SCHEMA_MARKER {
         // Empty: no daily notice was posted before this step.
         crate::daily_notices::migrate_daily_notices(transaction, DAILY_NOTICES_SCHEMA_MARKER)?;
+    }
+    if schema_version < QUEEN_TICKET_UPDATES_SCHEMA_MARKER {
+        // Empty, and off: Queen posts no ticket update until the operator
+        // lets her.
+        crate::queen_ticket_updates::migrate_queen_ticket_updates(
+            transaction,
+            QUEEN_TICKET_UPDATES_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -12482,6 +12494,16 @@ mod tests {
             undo_sql: "DROP TABLE daily_notices;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'daily_notices')",
+        },
+        // Whether Queen posts factual ticket updates, and each one she posted
+        // (ADR 0258).
+        SchemaStep {
+            table: "queen_ticket_updates",
+            artifact: "",
+            undo_sql: "DROP TABLE queen_ticket_updates;
+                DROP TABLE queen_ticket_update_settings;",
+            probe_sql: "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table'
+                AND name IN ('queen_ticket_updates', 'queen_ticket_update_settings')",
         },
     ];
 

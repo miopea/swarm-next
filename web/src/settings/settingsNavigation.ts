@@ -72,6 +72,8 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
     keywords: ["queen releases", "release", "merge", "deploy", "ship", "auto mode", "refused", "permission denied"] },
   { id: "settings-queen-grants", section: "settings-authority", title: "Queen grants",
     keywords: ["queen grants", "command card", "allow this command", "approval", "approve", "permission", "auto mode", "refused", "command request"] },
+  { id: "settings-queen-ticket-updates", section: "settings-authority", title: "Ticket updates",
+    keywords: ["ticket updates", "queen posts ticket updates", "jira", "reply", "comment", "post", "requester", "needs information"] },
   { id: "settings-task-reads", section: "settings-authority", title: "Task reads",
     keywords: ["task reads", "production reads", "read production", "read-only", "query", "logs", "auto mode", "refused", "allow this command", "command request"] },
   // Read-only. Each worker's access is still set in its own editor on the

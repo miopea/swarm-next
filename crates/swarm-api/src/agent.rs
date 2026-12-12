@@ -937,7 +937,9 @@ struct AgentMcp {
 /// operator gave at its prompt.
 /// 59: `swarm_file_order_card` takes `kind` (ADR 0250). A session holding the
 /// older schema cannot file an order Swarm holds itself to.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 59;
+/// 60: `swarm_list_ticket_replies` and `swarm_post_ticket_update`, for Queen
+/// (ADR 0258). A session holding the older list cannot post a drafted reply.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 60;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -956,7 +958,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 59;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "d7b2c102e5033a8736a6197a184aec6047e9d9ef0a096c34f26fe71eca9be6b8";
+    "4d1f1e111cd2cf40843481accb88cac634a230da26be7fa899817981f0a84722";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1120,6 +1122,12 @@ pub(super) const QUEEN_RELEASE_BRIEF: &str = "RELEASING REVIEWED WORK is on (ADR
 /// review carries the whole rule, `QUEEN_GRANT_GUIDANCE` (ADR 0192).
 pub(super) const QUEEN_GRANT_BRIEF: &str = "GRANTING COMMAND CARDS is on (ADR 0158). You answer a card naming none of the operator's reasons (ADR 0203): grant it with swarm_grant_command for work you reviewed, doing no more. Hand it on with swarm_hand_command_to_operator, with your reason in one line, for credentials, permissions (a person's access), a cost over $25, a delete that cannot be restored, a write with no undo, anything that emails or messages people, or a migration that alters, drops, rewrites or backfills; when unsure, ask the worker that filed it first.";
 
+/// Queen's half of "Queen posts ticket updates" (ADR 0258), put in each
+/// review's prompt while the operator has it on. Her brief says only that a
+/// Jira comment in her own words is refused there: it has no room for more
+/// (ADR 0192), and an unattended run always carries this.
+pub(super) const QUEEN_TICKET_UPDATE_GUIDANCE: &str = "POSTING TICKET UPDATES. This Hive's operator has turned on \"Queen posts ticket updates\" (ADR 0258). When a worker drafts the reply to whoever raised a Jira ticket, post it yourself if all it does is state a fact: that the work is done, that it is deployed, or that information is missing. It is the one thing outside this Hive that an unattended run may do. Read the waiting drafts with swarm_list_ticket_replies, then post one with swarm_post_ticket_update, naming its kind and what you read that shows the fact. Swarm checks the fact: \"done\" needs the task completed, \"deployed\" needs a production deployment recorded on it, and \"needs_information\" needs open work and a question in the reply. Swarm cannot judge the wording, so you do. Leave a reply to the operator, who has it in Needs you, when it promises a date or further work, refuses something, apologises, speaks of cost or blame, names another person, or says anything the evidence you read does not show. You post a reply as it is written or not at all; when only its wording is wrong, tell its worker on the task what to change and let it draft again.";
+
 /// What Claude Code keeps of a server's instructions, measured on 2.1.332:
 /// the first 4096 characters, then "… [truncated]" (ADR 0192).
 pub(super) const INSTRUCTIONS_KEPT_CHARS: usize = 4096;
@@ -1199,8 +1207,8 @@ fn standing_brief(role: WorkerRole, choices: HiveChoices) -> String {
              WHERE YOU WILL BE REFUSED. During an unattended run the operator's autonomy \
              policy gates you by their presence — at the Hive, away, or night watch. \
              Advice is always allowed. Coordinating — creating, assigning, transitioning \
-             — is refused at the advisory level. Anything reaching outside this Hive — \
-             Jira sync, Jira comments, sending work to another Hive — is refused during \
+             — is refused at the advisory level. Anything outside this Hive — Jira \
+             sync, your own Jira comments, sending work to another Hive — is refused during \
              every unattended run at every level. A refusal is the policy working, not an \
              obstacle to route around: raise one decision for the operator, or finish the \
              run as needs_operator.\n\n\
@@ -1342,6 +1350,8 @@ impl ServerHandler for AgentMcp {
                 list_command_cards_tool(),
                 grant_command_tool(),
                 hand_command_to_operator_tool(),
+                list_ticket_replies_tool(),
+                post_ticket_update_tool(),
             ]);
         }
         if intake {
@@ -1400,7 +1410,11 @@ impl AgentMcp {
                 | "swarm_transition_task"
                 | "swarm_reconcile_task_message"
                 | "swarm_grant_command"
-                | "swarm_hand_command_to_operator" => QueenActionClass::Coordinate,
+                | "swarm_hand_command_to_operator"
+                // ⚠️ Not `ExternalSideEffect`, though Jira is outside this
+                // Hive: the operator let unattended runs post these, and the
+                // setting they turn on is what permits it (ADR 0258).
+                | "swarm_post_ticket_update" => QueenActionClass::Coordinate,
                 "swarm_create_apiary_task"
                 | "swarm_relocate_tasks_to_apiary"
                 | "swarm_claim_apiary_task"
@@ -1482,6 +1496,8 @@ impl AgentMcp {
             "swarm_withdraw_decision" => self.withdraw_decision(arguments),
             "swarm_list_command_cards" => self.list_command_cards(),
             "swarm_grant_command" => self.grant_command(arguments).await,
+            "swarm_list_ticket_replies" => self.list_ticket_replies(),
+            "swarm_post_ticket_update" => self.post_ticket_update(arguments).await,
             "swarm_hand_command_to_operator" => self.hand_command_to_operator(arguments),
             "swarm_supersede_decision" => self.supersede_decision(arguments),
             "swarm_read_clarifications" => parse::<ClarificationHistoryInput>(arguments).and_then(|input| {
@@ -2225,6 +2241,7 @@ impl AgentMcp {
                     && request.name.as_ref() != "swarm_read_jira_attachment"
                     && request.name.as_ref() != "swarm_read_decision_image"
                     && request.name.as_ref() != "swarm_list_command_cards"
+                    && request.name.as_ref() != "swarm_list_ticket_replies"
                     && request.name.as_ref() != "swarm_independent_check_input"
                 {
                     self.changed.notify_waiters();
@@ -3652,11 +3669,20 @@ impl AgentMcp {
             .tasks
             .store()
             .queue_jira_comment(task_id, &input.body)?;
+        self.sent_to_jira(task_id, &comment).await
+    }
+
+    /// Sends a queued comment now, and answers with what Jira did with it.
+    async fn sent_to_jira(
+        &self,
+        task_id: TaskId,
+        comment: &str,
+    ) -> Result<CallToolResult, ApplicationError> {
         self.state.deliver_jira_comments().await;
         let (state, error) = self
             .tasks
             .store()
-            .jira_comment_delivery(&comment)?
+            .jira_comment_delivery(comment)?
             .unwrap_or_else(|| ("queued".to_owned(), None));
         let meaning = match state.as_str() {
             "delivered" => "Jira has the comment.",
@@ -3676,6 +3702,54 @@ impl AgentMcp {
             "error": error,
             "meaning": meaning,
         }))
+    }
+
+    /// The drafted replies nobody has posted, and what Queen could post each
+    /// as (ADR 0258).
+    fn list_ticket_replies(&self) -> Result<CallToolResult, ApplicationError> {
+        if self.principal.role != WorkerRole::Queen {
+            return Err(ApplicationError::NotAuthorized);
+        }
+        let store = self.tasks.store();
+        let enabled = store.queen_ticket_updates()?;
+        structured(json!({
+            "queen_ticket_updates_enabled": enabled,
+            "replies": store.ticket_reply_drafts()?,
+            "operator_approval": false,
+            "note": if enabled {
+                "postable_as names the kinds whose fact Swarm finds true now; the wording is yours to judge. Empty leaves the reply to the operator, who has every one of these in Needs you."
+            } else {
+                "The operator's \"Queen posts ticket updates\" setting is off: every reply is theirs to post."
+            },
+        }))
+    }
+
+    /// Queen posts a drafted reply that only states a fact (ADR 0258). Swarm
+    /// checks the fact and sends the worker's words, as the operator's own
+    /// press does.
+    async fn post_ticket_update(
+        &self,
+        arguments: Value,
+    ) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<PostTicketUpdateInput>(arguments)?;
+        let task_id = TaskId::from_str(&input.task_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
+        let posted = self.tasks.store().post_ticket_update(
+            self.principal.worker_id,
+            task_id,
+            input.kind,
+            input.drafted_at,
+            &input.checked,
+            super::unix_timestamp(),
+        )?;
+        tracing::info!(%task_id, kind = input.kind.as_str(), "Queen posted a ticket update");
+        let answer = self.sent_to_jira(task_id, &posted.comment_id).await;
+        // A completion that was waiting for this reply goes now, as it does
+        // after the operator's press.
+        if posted.resolution_follows {
+            self.state.deliver_jira_transitions().await;
+        }
+        answer
     }
 
     /// Drafts the reply to whoever raised a Jira ticket, for the operator to
@@ -3702,7 +3776,7 @@ impl AgentMcp {
             "task_id": task_id,
             "state": "drafted",
             "awaiting": "the operator, who edits it if they want and posts it from Needs you",
-            "next_action": "Nothing is posted until the operator presses. Do not post it yourself with swarm_comment_jira_task, and do not ask them about it in a decision: the draft is the question.",
+            "next_action": "Nothing is posted until the operator presses, or Queen posts it because it only states a fact she checked (ADR 0258). Do not post it yourself with swarm_comment_jira_task, and do not ask them about it in a decision: the draft is the question.",
         }))
     }
 
@@ -6160,6 +6234,14 @@ struct GrantCommandInput {
 }
 
 #[derive(Deserialize)]
+struct PostTicketUpdateInput {
+    task_id: String,
+    kind: swarm_persistence::TicketUpdateKind,
+    drafted_at: i64,
+    checked: String,
+}
+
+#[derive(Deserialize)]
 struct HandCommandInput {
     decision_id: String,
     basis: String,
@@ -7746,6 +7828,29 @@ fn hand_command_to_operator_tool() -> Tool {
     )
 }
 
+fn list_ticket_replies_tool() -> Tool {
+    tool(
+        "swarm_list_ticket_replies",
+        "The replies workers have drafted for whoever raised a Jira ticket and nobody has posted, oldest first: the exact words, the task and its state, and in postable_as the kinds you could post it as now, because Swarm finds that fact true on the task. Every one is also in the operator's Needs you. An empty postable_as, or the operator's \"Queen posts ticket updates\" setting being off, leaves the reply to them.",
+        &json!({"type":"object","properties":{},"additionalProperties":false}),
+        true,
+    )
+}
+
+fn post_ticket_update_tool() -> Tool {
+    tool(
+        "swarm_post_ticket_update",
+        "Post a worker's drafted reply from swarm_list_ticket_replies to its Jira ticket yourself, exactly as it is written, because all it does is state a fact. Allowed in an unattended run while the operator's \"Queen posts ticket updates\" setting is on (ADR 0258), and refused when the fact does not hold. A person outside this Hive reads it before the operator does, so leave it to the operator when it promises a date or further work, refuses something, apologises, speaks of cost or blame, names another person, or says anything you have not seen evidence for. It is sent at once, and the answer says whether Jira took it (state 'delivered') or why not; one Jira refuses goes back to the operator's Needs you. It never resolves a ticket the operator was asked about.",
+        &json!({"type":"object","properties":{
+            "task_id":{"type":"string","format":"uuid"},
+            "kind":{"type":"string","enum":swarm_persistence::TicketUpdateKind::NAMES,"description":"The fact the reply states: done (the task is completed), deployed (a production deployment is recorded on it), or needs_information (the work is open and the reply asks a question)."},
+            "drafted_at":{"type":"integer","description":"drafted_at from swarm_list_ticket_replies. A reply drafted again since you read it is refused, so you never post words you have not read."},
+            "checked":{"type":"string","minLength":1,"maxLength":2000,"description":"What you read that shows the fact, and that the wording commits to nothing more. It stays on the task's record."}},
+            "required":["task_id","kind","drafted_at","checked"],"additionalProperties":false}),
+        false,
+    )
+}
+
 fn supersede_decision_tool() -> Tool {
     tool(
         "swarm_supersede_decision",
@@ -7812,7 +7917,7 @@ fn comment_jira_task_tool() -> Tool {
 fn draft_jira_reply_tool() -> Tool {
     tool(
         "swarm_draft_jira_reply",
-        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away; nothing posts without that press. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. Write for the requester: what changed and what they can do now, plainly and short. A later draft replaces an earlier one. For a Jira-linked task assigned to you, including one already completed.",
+        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her (ADR 0258). Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. Write for the requester: what changed and what they can do now, plainly and short. A later draft replaces an earlier one. For a Jira-linked task assigned to you, including one already completed.",
         &json!({
             "type": "object",
             "properties": {
@@ -9720,6 +9825,10 @@ mod tests {
         "swarm_assign_task",
         "swarm_list_jira_projects",
         "swarm_set_task_prerequisite",
+        // Posting a drafted reply without the operator is Queen's, and only
+        // while they let her (ADR 0258).
+        "swarm_list_ticket_replies",
+        "swarm_post_ticket_update",
         // A worker cannot open another task to itself (ADR 0182).
         "swarm_set_task_read_link",
         // A worker cannot loosen the paths its own work must not touch, so it
@@ -19266,6 +19375,71 @@ mod tests {
         .await;
         assert_eq!(theirs["result"]["isError"], true, "{theirs}");
         assert_eq!(store.jira_replies_awaiting().unwrap().len(), 1);
+    }
+
+    /// ADR 0258: the operator let an unattended run post a reply that only
+    /// states a fact, and nothing else outside this Hive.
+    #[tokio::test]
+    async fn an_unattended_queen_posts_a_drafted_question_once_the_operator_lets_her() {
+        let (bridge, state, store, token, (own, _), posted) = jira_comment_hive().await;
+        let question = "Which browser shows the error?";
+        call_as(
+            &bridge,
+            &state,
+            &token,
+            "swarm_draft_jira_reply",
+            json!({ "task_id": own, "body": question }),
+        )
+        .await;
+        let queen = store.ensure_queen("/workspace/queen").unwrap().id;
+        store
+            .bind_worker_session(queen, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        store.request_queen_automation_run(10).unwrap();
+        let delivery = store.claim_queen_automation(11).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&delivery.run_id, 12)
+            .unwrap();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen).unwrap());
+        let ask = async |name: &str, arguments: Value| {
+            call_as(&bridge, &state, &queen_token, name, arguments).await
+        };
+        let listed = ask("swarm_list_ticket_replies", json!({})).await;
+        let draft = listed["result"]["structuredContent"]["replies"][0].clone();
+        assert_eq!(draft["body"], question, "{listed}");
+        assert_eq!(draft["postable_as"], json!([]), "off, it is the operator's");
+        let post = json!({ "task_id": own, "kind": "needs_information",
+            "drafted_at": draft["drafted_at"], "checked": "The report names no browser." });
+        let off = ask("swarm_post_ticket_update", post.clone()).await;
+        assert_eq!(off["result"]["isError"], true, "{off}");
+        assert!(off.to_string().contains("setting is off"), "{off}");
+        assert!(posted.lock().unwrap().is_empty());
+
+        store.set_queen_ticket_updates(true, 20).unwrap();
+        let by_worker = call_as(
+            &bridge,
+            &state,
+            &token,
+            "swarm_post_ticket_update",
+            post.clone(),
+        )
+        .await;
+        assert_eq!(by_worker["result"]["isError"], true, "{by_worker}");
+        let sent = ask("swarm_post_ticket_update", post).await;
+        assert_eq!(sent["result"]["isError"], false, "{sent}");
+        assert_eq!(sent["result"]["structuredContent"]["state"], "delivered");
+        let seen = posted.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].1.to_string().contains(question), "{seen:?}");
+        assert!(store.jira_replies_awaiting().unwrap().is_empty());
+
+        let own_words = ask(
+            "swarm_comment_jira_task",
+            json!({ "task_id": own, "body": "We are on it." }),
+        )
+        .await;
+        assert_eq!(own_words["result"]["isError"], true, "{own_words}");
+        assert_eq!(posted.lock().unwrap().len(), 1, "her own words still wait");
     }
 
     #[tokio::test]

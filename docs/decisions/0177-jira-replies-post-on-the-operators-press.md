@@ -9,6 +9,8 @@
   worker's own comments are sent straight away too.
 - Amends: ADR 0120 (a drafted reply's card stands in for the held
   resolution's card).
+- Amended by: ADR 0258. While the operator lets her, Queen may post a drafted
+  reply that only states a fact Swarm can check.
 
 ## Context
 

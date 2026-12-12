@@ -5545,6 +5545,11 @@ fn api_router(state: AppState) -> Router {
             get(provider_updates::queen_grants).put(provider_updates::set_queen_grants),
         )
         .route(
+            "/api/v1/runtime/queen-ticket-updates",
+            get(provider_updates::queen_ticket_updates)
+                .put(provider_updates::set_queen_ticket_updates),
+        )
+        .route(
             "/api/v1/runtime/terminal-history",
             get(terminal_history_routes::terminal_history)
                 .put(terminal_history_routes::set_terminal_history),
@@ -17106,6 +17111,13 @@ mod tests {
     #[tokio::test]
     async fn only_the_operators_credential_turns_on_queen_grants() {
         only_the_operators_credential_turns_on("/api/v1/runtime/queen-grants").await;
+    }
+
+    /// ADR 0258: no agent on this machine may let Queen write to people
+    /// outside it.
+    #[tokio::test]
+    async fn only_the_operators_credential_turns_on_queen_ticket_updates() {
+        only_the_operators_credential_turns_on("/api/v1/runtime/queen-ticket-updates").await;
     }
 
     /// ⚠️ ADR 0156: a waiting engine update applies itself until the operator

@@ -104,6 +104,8 @@ export type JiraReplyAwaiting = {
   /** The task is complete and its resolution goes to Jira once this reply is posted or dropped. */
   resolution_waiting: boolean;
   posted: JiraReplyPosted | null;
+  /** The facts Queen could post this draft as herself; empty leaves it to the operator (ADR 0258). */
+  queen_may_post_as: ("done" | "deployed" | "needs_information")[];
 };
 /** What one press did: Jira's answer, and the resolution when one follows the reply. */
 export type JiraReplyPress = {
