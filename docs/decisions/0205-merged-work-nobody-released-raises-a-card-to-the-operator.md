@@ -1,7 +1,9 @@
 # 0205 — Merged work nobody released raises a card to the operator
 
-- Status: Accepted; amended by ADR 0230 (its answer covers every task it names)
-  and by ADR 0280 (on held work, the card says what the release waits for)
+- Status: Accepted; amended by ADR 0230 (its answer covers every task it names),
+  ADR 0280 (the card says what held work waits for) and ADR 0281 (Queen has a
+  day instead of the hour in point 1, what she records holds the card off, and
+  a recorded task takes it down)
 - Date: 2026-12-06
 - Decided by: the operator, on 2026-12-06, in three answers:
   - in chat, looking at many tasks in Awaiting release, they asked for a card

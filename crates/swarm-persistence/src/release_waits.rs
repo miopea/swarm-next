@@ -1094,6 +1094,26 @@ pub(crate) struct WaitingRow {
     pub(crate) restarted_at: Option<i64>,
     /// The spare worker the main worker releases it for (ADR 0252).
     pub(crate) releaser_stands_in_for: Option<String>,
+    /// Queen's latest go on it that carried its command (ADR 0203). A go in
+    /// words alone is not a stored fact.
+    pub(crate) queen_go_at: Option<i64>,
+    /// When she last recorded in words what holds it, while that record
+    /// stands (ADR 0251).
+    pub(crate) queen_hold_at: Option<i64>,
+}
+
+impl WaitingRow {
+    /// Whether Queen has said what this release waits for: a task she named
+    /// (ADR 0280), or a reason in words given since its wait last started. The
+    /// operator's answer starts it again, so a reason from before that answer
+    /// says nothing about the wait after it.
+    pub(crate) fn queen_says_what_holds_it(&self) -> bool {
+        self.held_by == "task"
+            || self.queen_hold_at.is_some_and(|recorded| {
+                self.restarted_at
+                    .is_none_or(|restarted| recorded >= restarted)
+            })
+    }
 }
 
 /// Each workspace's slow-tail threshold and whether it was measured there.
@@ -1203,7 +1223,14 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
                 ",
         wait_restarted_during_stay!("wait"),
         ",
-                CASE WHEN releaser.id <> chosen.id THEN chosen.name END
+                CASE WHEN releaser.id <> chosen.id THEN chosen.name END,
+                (SELECT MAX(go.created_at) FROM task_messages carried
+                 JOIN queen_go_commands go ON go.message_id = carried.id
+                 WHERE carried.task_id = task.id),
+                CASE WHEN ",
+        queen_holds_release!("task"),
+        " THEN (SELECT MAX(hold.recorded_at) FROM queen_task_review_receipts hold
+                        WHERE hold.task_id = task.id) END
          FROM release_waits wait
          JOIN tasks task ON task.id = wait.task_id
          LEFT JOIN task_releasers named ON named.task_id = task.id
@@ -1250,6 +1277,8 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
                 held_by: row.get(15)?,
                 restarted_at: row.get(16)?,
                 releaser_stands_in_for: row.get(17)?,
+                queen_go_at: row.get(18)?,
+                queen_hold_at: row.get(19)?,
             })
         })?
         .collect()

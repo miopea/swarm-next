@@ -3,10 +3,13 @@
 //! ADR 0180 tells Queen, and reminds whoever releases the work, when merged
 //! work has waited past its threshold. Nothing told the operator: the row
 //! "never tells the operator", so when Queen's turns were starved the work sat
-//! and the operator saw nothing. An hour past the same threshold, Swarm files
-//! the operator one card for that release line. Its one button, Release it, is
-//! the operator's go, and it reaches the releaser as the answer to a card filed
-//! for them.
+//! and the operator saw nothing.
+//!
+//! Queen handles it first (ADR 0281): she gives the go, or records what holds
+//! the release. When she has done neither for a day past the same threshold,
+//! Swarm files the operator one card for that release line. Its one button,
+//! Release it, is the operator's go, and it reaches the releaser as the answer
+//! to a card filed for them.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -21,13 +24,16 @@ use swarm_domain::{
 };
 
 use crate::decisions::NewDecisionRequest;
+use crate::release_holds::release_is_held;
 use crate::release_waits::{MAX_NAMED_TASKS, short, slow_tails, waiting_rows};
 use crate::{TaskStore, TaskStoreError, insert_control_room_event};
 
 /// How long past its threshold merged work waits before the operator gets a
-/// card. Queen's row and the releaser's reminder come at the threshold, so
-/// they have this hour to release it first.
-pub const RELEASE_CARD_GRACE_SECONDS: i64 = 60 * 60;
+/// card, and how long after Queen's latest go for it (ADR 0281).
+///
+/// ⚠️ THE OPERATOR'S CHOICE: "Queen handles it; card after a day". At an hour,
+/// 53 cards came in seven days and all 53 were answered "Release it".
+pub const RELEASE_CARD_GRACE_SECONDS: i64 = 24 * 60 * 60;
 
 /// The card's one button (decision 2026-12-06: "Release it only").
 pub const RELEASE_CARD_ACTION: &str = "Release it";
@@ -42,6 +48,12 @@ pub const RELEASE_CARD_WITHDRAWAL: &str = "Swarm took this card down: the work i
 pub const RELEASE_CARD_SERVED_WITHDRAWAL: &str = "Swarm took this card down: a production \
      deployment recorded for the work it was filed for already carries that work's merge, \
      so it needs no release. Any other merged work here that still waits raises its own card.";
+
+/// Why Swarm took its own card down when Queen has since recorded the task its
+/// release waits for (ADR 0281).
+pub const RELEASE_CARD_HELD_WITHDRAWAL: &str = "Swarm took this card down: Queen has \
+     recorded the task this release waits for, so there is nothing to decide until that is \
+     done. Any other merged work here that still waits raises its own card.";
 
 /// How much of a park note the card quotes for each task.
 const MAX_PARK_NOTE_CHARS: usize = 280;
@@ -127,9 +139,9 @@ pub struct ReleaseCardDue {
     /// carried.
     pub held_for_operator: Vec<TaskId>,
     /// The unfinished tasks Queen recorded that a release here waits for, in
-    /// words (ADR 0280). The card still comes, as the operator chose: it is
-    /// the floor under every merged task. It says what it would go out
-    /// without.
+    /// words (ADR 0280). Work she says is held raises no card itself. Other
+    /// work in its line still can, and the card then says what a release
+    /// would go out without.
     pub waits_for: Vec<String>,
 }
 
@@ -218,12 +230,14 @@ pub(crate) fn workspaces_with_a_release_card(
 }
 
 impl TaskStore {
-    /// Release lines whose merged work has waited an hour past its threshold
-    /// with no card yet: at most one per line.
+    /// Release lines whose merged work has waited a day past its threshold
+    /// with neither a go from Queen nor her record of what holds it, and with
+    /// no card yet: at most one per line (ADR 0281).
     ///
     /// The threshold is ADR 0180's, on ADR 0181's clock, so a task whose own
     /// card waits on the operator is never counted, and an answered card
-    /// starts the wait again.
+    /// starts the wait again. A go she gave starts the day again: if the work
+    /// has still not shipped a day later, the go did not work.
     ///
     /// # Errors
     /// Returns a persistence error.
@@ -253,12 +267,16 @@ impl TaskStore {
                 .get(&row.workspace)
                 .copied()
                 .unwrap_or((UNMEASURED_TAIL_SECONDS, false));
-            let due = release_wait_trigger(
-                waited - RELEASE_CARD_GRACE_SECONDS,
-                row.others_waiting,
-                tail,
-            )
-            .is_some();
+            let due = !row.queen_says_what_holds_it()
+                && row
+                    .queen_go_at
+                    .is_none_or(|go| now - go >= RELEASE_CARD_GRACE_SECONDS)
+                && release_wait_trigger(
+                    waited - RELEASE_CARD_GRACE_SECONDS,
+                    row.others_waiting,
+                    tail,
+                )
+                .is_some();
             lines
                 .entry(row.workspace.clone())
                 .or_default()
@@ -423,7 +441,9 @@ impl TaskStore {
     /// Takes down every pending release card whose work has left Awaiting
     /// release: released, moved on, removed, or parked again as a new stay.
     /// Also one whose work a production deployment already carries
-    /// (ADR 0216).
+    /// (ADR 0216), and one whose release Queen has since recorded as waiting
+    /// for another task (ADR 0281). A reason she gave in words is not read
+    /// here: on work with a card open, it may say only that it waits on you.
     ///
     /// Only Swarm takes these down, and only here, so the card stays exactly
     /// as long as the wait it reports.
@@ -434,9 +454,12 @@ impl TaskStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let ended = {
-            let mut statement = transaction.prepare(
-                "SELECT card.decision_id, ended FROM (
-                     SELECT card.decision_id,
+            let mut statement = transaction.prepare(concat!(
+                "SELECT card.decision_id, CASE WHEN ended THEN 'left'
+                             WHEN served THEN 'served' ELSE 'held' END FROM (
+                     SELECT card.decision_id, ",
+                release_is_held!("task"),
+                " AS held,
                             task.id IS NULL OR task.removed_at IS NOT NULL
                             OR task.state <> 'awaiting_release'
                             OR card.parked_sequence <> (
@@ -451,21 +474,21 @@ impl TaskStore {
                      JOIN decision_requests d ON d.id = card.decision_id
                      LEFT JOIN tasks task ON task.id = card.task_id
                      WHERE d.state = 'pending') card
-                 WHERE ended OR served
+                 WHERE ended OR served OR held
                  ORDER BY card.decision_id",
-            )?;
+            ))?;
             statement
                 .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?
         };
         let mut withdrawn = 0;
-        for (decision, left_awaiting_release) in &ended {
-            let reason = if *left_awaiting_release {
-                RELEASE_CARD_WITHDRAWAL
-            } else {
-                RELEASE_CARD_SERVED_WITHDRAWAL
+        for (decision, why) in &ended {
+            let reason = match why.as_str() {
+                "left" => RELEASE_CARD_WITHDRAWAL,
+                "served" => RELEASE_CARD_SERVED_WITHDRAWAL,
+                _ => RELEASE_CARD_HELD_WITHDRAWAL,
             };
             let id = DecisionRequestId::from_str(decision).map_err(|_| {
                 TaskStoreError::IntegrityFailure("invalid decision id in a release card".into())
@@ -560,7 +583,7 @@ fn card_wording(due: &ReleaseCardDue) -> CardWording {
         summary
     } else {
         format!(
-            "{summary} Queen recorded that a release here waits for {}.",
+            "{summary} Queen recorded that part of it waits for {}.",
             match due.waits_for.len() {
                 1 => "another task".to_owned(),
                 count => format!("{count} other tasks"),
@@ -588,7 +611,7 @@ fn card_wording(due: &ReleaseCardDue) -> CardWording {
         }
     };
     let evidence = format!(
-        "Its threshold: {threshold}. Swarm then waited one more hour before filing this. The card stays until the work leaves Awaiting release, and then Swarm takes it down."
+        "Its threshold: {threshold}. Queen then had a day to give the go or record what holds it, and did neither (ADR 0281). The card stays until the work leaves Awaiting release, and then Swarm takes it down."
     );
     CardWording {
         title,
@@ -602,13 +625,8 @@ fn card_wording(due: &ReleaseCardDue) -> CardWording {
 /// What waits, what holds each task, and who releases it.
 fn card_reason(due: &ReleaseCardDue) -> String {
     let mut reason = format!(
-        "Swarm filed this card, not a worker (ADR 0205). Merged work in {} has waited past its threshold, and still waits an hour {}.\n\nWaiting for this release:\n",
+        "Swarm filed this card, not a worker (ADR 0205). Merged work in {} has waited past its threshold, and a day later Queen has neither given a go that released it nor recorded what holds it.\n\nWaiting for this release:\n",
         due.workspace,
-        if due.waits_for.is_empty() {
-            "after Queen and whoever releases it were told"
-        } else {
-            "later"
-        }
     );
     for task in due.waiting.iter().take(MAX_NAMED_TASKS) {
         let _ = write!(
@@ -655,7 +673,7 @@ fn card_reason(due: &ReleaseCardDue) -> String {
         );
     }
     if !due.waits_for.is_empty() {
-        reason.push_str("\nQueen recorded that a release here waits for:\n");
+        reason.push_str("\nQueen recorded that part of it waits for:\n");
         for needed in due.waits_for.iter().take(MAX_NAMED_TASKS) {
             let _ = writeln!(reason, "- {needed}");
         }
@@ -707,6 +725,9 @@ mod tests {
     const HOUR: i64 = 60 * 60;
     /// An unmeasured repository's threshold (ADR 0180): a day.
     const DAY: i64 = 24 * HOUR;
+    /// How long after its merge such a repository's card is due: past the
+    /// threshold, and the day Queen has to settle it (ADR 0281).
+    const CARD_AFTER: i64 = DAY + RELEASE_CARD_GRACE_SECONDS + 60;
 
     struct Hive {
         store: TaskStore,
@@ -853,21 +874,21 @@ mod tests {
     }
 
     #[test]
-    fn the_card_waits_an_hour_past_the_slow_tail() {
+    fn the_card_waits_a_day_past_the_slow_tail() {
         let hive = hive();
         park_merged(&hive, "Ship the fix", "", None, MERGED);
         assert!(
-            due(&hive, MERGED + DAY + 30 * 60).is_empty(),
-            "Queen's hour"
+            due(&hive, MERGED + DAY + 23 * HOUR).is_empty(),
+            "Queen's day"
         );
-        let lines = due(&hive, MERGED + DAY + HOUR + 60);
+        let lines = due(&hive, MERGED + CARD_AFTER);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].trigger, ReleaseWaitTrigger::SlowTail);
         assert!(!lines[0].slow_tail_measured);
     }
 
     #[test]
-    fn the_card_waits_an_hour_past_holding_others() {
+    fn the_card_waits_a_day_past_holding_others() {
         let hive = hive();
         let merged = park_merged(&hive, "Ship the API", "", None, MERGED);
         let waiting = hive.store.create_task("Use the API", WORKSPACE).unwrap();
@@ -880,8 +901,8 @@ mod tests {
                 PARKED,
             )
             .unwrap();
-        assert!(due(&hive, MERGED + 30 * 60 + HOUR - 60).is_empty());
-        let lines = due(&hive, MERGED + 30 * 60 + HOUR);
+        assert!(due(&hive, MERGED + 30 * 60 + DAY - 60).is_empty());
+        let lines = due(&hive, MERGED + 30 * 60 + DAY);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].trigger, ReleaseWaitTrigger::HoldingOthers);
     }
@@ -897,7 +918,7 @@ mod tests {
             MERGED,
         );
         let later = park_merged(&hive, "Ship the fix", "", None, MERGED + 600);
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let lines = due(&hive, now);
         assert_eq!(lines.len(), 1, "one card per release line");
         assert_eq!(lines[0].task_id, native, "it hangs off the longest wait");
@@ -921,7 +942,7 @@ mod tests {
         assert_eq!(card.requested_command, None);
         assert!(
             card.title
-                .starts_with("Merged work in petal has waited 25 h")
+                .starts_with("Merged work in petal has waited 48 h")
         );
         assert!(card.summary.contains("2 merged tasks in petal"));
         assert!(card.summary.contains("Release it tells Petal"));
@@ -956,7 +977,7 @@ mod tests {
         raise_rows(&hive, at_threshold);
         assert_eq!(live_rows(&hive, at_threshold), 1, "Queen is told first");
 
-        let now = at_threshold + HOUR;
+        let now = at_threshold + DAY;
         assert_eq!(file_due(&hive, now).len(), 1);
         // Filing moves the task's revision, so the raised row no longer holds
         // the line. Only the card keeps Queen from a new row for it, for this
@@ -1007,7 +1028,7 @@ mod tests {
     fn the_card_goes_when_its_work_leaves_awaiting_release() {
         let hive = hive();
         let task = park_merged(&hive, "Ship the fix", "", None, MERGED);
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card is filed");
         };
@@ -1045,7 +1066,7 @@ mod tests {
     fn the_card_goes_when_production_already_carries_its_work() {
         let hive = hive();
         let task = park_merged(&hive, "Ship the fix", "", None, MERGED);
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card is filed");
         };
@@ -1096,7 +1117,7 @@ mod tests {
     fn the_card_goes_when_its_work_is_parked_again_as_a_new_stay() {
         let hive = hive();
         let task = park_merged(&hive, "Ship the fix", "", None, MERGED);
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card is filed");
         };
@@ -1121,7 +1142,7 @@ mod tests {
     fn no_worker_or_queen_can_take_the_card_down() {
         let hive = hive();
         park_merged(&hive, "Ship the fix", "", None, MERGED);
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card is filed");
         };
@@ -1143,7 +1164,7 @@ mod tests {
     fn release_it_is_the_operators_answer_and_starts_the_wait_again() {
         let hive = hive();
         park_merged(&hive, "Ship the fix", "", None, MERGED);
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card is filed");
         };
@@ -1169,9 +1190,9 @@ mod tests {
             "the releaser has the operator's go; the wait starts again"
         );
         assert_eq!(
-            due(&hive, answered + DAY + HOUR + 60).len(),
+            due(&hive, answered + CARD_AFTER).len(),
             1,
-            "and if it still waits past the threshold and the hour, the operator hears again"
+            "and if it still waits past the threshold and the day, the operator hears again"
         );
     }
 
@@ -1185,7 +1206,7 @@ mod tests {
         let hive = hive();
         let first = park_merged(&hive, "Ship the fix", "", None, MERGED);
         let second = park_merged(&hive, "Ship the other fix", "", None, MERGED + HOUR);
-        let now = MERGED + HOUR + DAY + HOUR + 60;
+        let now = MERGED + HOUR + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card for the checkout");
         };
@@ -1228,7 +1249,7 @@ mod tests {
                 "the answer covers both tasks, so no pass files another card"
             );
         }
-        let again = file_due(&hive, answered + DAY + HOUR + 60);
+        let again = file_due(&hive, answered + CARD_AFTER);
         assert_eq!(
             again.len(),
             1,
@@ -1243,7 +1264,7 @@ mod tests {
         let hive = hive();
         let first = park_merged(&hive, "Ship the fix", "", None, MERGED);
         let second = park_merged(&hive, "Ship the other fix", "", None, MERGED + HOUR);
-        let now = MERGED + HOUR + DAY + HOUR + 60;
+        let now = MERGED + HOUR + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card for the checkout");
         };
@@ -1285,62 +1306,198 @@ mod tests {
         assert_eq!(lines[0].task_id, second);
     }
 
-    /// The card is the floor under every merged task, so a hold does not take
-    /// it away (ADR 0280). It says what the work would go out without.
-    #[test]
-    fn a_held_releases_card_says_what_it_waits_for() {
-        let hive = hive();
-        let swap = park_merged(&hive, "The swap", "", None, MERGED);
+    fn hold(hive: &Hive, task: TaskId, whole_release: bool) -> TaskId {
         let strings = hive
             .store
             .create_task("Write the strings", "/workspace/fern")
             .unwrap();
         hive.store
             .hold_release(
-                swap,
+                task,
                 &crate::ReleaseHold {
                     needed: strings.id,
-                    whole_release: true,
+                    whole_release,
                     reason: "its strings",
                 },
                 &TaskActivityActor::operator(),
                 PARKED,
             )
             .unwrap();
-        let now = MERGED + DAY + HOUR + 60;
+        strings.id
+    }
+
+    /// Queen has said what the release waits for, so there is nothing to ask
+    /// (ADR 0281). The card comes a day after that ends.
+    #[test]
+    fn a_release_queen_says_is_held_files_no_card_until_that_ends() {
+        let hive = hive();
+        let swap = park_merged(&hive, "The swap", "", None, MERGED);
+        let strings = hold(&hive, swap, true);
+        assert!(due(&hive, MERGED + 10 * DAY).is_empty(), "however long");
+
+        hive.store
+            .transition_task(strings, TaskState::Abandoned)
+            .unwrap();
+        let ended = MERGED + 10 * DAY;
+        hive.store.end_release_holds(ended).unwrap();
+        assert!(
+            due(&hive, ended + DAY).is_empty(),
+            "the wait starts at its end"
+        );
+        assert_eq!(due(&hive, ended + CARD_AFTER).len(), 1);
+    }
+
+    /// Work in the same line that nothing holds still raises its card, which
+    /// says what a release would go out without.
+    #[test]
+    fn a_card_beside_held_work_says_what_that_waits_for() {
+        let hive = hive();
+        let swap = park_merged(&hive, "The swap", "", None, MERGED);
+        let fix = park_merged(&hive, "Ship the fix", "", None, MERGED);
+        let strings = hold(&hive, swap, false);
+        let now = MERGED + CARD_AFTER;
         let lines = due(&hive, now);
+        assert_eq!(lines[0].task_id, fix, "it hangs off the work nothing holds");
         assert_eq!(
             lines[0].waits_for,
-            [format!("\"Write the strings\" ({}): draft", strings.id)]
+            [format!("\"Write the strings\" ({strings}): draft")]
         );
         let card = file_due(&hive, now)[0];
-        let card = hive
-            .store
-            .list_decision_requests()
-            .unwrap()
-            .into_iter()
-            .find(|decision| decision.id == card)
-            .unwrap();
+        let card = hive.store.get_decision_request(card).unwrap();
         assert!(
             card.summary
-                .ends_with("Queen recorded that a release here waits for another task."),
+                .ends_with("Queen recorded that part of it waits for another task."),
             "{}",
             card.summary
         );
         assert!(
             card.reason.contains(&format!(
-                "Queen recorded that a release here waits for:\n- \"Write the strings\" ({}): \
-                 draft\nLeave this card to wait for that. Release it sends the work out without it.",
-                strings.id
+                "Queen recorded that part of it waits for:\n- \"Write the strings\" ({strings}): \
+                 draft\nLeave this card to wait for that. Release it sends the work out without it."
             )),
             "{}",
             card.reason
         );
-        assert!(
-            !card.reason.contains("were told"),
-            "nobody was told to release it: {}",
-            card.reason
+    }
+
+    /// A card already up goes once she records the task its release waits for.
+    #[test]
+    fn the_card_goes_when_queen_records_what_the_release_waits_for() {
+        let hive = hive();
+        let swap = park_merged(&hive, "The swap", "", None, MERGED);
+        let now = MERGED + CARD_AFTER;
+        let [card] = file_due(&hive, now)[..] else {
+            panic!("one card is filed");
+        };
+        hold(&hive, swap, false);
+        assert_eq!(
+            hive.store
+                .withdraw_released_release_cards(now + 60)
+                .unwrap(),
+            1
         );
+        let card = hive.store.get_decision_request(card).unwrap();
+        assert_eq!(
+            card.withdrawal_reason.as_deref(),
+            Some(RELEASE_CARD_HELD_WITHDRAWAL)
+        );
+        assert!(due(&hive, now + 10 * DAY).is_empty(), "and none follows it");
+    }
+
+    /// A reason she recorded in words holds the card off as a task does, until
+    /// the operator's answer starts the wait again: what she wrote before that
+    /// says nothing about the wait after it.
+    #[test]
+    fn a_reason_in_words_holds_the_card_off_until_the_wait_starts_again() {
+        let hive = hive();
+        let task = park_merged(&hive, "Ship the fix", "", None, MERGED);
+        let recorded = MERGED + DAY + HOUR;
+        {
+            let connection = hive.store.connection().unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queen_task_review_receipts
+                         (task_id, run_id, kind, accepted_revision, input_payload,
+                          recorded_sequence, recorded_at, times_seen, first_seen_at)
+                     VALUES (?1, 'run', 'external_condition', ?3, '{}',
+                             (SELECT MAX(sequence) FROM task_activity), ?2, 1, ?2)",
+                    params![task.to_string(), recorded, "a".repeat(64)],
+                )
+                .unwrap();
+        }
+        assert!(due(&hive, MERGED + 10 * DAY).is_empty());
+
+        // The operator answers another card on it, later than her reason.
+        let answered = recorded + HOUR;
+        let actions = vec!["Go on".to_owned()];
+        let card = hive
+            .store
+            .create_decision_request(&NewDecisionRequest {
+                requesting_worker_id: hive.worker,
+                task_id: Some(task),
+                kind: DecisionRequestKind::Approval,
+                urgency: DecisionUrgency::Normal,
+                title: "The store approved it",
+                summary: "Go on?",
+                reason: "Fixture.",
+                risk: "",
+                evidence: "",
+                suggested_action: "",
+                allowed_actions: &actions,
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: None,
+                requested_script: None,
+            })
+            .unwrap();
+        hive.store
+            .resolve_decision_request(card.id, "Go on", "", "inbox_action")
+            .unwrap();
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE decision_requests SET resolved_at = ?2 WHERE id = ?1",
+                params![card.id.to_string(), answered],
+            )
+            .unwrap();
+        assert!(due(&hive, answered + DAY).is_empty());
+        assert_eq!(due(&hive, answered + CARD_AFTER).len(), 1);
+    }
+
+    /// Her go starts the day again. Work still here a day later was not
+    /// released by it, so the operator hears.
+    #[test]
+    fn queens_go_starts_the_day_again() {
+        let hive = hive();
+        let task = park_merged(&hive, "Ship the fix", "", None, MERGED);
+        let go = MERGED + CARD_AFTER - HOUR;
+        {
+            let connection = hive.store.connection().unwrap();
+            connection
+                .execute(
+                    "INSERT INTO task_messages
+                         (id, task_id, sender, recipient, recipient_worker_id, body, created_at)
+                     VALUES ('go', ?1, 'queen', 'worker', ?2, 'GO: ./release.sh', ?3)",
+                    params![task.to_string(), hive.worker.to_string(), go],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queen_go_commands
+                         (message_id, task_id, worker_id, session_id, command, kind, created_at)
+                     VALUES ('go', ?1, ?2, 's', './release.sh', 'deploy', ?3)",
+                    params![task.to_string(), hive.worker.to_string(), go],
+                )
+                .unwrap();
+        }
+        assert!(
+            due(&hive, MERGED + CARD_AFTER).is_empty(),
+            "she gave it an hour ago"
+        );
+        assert!(due(&hive, go + DAY - 60).is_empty());
+        assert_eq!(due(&hive, go + DAY).len(), 1);
     }
 
     #[test]
@@ -1363,7 +1520,7 @@ mod tests {
             Some(lark.id),
             MERGED,
         );
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card is filed");
         };
@@ -1403,7 +1560,7 @@ mod tests {
             Some(spare.id),
             MERGED,
         );
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let [card] = file_due(&hive, now)[..] else {
             panic!("one card is filed");
         };
@@ -1422,7 +1579,7 @@ mod tests {
     fn the_releaser_is_not_shown_waiting_on_the_operator() {
         let hive = hive();
         park_merged(&hive, "Ship the fix", "", None, MERGED);
-        let [card] = file_due(&hive, MERGED + DAY + HOUR + 60)[..] else {
+        let [card] = file_due(&hive, MERGED + CARD_AFTER)[..] else {
             panic!("one card is filed");
         };
         let card = hive.store.get_decision_request(card).unwrap();
@@ -1463,7 +1620,7 @@ mod tests {
                 requested_script: None,
             })
             .unwrap();
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let lines = due(&hive, now);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].task_id, due_task);
@@ -1482,7 +1639,7 @@ mod tests {
     fn a_full_inbox_defers_the_card_to_the_next_pass() {
         let hive = hive();
         park_merged(&hive, "Ship the fix", "", None, MERGED);
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         {
             let mut connection = hive.store.connection().unwrap();
             let transaction = connection.transaction().unwrap();
@@ -1532,7 +1689,7 @@ mod tests {
     fn a_stay_that_moved_on_after_the_read_files_nothing() {
         let hive = hive();
         let task = park_merged(&hive, "Ship the fix", "", None, MERGED);
-        let now = MERGED + DAY + HOUR + 60;
+        let now = MERGED + CARD_AFTER;
         let lines = due(&hive, now);
         hive.store.transition_task(task, TaskState::Active).unwrap();
         assert_eq!(

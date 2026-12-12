@@ -5,7 +5,8 @@
   party, is refused), ADR 0196 (a wait on the operator can be answered in
   their own words as well as with Done) and ADR 0210 (the board reads a
   date or outside wait as Scheduled, and an outside party the operator
-  leads or carries is refused)
+  leads or carries is refused) and ADR 0281 (a block whose card is answered,
+  and which nothing else would end, goes back to the queue)
 - Date: 2026-10-18
 - Decided by: the operator, on 2026-10-18. Asked "Accept ADR 0119 (typed waits)
   with those three behaviours?", they chose "Accept as drafted". The three
