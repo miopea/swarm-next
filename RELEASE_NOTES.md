@@ -129,6 +129,12 @@ Nothing already stored changes.
   wrote the same reason on it again and again. She now has to close it and name
   what is left. Merged code also leaves Review by itself when its pull request
   was squashed.
+- Queen checks an outside wait once. She used to record the same wait about six
+  times, with nothing new to say, before Swarm stopped asking her about it. Her
+  first check now holds until something on the task changes, and moving other
+  tasks on the board no longer ends a hold. The Queues page lists such a task
+  under what it waits for, with when Queen last checked it, instead of under
+  "Waiting on Queen".
 - Work in Awaiting release no longer piles up out of sight. A pull request
   merged by squash now counts as merged once its worker has recorded the
   squash commit, so merged work waiting on a release is named to Queen and

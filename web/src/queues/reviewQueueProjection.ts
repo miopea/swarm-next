@@ -37,15 +37,14 @@ export function projectReviewQueue(tasks: Task[], snapshot?: QueenReviewQueueSna
     if (kind === "insufficient_evidence" && previous.status === "insufficient_evidence") {
       investigations.set(id, previous);
     }
-    // Historical context only: external conditions are not covered between runs.
-    if (kind === "external_condition"
-      && (previous.status === "fresh_external_check_required" || previous.status === "no_active_review")) {
+    // Historical context only: the task is in a state this kind no longer covers.
+    if (kind === "external_condition" && previous.status === "fresh_external_check_required") {
       rechecks.set(id, previous);
     }
-    // External judgments need a fresh check each run. Authenticated operator
-    // deferrals remain applicable between runs while local evidence matches.
-    if (kind !== "insufficient_evidence" && (previous.status === "covered_for_current_run"
-      || (previous.status === "no_active_review" && kind === "operator_deferral"))) {
+    // Both kinds hold in a run and between runs while the evidence matches, as
+    // the run's own coverage does (ADR 0267).
+    if (kind !== "insufficient_evidence"
+      && (previous.status === "covered_for_current_run" || previous.status === "no_active_review")) {
       checkedWaits.set(id, previous);
     }
   }

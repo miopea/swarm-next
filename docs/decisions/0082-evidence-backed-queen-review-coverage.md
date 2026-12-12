@@ -73,6 +73,8 @@ Coverage is evaluated separately from queue clearance. A verified wait can be
 covered while work remains waiting. An unchanged receipt is reusable only while
 its evidence revision still matches; external conditions also require a fresh
 check each run because external state is absent from the local revision.
+(Amended by ADR 0267: a checked external condition is reusable in every run
+while its evidence revision matches, like an operator deferral.)
 Authenticated operator deferrals remain reusable while local evidence matches.
 Changed dependencies, decisions or delivery
 invalidate it. No timer, repeated reminder or new human approval establishes
@@ -81,7 +83,7 @@ coverage. A capacity-exceeded or partial snapshot cannot certify a complete revi
 The task evidence read also returns its single saved assessment, condition/source,
 and an explicit reuse status from that same transaction. A matching authenticated
 operator deferral can cover the current run; an external condition from another
-run requires a fresh check. Changed evidence and absence of an active review are
+run requires a fresh check (no longer, since ADR 0267). Changed evidence and absence of an active review are
 explicit, never reported as covered. Reads create no receipts, activity events or
 terminal observations. This avoids reconstructing already-verified judgments from
 history without turning historical assertions into fresh proof or clearing queues.
@@ -256,6 +258,8 @@ task read. Valid operator deferrals may appear under deliberately parked work;
 current-run external assessments appear with dependencies/holds. External
 assessments needing a fresh run check remain Queen work. Between runs only an
 unchanged authenticated operator deferral is reusable for this presentation.
+(Amended by ADR 0267: an unchanged checked external wait is too, shown with when
+Queen last checked it.)
 Keep concise condition, check time and expandable evidence/source visible.
 Missing, stale or failed coordinator evidence uses recorded ownership, not an
 all-clear. These presentation groups never change task state, next-move owner,

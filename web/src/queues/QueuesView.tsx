@@ -368,7 +368,7 @@ export default function QueuesView({
                   {briefing && <p className="queue-task-meta">Briefing held: {holdReason(briefing)} · queued {briefingWait([briefing], now / 1000)} <BlockingTaskLink briefing={briefing} onOpenTask={onOpenTask} /></p>}
                   {checkedWaits.has(task.id) && <div className="queue-task-meta">
                     <QueueEvidence label="Waiting for" text={checkedWaits.get(task.id)!.assessment.condition} />
-                    <details className="decision-argument"><summary>Queen's check · {new Date(checkedWaits.get(task.id)!.recorded_at * 1000).toLocaleString()}</summary>
+                    <details className="decision-argument"><summary>Last checked by Queen · {new Date(checkedWaits.get(task.id)!.recorded_at * 1000).toLocaleString()}</summary>
                       <p className="decision-prose">{checkedWaits.get(task.id)!.assessment.evidence}</p>
                       <p className="decision-prose">Source: {checkedWaits.get(task.id)!.assessment.source}</p>
                       <p>This records a checked wait, not approval to resume or proof that the task is complete.</p>

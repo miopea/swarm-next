@@ -115,7 +115,8 @@ that an unchanged checked wait is a hold, and coverage changed the next day.
 These texts did not. Now they say to re-check a wait when her CURRENT REVIEW
 FOCUS lists it or an incomplete finish names it. The status
 `fresh_external_check_required` is unchanged, as is the Review queue in the
-web app that reads it.
+web app that reads it. (ADR 0267 finished this: a checked wait now leaves her
+focus at its first record, and the web app shows it as a hold.)
 
 ## Amendment: a message that came back is hers to reconcile (2026-12-11)
 

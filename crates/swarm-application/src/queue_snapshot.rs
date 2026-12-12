@@ -221,10 +221,13 @@ fn covered_review_tasks(
             {
                 return None;
             }
-            (previous.status == Status::CoveredForCurrentRun
-                || (previous.status == Status::NoActiveReview
-                    && previous.assessment.kind == Kind::OperatorDeferral))
-                .then_some(current.id)
+            // The same answer between runs as in one: her run's coverage
+            // carries both kinds while the evidence stands (ADR 0267).
+            matches!(
+                previous.status,
+                Status::CoveredForCurrentRun | Status::NoActiveReview
+            )
+            .then_some(current.id)
         })
         .collect()
 }
@@ -327,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn reusable_deferrals_do_not_repeat_as_focus_ahead_of_unresolved_work() {
+    fn reusable_holds_do_not_repeat_as_focus_ahead_of_unresolved_work() {
         use swarm_domain::{
             QueenReviewAssessmentStatus as Status, QueenReviewDispositionKind as Kind,
         };
@@ -339,10 +342,14 @@ mod tests {
             .create_task("Needs an actual next action", "/workspace/demo")
             .unwrap();
         let checks = [(held.id, 1), (unresolved.id, 2)].into_iter().collect();
-        for status in [Status::NoActiveReview, Status::CoveredForCurrentRun] {
+        for (status, kind) in [
+            (Status::NoActiveReview, Kind::OperatorDeferral),
+            (Status::CoveredForCurrentRun, Kind::OperatorDeferral),
+            (Status::NoActiveReview, Kind::ExternalCondition),
+            (Status::CoveredForCurrentRun, Kind::ExternalCondition),
+        ] {
             let mut tasks = vec![held.clone(), unresolved.clone()];
-            let covered =
-                covered_review_tasks(&tasks, &judgments(&held, status, Kind::OperatorDeferral));
+            let covered = covered_review_tasks(&tasks, &judgments(&held, status, kind));
             // Repeating the selection cannot put the unchanged covered item back first.
             for _ in 0..3 {
                 order_review_tasks(
@@ -374,8 +381,8 @@ mod tests {
         let store = swarm_persistence::TaskStore::in_memory().unwrap();
         let task = store.create_task("Review me", "/workspace/demo").unwrap();
         for (status, kind) in [
-            (Status::NoActiveReview, Kind::ExternalCondition),
             (Status::FreshExternalCheckRequired, Kind::ExternalCondition),
+            (Status::EvidenceChanged, Kind::ExternalCondition),
             (Status::EvidenceChanged, Kind::OperatorDeferral),
             (Status::InsufficientEvidence, Kind::InsufficientEvidence),
             (Status::CoveredForCurrentRun, Kind::InsufficientEvidence),
@@ -636,12 +643,12 @@ mod tests {
             .unwrap();
     }
 
-    /// A wait checked past the bound leaves her review focus, as it already
-    /// leaves her run's coverage (ADR 0241 amendment), and comes back when
-    /// someone else writes on it. On 2026-12-11 two such waits headed the focus
-    /// of every run and were re-checked 37 times each in 48 minutes.
+    /// A checked wait leaves her review focus from its first record, as it
+    /// leaves her run's coverage (ADR 0267), and comes back when someone else
+    /// writes on it. It used to take six records: on 2026-12-11, 371 of her 439
+    /// holds repeated the one before with nothing new on the task.
     #[test]
-    fn a_wait_settled_by_the_bound_leaves_the_review_focus_until_someone_writes() {
+    fn a_checked_wait_leaves_the_review_focus_at_once_until_someone_writes() {
         use swarm_domain::{TaskActivityActor, WorkerSessionId};
         let store = swarm_persistence::TaskStore::in_memory().unwrap();
         let queen = store.ensure_queen("/workspace/queen").unwrap();
@@ -679,20 +686,16 @@ mod tests {
         };
 
         let first = start_run();
-        check(&first, 5, 1_000);
+        assert_eq!(focus(), vec![held.id], "the premise: it is hers to check");
+        check(&first, 1, 1_000);
+        assert!(focus().is_empty(), "nor between runs");
         let second = start_run();
-        assert_eq!(
-            focus(),
-            vec![held.id],
-            "one short of the bound, a new run re-checks it"
-        );
-        check(&second, 1, 2_000);
+        assert!(focus().is_empty(), "the next run does not offer it again");
+        // Nor past the bound, where the settled list carries it instead.
+        check(&second, 5, 2_000);
         start_run();
         let snapshot = service.queen_queue_snapshot(principal).unwrap();
-        assert!(
-            snapshot.review_focus.is_empty(),
-            "past the bound it is settled"
-        );
+        assert!(snapshot.review_focus.is_empty());
         assert_eq!(
             snapshot
                 .queen_tasks

@@ -40,7 +40,7 @@ test("checked waits preserve tasks and reject stale/mixed projections", () => {
   ]) expect(checkedQueueWaits([changed], snapshot()).size).toBe(0);
   expect(checkedQueueWaits([task], snapshot("evidence_changed")).size).toBe(0);
   expect(checkedQueueWaits([task], snapshot("fresh_external_check_required", "external_condition")).size).toBe(0);
-  expect(checkedQueueWaits([task], snapshot("no_active_review", "external_condition")).size).toBe(0);
+  expect(checkedQueueWaits([task], snapshot("no_active_review", "external_condition")).size).toBe(1);
   expect(checkedQueueWaits([task], snapshot("no_active_review")).size).toBe(1);
   expect(checkedQueueWaits([task]).size).toBe(0);
   expect(JSON.stringify(task)).toBe(before);
@@ -66,8 +66,8 @@ test("insufficient evidence stays Queen-owned even with a contradictory covered 
   expect(screen.queryByText(/Queen still needs evidence:/)).not.toBeInTheDocument();
 });
 
-test.each(["no_active_review", "fresh_external_check_required"] as const)("external %s is historical context, not queue clearance", status => {
-  const value = snapshot(status, "external_condition");
+test("an external check its task's state no longer accepts is historical context, not queue clearance", () => {
+  const value = snapshot("fresh_external_check_required", "external_condition");
   expect(pendingQueueRechecks([task], value).size).toBe(1);
   expect(checkedQueueWaits([task], value).size).toBe(0);
   const props = { tasks: [task], workers: [], onOpenTask: vi.fn(), recovery: { items: [], truncated: false } };
@@ -90,6 +90,16 @@ test.each(["no_active_review", "fresh_external_check_required"] as const)("exter
   expect(screen.getByRole("heading", { name: "Blocked on something else 1" })).toBeVisible();
 });
 
+test.each(["covered_for_current_run", "no_active_review"] as const)("an external wait is a hold with its last check, not Queen's work, when %s", status => {
+  const value = snapshot(status, "external_condition");
+  expect(pendingQueueRechecks([task], value).size).toBe(0);
+  render(<QueuesView tasks={[task]} workers={[]} onOpenTask={vi.fn()} recovery={{ items: [], truncated: false }} reviewQueue={value} />);
+  expect(screen.getByRole("heading", { name: "Blocked on something else 1" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Waiting on Queen 1" })).not.toBeInTheDocument();
+  expect(screen.getByText(/Last checked by Queen ·/)).toBeVisible();
+  expect(screen.queryByText("Queen needs to recheck an external condition")).not.toBeInTheDocument();
+});
+
 test("recheck context excludes changed evidence, operator deferrals and absent snapshots", () => {
   expect(pendingQueueRechecks([task], snapshot("evidence_changed", "external_condition")).size).toBe(0);
   expect(pendingQueueRechecks([task], snapshot("no_active_review", "operator_deferral")).size).toBe(0);
@@ -105,7 +115,7 @@ test("parked work keeps a concise reason and source; failed refresh restores rec
   fireEvent.click(screen.getByText("Show 1 scheduled task"));
   expect(screen.getByText("Operator-deferred · source verified by Queen")).toBeVisible();
   expect(screen.getByText("Waiting for: Wait for the operator's chosen scope to change")).toBeVisible();
-  fireEvent.click(screen.getByText(/Queen's check/));
+  fireEvent.click(screen.getByText(/Last checked by Queen/));
   expect(screen.getByText("Source: Existing authenticated decision")).toBeVisible();
   expect(open).not.toHaveBeenCalled();
   rerender(<QueuesView {...props} reviewQueue={snapshot()} coordinatorUnavailable />);
