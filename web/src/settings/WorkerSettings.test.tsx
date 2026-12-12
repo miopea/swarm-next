@@ -47,6 +47,33 @@ test("repository picker browses on focus and preserves choices through a failed 
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+test("the open editor reads top to bottom, with one set of bees", () => {
+  const scout = { ...worker("scout", "Scout", "/projects", 1), system_role: "scout" };
+  const view = render(<WorkerSettings workers={[scout]} workspaces={[]} busy={false}
+    providers={{ claude_code: true, codex: true }} onCreate={vi.fn()} onUpdate={vi.fn()}
+    onChooseMark={vi.fn()} onRemove={vi.fn()} onDraftDescription={vi.fn()} onReorder={vi.fn()} />);
+  const row = screen.getByRole("group", { name: "Worker Scout" });
+  expect(row.querySelector(".worker-settings-bee")).not.toBeNull();
+  fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+  expect(row.querySelector(".worker-settings-bee"), "the picker shows the bee already").toBeNull();
+
+  const form = within(row).getByRole("form", { name: "Edit Scout" });
+  const inOrder = [
+    within(form).getByLabelText("Worker name"),
+    within(form).getByText(/Scout is pinned after Queen/),
+    within(form).getByRole("radiogroup", { name: "Bee for Scout" }),
+    within(form).getByLabelText("Repository"),
+    within(form).getByLabelText("Queen routing description"),
+    within(form).getByLabelText("Default coding provider"),
+    within(form).getByLabelText("Keep this worker active automatically"),
+    within(form).getByLabelText("Commands it may run without asking"),
+    within(form).getByRole("button", { name: "Save worker" }),
+  ];
+  inOrder.slice(1).forEach((element, index) =>
+    expect(inOrder[index].compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
+  view.unmount();
+});
+
 test.each(["cancel", "discard", "retry"])("returns focus to the edited worker after %s", async (action) => {
   const onUpdate = vi.fn().mockRejectedValueOnce(new Error("Save failed; retry is available")).mockResolvedValue(undefined);
   render(<WorkerSettings workers={[budget, studio]} workspaces={[]} busy={false}

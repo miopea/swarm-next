@@ -238,8 +238,18 @@ test("keeps the worker-stopping update badge legible", () => {
 test("lets a repository path be edited without stretching the worker editor", () => {
   // A worker is moved by typing a path, and a long one must not widen the row
   // past its column — the grid child needs min-width: 0 for that.
-  expect(stylesheet).toContain(".worker-repository-field input { min-width: 0; overflow-wrap: anywhere;");
-  expect(stylesheet).toContain(".worker-repository-field small { min-width: 0;");
+  const field = stylesheet.match(/\.worker-field\s*\{([^}]+)\}/)?.[1];
+  expect(field).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/);
+  expect(field).toMatch(/min-width:\s*0/);
+  expect(stylesheet).toContain(".worker-preference-form :is(.worker-field > input, select, textarea) { min-width: 0;");
+});
+
+test("the worker editor is one column at every width, so its fields are one width", () => {
+  // It was two columns. Name and provider took the narrow one, repository and
+  // description took both, and the activity checkbox floated at the right edge.
+  const forms = [...stylesheet.matchAll(/^\s*\.worker-preference-form\s*\{([^}]+)\}/gm)].map((match) => match[1]);
+  expect(forms).toHaveLength(1);
+  expect(forms[0]).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\);/);
 });
 
 test("keeps Queen autonomy explanations readable on phones", () => {

@@ -1259,7 +1259,19 @@ export const SURFACES: Surface[] = [
     why: "the reorder list, which NOBODY BUT THE OPERATOR could see. Two of the three UI defects reported on 2026-09-01 were invisible to tests because the screen carrying them had no surface here; this is the third, and it is the screen where a 409 that refuses EVERY submission looks identical to a drag that did not register.",
     render: () => (
       <WorkerSettings
-        workers={demoWorkers}
+        workers={[...demoWorkers, {
+          ...demoWorkers[3],
+          id: "0199aaaa-0000-7000-8000-000000000007",
+          name: "Scout",
+          system_role: "scout",
+          provider: "claude_code",
+          workspace: "/home/you/projects",
+          description: "Looks across every repository and answers questions about the board. Route work here that belongs to no single repository.",
+          running: true,
+          active_session_id: "session-scout",
+          attention_state: "resting",
+          system_access: "services",
+        }]}
         workspaces={[]}
         busy={false}
         providers={{ claude_code: true, codex: true }}

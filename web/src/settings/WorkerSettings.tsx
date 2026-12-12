@@ -490,19 +490,22 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
       onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onDragLeave(); }}
       onDrop={onDrop}
     >
-      <span className="worker-settings-bee"><BeeMascot expression={attention.expression} mark={resolveMark(worker.id, worker.mark)} /></span>
+      {/* The editor has its own bees to choose from, so the row's is left out of it. */}
+      {!editing && <span className="worker-settings-bee"><BeeMascot expression={attention.expression} mark={resolveMark(worker.id, worker.mark)} /></span>}
       {editing ? (
         <form className="worker-preference-form" aria-label={`Edit ${worker.name}`} onSubmit={(event) => void save(event)}>
-          <label><span>Worker name</span><input value={name} disabled={managed} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus /></label>
+          <div className="worker-field">
+            <label htmlFor={`worker-name-${worker.id}`}>Worker name</label>
+            <input id={`worker-name-${worker.id}`} value={name} disabled={managed} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus />
+            {managed && <small>Scout is pinned after Queen and keeps ordinary worker authority for deliberate cross-repository work.</small>}
+          </div>
           {/* SAVED ON CLICK, not with the form. Everything else here is a draft
               the operator reviews before saving — a name half-typed must not
               reach the roster. A bee is different: the only way to judge one is
               to see it worn, so choosing applies immediately and choosing
               another undoes it. There is nothing to discard. */}
-          <fieldset className="worker-mark-field">
+          <fieldset className="worker-field">
             <legend>Bee</legend>
-            <small>Assigned from this worker&rsquo;s id so every worker differs without anyone
-              choosing. Pick another if you would rather.</small>
             <div className="worker-mark-choices" role="radiogroup" aria-label={`Bee for ${worker.name}`}>
               {BEE_MARKS.map((choice) => {
                 const current = resolveMark(worker.id, worker.mark) === choice;
@@ -523,58 +526,74 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
                 );
               })}
             </div>
+            <small>Assigned from this worker&rsquo;s id so every worker differs without anyone
+              choosing. Pick another if you would rather. It is saved when you pick it.</small>
           </fieldset>
-          {managed && <small className="privacy-note">Scout is pinned after Queen and keeps ordinary worker authority for deliberate cross-repository work.</small>}
-          <div className="worker-repository-field">
+          <div className="worker-field">
             <label htmlFor={`worker-repository-${worker.id}`}>Repository</label>
             <input id={`worker-repository-${worker.id}`} value={repository} disabled={worker.running} spellCheck={false} onChange={(event) => setRepository(event.target.value)} placeholder="/home/you/projects/example" />
             <small>{worker.running ? "Put this worker to sleep before moving it to another repository." : moving ? "Moving a worker forgets its saved conversation — the provider keys history by project path, so the old thread belongs to the old repository." : "Where this worker runs. Change it if the repository moved."}</small>
+            {customRepository && <label className="worker-check worker-check-warn"><input type="checkbox" checked={allowOutsideRoots} onChange={(event) => setAllowOutsideRoots(event.target.checked)} /><span><strong>Use this path outside discovered project folders</strong><small>Only continue if you recognize and trust this folder. Swarm still requires an existing real directory and blocks files, symlinks, and filesystem roots.</small></span></label>}
           </div>
-          {customRepository && <label className="outside-workspace-warning"><input type="checkbox" checked={allowOutsideRoots} onChange={(event) => setAllowOutsideRoots(event.target.checked)} /><span><strong>Use this path outside discovered project folders</strong><small>Only continue if you recognize and trust this folder. Swarm still requires an existing real directory and blocks files, symlinks, and filesystem roots.</small></span></label>}
-          <div className="worker-description-field"><span className="worker-description-heading"><label htmlFor={`worker-description-${worker.id}`}>Queen routing description</label><span className="worker-description-actions"><button type="button" className="secondary-button" disabled={busy || draftingDescription || improvingDescription} onClick={() => void draftDescription()}>{draftingDescription ? "Reading repository…" : description ? "Refresh local draft" : "Draft locally"}</button>{onImproveDescription && <button type="button" className="secondary-button" disabled={busy || draftingDescription || improvingDescription} onClick={() => void improveDescription()}>{improvingDescription ? "Claude is generating…" : draftSource === "claude" ? "Generate again with Claude" : "Generate with Claude"}</button>}</span></span><textarea className={draftSource ? "worker-description-generated" : undefined} id={`worker-description-${worker.id}`} value={description} onChange={(event) => { setDescription(event.target.value); setDraftSource(undefined); setDraftStatus(""); }} maxLength={2000} rows={3} placeholder="What this repository owns and when Queen should route work here" />{improvingDescription && <div className="worker-description-progress" role="status" aria-live="polite"><span aria-hidden="true" /><p><strong>Claude is generating a routing draft</strong><small>This usually takes 10–30 seconds. Keep this worker editor open.</small></p></div>}{draftStatus && <div className={`worker-description-result ${draftSource === "claude" ? "claude-result" : ""}`} role="status" aria-live="polite"><strong>{draftStatus}</strong><span>Review the editable text, then choose <b>Save description to worker</b>. Queen cannot use this draft until it is saved.</span></div>}<small>Claude receives only bounded README and manifest metadata in one tool-free turn (up to $0.10). Saving makes the description visible on this worker and available to Queen for routing.</small>{draftError && <small className="field-error" role="alert">{draftError}</small>}</div>
-          <div className="worker-provider-field"><label htmlFor={`worker-provider-${worker.id}`}>Default coding provider</label><select id={`worker-provider-${worker.id}`} value={provider} disabled={worker.running || providerCapabilitiesUnavailable} onChange={(event) => setProvider(event.target.value as ProviderKind)}>
-            <ExperimentalProviderOptions selected={provider} current={worker.provider} enabled={allowExperimental} providers={providers} />
-            <option value="claude_code" disabled={!providers.claude_code}>Claude Code{providers.claude_code ? "" : " · unavailable"}</option>
-            <option value="codex" disabled={!providers.codex}>Codex{providers.codex ? "" : " · unavailable"}</option>
-          </select><small>{worker.running ? "Put this worker to sleep before changing provider." : providerCapabilitiesUnavailable ? "Provider availability could not be checked. Refresh Swarm before changing this setting." : "Used the next time this worker wakes. Existing history remains available."}</small></div>
-          {!worker.running && <ExperimentalProviderControl enabled={allowExperimental} onChange={setAllowExperimental} />}
-          {saveError && <p role="alert" className="field-error">{saveError}</p>}
-          <label className="worker-autostart"><input type="checkbox" checked={autostart} onChange={(event) => setAutostart(event.target.checked)} />Keep this worker active automatically</label>
+          <div className="worker-field">
+            <label htmlFor={`worker-description-${worker.id}`}>Queen routing description</label>
+            <textarea className={draftSource ? "worker-description-generated" : undefined} id={`worker-description-${worker.id}`} value={description} onChange={(event) => { setDescription(event.target.value); setDraftSource(undefined); setDraftStatus(""); }} maxLength={2000} rows={4} placeholder="What this repository owns and when Queen should route work here" />
+            <span className="worker-description-actions">
+              <button type="button" className="secondary-button" disabled={busy || draftingDescription || improvingDescription} onClick={() => void draftDescription()}>{draftingDescription ? "Reading repository…" : description ? "Refresh local draft" : "Draft locally"}</button>
+              {onImproveDescription && <button type="button" className="secondary-button" disabled={busy || draftingDescription || improvingDescription} onClick={() => void improveDescription()}>{improvingDescription ? "Claude is generating…" : draftSource === "claude" ? "Generate again with Claude" : "Generate with Claude"}</button>}
+            </span>
+            {improvingDescription && <div className="worker-description-progress" role="status" aria-live="polite"><span aria-hidden="true" /><p><strong>Claude is generating a routing draft</strong><small>This usually takes 10–30 seconds. Keep this worker editor open.</small></p></div>}
+            {draftStatus && <div className={`worker-description-result ${draftSource === "claude" ? "claude-result" : ""}`} role="status" aria-live="polite"><strong>{draftStatus}</strong><span>Review the editable text, then choose <b>Save description to worker</b>. Queen cannot use this draft until it is saved.</span></div>}
+            {draftError && <small className="field-error" role="alert">{draftError}</small>}
+            <small>Claude receives only bounded README and manifest metadata in one tool-free turn (up to $0.10). Saving makes the description visible on this worker and available to Queen for routing.</small>
+          </div>
+          <div className="worker-field">
+            <label htmlFor={`worker-provider-${worker.id}`}>Default coding provider</label>
+            <select id={`worker-provider-${worker.id}`} value={provider} disabled={worker.running || providerCapabilitiesUnavailable} onChange={(event) => setProvider(event.target.value as ProviderKind)}>
+              <ExperimentalProviderOptions selected={provider} current={worker.provider} enabled={allowExperimental} providers={providers} />
+              <option value="claude_code" disabled={!providers.claude_code}>Claude Code{providers.claude_code ? "" : " · unavailable"}</option>
+              <option value="codex" disabled={!providers.codex}>Codex{providers.codex ? "" : " · unavailable"}</option>
+            </select>
+            <small>{worker.running ? "Put this worker to sleep before changing provider." : providerCapabilitiesUnavailable ? "Provider availability could not be checked. Refresh Swarm before changing this setting." : "Used the next time this worker wakes. Existing history remains available."}</small>
+            {!worker.running && <ExperimentalProviderControl enabled={allowExperimental} onChange={setAllowExperimental} />}
+          </div>
+          <label className="worker-check"><input type="checkbox" checked={autostart} onChange={(event) => setAutostart(event.target.checked)} /><strong>Keep this worker active automatically</strong></label>
           {/* ⚠️ THE TWO CONTROLS THAT GRANT CAPABILITY, kept together and apart
               from the rest. Everything else in this form names or configures the
               worker; these two decide what it may DO. They were first dropped
               loose into the grid with no styles and rendered as a squashed
               column of run-together text. */}
           <fieldset className="worker-capability-group">
-            <legend className="worker-capability-heading">What this worker may do</legend>
-            <label className="worker-capability"><input type="checkbox" checked={boardRead} onChange={(event) => setBoardRead(event.target.checked)} /><span><strong>Read the whole board</strong><small>It can see every task and its history, so you can ask it what is happening without spending a Queen turn. It still cannot move, assign or approve anything — what it may act on is its own assignment, exactly as before.</small></span></label>
-          <div className="worker-system-access">
-            <label htmlFor={`worker-system-access-${worker.id}`}>Commands it may run without asking</label>
-            <select id={`worker-system-access-${worker.id}`} value={systemAccess} onChange={(event) => { setSystemAccess(event.target.value as SystemAccess); setUnderstandsFullAccess(false); }}>
-              <option value="none">Ask me every time</option>
-              <option value="inspect">Look at the machine — disk, memory, processes, logs</option>
-              <option value="services">Look, and restart Swarm&rsquo;s own services</option>
-              <option value="full">Every command, including sudo</option>
-            </select>
-            <small>
-              {systemAccess === "none" && "Today's behaviour: anything it has not been granted stops and asks you."}
-              {systemAccess === "inspect" && "Read-only. It can investigate a full disk or a slow machine on its own, and cannot change anything. Nothing here uses sudo, so it can never stall on a password prompt."}
-              {systemAccess === "services" && "Everything above, plus restarting swarm-api and swarm-terminal-host and reading their journals. Named units only — it cannot touch other services."}
-              {systemAccess === "full" && "No command asks first, sudo included. File edits and other tools keep their normal rules. Bounded only by what your sudo rules already permit this account — if that is passwordless sudo, that is the whole machine."}
-            </small>
-            {/* ⚠️ SAID OUT LOUD BECAUSE REVOCATION IS THE SILENT HALF. The
-                settings file is read once, when the provider starts, so lowering
-                a level does nothing to a worker already running. A control that
-                implied otherwise would be worse than no control. */}
-            <small className="worker-system-access-timing">Takes effect the next time this worker starts. Until then, the left panel lists it as needing a restart.</small>
-            {raisingToFull && (
-              <label className="worker-system-access-confirm">
-                <input type="checkbox" checked={understandsFullAccess} onChange={(event) => setUnderstandsFullAccess(event.target.checked)} />
-                <span>I understand this worker will run any command unattended, without asking.</span>
-              </label>
-            )}
-          </div>
+            <legend>What this worker may do</legend>
+            <label className="worker-check"><input type="checkbox" checked={boardRead} onChange={(event) => setBoardRead(event.target.checked)} /><span><strong>Read the whole board</strong><small>It can see every task and its history, so you can ask it what is happening without spending a Queen turn. It still cannot move, assign or approve anything — what it may act on is its own assignment, exactly as before.</small></span></label>
+            <div className="worker-field">
+              <label htmlFor={`worker-system-access-${worker.id}`}>Commands it may run without asking</label>
+              <select id={`worker-system-access-${worker.id}`} value={systemAccess} onChange={(event) => { setSystemAccess(event.target.value as SystemAccess); setUnderstandsFullAccess(false); }}>
+                <option value="none">Ask me every time</option>
+                <option value="inspect">Look at the machine — disk, memory, processes, logs</option>
+                <option value="services">Look, and restart Swarm&rsquo;s own services</option>
+                <option value="full">Every command, including sudo</option>
+              </select>
+              <small>
+                {systemAccess === "none" && "Today's behaviour: anything it has not been granted stops and asks you."}
+                {systemAccess === "inspect" && "Read-only. It can investigate a full disk or a slow machine on its own, and cannot change anything. Nothing here uses sudo, so it can never stall on a password prompt."}
+                {systemAccess === "services" && "Everything above, plus restarting swarm-api and swarm-terminal-host and reading their journals. Named units only — it cannot touch other services."}
+                {systemAccess === "full" && "No command asks first, sudo included. File edits and other tools keep their normal rules. Bounded only by what your sudo rules already permit this account — if that is passwordless sudo, that is the whole machine."}
+              </small>
+              {/* ⚠️ SAID OUT LOUD BECAUSE REVOCATION IS THE SILENT HALF. The
+                  settings file is read once, when the provider starts, so lowering
+                  a level does nothing to a worker already running. A control that
+                  implied otherwise would be worse than no control. */}
+              <small>Takes effect the next time this worker starts. Until then, the left panel lists it as needing a restart.</small>
+              {raisingToFull && (
+                <label className="worker-check worker-check-danger">
+                  <input type="checkbox" checked={understandsFullAccess} onChange={(event) => setUnderstandsFullAccess(event.target.checked)} />
+                  <strong>I understand this worker will run any command unattended, without asking.</strong>
+                </label>
+              )}
+            </div>
           </fieldset>
+          {saveError && <p role="alert" className="field-error">{saveError}</p>}
           {confirmingCancel ? <UnsavedChangesPrompt label="Discard worker changes?" description="The worker name, repository, provider, activity preference, or routing description has not been saved." onDiscard={discardEdits} onKeep={() => setConfirmingCancel(false)} /> : <span className="worker-edit-actions"><button disabled={busy || !name.trim() || repositoryBlocked || experimentalBlocked || (raisingToFull && !understandsFullAccess)}>{moving ? "Move worker" : descriptionChanged ? "Save description to worker" : "Save worker"}</button><button type="button" className="secondary-button" disabled={busy} onClick={requestCancel}>Cancel</button></span>}
           {!managed && <div className="worker-remove-zone">
             {confirmingRemoval ? <><p><strong>Remove {worker.name} from this Hive?</strong><small>Repository files are untouched. Historical sessions remain, but this worker must be sleeping and have no open assigned tasks.</small></p><span><button type="button" className="danger-button" disabled={busy || worker.running} onClick={() => void remove()}>Confirm removal</button><button type="button" className="secondary-button" disabled={busy} onClick={() => setConfirmingRemoval(false)}>Keep worker</button></span></> : <button type="button" className="danger-link" disabled={busy || worker.running} onClick={() => setConfirmingRemoval(true)}>Remove worker</button>}
