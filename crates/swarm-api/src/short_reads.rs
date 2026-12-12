@@ -89,6 +89,16 @@ pub(crate) fn written_task(task: &Task) -> Value {
     task
 }
 
+/// That commits are recorded for a task: how many, and the newest. Which paths
+/// each touched is in what Queen reviews, not in every read of the history.
+pub(crate) fn commits_on_file(report: &TaskCommitReport) -> Value {
+    let mut found = json!({ "recorded": report.commits.len() });
+    if let Some(newest) = report.commits.last() {
+        found["newest"] = json!(newest.sha);
+    }
+    found
+}
+
 /// The commits this call named, as Swarm found them, and how many the task has
 /// recorded in all. The answer used to repeat every one with every path: 17,388
 /// characters for one commit added to a long task.
