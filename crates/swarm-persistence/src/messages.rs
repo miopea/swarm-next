@@ -12,7 +12,7 @@ use swarm_domain::{TaskId, WorkerId, WorkerMessagePurpose};
 use uuid::Uuid;
 
 use super::{TaskStore, TaskStoreError};
-use crate::worker_word::word_counts;
+use crate::worker_word::{carries_the_word, word_counts};
 
 /// Who an end of an exchange is.
 ///
@@ -312,9 +312,8 @@ pub(super) const MESSAGE_COLUMNS: &str = concat!(
     held_behind_active_task!("id"),
     ", ",
     held_behind_active_task!("title"),
-    ", m.needs_answer, m.operator_word = 1 AND ",
-    word_counts!("m.sender_worker_id"),
-    " = 1"
+    ", m.needs_answer, ",
+    carries_the_word!()
 );
 
 impl TaskStore {
@@ -770,7 +769,7 @@ impl TaskStore {
                     m.body, recipient.id,
                     CASE WHEN delivery.resolution_reason = '{redelivered}'
                          THEN delivery.claim_id END,
-                    m.needs_answer, m.operator_word = 1 AND {word_counts} = 1
+                    m.needs_answer, {carries_the_word}
              FROM task_messages m
              JOIN task_message_deliveries delivery ON delivery.message_id = m.id
              JOIN tasks task ON task.id = m.task_id AND task.removed_at IS NULL
@@ -789,7 +788,7 @@ impl TaskStore {
                    WHERE active.state = 'dispatching' AND active.session_id = session.session_id)
              ORDER BY ROW_NUMBER() OVER (PARTITION BY recipient.id ORDER BY m.created_at, m.id),
                  MIN(delivery.attempts) OVER (PARTITION BY recipient.id), m.created_at, m.id LIMIT {limit}",
-            word_counts = word_counts!("m.sender_worker_id"),
+            carries_the_word = carries_the_word!(),
             handed_off = handed_off_by_recipient!(),
             limit = crate::TASK_MESSAGE_BATCH_LIMIT,
             redelivered = crate::REDELIVERED_AFTER_AN_UNCONFIRMED_WRITE,
