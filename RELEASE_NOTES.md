@@ -20,8 +20,9 @@ else the release carries.
 ## Next release
 
 This release has database updates: it adds the tables that hold the
-operator's recorded orders (schema 254), and an order's kind and the spare
-worker limits (schema 255). Nothing already stored changes.
+operator's recorded orders (schema 254), an order's kind and the spare
+worker limits (schema 255), and which daily notices were written (schema
+256). Nothing already stored changes.
 
 ### New features
 
@@ -61,6 +62,13 @@ worker limits (schema 255). Nothing already stored changes.
   grants, releases and wakes, with what failed. They are on the Notices
   page, from Queen, and decide nothing. A morning with nothing to say posts
   nothing, and a Hive with no Night Watch hours gets neither.
+- Queen names what she relies on when she closes work that will not be done:
+  the task that carries it, the decision you made, or what shows there was
+  nothing to do. Swarm checks it and refuses the closing without it. Work
+  that was committed or deployed closes as not done only on your decision.
+  When she answers a worker by citing a decision of yours, Swarm checks that
+  you made it. She asks the worker that filed a command card before she hands
+  it to you as unsure.
 
 ### Fixes
 
