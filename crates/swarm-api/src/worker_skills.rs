@@ -35,7 +35,7 @@ use super::{ApiError, AppState, authorize, task_store, task_store_error, unix_ti
 const SERVER_PLACEHOLDER: &str = "{{SWARM_SERVER}}";
 
 /// The placeholder `coordinate`'s README uses for Queen's procedures. They are
-/// written from the same text each review's prompt carries, so the two cannot
+/// written from the same text a review's prompt carries, so the two cannot
 /// drift (ADR 0192, ADR 0199).
 const QUEEN_PROCEDURES_PLACEHOLDER: &str = "{{QUEEN_PROCEDURES}}";
 
@@ -77,7 +77,7 @@ pub(crate) const WORKER_SKILLS: &[WorkerSkill] = &[
     // Queen's procedures outside a review: her brief keeps only her rules.
     WorkerSkill {
         name: "coordinate",
-        summary: "Queen's procedures for triaging, routing and recovering work when she is not in a review, the same ones each review's prompt carries.",
+        summary: "Queen's procedures for triaging, routing and recovering work when she is not in a review, the same ones a review's prompt carries.",
         roles: &[WorkerRole::Queen],
         text: include_str!("../skills/coordinate/SKILL.md"),
         readme: include_str!("../skills/coordinate/README.md"),

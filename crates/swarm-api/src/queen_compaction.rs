@@ -147,9 +147,9 @@ fn event(line: &str) -> Option<Event> {
     }
 }
 
-/// Reads the newest events out of the last `TAIL_BYTES` of `bytes`' file.
-/// `starts_mid_line` drops the first, partial line of a tail.
-pub(super) fn reading(bytes: &[u8], starts_mid_line: bool) -> ContextReading {
+/// The whole lines of a file's end, without the partial one at either side.
+/// `starts_mid_line` says the first is the rest of a line cut off.
+pub(super) fn whole_lines(bytes: &[u8], starts_mid_line: bool) -> &[u8] {
     let mut whole = bytes;
     if starts_mid_line {
         whole = whole
@@ -158,12 +158,17 @@ pub(super) fn reading(bytes: &[u8], starts_mid_line: bool) -> ContextReading {
             .map_or(&[][..], |end| &whole[end + 1..]);
     }
     // A line still being written is half of one, not a short one.
-    whole = whole
+    whole
         .iter()
         .rposition(|byte| *byte == b'\n')
-        .map_or(&[][..], |end| &whole[..end]);
+        .map_or(&[][..], |end| &whole[..end])
+}
+
+/// Reads the newest events out of the last `TAIL_BYTES` of `bytes`' file.
+/// `starts_mid_line` drops the first, partial line of a tail.
+pub(super) fn reading(bytes: &[u8], starts_mid_line: bool) -> ContextReading {
     let mut found = ContextReading::default();
-    for line in whole.rsplit(|byte| *byte == b'\n') {
+    for line in whole_lines(bytes, starts_mid_line).rsplit(|byte| *byte == b'\n') {
         let Some(event) = std::str::from_utf8(line).ok().and_then(event) else {
             continue;
         };
@@ -182,7 +187,16 @@ pub(super) fn reading(bytes: &[u8], starts_mid_line: bool) -> ContextReading {
     found
 }
 
-fn read_tail(path: &Path) -> std::io::Result<(u64, Option<SystemTime>, ContextReading)> {
+/// The end of a conversation file, at most `TAIL_BYTES` of it.
+pub(super) struct Tail {
+    pub(super) bytes: Vec<u8>,
+    /// The file is longer, so the first line is the rest of one cut off.
+    pub(super) starts_mid_line: bool,
+    length: u64,
+    modified: Option<SystemTime>,
+}
+
+pub(super) fn tail(path: &Path) -> std::io::Result<Tail> {
     let mut file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     let length = metadata.len();
@@ -190,7 +204,12 @@ fn read_tail(path: &Path) -> std::io::Result<(u64, Option<SystemTime>, ContextRe
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
     file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
-    Ok((length, metadata.modified().ok(), reading(&bytes, start > 0)))
+    Ok(Tail {
+        bytes,
+        starts_mid_line: start > 0,
+        length,
+        modified: metadata.modified().ok(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -318,7 +337,7 @@ impl QueenCompactions {
 }
 
 /// Her conversation file, from the conversation Swarm pinned for her.
-fn conversation_file(
+pub(super) fn conversation_file(
     projects: Option<&Path>,
     workspace: &str,
     conversation: Option<&swarm_domain::ProviderConversationId>,
@@ -343,12 +362,12 @@ async fn read(state: &AppState, path: PathBuf) -> Result<ContextReading, String>
         if let Some(reading) = compactions.cached_reading(&path, metadata.len(), modified) {
             return Ok(reading);
         }
-        let (length, modified, reading) =
-            read_tail(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let tail = tail(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let reading = reading(&tail.bytes, tail.starts_mid_line);
         compactions.keep(Cached {
             path,
-            length,
-            modified,
+            length: tail.length,
+            modified: tail.modified,
             reading,
         });
         Ok(reading)
@@ -599,8 +618,10 @@ mod tests {
         file.write_all(&lines(&[reply(305_000, false), NOTICE.into()]))
             .unwrap();
         drop(file);
-        let (length, _, found) = read_tail(&path).unwrap();
-        assert!(length > TAIL_BYTES);
+        let tail = tail(&path).unwrap();
+        assert!(tail.length > TAIL_BYTES);
+        assert!(tail.starts_mid_line);
+        let found = reading(&tail.bytes, tail.starts_mid_line);
         assert_eq!(found.tokens, Some(305_000));
     }
 

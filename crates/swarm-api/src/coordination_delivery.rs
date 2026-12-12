@@ -29,7 +29,8 @@ use swarm_terminal::{
 use tokio::time::sleep;
 
 use crate::{
-    AppState, HostClient, TerminalWriteProvenance, provider_activity, task_store, unix_timestamp,
+    AppState, HostClient, TerminalWriteProvenance, provider_activity,
+    queen_procedures::ProceduresAt, task_store, unix_timestamp,
 };
 
 /// Why a write was not attempted. Working, unknown, awaiting input, and unsent
@@ -2645,15 +2646,23 @@ async fn submit_stranded_review(
     true
 }
 
-pub(super) fn queen_automation_message(delivery: &QueenAutomationDelivery) -> CoordinationMessage {
+/// What a run delivered twice owes the first delivery.
+const QUEEN_RUN_CONTINUITY: &str = "RUN CONTINUITY. This may continue the same unfinished run after an idle provider turn. Read unfinished_delivered_review in current coordination attention before acting. Preserve existing receipts and completed actions; do not repeat side effects, restart the conversation, or replace this run. A worker notification does not finish the review. If the exact run already finished, do not reopen it.";
+
+pub(super) fn queen_automation_message(
+    delivery: &QueenAutomationDelivery,
+    procedures: ProceduresAt,
+) -> CoordinationMessage {
     let bytes = format!(
-        "{guidance} [Swarm automation {}] Review {} actionable records while the operator is {}. Use swarm_list_coordination_attention as the authority, and read a task with swarm_read_task_history before you act on it. Draft tasks are part of this review: a draft is work nobody has decided about yet, so triage each one rather than leaving it sitting. Make it ready, or abandoned if it should not be done. A draft that waits on unfinished work moves to blocked. Assign it to a worker first, because a task nobody holds cannot be blocked; then name the task it waits on with prerequisite_id and a \"Needs from it: <what>\" line, or the pending operator decision with decision_id, on that same call, and it leaves your list until that finishes. Delivery exceptions in task_message_deliveries are also yours: read the exact message in swarm_read_task_history, then use swarm_reconcile_task_message with its observed claim_id and a reason. Resolve it without claiming receipt when already handled; authorize a retry only when necessary and possible duplication is acceptable. Never retry a superseded review question. These are coordination problems, not operator approvals or evidence a terminal stopped. Escalate only when you cannot recover within existing authority, not because of age. Coordination attention can identify Ready work whose delivered brief did not start, Active work that is unchanged while its loaded worker is resting, or work whose worker process exited; recheck the current task and worker before deciding whether to restart, steer, wait, or ask the operator. It also identifies finished work nothing has settled, which is usually the largest part of this review and is yours rather than the operator's: approve a no-deployment claim with swarm_approve_no_deployment once you have read the handoff, saying what your agreement rests on — a merged SHA, a recorded deployment, the handoff you read, or an explicit \"I could not verify\", which is accepted; saying nothing is not. When something is missing, hand it back with swarm_return_reviewed_work naming what you need: the task stays in Review and the next move becomes the worker\'s. Do not move reviewed work to Ready to get attention — Ready means unstarted to everything that reads it and erases that the work was done. When work is finished and merely waiting to ship, move it to awaiting_release: it needs no evidence to enter and completes itself when a deployment is recorded, so it is the right home for anything held only because it has not shipped. When commits touch code with no deployment, check task scope first. If deployment is required, route it to the owning worker within existing authority. For explicitly local code or test work, check commits and verification results and review the no-deployment claim instead. Do not invent a deployment requirement or ask the operator for a routine write-off. You cannot deploy during this run. {wake_guidance} You can also ask a running worker a question without interrupting it: swarm_message_worker waits until its terminal is resting, so it never lands mid-turn, and the exchange is recorded on the task. Observe the live session before calling the work Active again. Respect worker repository ownership and the configured Queen autonomy ceiling. Do not perform Jira, Apiary, email, deployment, or other external side effects during this run, except posting a ticket update where this prompt says the operator turned that on. When operator judgment is needed, create one swarm_request_decision per concrete task. Link its task_id, make a genuine suggested_action exactly one allowed_actions button, or use an empty suggested_action for No preference when there is no meaningful reason to favor an answer (never invent a recommendation or add a fake answer button), and never group unrelated tasks or a fleet review into one approval. When this exact review is finished, call swarm_finish_automation_run with run_id {} and outcome completed, needs_operator, no_action, or incomplete.\r",
+        "{procedures} {QUEEN_RUN_CONTINUITY} [Swarm automation {}] Review {} actionable records while the operator is {}. Use swarm_list_coordination_attention as the authority, and read a task with swarm_read_task_history before you act on it. Draft tasks are part of this review: a draft is work nobody has decided about yet, so triage each one rather than leaving it sitting. Make it ready, or abandoned if it should not be done. A draft that waits on unfinished work moves to blocked. Assign it to a worker first, because a task nobody holds cannot be blocked; then name the task it waits on with prerequisite_id and a \"Needs from it: <what>\" line, or the pending operator decision with decision_id, on that same call, and it leaves your list until that finishes. Delivery exceptions in task_message_deliveries are also yours: read the exact message in swarm_read_task_history, then use swarm_reconcile_task_message with its observed claim_id and a reason. Resolve it without claiming receipt when already handled; authorize a retry only when necessary and possible duplication is acceptable. Never retry a superseded review question. These are coordination problems, not operator approvals or evidence a terminal stopped. Escalate only when you cannot recover within existing authority, not because of age. Coordination attention can identify Ready work whose delivered brief did not start, Active work that is unchanged while its loaded worker is resting, or work whose worker process exited; recheck the current task and worker before deciding whether to restart, steer, wait, or ask the operator. It also identifies finished work nothing has settled, which is usually the largest part of this review and is yours rather than the operator's: approve a no-deployment claim with swarm_approve_no_deployment once you have read the handoff, saying what your agreement rests on — a merged SHA, a recorded deployment, the handoff you read, or an explicit \"I could not verify\", which is accepted; saying nothing is not. When something is missing, hand it back with swarm_return_reviewed_work naming what you need: the task stays in Review and the next move becomes the worker\'s. Do not move reviewed work to Ready to get attention — Ready means unstarted to everything that reads it and erases that the work was done. When work is finished and merely waiting to ship, move it to awaiting_release: it needs no evidence to enter and completes itself when a deployment is recorded, so it is the right home for anything held only because it has not shipped. When commits touch code with no deployment, check task scope first. If deployment is required, route it to the owning worker within existing authority. For explicitly local code or test work, check commits and verification results and review the no-deployment claim instead. Do not invent a deployment requirement or ask the operator for a routine write-off. You cannot deploy during this run. You can also ask a running worker a question without interrupting it: swarm_message_worker waits until its terminal is resting, so it never lands mid-turn, and the exchange is recorded on the task. Observe the live session before calling the work Active again. Respect worker repository ownership and the configured Queen autonomy ceiling. Do not perform Jira, Apiary, email, deployment, or other external side effects during this run, except posting a ticket update where this prompt says the operator turned that on. When operator judgment is needed, create one swarm_request_decision per concrete task. Link its task_id, make a genuine suggested_action exactly one allowed_actions button, or use an empty suggested_action for No preference when there is no meaningful reason to favor an answer (never invent a recommendation or add a fake answer button), and never group unrelated tasks or a fleet review into one approval. When this exact review is finished, call swarm_finish_automation_run with run_id {} and outcome completed, needs_operator, no_action, or incomplete.\r",
         delivery.run_id,
         delivery.actionable_count,
         delivery.presence,
         delivery.run_id,
-        guidance = format_args!("{} {} {} {} {} {} {} {} {} {} {} {} {}", crate::agent::QUEEN_ACTIVE_RECOVERY_GUIDANCE, crate::agent::QUEEN_RESTING_EXECUTION_GUIDANCE, crate::agent::QUEEN_OPERATOR_ACTION_GUIDANCE, crate::agent::QUEEN_JUDGMENT_GUIDANCE, crate::agent::QUEEN_OWN_DECISIONS_GUIDANCE, crate::agent::QUEEN_UNDO_GUIDANCE, crate::agent::QUEEN_ORDER_GUIDANCE, crate::agent::QUEEN_BLOCK_RECOVERY_GUIDANCE, crate::agent::QUEEN_WAIT_GUIDANCE, crate::agent::QUEEN_RELEASE_WAIT_GUIDANCE, crate::agent::QUEEN_EVIDENCE_GUIDANCE, crate::agent::QUEEN_REVIEW_COVERAGE_GUIDANCE, "RUN CONTINUITY. This may continue the same unfinished run after an idle provider turn. Read unfinished_delivered_review in current coordination attention before acting. Preserve existing receipts and completed actions; do not repeat side effects, restart the conversation, or replace this run. A worker notification does not finish the review. If the exact run already finished, do not reopen it."),
-        wake_guidance = crate::agent::QUEEN_WAKE_GUIDANCE,
+        procedures = match procedures {
+            ProceduresAt::ThisReview => crate::agent::QUEEN_PROCEDURES.join(" "),
+            ProceduresAt::EarlierReview => crate::agent::QUEEN_PROCEDURES_ABOVE.to_owned(),
+        },
     )
     .into_bytes();
     CoordinationMessage {
@@ -2817,6 +2826,7 @@ fn named_workers_section(
 pub(super) fn queen_review_focus_message(
     store: &TaskStore,
     delivery: &QueenAutomationDelivery,
+    procedures: ProceduresAt,
 ) -> Result<CoordinationMessage, swarm_application::ApplicationError> {
     let queen = store.get_worker_profile(delivery.worker_id)?;
     let focus = swarm_application::TaskService::new(store.clone()).reserve_queen_review_focus(
@@ -2825,7 +2835,7 @@ pub(super) fn queen_review_focus_message(
         delivery.session_id,
     )?;
     let ids = focus.iter().map(ToString::to_string).collect::<Vec<_>>();
-    let mut message = queen_automation_message(delivery);
+    let mut message = queen_automation_message(delivery, procedures);
     message.bytes.splice(0..0, "UNRESOLVED INVESTIGATIONS. When a fresh check cannot establish a valid wait or next action, record swarm_record_review_disposition kind insufficient_evidence with the missing fact, checked evidence and source. It never covers the review or clears a blocker; it lets unchecked backlog receive attention. Reuse unchanged saved investigations rather than refreshing their timestamps. Keep seeking the missing fact or real assistance, and advance the other outstanding tasks instead of rereading only the same head items.\n\n".bytes());
     // A running Queen keeps the brief she connected with, so the operator
     // turning this on reaches her here, at her next review (ADR 0131).
@@ -5922,15 +5932,7 @@ mod tests {
             ),
             (
                 "queen automation run",
-                queen_automation_message(&QueenAutomationDelivery {
-                    run_id: "run-1".to_owned(),
-                    session_id: session,
-                    worker_id: WorkerId::new(),
-                    trigger: QueenAutomationTrigger::ActionableWork,
-                    actionable_count: 1,
-                    presence: PresenceMode::AtHive,
-                })
-                .cadence,
+                queen_automation_message(&review_run(session, 1), ProceduresAt::ThisReview).cadence,
             ),
             (
                 "operator broadcast",
@@ -6051,14 +6053,7 @@ mod tests {
             ),
             (
                 "queen automation run",
-                queen_automation_message(&QueenAutomationDelivery {
-                    run_id: "run-1".to_owned(),
-                    session_id: session,
-                    worker_id: WorkerId::new(),
-                    trigger: QueenAutomationTrigger::ActionableWork,
-                    actionable_count: 1,
-                    presence: PresenceMode::AtHive,
-                }),
+                queen_automation_message(&review_run(session, 1), ProceduresAt::ThisReview),
             ),
         ];
 
@@ -6101,14 +6096,10 @@ mod tests {
     /// the operator does not read, and named an answered card in it.
     #[test]
     fn queens_review_says_what_waits_on_the_operator_is_a_pending_card() {
-        let review = queen_automation_message(&QueenAutomationDelivery {
-            run_id: "run-1".to_owned(),
-            session_id: WorkerSessionId::new(),
-            worker_id: WorkerId::new(),
-            trigger: QueenAutomationTrigger::ActionableWork,
-            actionable_count: 1,
-            presence: PresenceMode::AtHive,
-        });
+        let review = queen_automation_message(
+            &review_run(WorkerSessionId::new(), 1),
+            ProceduresAt::ThisReview,
+        );
         let review = std::str::from_utf8(&review.bytes).unwrap();
         for rule in [
             "THE OPERATOR READS NEEDS YOU, NOT YOUR TERMINAL",
@@ -6124,14 +6115,7 @@ mod tests {
     #[test]
     fn every_delivered_message_ends_with_the_submit_byte() {
         let session = WorkerSessionId::new();
-        let queen = queen_automation_message(&QueenAutomationDelivery {
-            run_id: "run-1".to_owned(),
-            session_id: session,
-            worker_id: WorkerId::new(),
-            trigger: QueenAutomationTrigger::ActionableWork,
-            actionable_count: 1,
-            presence: PresenceMode::AtHive,
-        });
+        let queen = queen_automation_message(&review_run(session, 1), ProceduresAt::ThisReview);
         assert_eq!(
             queen.bytes.last(),
             Some(&b'\r'),
@@ -6325,7 +6309,8 @@ mod tests {
             .unwrap();
         store.request_queen_automation_run(100).unwrap();
         let delivery = store.claim_queen_automation(100).unwrap().unwrap();
-        let message = queen_review_focus_message(&store, &delivery).unwrap();
+        let message =
+            queen_review_focus_message(&store, &delivery, ProceduresAt::ThisReview).unwrap();
         let text = String::from_utf8(message.bytes).unwrap();
         let focus = text.split("\n\n").next().unwrap();
         assert!(focus.starts_with("CURRENT REVIEW FOCUS:"));
@@ -6348,7 +6333,9 @@ mod tests {
             );
         }
         assert_eq!(
-            queen_review_focus_message(&store, &delivery).unwrap().bytes,
+            queen_review_focus_message(&store, &delivery, ProceduresAt::ThisReview)
+                .unwrap()
+                .bytes,
             text.as_bytes()
         );
         assert!(text.contains("The rest of the full review still matters"));
@@ -6365,27 +6352,36 @@ mod tests {
         // ADR 0131: with the operator's setting on, the same review carries
         // Queen's release guidance, after the focus that leads it.
         store.set_queen_releases(true, 200).unwrap();
-        let released =
-            String::from_utf8(queen_review_focus_message(&store, &delivery).unwrap().bytes)
-                .unwrap();
+        let released = String::from_utf8(
+            queen_review_focus_message(&store, &delivery, ProceduresAt::ThisReview)
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
         assert!(released.starts_with("CURRENT REVIEW FOCUS:"));
         assert!(released.contains(crate::agent::QUEEN_RELEASE_GUIDANCE));
         // ADR 0158: the same for "Queen grants command cards", with how many
         // cards this review owes.
         assert!(!released.contains(crate::agent::QUEEN_GRANT_GUIDANCE));
         store.set_queen_grants(true, 201).unwrap();
-        let granting =
-            String::from_utf8(queen_review_focus_message(&store, &delivery).unwrap().bytes)
-                .unwrap();
+        let granting = String::from_utf8(
+            queen_review_focus_message(&store, &delivery, ProceduresAt::ThisReview)
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
         assert!(granting.starts_with("CURRENT REVIEW FOCUS:"));
         assert!(granting.contains(crate::agent::QUEEN_GRANT_GUIDANCE));
         assert!(granting.contains("Command cards waiting for you now: 0."));
         // ADR 0258: the same for "Queen posts ticket updates".
         assert!(!granting.contains(crate::agent::QUEEN_TICKET_UPDATE_GUIDANCE));
         store.set_queen_ticket_updates(true, 202).unwrap();
-        let posting =
-            String::from_utf8(queen_review_focus_message(&store, &delivery).unwrap().bytes)
-                .unwrap();
+        let posting = String::from_utf8(
+            queen_review_focus_message(&store, &delivery, ProceduresAt::ThisReview)
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
         assert!(posting.starts_with("CURRENT REVIEW FOCUS:"));
         assert!(posting.contains(crate::agent::QUEEN_TICKET_UPDATE_GUIDANCE));
         assert!(posting.contains("Drafted replies waiting now: 0, of which 0"));
@@ -6393,7 +6389,7 @@ mod tests {
             worker_id: WorkerId::new(),
             ..delivery
         };
-        assert!(queen_review_focus_message(&store, &missing).is_err());
+        assert!(queen_review_focus_message(&store, &missing, ProceduresAt::ThisReview).is_err());
     }
 
     /// ADR 0272: a review names each worker stopped at a prompt, what it
@@ -6431,7 +6427,12 @@ mod tests {
         store.request_queen_automation_run(100).unwrap();
         let delivery = store.claim_queen_automation(100).unwrap().unwrap();
         let review = |store: &TaskStore| {
-            String::from_utf8(queen_review_focus_message(store, &delivery).unwrap().bytes).unwrap()
+            String::from_utf8(
+                queen_review_focus_message(store, &delivery, ProceduresAt::ThisReview)
+                    .unwrap()
+                    .bytes,
+            )
+            .unwrap()
         };
         assert!(!review(&store).contains("WORKERS STOPPED AT A PROMPT"));
 
@@ -6513,7 +6514,12 @@ mod tests {
         store.request_queen_automation_run(100).unwrap();
         let delivery = store.claim_queen_automation(100).unwrap().unwrap();
         let review = |store: &TaskStore| {
-            String::from_utf8(queen_review_focus_message(store, &delivery).unwrap().bytes).unwrap()
+            String::from_utf8(
+                queen_review_focus_message(store, &delivery, ProceduresAt::ThisReview)
+                    .unwrap()
+                    .bytes,
+            )
+            .unwrap()
         };
         assert!(!review(&store).contains("WORD COUNTS AS THE OPERATOR'S"));
 
@@ -6565,7 +6571,12 @@ mod tests {
         store.request_queen_automation_run(100).unwrap();
         let delivery = store.claim_queen_automation(100).unwrap().unwrap();
         let review = |store: &TaskStore| {
-            String::from_utf8(queen_review_focus_message(store, &delivery).unwrap().bytes).unwrap()
+            String::from_utf8(
+                queen_review_focus_message(store, &delivery, ProceduresAt::ThisReview)
+                    .unwrap()
+                    .bytes,
+            )
+            .unwrap()
         };
 
         let empty = review(&store);
@@ -6615,17 +6626,50 @@ mod tests {
         assert!(lifted.contains("Recorded orders: none."));
     }
 
+    fn review_run(session_id: WorkerSessionId, actionable_count: usize) -> QueenAutomationDelivery {
+        QueenAutomationDelivery {
+            run_id: "run-1".to_owned(),
+            session_id,
+            worker_id: WorkerId::new(),
+            trigger: QueenAutomationTrigger::ActionableWork,
+            actionable_count,
+            presence: PresenceMode::AtHive,
+        }
+    }
+
+    /// ADR 0279: a conversation that holds the procedures gets the line that
+    /// says so, and everything else a review says.
+    #[test]
+    fn a_review_leaves_out_only_the_procedures_the_conversation_holds() {
+        let text = |procedures| {
+            String::from_utf8(
+                queen_automation_message(&review_run(WorkerSessionId::new(), 16), procedures).bytes,
+            )
+            .unwrap()
+        };
+        let full = text(ProceduresAt::ThisReview);
+        let short = text(ProceduresAt::EarlierReview);
+        let procedures = crate::agent::QUEEN_PROCEDURES.join(" ");
+        let rest = full.strip_prefix(&procedures).unwrap();
+        assert_eq!(
+            short.strip_prefix(crate::agent::QUEEN_PROCEDURES_ABOVE),
+            Some(rest)
+        );
+        assert!(rest.starts_with(" RUN CONTINUITY."));
+        for procedure in crate::agent::QUEEN_PROCEDURES {
+            assert!(!short.contains(procedure), "{procedure}");
+        }
+        // Where they are written, if she cannot find them.
+        assert!(short.contains("load the coordinate skill and read README.md"));
+    }
+
     #[test]
     fn the_run_brief_names_finished_work_and_the_move_for_each_state() {
         let message = String::from_utf8(
-            queen_automation_message(&QueenAutomationDelivery {
-                run_id: "run-1".to_owned(),
-                session_id: WorkerSessionId::new(),
-                worker_id: WorkerId::new(),
-                trigger: QueenAutomationTrigger::ActionableWork,
-                actionable_count: 16,
-                presence: PresenceMode::AtHive,
-            })
+            queen_automation_message(
+                &review_run(WorkerSessionId::new(), 16),
+                ProceduresAt::ThisReview,
+            )
             .bytes,
         )
         .unwrap();

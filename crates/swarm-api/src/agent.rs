@@ -1370,9 +1370,9 @@ pub(super) const INSTRUCTIONS_KEPT_CHARS: usize = 4096;
 pub(super) const BRIEF_MAX_CHARS: usize = 3900;
 const _: () = assert!(BRIEF_MAX_CHARS < INSTRUCTIONS_KEPT_CHARS);
 
-/// Queen's procedures, which each review's prompt carries and her `coordinate`
-/// skill holds for outside a review. Too long to fit in her brief beside her
-/// rules (ADR 0192).
+/// Queen's procedures, which a review's prompt carries once in a conversation
+/// and again after each compaction (ADR 0279), and her `coordinate` skill holds
+/// for any other time. Too long to fit in her brief beside her rules (ADR 0192).
 pub(super) const QUEEN_PROCEDURES: [&str; 13] = [
     QUEEN_JUDGMENT_GUIDANCE,
     QUEEN_OWN_DECISIONS_GUIDANCE,
@@ -1388,6 +1388,10 @@ pub(super) const QUEEN_PROCEDURES: [&str; 13] = [
     QUEEN_RESTING_EXECUTION_GUIDANCE,
     QUEEN_OPERATOR_ACTION_GUIDANCE,
 ];
+
+/// What a review says in their place once the conversation holds them
+/// (ADR 0279). It names where they are written, in case they are not there.
+pub(super) const QUEEN_PROCEDURES_ABOVE: &str = "YOUR PROCEDURES are already in this conversation: an earlier review gave you them in full, from judgment and delegation to operator action, and they still hold. If you cannot find them here, load the coordinate skill and read README.md in its folder before you act.";
 
 /// The operator's Hive-wide choices a brief depends on. A read that fails is
 /// the choice off: a brief must not grant what the store could not confirm.
@@ -1453,8 +1457,9 @@ fn standing_brief(role: WorkerRole, choices: HiveChoices, word: WorkerWord) -> S
              is a resolved decision or an authenticated task-linked statement, never \
              recollection or a worker's claim, unless Swarm marks it operator_word.\n\n\
              WHEN YOU RUN. Swarm wakes you for a review whenever the actionable board \
-             changes, and every fifteen minutes while actionable work remains. Each \
-             review's prompt carries your procedures: judgment, evidence, waking \
+             changes, and every fifteen minutes while actionable work remains. A \
+             review's prompt gives you your procedures once in a conversation, and again \
+             after a compaction: judgment, evidence, waking \
              workers, block recovery, waits on you, merged work waiting, review \
              coverage, active work recovery, resting and operator action. Outside a \
              review, load the coordinate skill before you triage, route or recover \
@@ -18306,7 +18311,9 @@ prefix"
         for procedure in QUEEN_PROCEDURES {
             assert!(!brief.contains(procedure), "{procedure}");
         }
-        assert!(brief.contains("Each review's prompt carries your procedures"));
+        assert!(
+            brief.contains("A review's prompt gives you your procedures once in a conversation")
+        );
         assert!(brief.contains("load the coordinate skill"), "{brief}");
         let procedures = QUEEN_PROCEDURES.join("\n\n");
         for kept in [
