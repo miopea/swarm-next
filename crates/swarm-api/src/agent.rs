@@ -9211,18 +9211,25 @@ mod tests {
     /// inside the same ~65-second window agrees for eight characters -- which
     /// is exactly why a prefix is refused as identity everywhere else. An
     /// answer that looked certain here would be worse than no answer.
+    /// The first eight characters of two tasks' ids. A pair made as the window
+    /// turns over differs, and a second pair right after it cannot.
+    fn shared_fragment(store: &TaskStore) -> String {
+        for _ in 0..2 {
+            let [one, other] = ["One neighbour", "Another neighbour"].map(|title| {
+                let task = store.create_task(title, "/workspace").unwrap();
+                task.id.to_string()[..8].to_owned()
+            });
+            if one == other {
+                return one;
+            }
+        }
+        panic!("two pairs of tasks in a row were filed 65 seconds apart");
+    }
+
     #[tokio::test]
     async fn a_fragment_matching_two_records_reports_both_as_ambiguous() {
         let (bridge, store, queen_id, _, _) = setup();
-        let first = store.create_task("First neighbour", "/workspace").unwrap();
-        let second = store.create_task("Second neighbour", "/workspace").unwrap();
-        let fragment = first.id.to_string()[..8].to_owned();
-        assert_eq!(
-            fragment,
-            second.id.to_string()[..8],
-            "this test needs two ids sharing a prefix, which UUIDv7 gives \
-             within the same time window"
-        );
+        let fragment = shared_fragment(&store);
         let pointing = store
             .create_task_with_details(
                 "Points at both without knowing",
@@ -9319,12 +9326,7 @@ mod tests {
     #[tokio::test]
     async fn filing_with_an_ambiguous_fragment_tells_the_writer_while_it_is_still_their_draft() {
         let (bridge, store, queen_id, _, _) = setup();
-        let first = store.create_task("One neighbour", "/workspace").unwrap();
-        let second = store
-            .create_task("Another neighbour", "/workspace")
-            .unwrap();
-        let fragment = first.id.to_string()[..8].to_owned();
-        assert_eq!(fragment, second.id.to_string()[..8]);
+        let fragment = shared_fragment(&store);
         let token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
 
         let response = call_review_test_tool(
@@ -9405,12 +9407,7 @@ mod tests {
     #[tokio::test]
     async fn an_amendment_carrying_an_ambiguous_fragment_is_noticed_too() {
         let (bridge, store, queen_id, _, _) = setup();
-        let first = store.create_task("One neighbour", "/workspace").unwrap();
-        let second = store
-            .create_task("Another neighbour", "/workspace")
-            .unwrap();
-        let fragment = first.id.to_string()[..8].to_owned();
-        assert_eq!(fragment, second.id.to_string()[..8]);
+        let fragment = shared_fragment(&store);
         let subject = store.create_task("Being corrected", "/workspace").unwrap();
         let token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
 
