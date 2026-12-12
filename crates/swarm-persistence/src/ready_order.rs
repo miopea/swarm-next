@@ -294,6 +294,49 @@ impl TaskStore {
         Ok(())
     }
 
+    /// Corrects how important a task is, with the reason on its history.
+    /// Setting what it already is writes nothing.
+    ///
+    /// # Errors
+    /// Refuses a task that is gone, and an empty or overlong reason.
+    pub fn set_task_priority(
+        &self,
+        task_id: TaskId,
+        priority: TaskPriority,
+        actor: &TaskActivityActor,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
+        let reason = valid_reason(reason)?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let was: String = transaction
+            .query_row(
+                "SELECT priority FROM tasks WHERE id = ?1 AND removed_at IS NULL",
+                [task_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(TaskStoreError::NotFound)?;
+        if was == priority.to_string() {
+            return Ok(());
+        }
+        transaction.execute(
+            "UPDATE tasks SET priority = ?2, updated_at = unixepoch() WHERE id = ?1",
+            params![task_id.to_string(), priority.to_string()],
+        )?;
+        note(
+            &transaction,
+            task_id,
+            actor,
+            &format!("Priority changed from {was} to {priority}: {reason}"),
+        )?;
+        refresh(&transaction, now)?;
+        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Takes a task's placing away, so the ranking decides its place again.
     ///
     /// # Errors
@@ -476,7 +519,7 @@ mod tests {
         assert_eq!(ids(&listed), [high, normal, low]);
         let order = listed[0].ready_order.as_ref().unwrap();
         assert_eq!((order.place, order.tier), (1, ReadyTier::High));
-        assert_eq!(order.reason, "high");
+        assert_eq!(order.reason, "high priority");
         // The same age that lifts it is said beside it.
         waited(&store, low, 7);
         rank(&store);
@@ -484,7 +527,7 @@ mod tests {
         assert_eq!(ids(&listed), [low, high, normal]);
         assert_eq!(
             listed[0].ready_order.as_ref().unwrap().reason,
-            "low, Ready 7 days"
+            "low priority, Ready 7 days"
         );
     }
 
@@ -699,6 +742,17 @@ mod tests {
             .settle_shared_work(now(&store), &HashSet::from([session]))
             .unwrap();
         assert_eq!(pass.handed_over, [(head, awake)], "the hand-over");
+        let note: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1 AND kind = 'assigned'
+                 ORDER BY sequence DESC LIMIT 1",
+                [head.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(note.ends_with("It went first: high priority."), "{note}");
         let briefed = store
             .claim_task_dispatches(now(&store), &HashSet::new())
             .unwrap();
@@ -750,6 +804,44 @@ mod tests {
             .find(|hold| hold.task_id == low.to_string())
             .unwrap();
         assert_eq!(behind.reason, crate::DispatchHold::WaitingItsTurn);
+    }
+
+    /// A priority somebody corrects moves the task at once, and says why.
+    #[test]
+    fn a_corrected_priority_moves_the_task_and_is_on_its_history() {
+        let store = TaskStore::in_memory().unwrap();
+        let first = ready(&store, "First", "normal");
+        waited(&store, first, 1);
+        let second = ready(&store, "Second", "normal");
+        rank(&store);
+        assert_eq!(ids(&board(&store)), [first, second]);
+        let set = |priority, reason: &str| {
+            store.set_task_priority(second, priority, &operator(), reason, now(&store))
+        };
+        let notes = || -> Vec<String> {
+            store
+                .connection()
+                .unwrap()
+                .prepare(
+                    "SELECT note FROM task_activity WHERE task_id = ?1 AND kind = 'noted'
+                     ORDER BY sequence",
+                )
+                .unwrap()
+                .query_map([second.to_string()], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        set(TaskPriority::High, "Members see it now").unwrap();
+        assert_eq!(ids(&board(&store)), [second, first]);
+        let said = ["Priority changed from normal to high: Members see it now"];
+        assert_eq!(notes(), said);
+        set(TaskPriority::High, "Said twice").unwrap();
+        assert_eq!(notes(), said, "unchanged, so nothing is written");
+        assert!(matches!(
+            set(TaskPriority::Low, " "),
+            Err(TaskStoreError::InvalidPlacingReason)
+        ));
     }
 
     /// Queen's hold on a task covers it until something about that task

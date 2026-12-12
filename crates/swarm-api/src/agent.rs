@@ -1090,7 +1090,7 @@ pub(super) const QUEEN_UNDO_GUIDANCE: &str = "UNDO FIRST. When something you gra
 
 /// What decides which Ready task goes first, and the one way to change it
 /// (ADR 0262). Queen once forgot the tool and had work Blocked to steer it.
-pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed (ADR 0262): its priority, the priority of whatever waits on it, how much it frees, and how long it has waited. `ready_order` on a Ready task says its place and why. So when you make a task Ready, check that its priority is true and that its real prerequisites are linked; those move it. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason its priority and links cannot say, put it first with swarm_promote_task and the reason.";
+pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed (ADR 0262): its priority, the priority of whatever waits on it, how much it frees, and how long it has waited. `ready_order` on a Ready task says its place and why. So when you make a task Ready, check that its priority is true and that its real prerequisites are linked; those move it. Correct a wrong priority with swarm_set_task_importance and what shows it: urgent is broken for people now or a security hole, high has a date near or holds up work that does, normal is an improvement, low is tidying up. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason its priority and links cannot say, put it first with swarm_promote_task and the reason.";
 
 pub(super) const QUEEN_WAKE_GUIDANCE: &str = "WORKER LIFECYCLE. Use swarm_start_worker with a specific reason to start a stopped worker that needs to continue its assigned work. Preserve the task's actual state: do not cycle Active, Blocked or Review through Ready merely to wake its worker. Assigning READY work may queue a guarded automatic wake; recheck the worker and delivery before repeating an assignment. A current session and task ownership are different facts. Use swarm_sleep_worker for a deliberate stand-down. Starts remain subject to machine capacity and provider eligibility; experimental providers cannot be started by Queen during Night Watch. A hold is not permission to change provider, bypass policy or interrupt a running worker. Observe the live session and current task before deciding the next move.";
 
@@ -1363,6 +1363,7 @@ impl ServerHandler for AgentMcp {
                 retire_task_tool(),
                 hold_reviewed_work_tool(),
                 promote_task_tool(),
+                set_task_importance_tool(),
                 correct_task_workspace_tool(),
                 sleep_worker_tool(),
                 start_worker_tool(),
@@ -1503,6 +1504,7 @@ impl AgentMcp {
             "swarm_retire_task" => self.retire_task(arguments),
             "swarm_hold_reviewed_work" => self.hold_reviewed_work(arguments),
             "swarm_promote_task" => self.promote_task(arguments),
+            "swarm_set_task_importance" => self.set_task_importance(arguments),
             "swarm_correct_task_workspace" => self.correct_task_workspace(arguments),
             "swarm_sleep_worker" => self.sleep_worker(arguments).await,
             "swarm_start_worker" => self.start_worker(arguments).await,
@@ -2652,6 +2654,25 @@ impl AgentMcp {
             "promoted": true,
             "state": task.state,
             "state_changed": false,
+            "ready_order": task.ready_order,
+        }))
+    }
+
+    fn set_task_importance(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<SetTaskImportanceInput>(arguments)?;
+        let task_id = TaskId::from_str(&input.task_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
+        let task = self.tasks.set_task_priority(
+            self.principal,
+            task_id,
+            input.priority,
+            &input.reason,
+            crate::unix_timestamp(),
+        )?;
+        structured(json!({
+            "task_id": input.task_id,
+            "priority": task.priority,
+            "state": task.state,
             "ready_order": task.ready_order,
         }))
     }
@@ -5545,6 +5566,12 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
     if let Some(wait) = &task.wait {
         entry.insert("wait".into(), json!(wait));
     }
+    if let Some(order) = &task.ready_order {
+        entry.insert(
+            "ready_order".into(),
+            json!({ "queue_place": order.queue_place, "reason": order.reason }),
+        );
+    }
     let prerequisites = task
         .prerequisites
         .iter()
@@ -5882,6 +5909,14 @@ struct PromoteTaskInput {
     /// Absent from a session that connected before it was asked for. The store
     /// refuses an empty one and says what to write.
     #[serde(default)]
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetTaskImportanceInput {
+    task_id: String,
+    priority: TaskPriority,
     reason: String,
 }
 
@@ -6516,6 +6551,29 @@ fn promote_task_tool() -> Tool {
                 }
             },
             "required": ["task_id", "reason"],
+            "additionalProperties": false
+        }),
+        false,
+    )
+}
+
+fn set_task_importance_tool() -> Tool {
+    tool(
+        "swarm_set_task_importance",
+        "Queen only: correct an open task's priority, with the reason. Priority decides its place among Ready work (ADR 0262), and a task it waits on takes the same place, so correct the task that matters and not each one behind it. urgent: something is broken for people now, or a security hole. high: it has a date near, or work with a date waits on it. normal: an improvement. low: tidying up. Use this when the filer's priority is wrong; use swarm_promote_task only for what a priority cannot say. The reason goes on the task's history. It changes no state.",
+        &json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "format": "uuid" },
+                "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+                "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": "What shows that this is its true priority."
+                }
+            },
+            "required": ["task_id", "priority", "reason"],
             "additionalProperties": false
         }),
         false,
@@ -8547,6 +8605,19 @@ mod tests {
                 .transition_task(closed.id, TaskState::Abandoned)
                 .unwrap();
         }
+        // A Ready task says its place and why, which is what her guidance on
+        // order has her read (ADR 0262).
+        let first = store.create_task("Goes first", "/workspace").unwrap();
+        store.transition_task(first.id, TaskState::Ready).unwrap();
+        store
+            .place_task_first(
+                first.id,
+                swarm_domain::ReadyPlacedBy::Operator,
+                &swarm_domain::TaskActivityActor::operator(),
+                "Before the call",
+                1,
+            )
+            .unwrap();
         let token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
 
         let response =
@@ -8554,6 +8625,11 @@ mod tests {
 
         let listing = &response["result"]["structuredContent"];
         assert_eq!(listing["tasks"][0]["brief"], true, "{response}");
+        assert_eq!(
+            listing["tasks"][0]["ready_order"],
+            json!({ "queue_place": 1, "reason": "placed by the operator" }),
+            "{response}"
+        );
         assert!(
             !response.to_string().contains("AN OPEN DESCRIPTION"),
             "{response}"
@@ -9895,6 +9971,7 @@ mod tests {
         "swarm_hold_reviewed_work",
         // Ordering the board is routing, and routing is Queen's.
         "swarm_promote_task",
+        "swarm_set_task_importance",
         // Where work belongs is routing too (ADR 0214).
         "swarm_correct_task_workspace",
         // Standing a worker down is roster work. A worker stopping itself is a
@@ -19694,7 +19771,7 @@ mod tests {
         let refused = response_json(handle(bridge.clone(), plain_state(), old_session).await).await;
         assert_eq!(refused["result"]["isError"], true, "{refused}");
         let text = refused["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("why this task goes first"), "{text}");
+        assert!(text.contains("why this task goes where"), "{text}");
 
         let promoted = response_json(handle(bridge, plain_state(), promote(ready.id)).await).await;
         assert_eq!(promoted["result"]["isError"], false, "{promoted}");
@@ -19704,6 +19781,36 @@ mod tests {
         assert_eq!(content["state_changed"], false);
         assert_eq!(content["ready_order"]["place"], 1);
         assert_eq!(content["ready_order"]["reason"], "placed by Queen");
+    }
+
+    /// Queen could not change a priority while it decided nothing. Now it
+    /// decides who goes first, so a wrong one is hers to correct (ADR 0262).
+    #[tokio::test]
+    async fn queen_corrects_a_priority_and_the_task_moves() {
+        let (bridge, store, queen_id, _, _) = setup();
+        let [first, second] = ["First", "Second"].map(|title| {
+            let task = store.create_task(title, "/workspace/petal").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            task.id
+        });
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let set = async |task_id: TaskId| {
+            let arguments = json!({
+                "task_id": task_id, "priority": "urgent", "reason": "Members see it now"
+            });
+            let name = "swarm_set_task_importance";
+            call_review_test_tool(bridge.clone(), &queen_token, name, arguments).await
+        };
+        let moved = set(second).await;
+        assert_eq!(moved["result"]["isError"], false, "{moved}");
+        let content = &moved["result"]["structuredContent"];
+        assert_eq!(content["priority"], "urgent");
+        assert_eq!(content["ready_order"]["place"], 1);
+        assert_eq!(content["ready_order"]["reason"], "urgent priority");
+
+        store.transition_task(first, TaskState::Abandoned).unwrap();
+        let refused = set(first).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
     }
 
     #[test]

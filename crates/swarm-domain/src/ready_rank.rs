@@ -250,12 +250,12 @@ impl<'a> Standing<'a> {
                 format!("placed by {}", placing.by.name())
             }
             (Some(placing), _) => {
-                format!("{} placed a task first that waits on it", placing.by.name())
+                format!("needed by work {} placed", placing.by.name())
             }
             (None, _) if self.priority != own => {
-                format!("{own}, and a task waiting on it is {}", self.priority)
+                format!("{own} priority, needed by {} work", self.priority)
             }
-            (None, _) => own.to_string(),
+            (None, _) => format!("{own} priority"),
         };
         let raised = self.tier != ReadyTier::Placed && self.tier != ReadyTier::of(self.priority);
         let waited = if raised {
@@ -338,7 +338,7 @@ mod tests {
             [frees.id, older.id, newer.id],
             "the blocked task has no place of its own"
         );
-        assert_eq!(ranked[0].1.reason, "normal, 1 task waits on it");
+        assert_eq!(ranked[0].1.reason, "normal priority, 1 task waits on it");
     }
 
     /// The pinned posts case: a chain, where the important task is two links
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(ranked[0].1.frees, 2);
         assert_eq!(
             ranked[0].1.reason,
-            "low, and a task waiting on it is urgent, 2 tasks wait on it"
+            "low priority, needed by urgent work, 2 tasks wait on it"
         );
     }
 
@@ -407,7 +407,10 @@ mod tests {
         assert_eq!(tier(TaskPriority::Normal, 4), ReadyTier::WaitedTooLong);
         assert_eq!(tier(TaskPriority::Urgent, 60), ReadyTier::Urgent);
         let aged = ready(TaskPriority::Low, 5);
-        assert_eq!(places(&[&aged], &[])[0].1.reason, "low, Ready 5 days");
+        assert_eq!(
+            places(&[&aged], &[])[0].1.reason,
+            "low priority, Ready 5 days"
+        );
     }
 
     /// The rule a plain sort by priority broke: a steady arrival of high work,
@@ -472,7 +475,7 @@ mod tests {
         assert_eq!(ranked[0].0, needed.id);
         assert_eq!(
             ranked[0].1.reason,
-            "the operator placed a task first that waits on it, 1 task waits on it"
+            "needed by work the operator placed, 1 task waits on it"
         );
         assert_eq!(ranked[0].1.placed_by, None, "nobody placed this one itself");
     }

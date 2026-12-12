@@ -1301,7 +1301,7 @@ pub enum TaskStoreError {
     ProviderConversationUnavailable,
     #[error("task order must contain every open task exactly once")]
     InvalidTaskOrder,
-    #[error("say in 1 to 500 characters why this task goes first")]
+    #[error("say in 1 to 500 characters why this task goes where you put it")]
     InvalidPlacingReason,
     #[error(
         "only Ready or Blocked work has a place in the order; this task is a draft, has started or is closed"

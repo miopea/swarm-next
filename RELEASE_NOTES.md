@@ -22,8 +22,9 @@ else the release carries.
 This release has database updates: it adds the tables that hold the
 operator's recorded orders (schema 254), an order's kind and the spare
 worker limits (schema 255), which daily notices were written (schema 256),
-the ticket replies Queen posted (schema 257), and what was undone (schema
-258). Nothing already stored changes.
+the ticket replies Queen posted (schema 257), what was undone (schema 258),
+and the order Ready work goes in (schema 259). Nothing already stored
+changes.
 
 ### New features
 
@@ -84,6 +85,15 @@ the ticket replies Queen posted (schema 257), and what was undone (schema
 - Claude's auto mode no longer refuses a command card Queen grants or hands to
   you, while you let her grant them. Swarm's own checks still decide which
   cards are hers. It takes effect when Queen's session next starts.
+
+- Ready work is handed out by what matters, not by when it was filed. Urgent
+  work goes first, then work that has waited too long, then high, normal and
+  low. A task counts as important as the most important task waiting on it,
+  and of two equal ones the one that frees more work goes first. Every two
+  days in Ready raise a task one step, so nothing low waits for good. Each
+  Ready task on the Tasks page says its place in its queue and why. You can
+  drag one among the first ten places, put it first, or let Swarm decide its
+  place again from its menu. Queen has to say why when she puts a task first.
 
 ### Fixes
 

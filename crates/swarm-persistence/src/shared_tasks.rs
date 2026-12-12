@@ -1015,13 +1015,22 @@ fn hand_over_within(
     if taken != 1 {
         return Ok(false);
     }
+    let why_first: String = transaction
+        .query_row(
+            "SELECT json_extract(details, '$.reason') FROM ready_places WHERE task_id = ?1",
+            [hand_over.task_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .map(|reason: String| format!(" It went first: {reason}."))
+        .unwrap_or_default();
     let sequence = assign_task_within(
         transaction,
         hand_over.task_id,
         hand_over.worker_id,
         &TaskActivityActor::system(),
         &format!(
-            "Swarm handed this shared task to {}, which was resting with no work of its own.",
+            "Swarm handed this shared task to {}, which was resting with no work of its own.{why_first}",
             hand_over.worker_name
         ),
     )?;
