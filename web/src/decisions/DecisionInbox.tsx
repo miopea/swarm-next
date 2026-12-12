@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { refusedNativeAnswerNotice } from "./refusedNativeAnswer";
 
-import type { DecisionClarification, DecisionRequest, DecisionSurface, Task, TaskActivityPage, Worker } from "../api";
+import type { DecisionClarification, DecisionRequest, DecisionSurface, OperatorWait, Task, TaskActivityPage, Worker } from "../api";
 import DecisionClarificationPanel from "./DecisionClarificationPanel";
 import AnswerImages, { SentImages, type FetchDecisionImage } from "./AnswerImages";
 import CommandScript, { type FetchDecisionScript } from "./CommandScript";
@@ -15,6 +15,23 @@ import LongText from "./LongText";
 import ParkedWork, { isWaitingOnTheWorld } from "./ParkedWork";
 import WorkActivity from "./WorkActivity";
 import { useVisiblePolling } from "../runtime/useVisiblePolling";
+
+const NO_WAITS: OperatorWait[] = [];
+
+/** One item in Needs you's list: a card, or what a blocked task waits on the operator to do. */
+type InboxItem =
+  | { kind: "decision"; key: string; decision: DecisionRequest }
+  | { kind: "wait"; key: string; wait: OperatorWait };
+
+/** Time-sensitive cards first; a wait has no deadline of its own. */
+function urgencyRank(item: InboxItem): number {
+  return item.kind === "decision" && item.decision.urgency === "time_sensitive" ? 0 : 1;
+}
+
+/** How long the item has waited, as the time it began, in seconds. */
+function since(item: InboxItem): number {
+  return item.kind === "decision" ? item.decision.created_at : item.wait.waiting_since;
+}
 
 /// The repository a person recognises, out of an absolute workspace path.
 function repoName(workspace: string) {
@@ -49,6 +66,13 @@ type Props = {
    * answer before work can continue.
    */
   trailingCards?: ReactNode;
+  /**
+   * What blocked tasks wait on the operator to do (ADR 0119), as items in the
+   * same list as the cards (ADR 0255). The count is the caller's, in
+   * `additionalPendingCount`; `renderWait` draws one item's body.
+   */
+  waits?: OperatorWait[];
+  renderWait?: (wait: OperatorWait) => ReactNode;
   onOpenTask?: (taskId: string) => void;
   onFetchActivity?: (signal: AbortSignal) => Promise<TaskActivityPage>;
   /** `images` is passed only when the operator attached some (ADR 0174). */
@@ -63,7 +87,7 @@ type Props = {
   onFetchScript?: FetchDecisionScript;
 };
 
-export default function DecisionInbox({ decisions, tasks, workers, busy, focusDecisionId, focusRequest, additionalPendingCount = 0, attentionCards, coordinatorUnavailable = false, trailingCards, onOpenTask, onFetchActivity, onResolve, onAnswer, onFetchClarifications, onAskClarification, onReconcileClarification, onFetchImage, onFetchScript }: Props) {
+export default function DecisionInbox({ decisions, tasks, workers, busy, focusDecisionId, focusRequest, additionalPendingCount = 0, attentionCards, coordinatorUnavailable = false, trailingCards, waits = NO_WAITS, renderWait, onOpenTask, onFetchActivity, onResolve, onAnswer, onFetchClarifications, onAskClarification, onReconcileClarification, onFetchImage, onFetchScript }: Props) {
   const [view, setView] = useState<"attention" | "activity" | "parked">("attention");
   const clarifications = useDecisionClarifications(decisions, view === "attention" ? onFetchClarifications : undefined);
   const tabId = useId();
@@ -105,28 +129,36 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
   //
   // New arrivals land at the bottom and announce themselves through the count.
   // Resolved history keeps the server's order, which is the useful one there.
+  //
+  // ⚠️ ONE LIST (ADR 0255). What a blocked task waits on the operator to do
+  // is an item here beside the cards, not a block above them: the operator
+  // chose one list, one item per task (2026-12-12). What is already waiting
+  // when the page opens is ordered time-sensitive first, then the longest
+  // waiting first, and what arrives later still lands at the bottom.
   const pendingOrder = useRef<string[]>([]);
   const visible = useMemo(() => {
     // A command card Queen may grant is hers (ADR 0159): it is listed in her
     // queue on the Queues page, and joins this list only if she hands it on.
-    const shown = decisions.filter((decision) => (showResolved || decision.state === "pending")
-      && !(decision.state === "pending" && decision.awaiting_queen));
-    const stillPending = new Set(
-      shown.filter((decision) => decision.state === "pending").map((decision) => decision.id),
-    );
-    pendingOrder.current = pendingOrder.current.filter((id) => stillPending.has(id));
+    const shown: InboxItem[] = [
+      ...decisions
+        .filter((decision) => (showResolved || decision.state === "pending")
+          && !(decision.state === "pending" && decision.awaiting_queen))
+        .map((decision): InboxItem => ({ kind: "decision", key: decision.id, decision })),
+      // A wait that joined a pending card is shown on it, not as its own item.
+      ...waits.filter((wait) => !wait.queen_late && !wait.asked_on)
+        .map((wait): InboxItem => ({ kind: "wait", key: `wait:${wait.task_id}`, wait })),
+    ];
+    const isPending = (item: InboxItem) => item.kind === "wait" || item.decision.state === "pending";
+    const stillPending = new Set(shown.filter(isPending).map((item) => item.key));
+    pendingOrder.current = pendingOrder.current.filter((key) => stillPending.has(key));
     const ordered = new Set(pendingOrder.current);
-    for (const decision of shown) {
-      if (decision.state === "pending" && !ordered.has(decision.id)) {
-        pendingOrder.current.push(decision.id);
-        ordered.add(decision.id);
-      }
-    }
-    const positions = new Map(pendingOrder.current.map((id, index) => [id, index]));
-    const place = (decision: DecisionRequest) =>
-      decision.state === "pending" ? positions.get(decision.id)! : Number.MAX_SAFE_INTEGER;
+    const arrivals = shown.filter((item) => isPending(item) && !ordered.has(item.key))
+      .sort((first, second) => urgencyRank(first) - urgencyRank(second) || since(first) - since(second));
+    for (const item of arrivals) pendingOrder.current.push(item.key);
+    const positions = new Map(pendingOrder.current.map((key, index) => [key, index]));
+    const place = (item: InboxItem) => isPending(item) ? positions.get(item.key)! : Number.MAX_SAFE_INTEGER;
     return [...shown].sort((first, second) => place(first) - place(second));
-  }, [decisions, showResolved]);
+  }, [decisions, waits, showResolved]);
   const pending = decisions.filter(needsOperatorDecision).length;
   const waitingReplies = decisions.filter(waitingForClarification).length;
   const pendingTotal = pending + additionalPendingCount;
@@ -313,7 +345,16 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
         </div>
       ) : (
         <div className="decision-list">
-          {visible.map((decision) => {
+          {visible.map((item) => {
+            if (item.kind === "wait") {
+              return (
+                <article className="decision-card urgency-normal state-pending operator-wait-item" data-wait-task-id={item.wait.task_id} key={item.key}>
+                  {renderWait?.(item.wait)}
+                </article>
+              );
+            }
+            const decision = item.decision;
+            const joined = decision.state === "pending" ? waits.filter((wait) => wait.asked_on === decision.id) : [];
             const requester = workerNames.get(decision.requesting_worker_id) ?? "Worker";
             const repo = (decision.task_id ? taskRepos.get(decision.task_id) : undefined)
               ?? workerRepos.get(decision.requesting_worker_id);
@@ -344,6 +385,18 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
                     the live inbox they ran to about five thousand characters
                     together — so they fold behind it rather than in front. */}
                 {decision.summary ? <div className="decision-summary"><LongText text={decision.summary} label="the summary" foldAbove={300} /></div> : null}
+                {/* ⚠️ ONE ASK, ONE ITEM (ADR 0255). The task was already
+                    waiting on the operator when this card was filed on it, so
+                    the wait shows here instead of as an item of its own, with
+                    what its worker wrote. Answering this card answers it. */}
+                {joined.map((wait) => (
+                  <div className="decision-joined-wait" key={wait.task_id}>
+                    <p className="eyebrow">{wait.worker_name ? `${wait.worker_name}'s task also waits on you for` : "The task also waits on you for"}</p>
+                    <p><strong>{wait.needs}</strong></p>
+                    {wait.details && <p className="operator-wait-details">{wait.details}</p>}
+                    <p className="muted">Answering this card answers it too, and sends {wait.task_title} back to its worker.</p>
+                  </div>
+                ))}
                 {/* ⚠️ ABOVE THE RECOMMENDATION AND BELOW THE SUMMARY. The
                     operator already believes they answered this; the first thing
                     to establish is that Swarm saw it and why it could not be

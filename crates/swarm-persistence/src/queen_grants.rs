@@ -911,6 +911,60 @@ mod tests {
     /// A card Queen will not grant goes to the operator with her reason, and
     /// she cannot then grant it after all.
     #[test]
+    fn a_wait_joins_a_command_card_only_once_it_reaches_the_operator() {
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+        hive.store
+            .transition_task(hive.task, swarm_domain::TaskState::Active)
+            .unwrap();
+        hive.store
+            .transition_task_with_note(
+                hive.task,
+                swarm_domain::TaskState::Blocked,
+                "Waiting on: operator\nNeeds: sign in to the console",
+            )
+            .unwrap();
+        let filed = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        assert!(filed.awaiting_queen);
+        assert_eq!(
+            hive.store.operator_waits(0).unwrap()[0].asked_on,
+            None,
+            "a card that is Queen's to grant reaches nobody yet, so nothing joins it (ADR 0255)"
+        );
+        // The operator may still press one from her queue. The wait was never
+        // shown on it, so that press does not answer the wait.
+        let pressed = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        hive.store
+            .resolve_decision_request(pressed.id, GRANT_COMMAND_ACTION, "Allowed.", "inbox")
+            .unwrap();
+        assert_eq!(
+            hive.store.operator_waits(0).unwrap().len(),
+            1,
+            "still owed after a press on a card it never joined"
+        );
+        hive.store
+            .hand_command_to_operator(
+                hive.queen,
+                filed.id,
+                QueenHandOffBasis::Operator(OperatorReason::IrreversibleDelete),
+                "It deletes a storage account.",
+                30,
+            )
+            .unwrap();
+        assert_eq!(
+            hive.store.operator_waits(0).unwrap()[0].asked_on,
+            Some(filed.id.to_string()),
+            "handed on, the card is the one item, and the wait joins it"
+        );
+    }
+
+    #[test]
     fn a_card_queen_hands_on_is_the_operators() {
         let hive = hive();
         hive.store.set_queen_grants(true, 10).unwrap();

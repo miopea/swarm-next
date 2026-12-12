@@ -12,13 +12,13 @@ function waitedFor(since: number, now: number): string {
 /** The longest answer the API takes, in characters (ADR 0196). */
 const MAX_ANSWER_CHARS = 4000;
 
-type Props = {
-  waits: OperatorWait[];
+type ItemProps = {
+  wait: OperatorWait;
   busy?: boolean;
   onDone: (taskId: string) => void;
   /**
    * The operator's answer in their own words instead of Done (ADR 0196).
-   * Rejects with what went wrong, so the card can keep the words.
+   * Rejects with what went wrong, so the item can keep the words.
    */
   onAnswer?: (taskId: string, answer: string) => Promise<void>;
   onOpenTask?: (taskId: string) => void;
@@ -27,193 +27,181 @@ type Props = {
 };
 
 /**
- * Work that cannot move until the operator does something (ADR 0119).
+ * One thing the operator alone can do, as an item in Needs you's one list
+ * (ADR 0119, ADR 0255).
  *
- * ⚠️ THIS IS WHY THE BADGE READ 0 WHILE FOUR TASKS WAITED ON THEM. A worker
- * that needed the operator to sign in somewhere had no way to say so except in
- * prose, so the work sat Active or Blocked and nothing reached this page. Each
- * item here is one thing the operator alone can do, and Done sends the task
- * straight back to its worker.
+ * ⚠️ IT IS A CARD AMONG THE CARDS. "Waiting on you" was a block of its own
+ * above them, so one ask reached the operator twice when Queen also filed a
+ * card for it, and they chose one list, one item per task (2026-12-12).
+ * While a card on the same task is pending, Swarm leaves this out and the
+ * card is the item.
+ *
+ * ⚠️ IT CARRIES WHAT THE WORKER WROTE. Only the Needs line used to reach the
+ * operator, so "lots of those done tasks I had to send back because they
+ * didn't include enough instructions or context" (operator, 2026-12-12). The
+ * rest of the worker's block note is `details`.
  *
  * ⚠️ THE TASK WAITS, NOT THE WORKER. A waiting task frees its worker's Active
- * slot, so the worker carries on with other work. Each item used to open with
- * "<worker> is waiting on you:", which read as an idle worker while RCG
- * Networks was busy (operator, 2026-10-20).
+ * slot, so the worker carries on with other work (operator, 2026-10-20).
  *
- * ⚠️ DONE IS NOT THE ONLY ANSWER (ADR 0196). A third of these asked the
- * operator to say something, and some they would rather not do at all: "drive
- * a browser yourself". Answering in their own words sends the task back with
- * what they said, and the record says they answered rather than did it.
+ * ⚠️ DONE IS NOT THE ONLY ANSWER (ADR 0196). Answering in their own words
+ * sends the task back with what they said, and the record says they answered
+ * rather than did it.
  */
-export default function OperatorWaitCard({ waits, busy = false, onDone, onAnswer, onOpenTask, now = Date.now() }: Props) {
-  const idPrefix = useId();
-  const [answering, setAnswering] = useState<string>();
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [sending, setSending] = useState<string>();
-  const [errors, setErrors] = useState<Record<string, string>>({});
+export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenTask, now = Date.now() }: ItemProps) {
+  const boxId = useId();
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string>();
   const answerField = useRef<HTMLTextAreaElement>(null);
 
   // Opening the box puts the cursor in it; nothing else moves focus.
   useEffect(() => {
-    if (answering) answerField.current?.focus();
-  }, [answering]);
+    if (open) answerField.current?.focus();
+  }, [open]);
 
-  if (waits.length === 0) return null;
-  // Queen's late drafts and reviews (ADR 0249) owe the operator nothing to
-  // press: each goes once she touches it or it moves. So they get their own
-  // list, with no Done.
-  const owed = waits.filter((wait) => !wait.queen_late);
-  const late = waits.filter((wait) => wait.queen_late);
-
-  async function send(taskId: string) {
-    const answer = (drafts[taskId] ?? "").trim();
+  async function send() {
+    const answer = draft.trim();
     if (!onAnswer || !answer) return;
-    setSending(taskId);
-    setErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== taskId)));
+    setSending(true);
+    setError(undefined);
     try {
-      await onAnswer(taskId, answer);
-      setAnswering((current) => (current === taskId ? undefined : current));
-      setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== taskId)));
-    } catch (error) {
-      setErrors((current) => ({
-        ...current,
-        [taskId]: `Not sent, and your words are still here. ${error instanceof Error ? error.message : "The request failed."}`,
-      }));
+      await onAnswer(wait.task_id, answer);
+      setOpen(false);
+      setDraft("");
+    } catch (failure) {
+      setError(`Not sent, and your words are still here. ${failure instanceof Error ? failure.message : "The request failed."}`);
     } finally {
-      setSending(undefined);
+      setSending(false);
     }
   }
 
+  const silence = wait.silence;
   return (
     <>
-      {owed.length > 0 && (
-        <section className="queen-attention-card operator-wait-card" aria-labelledby="operator-wait-heading">
+      <header>
+        <div className="decision-requester">
           <div>
-            <p className="eyebrow">Waiting on you</p>
-            <h3 id="operator-wait-heading">
-              {owed.length === 1 ? "1 task needs you to do something" : `${owed.length} tasks need you to do something`}
-            </h3>
-            <p className="muted">
-              The tasks are paused, not their workers, who carry on with other work. Done sends a task back to its worker.
-              {onAnswer ? " To tell its worker something else instead, answer in your own words." : null}
+            <p className="eyebrow">
+              {wait.worker_name ? `${wait.worker_name} · ` : ""}
+              {silence ? `No answer from ${silence.party}` : "Waiting on you"}
             </p>
-            <ul className="operator-wait-list">
-              {owed.map((wait, index) => {
-                const open = answering === wait.task_id;
-                const sendingThis = sending === wait.task_id;
-                const draft = drafts[wait.task_id] ?? "";
-                const boxId = `${idPrefix}-answer-${index}`;
-                return (
-                  <li key={wait.task_id}>
-                    {/* Three Rechecks found no answer from someone off the board
-                        (ADR 0221). Done says they chased it, and the task keeps
-                        waiting; an answer is what the party said. */}
-                    {wait.silence ? (
-                      <>
-                        <p>
-                          <strong>No answer from {wait.silence.party}</strong> in {wait.silence.rechecks} Rechecks over {waitedFor(wait.waiting_since, now)}: {wait.needs}
-                        </p>
-                        <p className="muted">Chase them, then press Done; the task waits for its next Recheck. If you have their answer, answer for them and the task goes back to its worker now.</p>
-                      </>
-                    ) : (
-                      <p>
-                        <strong>Needed from you:</strong> {wait.needs}
-                      </p>
-                    )}
-                    <p className="muted">{wait.worker_name ? `${wait.worker_name} · ${wait.task_title}` : wait.task_title}</p>
-                    <div className="operator-wait-actions">
-                      <button type="button" className="primary-button" disabled={busy || sending !== undefined} onClick={() => onDone(wait.task_id)}>
-                        {wait.silence ? "Done, I chased them" : "Done"}
-                      </button>
-                      {onAnswer && (
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          aria-expanded={open}
-                          aria-controls={open ? boxId : undefined}
-                          disabled={sendingThis}
-                          onClick={() => setAnswering(open ? undefined : wait.task_id)}
-                        >
-                          {wait.silence ? "Answer for them" : "Answer instead"}
-                        </button>
-                      )}
-                      {onOpenTask && (
-                        <button type="button" className="secondary-button" onClick={() => onOpenTask(wait.task_id)}>
-                          Open the task
-                        </button>
-                      )}
-                    </div>
-                    {open && (
-                      <div id={boxId} className="operator-wait-answer" role="group" aria-label="Answer in your own words">
-                        <label>
-                          <span>{wait.silence ? `What ${wait.silence.party} said` : "Tell the worker what to do instead"}</span>
-                          <textarea
-                            ref={answerField}
-                            rows={3}
-                            maxLength={MAX_ANSWER_CHARS}
-                            disabled={sendingThis}
-                            value={draft}
-                            placeholder="For example: drive a browser yourself and tell me what you find"
-                            onChange={(event) => setDrafts((current) => ({ ...current, [wait.task_id]: event.target.value }))}
-                          />
-                        </label>
-                        <div className="operator-wait-actions">
-                          <button
-                            type="button"
-                            className="primary-button"
-                            disabled={busy || sendingThis || !draft.trim()}
-                            onClick={() => void send(wait.task_id)}
-                          >
-                            {sendingThis ? "Sending…" : "Send this instead"}
-                          </button>
-                          <button type="button" className="secondary-button" disabled={sendingThis} onClick={() => setAnswering(undefined)}>
-                            Cancel
-                          </button>
-                        </div>
-                        {errors[wait.task_id] && (
-                          <p className="field-error" role="alert">
-                            {errors[wait.task_id]}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+            {/* Three Rechecks found no answer from someone off the board
+                (ADR 0221). Done says they chased it, and the task keeps
+                waiting; an answer is what the party said. */}
+            <h4>{silence ? `No answer in ${silence.rechecks} Rechecks over ${waitedFor(wait.waiting_since, now)}: ${wait.needs}` : wait.needs}</h4>
           </div>
-        </section>
-      )}
-      {late.length > 0 && (
-        <section className="queen-attention-card operator-wait-card" aria-labelledby="queen-late-heading">
-          <div>
-            <p className="eyebrow">Past Queen&apos;s limit</p>
-            <h3 id="queen-late-heading">
-              {late.length === 1 ? "Queen has left 1 task untouched" : `Queen has left ${late.length} tasks untouched`}
-            </h3>
-            <p className="muted">
-              Her limit on a draft or review is 2 hours by day, or an hour after the night ends. Each goes from here once she touches it or it moves.
+        </div>
+        <span className="decision-urgency normal">{silence ? "Chase them" : "To do"}</span>
+      </header>
+      {wait.details && <p className="operator-wait-details">{wait.details}</p>}
+      <p className="muted">
+        {silence
+          ? "Chase them, then press Done; the task waits for its next Recheck. If you have their answer, answer for them and the task goes back to its worker now."
+          : "The task is paused, not its worker, who carries on with other work. Done sends it back to its worker."}
+      </p>
+      <p className="muted">Task: {wait.task_title}</p>
+      <div className="operator-wait-actions">
+        <button type="button" className="primary-button" disabled={busy || sending} onClick={() => onDone(wait.task_id)}>
+          {silence ? "Done, I chased them" : "Done"}
+        </button>
+        {onAnswer && (
+          <button
+            type="button"
+            className="secondary-button"
+            aria-expanded={open}
+            aria-controls={open ? boxId : undefined}
+            disabled={sending}
+            onClick={() => setOpen((current) => !current)}
+          >
+            {silence ? "Answer for them" : "Answer instead"}
+          </button>
+        )}
+        {onOpenTask && (
+          <button type="button" className="secondary-button" onClick={() => onOpenTask(wait.task_id)}>
+            Open the task
+          </button>
+        )}
+      </div>
+      {open && (
+        <div id={boxId} className="operator-wait-answer" role="group" aria-label="Answer in your own words">
+          <label>
+            <span>{silence ? `What ${silence.party} said` : "Tell the worker what to do instead"}</span>
+            <textarea
+              ref={answerField}
+              rows={3}
+              maxLength={MAX_ANSWER_CHARS}
+              disabled={sending}
+              value={draft}
+              placeholder="For example: drive a browser yourself and tell me what you find"
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </label>
+          <div className="operator-wait-actions">
+            <button type="button" className="primary-button" disabled={busy || sending || !draft.trim()} onClick={() => void send()}>
+              {sending ? "Sending…" : "Send this instead"}
+            </button>
+            <button type="button" className="secondary-button" disabled={sending} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+          {error && (
+            <p className="field-error" role="alert">
+              {error}
             </p>
-            <ul className="operator-wait-list">
-              {late.map((wait) => (
-                <li key={wait.task_id}>
-                  <p>
-                    <strong>{wait.queen_late?.state === "draft" ? "Draft" : "Review"} untouched for {waitedFor(wait.waiting_since, now)}:</strong> {wait.task_title}
-                  </p>
-                  <p className="muted">{wait.worker_name ? `${wait.worker_name} · ${wait.needs}` : wait.needs}</p>
-                  {onOpenTask && (
-                    <div className="operator-wait-actions">
-                      <button type="button" className="secondary-button" onClick={() => onOpenTask(wait.task_id)}>
-                        Open the task
-                      </button>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
+          )}
+        </div>
       )}
     </>
+  );
+}
+
+type Props = {
+  waits: OperatorWait[];
+  onOpenTask?: (taskId: string) => void;
+  /** The clock waits are measured against; the test pins it. */
+  now?: number;
+};
+
+/**
+ * Queen's drafts and reviews left untouched past her limit (ADR 0249).
+ *
+ * They owe the operator nothing to press: each goes once she touches it or it
+ * moves. So they stay a notice above the list, with no Done, while what the
+ * operator must do is an item in it (`OperatorWaitItem`).
+ */
+export default function OperatorWaitCard({ waits, onOpenTask, now = Date.now() }: Props) {
+  const late = waits.filter((wait) => wait.queen_late);
+  if (late.length === 0) return null;
+  return (
+    <section className="queen-attention-card operator-wait-card" aria-labelledby="queen-late-heading">
+      <div>
+        <p className="eyebrow">Past Queen&apos;s limit</p>
+        <h3 id="queen-late-heading">
+          {late.length === 1 ? "Queen has left 1 task untouched" : `Queen has left ${late.length} tasks untouched`}
+        </h3>
+        <p className="muted">
+          Her limit on a draft or review is 2 hours by day, or an hour after the night ends. Each goes from here once she touches it or it moves.
+        </p>
+        <ul className="operator-wait-list">
+          {late.map((wait) => (
+            <li key={wait.task_id}>
+              <p>
+                <strong>{wait.queen_late?.state === "draft" ? "Draft" : "Review"} untouched for {waitedFor(wait.waiting_since, now)}:</strong> {wait.task_title}
+              </p>
+              <p className="muted">{wait.worker_name ? `${wait.worker_name} · ${wait.needs}` : wait.needs}</p>
+              {onOpenTask && (
+                <div className="operator-wait-actions">
+                  <button type="button" className="secondary-button" onClick={() => onOpenTask(wait.task_id)}>
+                    Open the task
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
   );
 }

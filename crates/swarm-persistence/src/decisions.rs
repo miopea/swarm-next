@@ -1278,6 +1278,12 @@ impl TaskStore {
             images,
             crate::decision_images::now(),
         )?;
+        let how = if action == OPERATOR_DISMISS_ACTION {
+            "dismissed it".to_owned()
+        } else {
+            format!("chose \"{action}\"")
+        };
+        clear_waits_in_its_place(&transaction, id, &how, note)?;
         // The grant, and the whole safety of it is that this is an EQUALITY
         // check rather than a reading of the operator's prose. It fires only
         // when they pressed the button naming the exact command, so what they
@@ -1661,6 +1667,28 @@ fn record_answers(
     Ok(())
 }
 
+/// Clears the operator waits Needs you showed this card in place of, with
+/// what the operator did on it (ADR 0255). `how` completes "the operator …".
+fn clear_waits_in_its_place(
+    transaction: &rusqlite::Transaction<'_>,
+    id: DecisionRequestId,
+    how: &str,
+    note: &str,
+) -> Result<(), TaskStoreError> {
+    let title: String = transaction.query_row(
+        "SELECT title FROM decision_requests WHERE id = ?1",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    let note = note.trim();
+    let answer = if note.is_empty() {
+        format!("On the card \"{title}\", the operator {how}.")
+    } else {
+        format!("On the card \"{title}\", the operator {how}. Their note: {note}")
+    };
+    crate::task_waits::clear_operator_waits_answered_by(transaction, &id.to_string(), &answer)
+}
+
 pub(super) fn write_answer_resolution(
     transaction: &rusqlite::Transaction<'_>,
     id: DecisionRequestId,
@@ -1687,6 +1715,12 @@ pub(super) fn write_answer_resolution(
     if updated != 1 {
         return Err(TaskStoreError::DecisionAlreadyResolved);
     }
+    clear_waits_in_its_place(
+        transaction,
+        id,
+        "answered its questions, and the answers are on the card",
+        note,
+    )?;
     crate::decision_clarification::cancel_queued(transaction, id)?;
     transaction.execute(
         "INSERT INTO decision_deliveries (decision_id, worker_id, state, session_id, delivered_at)
@@ -4955,6 +4989,213 @@ mod tests {
         let task = store.get_task(task_id).unwrap();
         assert_eq!(task.state, swarm_domain::TaskState::Ready);
         assert_eq!(task.assigned_worker_id, Some(worker));
+    }
+
+    /// The wait's needs and answer on `task`'s current block.
+    fn current_wait(store: &TaskStore, task: TaskId) -> (Option<i64>, Option<String>) {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT done_at, answer FROM task_waits WHERE task_id = ?1
+                 ORDER BY block_sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    /// ⚠️ ONE ASK REACHED THE OPERATOR TWICE (ADR 0255). A worker blocked on
+    /// "Waiting on: operator", Queen then filed a card on the same task asking
+    /// for the same thing, and Needs you showed both. The operator answered
+    /// the card and still had to press Done: answering it never touched the
+    /// wait. 18 cards on 13 tasks in the 7 days to 2026-12-12.
+    #[test]
+    fn a_card_filed_on_a_task_waiting_on_the_operator_is_the_one_ask() {
+        for (action, how) in [
+            ("Done", "chose \"Done\""),
+            (OPERATOR_DISMISS_ACTION, "dismissed it"),
+        ] {
+            let store = TaskStore::in_memory().unwrap();
+            let queen = store.ensure_queen("/workspace").unwrap();
+            let (worker, task_id) = parked_fixture(&store);
+            store
+                .transition_task_with_note(
+                    task_id,
+                    swarm_domain::TaskState::Blocked,
+                    "Waiting on: operator\nNeeds: regenerate the five clients in the console",
+                )
+                .unwrap();
+            assert_eq!(
+                store.operator_waits(0).unwrap().len(),
+                1,
+                "the premise: the wait is shown"
+            );
+
+            let actions = vec!["Done".to_owned()];
+            let card = store
+                .create_decision_request(&NewDecisionRequest {
+                    task_id: Some(task_id),
+                    ..request(queen.id, &actions)
+                })
+                .unwrap();
+            assert_eq!(
+                store.operator_waits(0).unwrap()[0].asked_on,
+                Some(card.id.to_string()),
+                "the wait joins the card, the one item while it is pending"
+            );
+
+            store
+                .resolve_decision_request(card.id, action, "All five regenerated.", "inbox")
+                .unwrap();
+            let (done_at, answer) = current_wait(&store, task_id);
+            assert!(
+                done_at.is_some(),
+                "answering the card clears the wait it replaced"
+            );
+            assert_eq!(
+                answer.as_deref(),
+                Some(
+                    format!(
+                        "On the card \"Choose the rollout window\", the operator {how}. \
+                         Their note: All five regenerated."
+                    )
+                    .as_str()
+                )
+            );
+            assert!(
+                store
+                    .resume_cleared_waits(i64::MAX / 2)
+                    .unwrap()
+                    .resumed
+                    .contains(&task_id)
+            );
+            let task = store.get_task(task_id).unwrap();
+            assert_eq!(
+                task.state,
+                swarm_domain::TaskState::Ready,
+                "back to its worker once"
+            );
+            assert_eq!(task.assigned_worker_id, Some(worker));
+        }
+    }
+
+    /// With two cards pending on the task, the wait joins the older, and only
+    /// that card's answer clears it: answering the other leaves it owed, on
+    /// the card it was shown with (ADR 0255).
+    #[test]
+    fn a_wait_joins_the_oldest_card_on_its_task_and_only_its_answer_clears_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        let (_, task_id) = parked_fixture(&store);
+        store
+            .transition_task_with_note(
+                task_id,
+                swarm_domain::TaskState::Blocked,
+                "Waiting on: operator\nNeeds: sign in to the console",
+            )
+            .unwrap();
+        let actions = vec!["Done".to_owned()];
+        let first = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(task_id),
+                ..request(queen.id, &actions)
+            })
+            .unwrap();
+        let second = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(task_id),
+                title: "A second question on the same task",
+                ..request(queen.id, &actions)
+            })
+            .unwrap();
+        assert_eq!(
+            store.operator_waits(0).unwrap()[0].asked_on,
+            Some(first.id.to_string())
+        );
+        store
+            .resolve_decision_request(second.id, "Done", "", "inbox")
+            .unwrap();
+        assert_eq!(current_wait(&store, task_id).0, None, "still owed");
+        assert_eq!(
+            store.operator_waits(0).unwrap()[0].asked_on,
+            Some(first.id.to_string())
+        );
+        store
+            .resolve_decision_request(first.id, "Done", "", "inbox")
+            .unwrap();
+        assert!(current_wait(&store, task_id).0.is_some());
+        assert!(store.operator_waits(0).unwrap().is_empty());
+    }
+
+    /// Answering its questions clears the wait too, and a card withdrawn
+    /// before it was answered leaves the wait shown again (ADR 0255).
+    #[test]
+    fn a_withdrawn_card_gives_the_wait_back_and_an_answered_one_clears_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        let (_, task_id) = parked_fixture(&store);
+        store
+            .transition_task_with_note(
+                task_id,
+                swarm_domain::TaskState::Blocked,
+                "Waiting on: operator\nNeeds: sign in to the console",
+            )
+            .unwrap();
+        let actions = vec!["Done".to_owned()];
+        let withdrawn = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(task_id),
+                ..request(queen.id, &actions)
+            })
+            .unwrap();
+        assert_eq!(
+            store.operator_waits(0).unwrap()[0].asked_on,
+            Some(withdrawn.id.to_string())
+        );
+        store
+            .withdraw_decision_request(withdrawn.id, queen.id, "Asked twice.")
+            .unwrap();
+        assert_eq!(
+            store.operator_waits(0).unwrap()[0].asked_on,
+            None,
+            "withdrawn, the card no longer asks it, so the wait is its own item again"
+        );
+        assert_eq!(
+            current_wait(&store, task_id).0,
+            None,
+            "and it is still owed"
+        );
+
+        let questions = vec![DecisionQuestion {
+            header: "Where".into(),
+            question: "Which console?".into(),
+            options: vec!["Server Pro".into(), "Other".into()],
+            option_descriptions: BTreeMap::new(),
+            multi_select: false,
+        }];
+        let asked = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(task_id),
+                questions: &questions,
+                ..request(queen.id, &[])
+            })
+            .unwrap();
+        assert_eq!(
+            store.operator_waits(0).unwrap()[0].asked_on,
+            Some(asked.id.to_string())
+        );
+        store
+            .answer_decision_request(
+                asked.id,
+                &BTreeMap::from([("Where".to_owned(), vec!["Server Pro".to_owned()])]),
+                "",
+                "inbox",
+            )
+            .unwrap();
+        let (done_at, answer) = current_wait(&store, task_id);
+        assert!(done_at.is_some());
+        assert!(answer.unwrap().contains("answered its questions"));
     }
 
     /// A card already in Needs you carries the old wording until it is
