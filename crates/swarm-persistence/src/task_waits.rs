@@ -383,8 +383,8 @@ pub(crate) use pending_decision_holds;
 /// Whether the worker on the Review task aliased `$task` owes an answer to a
 /// review Queen handed back. The debt is the worker's, and the stalled-work
 /// alarm follows its silence, so Queen is not woken for the task meanwhile.
-/// With her GO (`review_owed_by_worker`), the same reading names the next
-/// move's owner (`NextMoveOwner::derive`).
+/// With her messages that need an answer (`review_owed_by_worker`), the same
+/// reading names the next move's owner (`NextMoveOwner::derive`).
 macro_rules! returned_review_owed {
     ($task:literal) => {
         concat!(
@@ -401,39 +401,39 @@ macro_rules! returned_review_owed {
 }
 pub(crate) use returned_review_owed;
 
-/// Whether the worker on the Review task aliased `$task` owes Queen a report
-/// on her GO: her message to it naming the exact command that merges or
-/// deploys the work (ADR 0203), sent since the task last entered Review, and
-/// not yet followed by any message from that worker to her on the task
-/// (ADR 0254). Until then the merge and the report are the worker's, so the
-/// stalled-work alarm follows the worker and she is not woken for it.
+/// The id of the message from Queen that the worker on the Review task aliased
+/// `$task` still owes an answer to, or NULL: one that needs an answer (ADR
+/// 0269), which every GO does (ADR 0254), sent since the task last entered
+/// Review and not yet followed by any message from that worker to her on the
+/// task. Until then the next move is the worker's.
 ///
-/// The worker's next message hands it back, whatever it says: the merge
-/// done, the head moved, or an answer to a return. So do handing it in
-/// again, reassigning it, and her withdrawing the GO before it is delivered.
-/// Message ids are ordered by time, to the millisecond.
+/// The worker's next message hands it back, whatever it says: the merge done,
+/// the head moved, or an answer. So do handing it in again, reassigning it,
+/// and her withdrawing the message before it is delivered. Message ids are
+/// ordered by time, to the millisecond.
 ///
 /// ⚠️ EVERY REVIEW SHE APPROVED STAYED HERS. On 2026-12-11, 109 of her runs
 /// finished incomplete over a Review she had approved whose merge had not
-/// run, which nothing she could record covered (ADR 0154). The merge was
-/// reported minutes later in nearly every case.
+/// run, which nothing she could record covered (ADR 0154). A plain request did
+/// the same: in the week to 2026-12-12 she sent 562 on Reviews that stayed
+/// hers while the worker owed the answer.
 ///
-/// Her GO's delivery is looked up by its message. Joined instead, the
-/// planner read every delivered message for each Review, which made a read
-/// of the whole board ten times slower on this Hive's database.
-macro_rules! queen_go_owed {
+/// The delivery is looked up by its message. Joined instead, the planner read
+/// every delivered message for each Review, which made a read of the whole
+/// board ten times slower on this Hive's database.
+macro_rules! unanswered_queen_message {
     ($task:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM queen_go_commands go
-                 WHERE go.task_id = ",
+            "(SELECT MAX(ask.id) FROM task_messages ask
+                 WHERE ask.task_id = ",
             $task,
-            ".id AND go.worker_id = ",
+            ".id AND ask.needs_answer = 1 AND ask.recipient_worker_id = ",
             $task,
             ".assigned_worker_id
-                   AND (SELECT go_delivery.state FROM task_message_deliveries go_delivery
-                        WHERE go_delivery.message_id = go.message_id)
+                   AND (SELECT ask_delivery.state FROM task_message_deliveries ask_delivery
+                        WHERE ask_delivery.message_id = ask.id)
                        IN ('queued','dispatching','delivered','uncertain')
-                   AND go.created_at >= COALESCE((SELECT MAX(entry.occurred_at) FROM task_activity entry
+                   AND ask.created_at >= COALESCE((SELECT MAX(entry.occurred_at) FROM task_activity entry
                        WHERE entry.task_id = ",
             $task,
             ".id AND entry.kind = 'state_changed' AND entry.to_state = 'review'), 0)
@@ -442,18 +442,19 @@ macro_rules! queen_go_owed {
             $task,
             ".id AND report.sender = 'worker' AND report.sender_worker_id = ",
             $task,
-            ".assigned_worker_id AND report.id > go.message_id))"
+            ".assigned_worker_id AND report.id > ask.id))"
         )
     };
 }
-pub(crate) use queen_go_owed;
+pub(crate) use unanswered_queen_message;
 
 /// Whether the next move on the Review task aliased `$task` is its worker's:
-/// a review Queen handed back that it has not answered, or a report on her
-/// GO (ADR 0254). Read wherever a Review is kept off Queen's list.
+/// a review Queen handed back that it has not answered, or a message of hers
+/// that needs an answer (ADR 0254, ADR 0269). Read wherever a Review is kept
+/// off Queen's list.
 ///
-/// The GO is read only for a Review, so the projection does not search her
-/// GOs for every task it reads.
+/// Her messages are read only for a Review, so the projection does not search
+/// them for every task it reads.
 macro_rules! review_owed_by_worker {
     ($task:literal) => {
         concat!(
@@ -462,12 +463,33 @@ macro_rules! review_owed_by_worker {
             " OR CASE WHEN ",
             $task,
             ".state = 'review' THEN ",
-            $crate::task_waits::queen_go_owed!($task),
-            " ELSE 0 END)"
+            $crate::task_waits::unanswered_queen_message!($task),
+            " IS NOT NULL ELSE 0 END)"
         )
     };
 }
 pub(crate) use review_owed_by_worker;
+
+/// The id of the message the worker on the Review task aliased `$task` owes an
+/// answer to, or NULL: the request of a review handed back, or else Queen's
+/// message that needs an answer. The stalled-work alarm names what it follows
+/// by it, so a new question is a new observation.
+macro_rules! review_owed_message {
+    ($task:literal) => {
+        concat!(
+            "COALESCE((SELECT returned.request_message_id FROM task_returned_reviews returned
+                 WHERE returned.task_id = ",
+            $task,
+            ".id AND returned.answered_at IS NULL
+                   AND returned.request_worker_id = ",
+            $task,
+            ".assigned_worker_id), ",
+            $crate::task_waits::unanswered_queen_message!($task),
+            ")"
+        )
+    };
+}
+pub(crate) use review_owed_message;
 
 /// Queen has answered a blocked task's worker on it, which is what a wait on
 /// her waits for (ADR 0166). Records her answer on the current wait, in the
@@ -1709,6 +1731,7 @@ mod tests {
                 worker,
                 swarm_domain::WorkerMessagePurpose::AssignedTask,
                 "GO on abc1234.",
+                None,
                 now(&store),
             )
             .unwrap();
@@ -1806,6 +1829,7 @@ mod tests {
                 worker,
                 swarm_domain::WorkerMessagePurpose::AssignedTask,
                 "Platform P1 is the prerequisite now on this task.",
+                None,
                 now(&store),
             )
             .unwrap();
@@ -1846,14 +1870,10 @@ mod tests {
                 now(&store),
             )
             .unwrap();
-        assert_eq!(
-            store.get_task(task).unwrap().next_move_owner,
-            NextMoveOwner::Worker
-        );
-        assert_eq!(
-            store.resume_cleared_waits(now(&store)).unwrap().resumed,
-            [task]
-        );
+        let freed = store.get_task(task).unwrap();
+        assert_eq!(freed.next_move_owner, NextMoveOwner::Worker);
+        let resumed = store.resume_cleared_waits(now(&store)).unwrap().resumed;
+        assert_eq!(resumed, [task]);
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
     }
 
@@ -2619,6 +2639,7 @@ mod tests {
                 worker,
                 swarm_domain::WorkerMessagePurpose::AssignedTask,
                 "Go ahead without the old format.",
+                None,
                 now(&store),
             )
             .unwrap();

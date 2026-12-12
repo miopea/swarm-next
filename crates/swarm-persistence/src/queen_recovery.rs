@@ -1373,6 +1373,7 @@ mod tests {
                 input.identity.worker_id,
                 swarm_domain::WorkerMessagePurpose::AssignedTask,
                 "Continue this fixture task",
+                None,
                 NOW,
             )
             .unwrap();

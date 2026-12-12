@@ -386,6 +386,7 @@ mod tests {
                 hive.worker,
                 swarm_domain::WorkerMessagePurpose::AssignedTask,
                 body,
+                None,
                 10,
             )
         };

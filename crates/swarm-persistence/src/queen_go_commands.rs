@@ -237,6 +237,7 @@ impl TaskStore {
             worker_id,
             WorkerMessagePurpose::AssignedTask,
             &body,
+            Some(true),
             now,
         )?;
         transaction.execute(
@@ -706,5 +707,210 @@ mod tests {
             queens(&moved, now),
             "a GO to the worker it left is no GO to the one it went to"
         );
+    }
+
+    /// Queen's plain message to the fixture's worker.
+    fn says(
+        hive: &Hive,
+        body: &str,
+        needs_answer: Option<bool>,
+        at: i64,
+    ) -> Result<TaskMessage, TaskStoreError> {
+        hive.store.send_queen_worker_message(
+            hive.task,
+            hive.worker,
+            WorkerMessagePurpose::AssignedTask,
+            body,
+            needs_answer,
+            at,
+        )
+    }
+
+    /// ⚠️ A REQUEST LEFT THE REVIEW HERS (ADR 0269). She asked for a read-back
+    /// in a message, the worker owed it, and the Review named her for the
+    /// whole wait. So she says which messages need an answer, and one that
+    /// does hands the Review over exactly as her GO does.
+    #[test]
+    fn a_message_that_needs_an_answer_hands_a_review_to_its_worker() {
+        let hive = hive();
+        in_review(&hive);
+        let now = clock();
+
+        assert!(matches!(
+            says(&hive, "Read the 14 languages back.", None, now - 60),
+            Err(TaskStoreError::QueenMessageAnswerUnsaid)
+        ));
+        assert!(
+            hive.store.task_messages(hive.task).unwrap().is_empty(),
+            "a message that does not say is not sent"
+        );
+
+        let news = says(&hive, "The card ran. FYI.", Some(false), now - 55).unwrap();
+        assert!(!news.needs_answer);
+        assert!(queens(&hive, now), "news leaves the Review hers");
+
+        let ask = says(&hive, "Read them back.", Some(true), now - 50).unwrap();
+        assert!(ask.needs_answer);
+        assert!(!queens(&hive, now), "the read-back is the worker's to make");
+        says(&hive, "Also: the card is closed.", Some(false), now - 45).unwrap();
+        assert!(!queens(&hive, now), "news after it does not take it back");
+
+        hive.store
+            .message_queen_from_worker(hive.task, hive.worker, "All 14 match.", None, now - 40)
+            .unwrap();
+        assert!(queens(&hive, now), "the worker's answer hands it back");
+        assert_eq!(
+            hive.store
+                .task_messages(hive.task)
+                .unwrap()
+                .iter()
+                .map(|message| message.needs_answer)
+                .collect::<Vec<_>>(),
+            [false, true, false, false],
+            "and the history says which message needed one"
+        );
+    }
+
+    /// Only a Review asks her to say. Other work already names who moves it,
+    /// and a second opinion from Scout is no move on the task.
+    #[test]
+    fn only_a_review_asks_whether_a_message_needs_an_answer() {
+        let hive = hive();
+        let now = clock();
+        hive.store
+            .transition_task(hive.task, TaskState::Active)
+            .unwrap();
+        assert!(
+            !says(&hive, "How far are you?", None, now)
+                .unwrap()
+                .needs_answer
+        );
+        hive.store
+            .transition_task(hive.task, TaskState::Review)
+            .unwrap();
+        hive.store
+            .transition_task(hive.task, TaskState::AwaitingRelease)
+            .unwrap();
+        assert!(
+            !says(&hive, "Ship it tonight.", None, now)
+                .unwrap()
+                .needs_answer
+        );
+    }
+
+    /// ⚠️ NOTHING FOLLOWED A WORKER THAT WENT QUIET ON HER GO (ADR 0269). The
+    /// alarm read only reviews she had handed back, so on 2026-12-12 a merged
+    /// Review named its worker for five hours and raised nothing.
+    #[test]
+    fn the_alarm_follows_a_worker_quiet_on_her_message() {
+        let hive = hive();
+        in_review(&hive);
+        let now = clock();
+        let quiet = |at: i64| hive.store.stale_owned_work_candidates(at, 0).unwrap();
+        assert!(
+            quiet(now + 86_400).is_empty(),
+            "a Review of hers is not the worker's"
+        );
+
+        let (go, _) = hive
+            .store
+            .send_queen_go(hive.task, hive.worker, "GO, squash.", MERGE, now)
+            .unwrap();
+        assert!(
+            quiet(now + 86_400).is_empty(),
+            "a message still waiting to be delivered is not the worker's silence"
+        );
+        let claims = hive.store.claim_task_messages(now + 600).unwrap();
+        hive.store
+            .finish_task_message(&claims[0], crate::TaskMessageResult::Delivered, now + 600)
+            .unwrap();
+        let due = now + 600 + 30 * 60;
+        assert!(
+            quiet(due - 1).is_empty(),
+            "half an hour from when it arrived, for checks still running"
+        );
+        let candidates = quiet(due);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].task_id, hive.task);
+        assert_eq!(candidates[0].review_request_id.as_deref(), Some(&*go.id));
+        assert!(
+            hive.store
+                .record_stale_owned_work_attention(
+                    &candidates[0],
+                    due,
+                    0,
+                    crate::BackgroundWorkReading::NoneVisible
+                )
+                .unwrap()
+        );
+        let alarmed = || {
+            hive.store
+                .current_coordinator_attention(due)
+                .unwrap()
+                .iter()
+                .any(|row| row.kind == "stale_owned_work_attention")
+        };
+        assert!(alarmed(), "Queen sees the worker that stopped");
+        assert!(quiet(due).is_empty(), "once for each message");
+
+        hive.store
+            .message_queen_from_worker(hive.task, hive.worker, "Merged.", None, due)
+            .unwrap();
+        assert!(!alarmed(), "and the answer clears it");
+        assert!(quiet(due + 86_400).is_empty());
+    }
+
+    /// Her two hours on a Review start when the worker answers, not when she
+    /// asked. Counted from her question, a Review answered later than that was
+    /// past her limit the moment it came back.
+    #[test]
+    fn her_limit_starts_at_the_answer() {
+        let hive = hive();
+        in_review(&hive);
+        let now = clock();
+        says(&hive, "Read them back.", Some(true), now).unwrap();
+        let answered = now + 5 * 3_600;
+        hive.store
+            .message_queen_from_worker(hive.task, hive.worker, "All match.", None, answered)
+            .unwrap();
+        hive.store
+            .message_queen_from_worker(hive.task, hive.worker, "Any news?", None, answered + 60)
+            .unwrap();
+        let connection = hive.store.connection().unwrap();
+        let late = crate::queen_limits::late_queen_work(&connection, now + 86_400).unwrap();
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].untouched_since, answered, "the first answer");
+    }
+
+    /// A GO already out when this step runs keeps its Review its worker's, and
+    /// no other message is read as a request.
+    #[test]
+    fn the_schema_step_counts_every_go_already_sent() {
+        let hive = hive();
+        in_review(&hive);
+        let now = clock();
+        says(&hive, "The card ran.", Some(false), now - 60).unwrap();
+        hive.store
+            .send_queen_go(hive.task, hive.worker, "GO.", MERGE, now - 50)
+            .unwrap();
+        {
+            let mut connection = hive.store.connection().unwrap();
+            connection
+                .execute_batch("ALTER TABLE task_messages DROP COLUMN needs_answer;")
+                .unwrap();
+            let transaction = connection.transaction().unwrap();
+            crate::messages::migrate_message_answers(&transaction, 262).unwrap();
+            transaction.commit().unwrap();
+        }
+        assert_eq!(
+            hive.store
+                .task_messages(hive.task)
+                .unwrap()
+                .iter()
+                .map(|message| message.needs_answer)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert!(!queens(&hive, now));
     }
 }

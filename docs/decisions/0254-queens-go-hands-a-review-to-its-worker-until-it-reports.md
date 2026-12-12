@@ -5,6 +5,8 @@
 - Decided by: the operator, at a worker's prompt on the evening of
   2026-12-11: "Build it now". Their words on what it is for: when Queen is
   done with something, it should go back to the worker.
+- Amended by: ADR 0269 (a GO is one case of a message that needs an answer, and
+  the stalled-work alarm follows it only since then).
 - Amends: ADR 0241 (what wakes Queen is what her run covers).
 - Builds on: ADR 0203 (Queen's GO allows one exact command), ADR 0224 (her
   GO on a pull request is a review), ADR 0154 (a Review takes no hold).

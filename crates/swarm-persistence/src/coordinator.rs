@@ -111,6 +111,83 @@ macro_rules! last_task_action_source {
     };
 }
 
+/// How long a worker may rest on a message of Queen's that needs an answer
+/// before the stalled-work alarm follows it (ADR 0269). A returned review has
+/// no such allowance: its worker has everything the answer needs. A GO waits
+/// for checks that run on GitHub, and the worker is told to start its next
+/// task meanwhile rather than watch them.
+const QUIET_AFTER_HER_MESSAGE_SECONDS: i64 = 30 * 60;
+
+/// Owned work nothing has changed on: Active work, and a Review whose worker
+/// owes Queen an answer (`review_owed_message!`).
+///
+/// ⚠️ A WORKER SILENT ON HER GO WAS FOLLOWED BY NOTHING. ADR 0254 handed an
+/// approved Review to its worker and said this alarm followed it, but this
+/// read only reviews she had handed back. On 2026-12-12 a worker ran the merge
+/// her GO allowed and never reported it: the Review named that worker for five
+/// hours and raised nothing.
+///
+/// `asked_at` is when her message reached the worker, or 0 for Active work and
+/// for a review handed back, which are timed by the task itself. It is NULL
+/// for a message that has not arrived, which nothing here then matches: there
+/// is nothing yet for the worker to answer.
+const STALE_OWNED_WORK_CANDIDATES_SQL: &str = concat!(
+    "SELECT task.assigned_worker_id, session.session_id, task.id,
+                    task.updated_at,
+                    MAX(0, ?1 - MAX(task.updated_at, COALESCE(acted.acted_at, 0), task.asked_at)),
+                    task.owed_message_id
+             FROM (SELECT held.*, CASE WHEN held.owed_message_id IS NULL THEN 0 ELSE (
+                              SELECT CASE WHEN asked.needs_answer = 1 THEN asked.delivered_at ELSE 0 END
+                              FROM task_messages asked WHERE asked.id = held.owed_message_id) END AS asked_at
+                   FROM (SELECT owned.id, owned.state, owned.assigned_worker_id, owned.updated_at,
+                                CASE WHEN owned.state = 'review' THEN ",
+    crate::task_waits::review_owed_message!("owned"),
+    " END AS owed_message_id
+                         FROM tasks owned WHERE owned.state IN ('active','review')) held) task
+             JOIN worker_profiles worker
+               ON worker.id = task.assigned_worker_id AND worker.archived_at IS NULL
+             JOIN worker_sessions session
+               ON session.worker_id = worker.id AND session.ended_at IS NULL
+             -- updated_at ALONE MISSES THE ONE THING A WORKING WORKER DOES.
+             -- Transitions move it; amendments do not. So a worker steadily
+             -- recording progress on an Active task -- the behaviour the board
+             -- asks for -- read as untouched for as long as it kept doing it.
+             -- Same blind spot the unstarted-work flag had, same answer.
+             LEFT JOIN ",
+    last_task_action_source!(),
+    " acted
+               ON acted.task_id = task.id
+             WHERE (task.state = 'active' OR (task.owed_message_id IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM task_prerequisites p LEFT JOIN tasks upstream ON upstream.id=p.prerequisite_id
+                     WHERE p.task_id=task.id AND (upstream.id IS NULL OR upstream.removed_at IS NOT NULL OR upstream.state!='completed'))))
+               AND MAX(task.updated_at, COALESCE(acted.acted_at, 0), task.asked_at)
+                   + CASE WHEN task.asked_at > 0 THEN MAX(?2, ?4) ELSE ?2 END <= ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM worker_engagements engagement
+                   WHERE engagement.worker_id = worker.id AND engagement.expires_at > ?1
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM coordinator_actions action
+                   WHERE action.kind = 'stale_owned_work_attention'
+                     AND action.task_id = task.id AND action.worker_id = worker.id
+                     AND action.session_id = session.session_id
+                     AND action.evidence_revision = task.updated_at
+                     AND (task.state = 'active' OR action.idempotency_key =
+                         'stale-owned-work:' || task.id || ':' || worker.id || ':' || session.session_id || ':' || task.updated_at || ':' || task.owed_message_id)
+               )
+               -- Work stops changing while its answer is with the operator, and
+               -- that is the system working rather than a fault. Reporting it as
+               -- unchanged sends the operator to look at a worker that is
+               -- already waiting on them.
+               AND NOT EXISTS (
+                   SELECT 1 FROM decision_requests decision
+                   WHERE decision.id IN (SELECT decision_id FROM task_decision_membership WHERE task_id=task.id)
+                     AND decision.state = 'pending'
+               )
+             ORDER BY MAX(task.updated_at, COALESCE(acted.acted_at, 0), task.asked_at),
+                      task.id LIMIT ?3"
+);
+
 /// Delivered Ready work that nobody has acted on since the briefing landed.
 ///
 /// Lifted out of the function body because the reasoning in it is longer
@@ -305,14 +382,11 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                        AND NOT EXISTS (SELECT 1 FROM decision_requests decision
                            WHERE decision.id IN (SELECT decision_id FROM task_decision_membership WHERE task_id=task.id)
                              AND decision.state = 'pending')
-                       AND (task.state = 'active' OR (task.state = 'review' AND EXISTS (
-                           SELECT 1 FROM task_returned_reviews review
-                           WHERE review.task_id = task.id AND review.answered_at IS NULL
-                             AND review.request_worker_id = task.assigned_worker_id
-                             AND action.idempotency_key = 'stale-owned-work:' || task.id || ':' || worker.id || ':' || session.session_id || ':' || task.updated_at || ':' || review.request_message_id
+                       AND (task.state = 'active' OR (task.state = 'review'
+                             AND action.idempotency_key = 'stale-owned-work:' || task.id || ':' || worker.id || ':' || session.session_id || ':' || task.updated_at || ':' || ", crate::task_waits::review_owed_message!("task"), "
                              AND NOT EXISTS (SELECT 1 FROM task_prerequisites p LEFT JOIN tasks upstream ON upstream.id=p.prerequisite_id
                                  WHERE p.task_id=task.id AND (upstream.id IS NULL OR upstream.removed_at IS NOT NULL OR upstream.state!='completed'))
-                       ))) AND session.ended_at IS NULL)
+                       )) AND session.ended_at IS NULL)
                    -- Clears itself the moment a brief is confirmed delivered,
                    -- so redelivering the work is the whole fix and nothing has
                    -- to be dismissed by hand.
@@ -484,6 +558,7 @@ pub struct StaleOwnedWorkCandidate {
     pub task_id: TaskId,
     pub task_revision: i64,
     pub age_seconds: i64,
+    /// On a Review, Queen's message its worker owes an answer to.
     pub review_request_id: Option<String>,
 }
 
@@ -1589,66 +1664,15 @@ impl TaskStore {
         minimum_age_seconds: i64,
     ) -> Result<Vec<StaleOwnedWorkCandidate>, TaskStoreError> {
         let connection = self.connection()?;
-        let mut statement = connection.prepare(concat!(
-            "SELECT task.assigned_worker_id, session.session_id, task.id,
-                    task.updated_at,
-                    MAX(0, ?1 - MAX(task.updated_at, COALESCE(acted.acted_at, 0))),
-                    CASE WHEN task.state = 'review' THEN (
-                        SELECT review.request_message_id FROM task_returned_reviews review
-                        WHERE review.task_id = task.id AND review.answered_at IS NULL
-                          AND review.request_worker_id = task.assigned_worker_id
-                    ) END
-             FROM tasks task
-             JOIN worker_profiles worker
-               ON worker.id = task.assigned_worker_id AND worker.archived_at IS NULL
-             JOIN worker_sessions session
-               ON session.worker_id = worker.id AND session.ended_at IS NULL
-             -- updated_at ALONE MISSES THE ONE THING A WORKING WORKER DOES.
-             -- Transitions move it; amendments do not. So a worker steadily
-             -- recording progress on an Active task -- the behaviour the board
-             -- asks for -- read as untouched for as long as it kept doing it.
-             -- Same blind spot the unstarted-work flag had, same answer.
-             LEFT JOIN ",
-            last_task_action_source!(),
-            " acted
-               ON acted.task_id = task.id
-             WHERE (task.state = 'active' OR (task.state = 'review' AND EXISTS (
-                 SELECT 1 FROM task_returned_reviews review
-                 WHERE review.task_id = task.id AND review.answered_at IS NULL
-                   AND review.request_worker_id = task.assigned_worker_id
-                   AND NOT EXISTS (SELECT 1 FROM task_prerequisites p LEFT JOIN tasks upstream ON upstream.id=p.prerequisite_id
-                       WHERE p.task_id=task.id AND (upstream.id IS NULL OR upstream.removed_at IS NOT NULL OR upstream.state!='completed'))
-             )))
-               AND MAX(task.updated_at, COALESCE(acted.acted_at, 0)) + ?2 <= ?1
-               AND NOT EXISTS (
-                   SELECT 1 FROM worker_engagements engagement
-                   WHERE engagement.worker_id = worker.id AND engagement.expires_at > ?1
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM coordinator_actions action
-                   WHERE action.kind = 'stale_owned_work_attention'
-                     AND action.task_id = task.id AND action.worker_id = worker.id
-                     AND action.session_id = session.session_id
-                     AND action.evidence_revision = task.updated_at
-                     AND (task.state = 'active' OR action.idempotency_key =
-                         'stale-owned-work:' || task.id || ':' || worker.id || ':' || session.session_id || ':' || task.updated_at || ':' ||
-                         (SELECT review.request_message_id FROM task_returned_reviews review WHERE review.task_id = task.id))
-               )
-               -- Work stops changing while its answer is with the operator, and
-               -- that is the system working rather than a fault. Reporting it as
-               -- unchanged sends the operator to look at a worker that is
-               -- already waiting on them.
-               AND NOT EXISTS (
-                   SELECT 1 FROM decision_requests decision
-                   WHERE decision.id IN (SELECT decision_id FROM task_decision_membership WHERE task_id=task.id)
-                     AND decision.state = 'pending'
-               )
-             ORDER BY MAX(task.updated_at, COALESCE(acted.acted_at, 0)),
-                      task.id LIMIT ?3"
-        ))?;
+        let mut statement = connection.prepare(STALE_OWNED_WORK_CANDIDATES_SQL)?;
         statement
             .query_map(
-                params![now, minimum_age_seconds, MAX_STALE_CANDIDATES],
+                params![
+                    now,
+                    minimum_age_seconds,
+                    MAX_STALE_CANDIDATES,
+                    QUIET_AFTER_HER_MESSAGE_SECONDS
+                ],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -1718,18 +1742,15 @@ impl TaskStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let still_current: bool = transaction.query_row(
-            "SELECT EXISTS(
+            concat!("SELECT EXISTS(
                  SELECT 1 FROM tasks task
                  JOIN worker_sessions session
                    ON session.worker_id = task.assigned_worker_id AND session.ended_at IS NULL
-                 WHERE task.id = ?1 AND ((task.state = 'active' AND ?7 IS NULL) OR (task.state = 'review' AND EXISTS (
-                     SELECT 1 FROM task_returned_reviews review
-                     WHERE review.task_id = task.id AND review.answered_at IS NULL
-                       AND review.request_worker_id = task.assigned_worker_id
-                       AND review.request_message_id = ?7
-                       AND NOT EXISTS (SELECT 1 FROM task_prerequisites p LEFT JOIN tasks upstream ON upstream.id=p.prerequisite_id
-                           WHERE p.task_id=task.id AND (upstream.id IS NULL OR upstream.removed_at IS NOT NULL OR upstream.state!='completed'))
-                 )))
+                 WHERE task.id = ?1 AND ((task.state = 'active' AND ?7 IS NULL) OR (task.state = 'review'
+                     AND ", crate::task_waits::review_owed_message!("task"), " = ?7
+                     AND NOT EXISTS (SELECT 1 FROM task_prerequisites p LEFT JOIN tasks upstream ON upstream.id=p.prerequisite_id
+                         WHERE p.task_id=task.id AND (upstream.id IS NULL OR upstream.removed_at IS NOT NULL OR upstream.state!='completed'))
+                 ))
                    AND task.assigned_worker_id = ?2 AND task.updated_at = ?3
                    AND session.session_id = ?4 AND task.updated_at + ?5 <= ?6
                    AND NOT EXISTS (
@@ -1742,7 +1763,7 @@ impl TaskStore {
                        WHERE engagement.worker_id = task.assigned_worker_id
                          AND engagement.expires_at > ?6
                    )
-             )",
+             )"),
             params![
                 candidate.task_id.to_string(),
                 candidate.worker_id.to_string(),

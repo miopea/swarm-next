@@ -162,6 +162,34 @@ pub struct TaskMessage {
     /// holds it this way. It does not mean it will arrive soon.
     #[serde(default)]
     pub held_behind: Option<HeldBehindTask>,
+    /// Queen waits for the worker's answer to it (ADR 0269). On a Review the
+    /// next move is the worker's until its next message to her on the task.
+    /// Her GO always needs one: the report (ADR 0254).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_answer: bool,
+}
+
+/// Records which of Queen's messages need an answer (ADR 0269).
+///
+/// Every GO already sent needs one, as it did before this step, so a Review
+/// whose merge is out now stays its worker's. No other message said.
+pub(crate) fn migrate_message_answers(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    crate::add_column_once(
+        transaction,
+        "task_messages",
+        "needs_answer",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (needs_answer IN (0, 1))",
+        version,
+    )?;
+    transaction.execute(
+        "UPDATE task_messages SET needs_answer = 1
+         WHERE id IN (SELECT message_id FROM queen_go_commands)",
+        [],
+    )?;
+    Ok(())
 }
 
 /// The Active task a message waits behind: it arrives once this leaves Active.
@@ -278,7 +306,8 @@ pub(super) const MESSAGE_COLUMNS: &str = concat!(
             (SELECT resolution_reason FROM task_message_deliveries WHERE message_id = m.id), ",
     held_behind_active_task!("id"),
     ", ",
-    held_behind_active_task!("title")
+    held_behind_active_task!("title"),
+    ", m.needs_answer"
 );
 
 impl TaskStore {
@@ -292,6 +321,10 @@ impl TaskStore {
     /// so a Scout that becomes occupied after admission is held rather than
     /// interrupted.
     ///
+    /// `needs_answer` is whether the worker owes her something after reading
+    /// it. On a Review she must say, and true hands it the next move until it
+    /// answers (ADR 0269).
+    ///
     /// # Errors
     /// Returns a specific routing refusal or the normal message validation and
     /// persistence errors. No message is inserted on refusal.
@@ -301,12 +334,20 @@ impl TaskStore {
         worker_id: WorkerId,
         purpose: WorkerMessagePurpose,
         body: &str,
+        needs_answer: Option<bool>,
         now: i64,
     ) -> Result<TaskMessage, TaskStoreError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction()?;
-        let message =
-            Self::insert_queen_worker_message(&tx, task_id, worker_id, purpose, body, now)?;
+        let message = Self::insert_queen_worker_message(
+            &tx,
+            task_id,
+            worker_id,
+            purpose,
+            body,
+            needs_answer,
+            now,
+        )?;
         tx.commit()?;
         Ok(message)
     }
@@ -320,6 +361,7 @@ impl TaskStore {
         worker_id: WorkerId,
         purpose: WorkerMessagePurpose,
         body: &str,
+        needs_answer: Option<bool>,
         now: i64,
     ) -> Result<TaskMessage, TaskStoreError> {
         let task: Option<(Option<String>, String)> = tx
@@ -344,6 +386,14 @@ impl TaskStore {
             WorkerMessagePurpose::AssignedTask => {
                 if assigned_worker.as_deref() != Some(worker_id_text.as_str()) {
                     return Err(TaskStoreError::QueenMessageRecipientNotAssigned);
+                }
+                // ⚠️ SAYING IT AFTERWARDS CHANGED NOTHING. The reply to every
+                // message on a Review told her a message hands nothing back,
+                // and in the week to 2026-12-12 she sent 562 all the same,
+                // about three in four asking for something. Asked before it is
+                // sent, she chooses.
+                if state == "review" && needs_answer.is_none() {
+                    return Err(TaskStoreError::QueenMessageAnswerUnsaid);
                 }
             }
             WorkerMessagePurpose::ScoutSecondOpinion => {
@@ -397,7 +447,7 @@ impl TaskStore {
             WorkerMessagePurpose::ScoutSecondOpinion => None,
         };
         let told = undo.map(|_| crate::queen_undos::with_report_line(body));
-        let message = Self::insert_task_message(
+        let mut message = Self::insert_task_message(
             tx,
             task_id,
             MessageEnd::queen(),
@@ -405,6 +455,13 @@ impl TaskStore {
             told.as_deref().unwrap_or(body),
             now,
         )?;
+        if purpose == WorkerMessagePurpose::AssignedTask && needs_answer == Some(true) {
+            tx.execute(
+                "UPDATE task_messages SET needs_answer = 1 WHERE id = ?1",
+                [&message.id],
+            )?;
+            message.needs_answer = true;
+        }
         if let Some(broke) = undo {
             crate::queen_undos::record_ask(tx, task_id, worker_id, broke, now)?;
         }
@@ -657,6 +714,8 @@ pub struct TaskMessageDispatch {
     /// confirmed, when this is that write being sent again. The recipient may
     /// already have it (ADR 0173).
     pub repeats_write: Option<String>,
+    /// Queen waits for the recipient's answer to it (ADR 0269).
+    pub needs_answer: bool,
 }
 
 impl TaskStore {
@@ -696,7 +755,8 @@ impl TaskStore {
                     CASE WHEN m.sender = 'swarm' THEN 'Swarm' ELSE COALESCE(sender.name, 'Queen') END,
                     m.body, recipient.id,
                     CASE WHEN delivery.resolution_reason = '{redelivered}'
-                         THEN delivery.claim_id END
+                         THEN delivery.claim_id END,
+                    m.needs_answer
              FROM task_messages m
              JOIN task_message_deliveries delivery ON delivery.message_id = m.id
              JOIN tasks task ON task.id = m.task_id AND task.removed_at IS NULL
@@ -739,6 +799,7 @@ impl TaskStore {
                     recipient_worker_id: WorkerId::from_str(&row.get::<_, String>(7)?)
                         .map_err(|_| rusqlite::Error::InvalidQuery)?,
                     repeats_write: row.get(8)?,
+                    needs_answer: row.get(9)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -826,6 +887,7 @@ pub(super) fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task
             (Some(task_id), Some(title)) => Some(HeldBehindTask { task_id, title }),
             _ => None,
         },
+        needs_answer: row.get(16)?,
     })
 }
 
@@ -1068,6 +1130,7 @@ mod tests {
             worker,
             WorkerMessagePurpose::AssignedTask,
             "GO to merge.",
+            None,
             1_000,
         );
 
@@ -1092,6 +1155,7 @@ mod tests {
                 worker,
                 WorkerMessagePurpose::AssignedTask,
                 "GO to merge.",
+                None,
                 1_001,
             )
             .unwrap();
@@ -1117,6 +1181,7 @@ mod tests {
                 worker,
                 WorkerMessagePurpose::AssignedTask,
                 "Which evidence is still missing?",
+                None,
                 1_000,
             )
             .unwrap();
@@ -1125,6 +1190,7 @@ mod tests {
             other.id,
             WorkerMessagePurpose::AssignedTask,
             "Take over this worker's thread.",
+            None,
             1_001,
         );
 
@@ -1143,6 +1209,16 @@ mod tests {
     fn a_second_opinion_reaches_only_an_available_managed_scout() {
         let (store, task, worker) = hive();
         store.assign_task_to_worker(task, worker).unwrap();
+        let ask = |scout: WorkerId, at: i64| {
+            store.send_queen_worker_message(
+                task,
+                scout,
+                WorkerMessagePurpose::ScoutSecondOpinion,
+                "Give this a second look.",
+                None,
+                at,
+            )
+        };
         let lookalike = store
             .create_worker(
                 "Scout",
@@ -1153,13 +1229,7 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            store.send_queen_worker_message(
-                task,
-                lookalike.id,
-                WorkerMessagePurpose::ScoutSecondOpinion,
-                "Give this a second look.",
-                10,
-            ),
+            ask(lookalike.id, 10),
             Err(TaskStoreError::ScoutSecondOpinionRequiresManagedScout)
         ));
         store
@@ -1181,13 +1251,7 @@ mod tests {
             .unwrap();
         assert_eq!(scout.id, project_root.id);
         assert!(matches!(
-            store.send_queen_worker_message(
-                task,
-                scout.id,
-                WorkerMessagePurpose::ScoutSecondOpinion,
-                "Give this a second look.",
-                11,
-            ),
+            ask(scout.id, 11),
             Err(TaskStoreError::ScoutSecondOpinionScoutSleeping)
         ));
 
@@ -1197,13 +1261,7 @@ mod tests {
             .renew_worker_engagement(session, None, 12, 20)
             .unwrap();
         assert!(matches!(
-            store.send_queen_worker_message(
-                task,
-                scout.id,
-                WorkerMessagePurpose::ScoutSecondOpinion,
-                "Give this a second look.",
-                13,
-            ),
+            ask(scout.id, 13),
             Err(TaskStoreError::ScoutSecondOpinionOperatorEngaged)
         ));
 
@@ -1218,28 +1276,14 @@ mod tests {
             .transition_task(scout_task.id, TaskState::Active)
             .unwrap();
         assert!(matches!(
-            store.send_queen_worker_message(
-                task,
-                scout.id,
-                WorkerMessagePurpose::ScoutSecondOpinion,
-                "Give this a second look.",
-                33,
-            ),
+            ask(scout.id, 33),
             Err(TaskStoreError::ScoutSecondOpinionActiveWork)
         ));
 
         store
             .transition_task(scout_task.id, TaskState::Review)
             .unwrap();
-        store
-            .send_queen_worker_message(
-                task,
-                scout.id,
-                WorkerMessagePurpose::ScoutSecondOpinion,
-                "Give this a second look.",
-                34,
-            )
-            .unwrap();
+        ask(scout.id, 34).unwrap();
         assert_eq!(
             store.task_messages(task).unwrap().len(),
             1,
@@ -1279,6 +1323,7 @@ mod tests {
                 scout.id,
                 WorkerMessagePurpose::ScoutSecondOpinion,
                 "Give this a second look.",
+                None,
                 10,
             )
             .unwrap();

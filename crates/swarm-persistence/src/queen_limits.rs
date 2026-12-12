@@ -51,14 +51,20 @@ pub(crate) struct LateQueenWork {
 /// Queen's drafts and reviews: the drafts and reviews on her list
 /// (`ACTIONABLE_TASKS`), less any a pending decision holds, since its card is
 /// the wait. `since` is when it was last hers afresh: its last change, the
-/// answer to a review she handed back, a prerequisite's finish, a decision's
-/// answer, or her own last activity or message on it. A review receipt she
+/// answer to a review she handed back or to a message of hers that needed one
+/// (ADR 0269), a prerequisite's finish, a decision's answer, or her own last
+/// activity or message on it. A review receipt she
 /// records writes activity, so it counts.
 const QUEEN_DRAFTS_AND_REVIEWS: &str = concat!(
     "SELECT task.id, task.title, task.state, worker.name,
          MAX(task.updated_at,
              COALESCE((SELECT MAX(returned.answered_at) FROM task_returned_reviews returned
                        WHERE returned.task_id = task.id), 0),
+             COALESCE((SELECT MIN(report.created_at) FROM task_messages report
+                       WHERE report.task_id = task.id AND report.sender = 'worker'
+                         AND report.sender_worker_id = task.assigned_worker_id
+                         AND report.id > (SELECT MAX(ask.id) FROM task_messages ask
+                             WHERE ask.task_id = task.id AND ask.needs_answer = 1)), 0),
              COALESCE((SELECT MAX(upstream.updated_at) FROM task_prerequisites gate
                        JOIN tasks upstream ON upstream.id = gate.prerequisite_id
                        WHERE gate.task_id = task.id), 0),

@@ -8,6 +8,8 @@
 - Amends: ADR 0082 (evidence-backed review coverage), on which states an
   external condition covers. Amends ADR 0076 (explicit task prerequisites), on
   which states a prerequisite takes off Queen's list.
+- Amended by: ADR 0269 (a message that says it needs an answer does hand a
+  Review to its worker).
 
 ## Context
 
