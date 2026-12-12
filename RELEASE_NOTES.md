@@ -109,6 +109,12 @@ Nothing already stored changes.
   that come last. Take their date off, have Queen wake another worker, keep
   every date, or answer with a new day. Nothing changes until you answer, and
   the card goes by itself when the work fits again.
+- A task blocked on another now says what it needs from it, and the board
+  shows that beside the link. Queen and workers can no longer block a task
+  only because another one should go first. That work stays Ready, where
+  whoever is free can be handed it. Where workers share a repository, shared
+  work that matters more now goes before a resting worker's own Ready tasks.
+  Holding one small task used to keep all shared work away from that worker.
 
 ### Fixes
 

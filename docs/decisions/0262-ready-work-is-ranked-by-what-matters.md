@@ -128,7 +128,8 @@ Each comes as its own change:
   step in the ranking (added by ADR 0263);
 - a warning when due work will not fit the rate a repository finishes at (added
   by ADR 0264);
-- asking why when a task is blocked on another only to order it.
+- asking why when a task is blocked on another only to order it (added by ADR
+  0265).
 
 ## Tests
 
