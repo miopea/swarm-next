@@ -5,6 +5,8 @@
 - Decided by: the operator (2026-11-22), answering "Revised scopes": a read
   link that only Queen or the operator sets, the way prerequisites work,
   instead of letting a worker read any task its own task names.
+- Amended by: ADR 0282. Holding a Check also opens the task it checks, and
+  holding a failed Check's follow-up opens both. The board names them.
 
 ## Context
 

@@ -17,6 +17,9 @@
   a pass before its time cites the operator's answer on a card on the Check.
 - Amended by: ADR 0261. A Check whose task closes with no deployment that
   starts it counts from the closing, or closes with an abandoned task.
+- Amended by: ADR 0282. Where workers share the repository, a due Check and
+  the follow-up of a failed one go to whoever is free. A fourth line, "Stays
+  with me:", keeps the Check with the worker that did the work.
 
 ## Context
 

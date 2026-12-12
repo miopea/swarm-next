@@ -215,9 +215,11 @@ impl TaskStore {
         Ok(links)
     }
 
-    /// Whether this worker holds, or finished, a task with a read link to
-    /// `task`. A read link is the only way it opens another task this way, and
-    /// only Queen or the operator sets one.
+    /// Whether this worker holds, or finished, a task that lets it read
+    /// `task`. Two things do: a read link, which only Queen or the operator
+    /// sets, and a Check. Any worker of a shared repository may take a Check
+    /// (ADR 0282), so its holder reads the task it checks, and the holder of a
+    /// failed Check's follow-up reads both.
     ///
     /// # Errors
     /// Returns an error when persistence is unavailable.
@@ -231,6 +233,13 @@ impl TaskStore {
                  JOIN tasks holder ON holder.id = link.task_id
                  JOIN tasks readable ON readable.id = link.readable_task_id
                  WHERE link.readable_task_id = ?1
+                   AND holder.assigned_worker_id = ?2
+                   AND holder.removed_at IS NULL
+                   AND readable.removed_at IS NULL)
+                 OR EXISTS(SELECT 1 FROM task_checks chk
+                 JOIN tasks holder ON holder.id IN (chk.task_id, chk.follow_up_task_id)
+                 JOIN tasks readable ON readable.id IN (chk.checks_task_id, chk.task_id)
+                 WHERE readable.id = ?1
                    AND holder.assigned_worker_id = ?2
                    AND holder.removed_at IS NULL
                    AND readable.removed_at IS NULL)",
