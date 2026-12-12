@@ -765,6 +765,44 @@ impl AgentBridge {
             }
         }
     }
+
+    /// Says whether the operator lets this worker's prompt pass without asking
+    /// them, and records it when they do (ADR 0276).
+    ///
+    /// Anything but a plain yes leaves the prompt with a person, so every
+    /// failure here asks.
+    pub fn ask_prompt_pass(&self, headers: &HeaderMap, body: &[u8]) -> Response {
+        let principal = match self.authenticate(headers) {
+            Ok(principal) => principal,
+            Err(AgentBridgeError::Unauthorized) => return StatusCode::UNAUTHORIZED.into_response(),
+            Err(error) => {
+                tracing::error!(message = %error, "prompt pass authentication failed");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        let Ok(request) = serde_json::from_slice::<PromptPassRequest>(body) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        match self
+            .tasks
+            .prompt_passes_unasked(principal, request.id, &request.tool, now_seconds())
+        {
+            Ok(passes) => {
+                if passes {
+                    tracing::info!(
+                        worker_id = %principal.worker_id,
+                        tool = %request.tool,
+                        "a worker's prompt passes: the operator lets this kind pass"
+                    );
+                }
+                axum::Json(json!({ "passes": passes })).into_response()
+            }
+            Err(error) => {
+                tracing::error!(message = %error, "a prompt pass could not be read");
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
+    }
 }
 
 /// What a worker reads with the no Swarm gives a prompt nobody answered (ADR
@@ -846,6 +884,14 @@ struct UnansweredPromptRequest {
     id: swarm_domain::PromptAnswerId,
     tool: String,
     asked_at: i64,
+}
+
+/// What a worker's grant mod asks as a prompt opens: the tool's name, never
+/// what it was asked to do.
+#[derive(Deserialize)]
+struct PromptPassRequest {
+    id: swarm_domain::PromptAnswerId,
+    tool: String,
 }
 
 pub async fn handle(
@@ -21236,6 +21282,63 @@ prefix"
                 .contains("reconcile it with swarm_reconcile_task_message"),
             "{content}"
         );
+    }
+
+    /// ADR 0276: a worker's mod asks with the worker's own credential, and a
+    /// prompt passes only while the operator's switch for its kind is on.
+    #[tokio::test]
+    async fn a_prompt_passes_through_the_route_only_while_its_switch_is_on() {
+        use swarm_domain::PromptPassKind::{ArtifactReads, ReadOnlyCommands};
+        let (bridge, store, _queen_id, worker_id, directory) = setup();
+        let token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let app = crate::router(
+            crate::AppState::default()
+                .with_task_store(store.clone())
+                .with_agent_configuration(
+                    directory.path().to_path_buf(),
+                    "http://127.0.0.1:8876/mcp",
+                ),
+        );
+        let ask = |token: Option<&str>, body: String| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(format!("/mcp{}", swarm_terminal::PROMPT_PASS_PATH_SUFFIX))
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(token) = token {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            app.clone().oneshot(request.body(Body::from(body)).unwrap())
+        };
+        let prompt = |tool: &str| {
+            json!({ "id": swarm_domain::PromptAnswerId::new(), "tool": tool }).to_string()
+        };
+        let passes = async |tool: &str| {
+            let answer = ask(Some(&token), prompt(tool)).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK, "{tool}");
+            response_json(answer).await["passes"].as_bool().unwrap()
+        };
+
+        let unknown = ask(None, prompt("Artifact (read)")).await.unwrap();
+        assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
+        let unread = ask(Some(&token), "not json".into()).await.unwrap();
+        assert_eq!(unread.status(), StatusCode::BAD_REQUEST);
+
+        store.set_prompt_pass(ArtifactReads, true, 10).unwrap();
+        assert!(
+            !passes("Artifact (read)").await,
+            "a worker with no session has no prompt open"
+        );
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        assert!(passes("Artifact (read)").await);
+        for asks in ["Bash", "Artifact (publish)", "AskUserQuestion"] {
+            assert!(!passes(asks).await, "{asks}");
+        }
+        store.set_prompt_pass(ReadOnlyCommands, true, 11).unwrap();
+        assert!(passes("Bash").await);
+        store.set_prompt_pass(ArtifactReads, false, 12).unwrap();
+        assert!(!passes("Artifact (list)").await);
     }
 
     /// ADR 0275: a worker's helper reports the prompt nobody answered with the

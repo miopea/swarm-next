@@ -71,6 +71,7 @@ pub use independent_checks::{IndependentCheckRecording, IndependentCheckResult};
 pub use must_not_touch::{MustNotTouchChange, TaskFiling};
 pub use workspace_correction::WorkspaceCorrection;
 mod permission_prompts;
+mod prompt_passes;
 mod queen_grants;
 mod queen_limits;
 mod queen_releases;
@@ -81,6 +82,7 @@ mod ready_order;
 mod unanswered_prompts;
 mod worker_word;
 pub use permission_prompts::{PermissionPrompt, SeenPrompt, StoppedWorker};
+pub use prompt_passes::PromptPass;
 pub use unanswered_prompts::UnansweredPrompt;
 pub use worker_word::{
     MAX_WORD_CHANGE_CHARS, MAX_WORD_CHANGES, MAX_WORD_DOUBT_CHARS, NamedWorker, OpenWord,
@@ -673,7 +675,9 @@ const HELD_SPARE_WORKERS_SCHEMA_MARKER: i64 = 263;
 const WORKER_WORD_SCHEMA_MARKER: i64 = 264;
 /// The prompts Swarm answered no, and when it answers an open one (ADR 0275).
 const UNANSWERED_PROMPTS_SCHEMA_MARKER: i64 = 265;
-const CURRENT_SCHEMA_VERSION: i64 = UNANSWERED_PROMPTS_SCHEMA_MARKER;
+/// The prompts the operator lets pass without asking them (ADR 0276).
+const PROMPT_PASSES_SCHEMA_MARKER: i64 = 266;
+const CURRENT_SCHEMA_VERSION: i64 = PROMPT_PASSES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5669,6 +5673,9 @@ fn migrate_daily_notice_schema_steps(
             transaction,
             UNANSWERED_PROMPTS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < PROMPT_PASSES_SCHEMA_MARKER {
+        crate::prompt_passes::migrate_prompt_passes(transaction, PROMPT_PASSES_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12618,6 +12625,14 @@ mod tests {
                 DROP TABLE unanswered_prompts;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'unanswered_prompts')",
+        },
+        // The prompts the operator lets pass (ADR 0276).
+        SchemaStep {
+            table: "prompt_pass_settings",
+            artifact: "",
+            undo_sql: "DROP TABLE passed_prompts; DROP TABLE prompt_pass_settings;",
+            probe_sql: "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table'
+                AND name IN ('prompt_pass_settings', 'passed_prompts')",
         },
     ];
 

@@ -12,6 +12,8 @@
   ADR's revisit condition asks a new ADR and threat model for.
 - Amended by: ADR 0275. The mod also answers no to a permission prompt nobody
   has answered in 30 minutes. It grants nothing by it.
+- Amended by: ADR 0276. The mod answers yes to a prompt of a kind the operator
+  switched on in Settings.
 
 ## Context
 

@@ -76,6 +76,8 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
     keywords: ["ticket updates", "queen posts ticket updates", "jira", "reply", "comment", "post", "requester", "needs information"] },
   { id: "settings-task-reads", section: "settings-authority", title: "Task reads",
     keywords: ["task reads", "production reads", "read production", "read-only", "query", "logs", "auto mode", "refused", "allow this command", "command request"] },
+  { id: "settings-prompt-passes", section: "settings-authority", title: "Permission prompts",
+    keywords: ["permission prompts", "prompt", "permission", "artifact", "read artifact", "list artifacts", "read-only command", "allow", "ask me", "without asking", "30 minutes"] },
   // Read-only. Each worker's access is still set in its own editor on the
   // roster; this is the one place that shows who holds any.
   { id: "settings-worker-access", section: "settings-authority", title: "Worker access",

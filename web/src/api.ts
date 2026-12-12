@@ -3103,6 +3103,24 @@ export async function setTaskReads(operatorToken: string, enabled: boolean): Pro
   return response.json() as Promise<TaskReads>;
 }
 
+/** A kind of permission prompt the operator can let pass without asking them (ADR 0276). */
+export type PromptPassKind = "artifact_reads" | "read_only_commands";
+export type PromptPasses = Record<PromptPassKind, { enabled: boolean; passed_in_7_days: number }>;
+
+export async function fetchPromptPasses(operatorToken: string, signal?: AbortSignal): Promise<PromptPasses> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/runtime/prompt-passes", { signal });
+  return response.json() as Promise<PromptPasses>;
+}
+
+export async function setPromptPass(operatorToken: string, kind: PromptPassKind, enabled: boolean): Promise<PromptPasses> {
+  const response = await authenticatedFetch(operatorToken, `/api/v1/runtime/prompt-passes/${kind}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  return response.json() as Promise<PromptPasses>;
+}
+
 /** One of Swarm's own skills, who it serves, and whether the operator left it on (ADR 0191). */
 export type WorkerSkill = { name: string; summary: string; roles: ("queen" | "worker")[]; enabled: boolean };
 export type WorkerSkills = { skills: WorkerSkill[] };

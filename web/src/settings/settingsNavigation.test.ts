@@ -64,10 +64,10 @@ test("an older anchor still opens the section that now holds it", () => {
 test("Authority holds every rule about what happens without the operator", () => {
   const authority = SETTINGS_CARDS.filter((card) => card.section === "settings-authority").map((card) => card.id);
   expect(authority).toEqual(expect.arrayContaining([
-    "settings-queen", "settings-queen-releases", "settings-queen-grants", "settings-queen-ticket-updates", "settings-task-reads", "settings-check-gate",
+    "settings-queen", "settings-queen-releases", "settings-queen-grants", "settings-queen-ticket-updates", "settings-task-reads", "settings-prompt-passes", "settings-check-gate",
     "settings-answers", "settings-worker-access",
   ]));
-  expect(authority).toHaveLength(8);
+  expect(authority).toHaveLength(9);
   expect(filterSettingsCards("authority").map((card) => card.id).sort()).toEqual([...authority].sort());
   expect(SETTINGS_CARDS.filter((card) => card.section === "settings-hive").map((card) => card.id))
     .toEqual(["settings-identity", "settings-apiary"]);
