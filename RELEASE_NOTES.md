@@ -181,7 +181,8 @@ changes.
   read or list fields that are empty, and asking for the newest entries now
   shortens the messages too. On one Hive the same reads came back a third
   smaller. Nothing anyone wrote is cut short, and a reply that leaves older
-  entries out says how many and how to read them.
+  entries out says how many and how to read them. The answers to their changes
+  are shorter too: moving a task no longer sends its whole description back.
 - A worker can put a task down without calling it blocked. When something else
   has to go first, the task goes back to Ready with a note saying what, stays
   with its worker, keeps its place, and comes back to that worker by itself. Its
