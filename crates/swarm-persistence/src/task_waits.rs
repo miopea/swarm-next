@@ -622,6 +622,68 @@ fn clear_silent_recheck(
     Ok(())
 }
 
+/// Clears each operator action a card answered, in the transaction that
+/// resolves it (ADR 0255): every wait not yet done that had joined the card
+/// (`asked_on!`). Needs you showed the wait on the card, so the operator
+/// answered once, and the task comes back to its worker with `answer` as its
+/// answer. The coordination pass brings it back, as it does after Done.
+pub(crate) fn clear_operator_waits_answered_by(
+    transaction: &rusqlite::Transaction<'_>,
+    decision: &str,
+    answer: &str,
+) -> Result<(), TaskStoreError> {
+    let answer: String = answer
+        .trim()
+        .chars()
+        .take(crate::MAX_OPERATOR_WAIT_ANSWER_CHARS)
+        .collect();
+    let waits = transaction
+        .prepare(&format!(
+            "SELECT w.task_id, w.block_sequence, w.needs FROM task_waits w
+             JOIN tasks t ON t.id = w.task_id
+             JOIN decision_requests answered ON answered.id = ?1
+             WHERE w.task_id IN (SELECT task_id FROM task_decision_membership WHERE decision_id = ?1)
+               AND t.state = 'blocked' AND t.removed_at IS NULL
+               AND w.kind = 'operator_action' AND w.done_at IS NULL
+               AND w.block_sequence = {BLOCK_ENTRY} AND {WAS_ASKED_ON}"
+        ))?
+        .query_map([decision], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (task, block, needs) in &waits {
+        transaction.execute(
+            "UPDATE task_waits SET done_at = unixepoch(), answer = ?3
+             WHERE task_id = ?1 AND block_sequence = ?2 AND done_at IS NULL",
+            params![task, block, answer],
+        )?;
+        transaction.execute(
+            "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+             VALUES (?1, 'noted', ?2, 'operator', NULL)",
+            params![
+                task,
+                format!(
+                    "Answered through a card that asked for what this was waiting on: \
+                     {needs}\n{answer}"
+                )
+            ],
+        )?;
+        transaction.execute(
+            "DELETE FROM queen_task_review_receipts
+             WHERE task_id = ?1 AND kind = 'operator_deferral'",
+            [task],
+        )?;
+    }
+    if !waits.is_empty() {
+        insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
+    }
+    Ok(())
+}
+
 /// Records the wait a Blocked NOTE names.
 ///
 /// ⚠️ A PENDING DECISION ON THE TASK OUTRANKS "Waiting on: operator". The
@@ -761,6 +823,84 @@ const OWN_WAIT_CLEARED: &str = "(w.kind IN ('task','decision')
      OR (w.kind IN ('operator_action','queen') AND w.done_at IS NOT NULL)
      OR (w.kind IN ('outside','date') AND w.resume_at <= ?1))";
 
+/// The note the worker wrote when the task entered its current block.
+const BLOCK_NOTE: &str =
+    "(SELECT entry.note FROM task_activity entry WHERE entry.sequence = w.block_sequence)";
+
+/// The longest `details` an item carries, in characters.
+const MAX_WAIT_DETAILS_CHARS: usize = 2000;
+
+/// What a block note says beyond the lines that name its wait (ADR 0255).
+///
+/// ⚠️ THE WORKER'S INSTRUCTIONS NEVER REACHED THE OPERATOR. Needs you showed
+/// only the Needs line, while the note the worker blocked with carried a
+/// median of about 500 more characters: where to go, the steps, and why. A
+/// quarter of the waits settled in the 14 days to 2026-12-12 came back
+/// answered instead of done, one of them "Give me a link to the instructions
+/// and I will do it".
+fn wait_details(note: &str) -> String {
+    const WAIT_LINES: [&str; 5] = [
+        "waiting on:",
+        "needs:",
+        "recheck:",
+        "source:",
+        "blocked until:",
+    ];
+    let kept = note
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start().to_ascii_lowercase();
+            !WAIT_LINES.iter().any(|label| line.starts_with(label))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    kept.trim().chars().take(MAX_WAIT_DETAILS_CHARS).collect()
+}
+
+/// The card that asks the operator what task `t` waits on them for, if one
+/// is pending: the oldest card on the task that reaches them (ADR 0255).
+///
+/// ⚠️ ONE ASK, ONE ITEM. A worker blocked "Waiting on: operator", and a minute
+/// later Queen filed a card on the same task asking for the same thing. Needs
+/// you showed both, the operator answered both, and the answer to the card
+/// did not clear the wait. Over the 7 days to 2026-12-12 that was 18 cards on
+/// 13 of 108 such tasks, every card Queen's, the wait first in 16. So while
+/// such a card is pending the wait joins it: the card is the item, carrying
+/// the wait, and answering it clears the wait
+/// (`clear_operator_waits_answered_by`). Withdrawn, it leaves the wait its own
+/// item again. A command card that is still Queen's to grant reaches nobody
+/// yet, so nothing joins it. The other order, a wait named while a card is
+/// pending, is `record_note_wait`'s.
+macro_rules! asked_on {
+    ($task:literal) => {
+        concat!(
+            "(SELECT card.id FROM task_decision_membership card_task
+                 JOIN decision_requests card ON card.id = card_task.decision_id
+                 WHERE card_task.task_id = ",
+            $task,
+            " AND card.state = 'pending' AND NOT ",
+            crate::queen_grants::queen_card!("card"),
+            " ORDER BY card.created_at, card.id LIMIT 1)"
+        )
+    };
+}
+
+/// `asked_on!` for the task of an `operator_waits` row.
+const ASKED_ON: &str = asked_on!("t.id");
+
+/// Whether the card `answered`, just resolved, was the one wait `w` had joined:
+/// it reached the operator, and no older card on the task that reaches them is
+/// still pending (`asked_on!`).
+const WAS_ASKED_ON: &str = concat!(
+    "NOT ",
+    crate::queen_grants::queen_card!("answered"),
+    " AND NOT EXISTS (SELECT 1 FROM task_decision_membership card_task
+         JOIN decision_requests card ON card.id = card_task.decision_id
+         WHERE card_task.task_id = w.task_id AND card.state = 'pending' AND NOT ",
+    crate::queen_grants::queen_card!("card"),
+    " AND (card.created_at, card.id) < (answered.created_at, answered.id))"
+);
+
 /// A wait the operator owes, as Needs you shows it.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct OperatorWait {
@@ -768,6 +908,15 @@ pub struct OperatorWait {
     pub task_title: String,
     pub worker_name: Option<String>,
     pub needs: String,
+    /// What else the worker wrote when it blocked: where, how, and why
+    /// (ADR 0255). Empty when it wrote only the wait's own lines.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub details: String,
+    /// The pending card this wait has joined, which asks the operator in its
+    /// place: Needs you shows the wait on that card, not as its own item
+    /// (ADR 0255).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_on: Option<String>,
     /// When the operator action was named, or when the silent wait began.
     pub waiting_since: i64,
     /// Present when this is a wait off the board that three Rechecks found
@@ -807,14 +956,16 @@ impl TaskStore {
     pub fn operator_waits(&self, now: i64) -> Result<Vec<OperatorWait>, TaskStoreError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(&format!(
-            "SELECT t.id, t.title, worker.name, w.needs, w.created_at, NULL, NULL
+            "SELECT t.id, t.title, worker.name, w.needs, w.created_at, NULL, NULL, {BLOCK_NOTE},
+                    {ASKED_ON}
              FROM tasks t
              JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
              LEFT JOIN worker_profiles worker ON worker.id = t.assigned_worker_id
              WHERE t.state = 'blocked' AND t.removed_at IS NULL
                AND w.kind = 'operator_action' AND w.done_at IS NULL
              UNION ALL
-             SELECT t.id, t.title, worker.name, w.needs, item.waiting_since, w.party, item.rechecks
+             SELECT t.id, t.title, worker.name, w.needs, item.waiting_since, w.party, item.rechecks,
+                    {BLOCK_NOTE}, NULL
              FROM tasks t
              JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
              JOIN silent_rechecks item
@@ -833,17 +984,31 @@ impl TaskStore {
                 row.get::<_, i64>(4)?,
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, Option<i64>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
             ))
         })?;
         let mut waits = Vec::new();
         for row in rows {
-            let (task_id, task_title, worker_name, needs, waiting_since, party, rechecks) = row?;
+            let (
+                task_id,
+                task_title,
+                worker_name,
+                needs,
+                waiting_since,
+                party,
+                rechecks,
+                note,
+                asked_on,
+            ) = row?;
             waits.push(OperatorWait {
                 task_id: TaskId::from_str(&task_id)
                     .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?,
                 task_title,
                 worker_name,
                 needs,
+                details: wait_details(note.as_deref().unwrap_or_default()),
+                asked_on,
                 waiting_since,
                 silence: party
                     .zip(rechecks)
@@ -857,6 +1022,8 @@ impl TaskStore {
                 task_id: late.task_id,
                 task_title: late.title,
                 worker_name: late.worker_name,
+                details: String::new(),
+                asked_on: None,
                 waiting_since: late.untouched_since,
                 silence: None,
                 queen_late: Some(QueenLate {
@@ -1688,6 +1855,46 @@ mod tests {
             [task]
         );
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+    }
+
+    /// Needs you carries what the worker wrote beyond the wait's own lines:
+    /// where to go and how (ADR 0255). Only the Needs line reached it before.
+    #[test]
+    fn an_operator_wait_carries_the_instructions_its_worker_wrote() {
+        let (store, task) = active_task("Remote-desktop rollout");
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Five clients need new builds.\nWaiting on: operator\nNeeds: Regenerate the five \
+                 clients\n  Source: task text \"rollout\"\nIn the console, open Clients, then \
+                 press Regenerate on each.",
+            )
+            .unwrap();
+        let owed = store.operator_waits(0).unwrap();
+        assert_eq!(owed[0].needs, "Regenerate the five clients");
+        assert_eq!(
+            owed[0].details,
+            "Five clients need new builds.\nIn the console, open Clients, then press Regenerate on each."
+        );
+
+        let (store, task) = active_task("Bare wait");
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: Sign in",
+            )
+            .unwrap();
+        let owed = store.operator_waits(0).unwrap();
+        assert_eq!(owed[0].details, "", "nothing beyond the wait's own lines");
+        assert!(
+            serde_json::to_value(&owed[0])
+                .unwrap()
+                .get("details")
+                .is_none(),
+            "and none is sent"
+        );
     }
 
     /// Four tasks waited on the operator while Needs you was empty.

@@ -416,6 +416,16 @@ export type OperatorWait = {
   task_title: string;
   worker_name: string | null;
   needs: string;
+  /**
+   * What else the worker wrote when it blocked: where, how and why (ADR 0255).
+   * Absent when it wrote only the wait's own lines.
+   */
+  details?: string;
+  /**
+   * The pending card this wait has joined (ADR 0255). Needs you shows the
+   * wait on that card, whose answer answers it, not as an item of its own.
+   */
+  asked_on?: string;
   /** When the action was named, or when the silent wait began. */
   waiting_since: number;
   /** Present for a silent wait: who has not answered, and in how many Rechecks. */

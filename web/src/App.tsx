@@ -145,7 +145,7 @@ import UnansweredEmailAttentionCard, { type OutlookDraftResult } from "./tasks/U
 import JiraResolutionAttentionCard from "./tasks/JiraResolutionAttentionCard";
 import JiraReplyAttentionCard, { type JiraReplyResult } from "./tasks/JiraReplyAttentionCard";
 import GithubReviewAttentionCard, { type GithubReviewResult } from "./tasks/GithubReviewAttentionCard";
-import OperatorWaitCard from "./decisions/OperatorWaitCard";
+import OperatorWaitCard, { OperatorWaitItem } from "./decisions/OperatorWaitCard";
 import HeldDeliveryAttentionCard from "./orchestration/HeldDeliveryAttentionCard";
 import PermissionPromptCard, { type PermissionPromptWorker } from "./workers/PermissionPromptCard";
 import WorkerCannotRunCard from "./workers/WorkerCannotRunCard";
@@ -1976,7 +1976,9 @@ export function App() {
   const queuedDeliveryObservations = heldDeliveries.filter(isQueuedDeliveryObservation);
   const heldDeliveryAttentionCount = actionableHeldDeliveries.length > 0 ? 1 : 0;
   // One per task, because each is a separate thing only the operator can do.
-  const operatorWaitAttentionCount = operatorWaits.length;
+  // A wait that joined a pending card is answered on that card, which is
+  // already counted (ADR 0255).
+  const operatorWaitAttentionCount = operatorWaits.filter((wait) => !wait.asked_on).length;
   // One each, from the same record the server counts and pushes (ADR 0206).
   const permissionPromptWorkers: PermissionPromptWorker[] = workers.flatMap((worker) =>
     worker.permission_prompt ? [{ id: worker.id, name: worker.name, permission_prompt: worker.permission_prompt }] : []);
@@ -2954,12 +2956,14 @@ export function App() {
               focusDecisionId={decisionFocus?.id}
               focusRequest={decisionFocus?.request}
               additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + permissionPromptWorkers.length + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + githubReviewsOwed.length}
+              waits={operatorWaits}
+              renderWait={(wait) => <OperatorWaitItem wait={wait} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onAnswer={answerOperatorWait} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />}
               attentionCards={<>
                 {databaseRecoveryRequired && <DatabaseRecoveryCard />}
                 <WorkerCannotRunCard workers={workers} onOpen={openWorker} />
                 <WorkerReturnAttentionCard workers={workers} onReview={() => { setSettingsQuery(""); openSettings("settings-maintenance"); }} />
                 <WorkerEngineAttentionCard attention={engineAttention} onReview={() => { setSettingsQuery(""); openSettings("settings-updates"); }} />
-                <OperatorWaitCard waits={operatorWaits} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onAnswer={answerOperatorWait} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
+                <OperatorWaitCard waits={operatorWaits} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <UnansweredEmailAttentionCard awaiting={awaitingReply} busy={busy} onSendReply={sendAwaitingReply} onSaveReply={saveAwaitingReply} onReviseReply={reviseAwaitingReply} onRetryReply={(replyId) => void retryAwaitingReply(replyId)} onDontSend={(taskId) => void dontSendAwaitingReply(taskId)} onSaveAsDraft={saveAwaitingReplyAsDraft} onReconnectForDrafts={() => void reconnectMailboxForDrafts()} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <JiraReplyAttentionCard replies={jiraReplies} results={jiraReplyResults} busy={busy} onPost={(item, body, resolve) => void postDraftedJiraReply(item, body, resolve)} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <JiraResolutionAttentionCard held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />

@@ -1565,6 +1565,15 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
 .operator-wait-answer label span { color: var(--ink); font-weight: 600; }
 .operator-wait-answer textarea { min-height: 74px; font-weight: 400; }
 .queen-attention-card .operator-wait-answer p.field-error { color: var(--bad-strong); font-weight: 700; }
+/* A wait as an item among the cards (ADR 0255): the error reads as an error here too,
+   and what the worker wrote keeps its line breaks, since it is often steps. */
+.operator-wait-item .operator-wait-answer p.field-error { color: var(--bad-strong); font-weight: 700; }
+.operator-wait-details { margin: 0; color: var(--text); font-size: .95rem; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+/* What Done does and whose task it is: quiet, under the worker's own words. */
+.operator-wait-item > p { margin: 0; }
+.operator-wait-item > p.muted, .decision-joined-wait p.muted { color: var(--muted); font-size: .8rem; line-height: 1.45; }
+.decision-joined-wait { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel-soft); }
+.decision-joined-wait p { margin: 0; overflow-wrap: anywhere; }
 .attention-tabs { display: flex; max-width: 1180px; margin: 0 auto 22px; gap: 5px; padding: 5px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-soft); }
 .attention-tabs button { min-height: 36px; padding: 6px 14px; border: 0; border-radius: 999px; color: var(--muted); background: transparent; }
 .attention-tabs button[aria-selected="true"] { color: var(--text); background: var(--panel); box-shadow: 0 2px 8px color-mix(in srgb, var(--text) 8%, transparent); }

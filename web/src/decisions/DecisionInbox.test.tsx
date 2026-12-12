@@ -802,6 +802,75 @@ function order() {
   );
 }
 
+/** The list's items in order, a card by its id and a wait as `wait:<task>`. */
+function items() {
+  return Array.from(document.querySelectorAll(".decision-list > article")).map(
+    (item) => item.getAttribute("data-decision-id") ?? `wait:${item.getAttribute("data-wait-task-id")}`,
+  );
+}
+
+/**
+ * ⚠️ ONE LIST (ADR 0255). What a blocked task waits on the operator to do was a
+ * block of its own above the cards; the operator chose one list, one item per
+ * task. Already waiting when the page opens: time-sensitive first, then the
+ * longest waiting. Arriving later: at the bottom, so nothing being read moves.
+ */
+test("waits are items among the cards, ordered by urgency and then by how long each has waited", () => {
+  const older = { ...pending, id: "decision-old", urgency: "normal" as const, created_at: 100 };
+  const newer = { ...pending, id: "decision-new", urgency: "normal" as const, created_at: 900 };
+  const urgent = { ...pending, id: "decision-urgent", created_at: 950 };
+  const owed = { task_id: "task-owed", task_title: "Phase E", worker_name: "Network", needs: "Approve M2", waiting_since: 500 };
+  const late = { ...owed, task_id: "task-late", queen_late: { state: "draft" as const, due_at: 1 } };
+  const renderWait = vi.fn((wait: { needs: string }) => <p>{wait.needs}</p>);
+  const { rerender } = render(
+    <DecisionInbox decisions={[urgent, newer, older]} waits={[owed, late]} renderWait={renderWait} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} />,
+  );
+  expect(items()).toEqual(["decision-urgent", "decision-old", "wait:task-owed", "decision-new"]);
+  expect(screen.getByText("Approve M2")).toBeInTheDocument();
+  // Queen's late work owes the operator nothing, so it is no item here.
+  expect(renderWait).not.toHaveBeenCalledWith(expect.objectContaining({ task_id: "task-late" }));
+
+  const arriving = { ...owed, task_id: "task-arriving", waiting_since: 1 };
+  rerender(
+    <DecisionInbox decisions={[urgent, newer, older]} waits={[arriving, owed]} renderWait={renderWait} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} />,
+  );
+  expect(items()).toEqual(["decision-urgent", "decision-old", "wait:task-owed", "decision-new", "wait:task-arriving"]);
+
+  // Done on the wait, or its card answered: it leaves, and nothing else moves.
+  rerender(
+    <DecisionInbox decisions={[urgent, newer, older]} waits={[arriving]} renderWait={renderWait} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} />,
+  );
+  expect(items()).toEqual(["decision-urgent", "decision-old", "decision-new", "wait:task-arriving"]);
+});
+
+/**
+ * ⚠️ A SECOND ASK JOINS THE FIRST (ADR 0255). The task was waiting on the
+ * operator when Queen filed a card on it. One item: the card, carrying what
+ * the task waits for and what its worker wrote.
+ */
+test("a wait that joined a card shows on that card, not as an item of its own", () => {
+  const joined = {
+    task_id: "task-1",
+    task_title: "Stabilize reloads",
+    worker_name: "Petal",
+    needs: "Regenerate the five clients",
+    details: "In the console, open Clients and press Regenerate on each.",
+    waiting_since: 1,
+    asked_on: pending.id,
+  };
+  const renderWait = vi.fn(() => <p>an item of its own</p>);
+  render(
+    <DecisionInbox decisions={[pending]} waits={[joined]} renderWait={renderWait} tasks={[task]} workers={[worker]} busy={false} onResolve={vi.fn()} />,
+  );
+  expect(items()).toEqual([pending.id]);
+  expect(renderWait).not.toHaveBeenCalled();
+  const card = document.querySelector(`[data-decision-id="${pending.id}"]`) as HTMLElement;
+  expect(card).toHaveTextContent("Petal's task also waits on you for");
+  expect(card).toHaveTextContent("Regenerate the five clients");
+  expect(card).toHaveTextContent("In the console, open Clients and press Regenerate on each.");
+  expect(card).toHaveTextContent("Answering this card answers it too, and sends Stabilize reloads back to its worker.");
+});
+
 /**
  * Item 48's second door, on the operator's ruling. Three summary cards sit
  * above the list and each appears on live state, so any of them mounting shoved

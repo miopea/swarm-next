@@ -81,6 +81,12 @@ worker limits (schema 255). Nothing already stored changes.
   review on hold, none of her reviews could finish while approved work was
   still waiting to be merged. The worker's next message to her on the task,
   such as the merge report, makes it hers again.
+- One ask reaches you once. When a task waits on you and Queen also files a
+  card about it, Needs you shows the card alone, with what the task waits
+  for on it, and answering the card sends the task back to its worker: no
+  Done to press as well. What a task waits on you to do is now an item in
+  the same list as the cards, oldest first after anything time-sensitive,
+  and it carries the instructions its worker wrote, not just the one line.
 
 ## 1.33.0
 

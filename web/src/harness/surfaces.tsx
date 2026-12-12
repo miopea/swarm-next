@@ -40,7 +40,7 @@ import MemberSyncSettingsFixture from "./MemberSyncSettingsFixture";
 import ApiaryWatchFixture from "./ApiaryWatchFixture";
 import HandoffRecoveryFixture from "./HandoffRecoveryFixture";
 
-import type { BlockedEscalation, Connection, DecisionRequest, HeldBriefing, HiveIdentity, Task, UnansweredEmailTask, WaitMover } from "../api";
+import type { BlockedEscalation, Connection, DecisionRequest, HeldBriefing, HiveIdentity, OperatorWait, Task, UnansweredEmailTask, WaitMover } from "../api";
 import { App } from "../App";
 import { SURFACE_STORAGE_KEY } from "../navigation/startSurface";
 import QueuesView from "../queues/QueuesView";
@@ -63,7 +63,7 @@ import StaleBundleNotice from "../StaleBundleNotice";
 import WorkerContextBar from "../workers/WorkerContextBar";
 import WhatsNewModal from "../runtime/WhatsNewModal";
 import UnsettledReviewCard from "../decisions/UnsettledReviewCard";
-import OperatorWaitCard from "../decisions/OperatorWaitCard";
+import OperatorWaitCard, { OperatorWaitItem } from "../decisions/OperatorWaitCard";
 import { machinePressureNotice, type MachineResourceState } from "../runtime/machinePressure";
 
 /**
@@ -246,6 +246,38 @@ const agedBlock: BlockedEscalation[] = [
 /** Every callback a surface needs and a picture never uses. */
 const noop = () => undefined;
 const asyncNoop = async () => undefined;
+
+
+/** Invented waits for the typed-waits surface: two to do, one silent, two of Queen's past her limit. */
+function typedWaits(): OperatorWait[] {
+  const now = Math.floor(Date.now() / 1000);
+  return [
+    {
+      task_id: "typed-wait-1",
+      task_title: "Phase E: build the sync configuration",
+      worker_name: "Network",
+      needs: "Sign in to the identity portal and approve the second step",
+      // What the worker wrote beyond the wait's own lines (ADR 0255).
+      details: "The sync agent is installed and its first step is approved.\nIn the identity portal, open Hybrid sync, choose the pending configuration, and press Approve. It asks for your second factor.",
+      waiting_since: now - 2 * 86_400,
+    },
+    {
+      task_id: "typed-wait-joined",
+      task_title: "Remote-desktop rollout",
+      worker_name: "Network",
+      needs: "Regenerate the five clients in the console",
+      details: "In the console, open Clients, choose each of the five, and press Regenerate. Then say Done here.",
+      waiting_since: now - 4 * 3_600,
+      asked_on: demoDecision.id,
+    },
+    { task_id: "typed-wait-2", task_title: "Publish the privacy policy", worker_name: "Watch faces", needs: "Test the build on a second person's watch and say whether it binds", waiting_since: now - 3_600 },
+    // Three Rechecks found no answer (ADR 0221).
+    { task_id: "typed-wait-3", task_title: "Ship the store build", worker_name: "Field Notes", needs: "the build approved for release", waiting_since: now - 9 * 86_400, silence: { party: "App Review", rechecks: 3 } },
+    // Queen's own work, past her limit (ADR 0249): nothing to press.
+    { task_id: "typed-wait-4", task_title: "Afrikaans choir page spells sheet music the Dutch way", worker_name: "Orchard Web", needs: "Queen has left this review untouched past her limit, 2026-12-11 16:05 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.", waiting_since: now - 3 * 3_600, queen_late: { state: "review", due_at: now - 3_600 } },
+    { task_id: "typed-wait-5", task_title: "Route the donate page ticket", worker_name: null, needs: "Queen has left this draft untouched past her limit, 2026-12-12 08:00 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.", waiting_since: now - 11 * 3_600, queen_late: { state: "draft", due_at: now - 3_600 } },
+  ];
+}
 
 export type Surface = { id: string; title: string; why: string; render: () => ReactNode };
 
@@ -750,11 +782,13 @@ export const SURFACES: Surface[] = [
   {
     id: "typed-waits",
     title: "Typed waits (ADR 0119)",
-    why: "Invented operator actions in Needs you, Queen's work past her limit, and an outside wait in Parked, to check the Done card, the late list and the comes-back line",
+    why: "Invented operator actions as items among the cards, one joined to a card, Queen's work past her limit, and an outside wait in Parked, to check the one list, the joined wait, the late list and the comes-back line",
     render: () => (
       <div className="attention-workspace">
         <DecisionInbox
-          decisions={[]}
+          // A card filed on a task already waiting on the operator: the wait
+          // joins it and shows on it (ADR 0255).
+          decisions={[{ ...demoDecision, kind: "help", title: "Regenerate the five remote-desktop clients", summary: "The rollout needs new client builds before the old ones expire on Friday." }]}
           tasks={[
             ...demoTasks,
             {
@@ -767,24 +801,20 @@ export const SURFACES: Surface[] = [
           ]}
           workers={demoWorkers}
           busy={false}
-          additionalPendingCount={2}
-          attentionCards={<OperatorWaitCard
-            waits={[
-              { task_id: "typed-wait-1", task_title: "Phase E: build the sync configuration", worker_name: "Network", needs: "Sign in to the identity portal and approve the second step", waiting_since: 1 },
-              { task_id: "typed-wait-2", task_title: "Publish the privacy policy", worker_name: "Watch faces", needs: "Test the build on a second person's watch and say whether it binds", waiting_since: 1 },
-              // Three Rechecks found no answer (ADR 0221).
-              { task_id: "typed-wait-3", task_title: "Ship the store build", worker_name: "Field Notes", needs: "the build approved for release", waiting_since: Math.floor(Date.now() / 1000) - 9 * 86_400, silence: { party: "App Review", rechecks: 3 } },
-              // Queen's own work, past her limit (ADR 0249): nothing to press.
-              { task_id: "typed-wait-4", task_title: "Afrikaans choir page spells sheet music the Dutch way", worker_name: "Orchard Web", needs: "Queen has left this review untouched past her limit, 2026-12-11 16:05 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.", waiting_since: Math.floor(Date.now() / 1000) - 3 * 3_600, queen_late: { state: "review", due_at: Math.floor(Date.now() / 1000) - 3_600 } },
-              { task_id: "typed-wait-5", task_title: "Route the donate page ticket", worker_name: null, needs: "Queen has left this draft untouched past her limit, 2026-12-12 08:00 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.", waiting_since: Math.floor(Date.now() / 1000) - 11 * 3_600, queen_late: { state: "draft", due_at: Math.floor(Date.now() / 1000) - 3_600 } },
-            ]}
-            onDone={() => undefined}
-            // The second wait's answer fails, so a failed send can be seen too.
-            onAnswer={async (taskId) => {
-              if (taskId === "typed-wait-2") throw new Error("Runtime request returned 503");
-            }}
-            onOpenTask={() => undefined}
-          />}
+          additionalPendingCount={5}
+          waits={typedWaits()}
+          renderWait={(wait) => (
+            <OperatorWaitItem
+              wait={wait}
+              onDone={() => undefined}
+              // The second wait's answer fails, so a failed send can be seen too.
+              onAnswer={async (taskId) => {
+                if (taskId === "typed-wait-2") throw new Error("Runtime request returned 503");
+              }}
+              onOpenTask={() => undefined}
+            />
+          )}
+          attentionCards={<OperatorWaitCard waits={typedWaits()} onOpenTask={() => undefined} />}
           onResolve={async () => undefined}
         />
       </div>
