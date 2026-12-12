@@ -2,8 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-12-12
-- Decided by: Queen, who routed this work on the operator's standing aim that
-  moving tasks on should go more smoothly. It changes whose list a task is on.
+- Decided by: Queen, who routed this work on the operator's standing aim: "we
+  are still seeing friction at the transition points for tasks, so we need to
+  make sure that works more smoothly". It changes whose list a task is on.
   It wakes nobody, and it changes neither of the operator's limits.
 - Amends: ADR 0244 (when a shared queue is Queen's) and ADR 0250 (what a held
   spare worker means for its queue).
