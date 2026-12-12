@@ -174,6 +174,9 @@ Nothing already stored changes.
   shortens the messages too. On one Hive the same reads came back a third
   smaller. Nothing anyone wrote is cut short, and a reply that leaves older
   entries out says how many and how to read them.
+- Editing a worker in Settings reads top to bottom in one column. Its fields are
+  one width and its text one set of sizes, each explanation sits under the field
+  it explains, and there is one set of bees instead of two.
 
 ## 1.33.0
 
