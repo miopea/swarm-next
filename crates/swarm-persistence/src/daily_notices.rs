@@ -303,22 +303,14 @@ fn counted() -> [Counted; 10] {
     ]
 }
 
-/// What Queen did between the two mornings, as counts, and what failed
-/// (ADR 0256). `None` when nothing is counted and nothing failed.
-fn queen_notice(
+/// What went wrong in Queen's day: runs that ended incomplete, wakes not
+/// confirmed, and messages that did not arrive.
+fn what_failed(
     tx: &Transaction<'_>,
     queen: &str,
     from: i64,
     to: i64,
-) -> Result<Option<(String, String)>, TaskStoreError> {
-    let mut lines = Vec::new();
-    for (did, one, many, meaning, sql) in &counted() {
-        let n = count(tx, sql, queen, from, to)?;
-        if n > 0 {
-            let what = if n == 1 { one } else { many };
-            lines.push(format!("- {did} {n} {what}{meaning}"));
-        }
-    }
+) -> Result<Vec<String>, TaskStoreError> {
     let mut failures = Vec::new();
     let incomplete = count(
         tx,
@@ -384,7 +376,28 @@ fn queen_notice(
             format!("- Her message on \"{task}\" {what}: {why}")
         }
     }));
-    if lines.is_empty() && failures.is_empty() {
+    Ok(failures)
+}
+
+/// What Queen did between the two mornings, as counts, then what was undone
+/// and what failed (ADR 0256, 0259). `None` when there is none of it.
+fn queen_notice(
+    tx: &Transaction<'_>,
+    queen: &str,
+    from: i64,
+    to: i64,
+) -> Result<Option<(String, String)>, TaskStoreError> {
+    let mut lines = Vec::new();
+    for (did, one, many, meaning, sql) in &counted() {
+        let n = count(tx, sql, queen, from, to)?;
+        if n > 0 {
+            let what = if n == 1 { one } else { many };
+            lines.push(format!("- {did} {n} {what}{meaning}"));
+        }
+    }
+    let failures = what_failed(tx, queen, from, to)?;
+    let undone = crate::queen_undos::summary_lines(tx, from, to)?;
+    if lines.is_empty() && failures.is_empty() && undone.is_empty() {
         return Ok(None);
     }
     let head = format!(
@@ -396,6 +409,15 @@ fn queen_notice(
             lines.join("\n")
         }
     );
+    let head = if undone.is_empty() {
+        head
+    } else {
+        body(
+            &format!("{head}\n\nUndone (ADR 0259):"),
+            &undone,
+            "in task history",
+        )
+    };
     let text = if failures.is_empty() {
         head
     } else {
@@ -799,6 +821,29 @@ mod tests {
         }
     }
 
+    fn undos_and_ticket_updates(hive: &Hive, task: TaskId) {
+        sql(
+            &hive.store,
+            "INSERT INTO queen_undos (task_id, worker_id, undone, report, reported_at)
+             VALUES (?1, ?2, 1, 'the last slot serves again', ?3)",
+            rusqlite::params![task.to_string(), hive.worker.to_string(), morning() - 3600],
+        );
+        for (id, state) in [("taken", "delivered"), ("refused", "conflict")] {
+            sql(
+                &hive.store,
+                "INSERT INTO jira_comment_deliveries (id, task_id, body, state)
+                 VALUES (?1, ?2, 'It is fixed.', ?3)",
+                rusqlite::params![id, task.to_string(), state],
+            );
+            sql(
+                &hive.store,
+                "INSERT INTO queen_ticket_updates (comment_id, task_id, kind, checked, posted_at)
+                 VALUES (?1, ?2, 'done', 'Read it.', ?3)",
+                rusqlite::params![id, task.to_string(), morning() - 3600],
+            );
+        }
+    }
+
     #[test]
     fn queen_s_summary_counts_her_day_and_lists_what_failed() {
         let hive = hive(true);
@@ -844,20 +889,7 @@ mod tests {
             );
         }
         failures_and_releases(&hive);
-        for (id, state) in [("taken", "delivered"), ("refused", "conflict")] {
-            sql(
-                &hive.store,
-                "INSERT INTO jira_comment_deliveries (id, task_id, body, state)
-                 VALUES (?1, ?2, 'It is fixed.', ?3)",
-                rusqlite::params![id, routed.to_string(), state],
-            );
-            sql(
-                &hive.store,
-                "INSERT INTO queen_ticket_updates (comment_id, task_id, kind, checked, posted_at)
-                 VALUES (?1, ?2, 'done', 'Read it.', ?3)",
-                rusqlite::params![id, routed.to_string(), morning() - 3600],
-            );
-        }
+        undos_and_ticket_updates(&hive, routed);
 
         assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 1);
         let posted = notices(&hive.store);
@@ -882,6 +914,12 @@ mod tests {
         );
         assert!(
             body.contains("- Woke 1 sleeping worker for work waiting on them"),
+            "{body}"
+        );
+        assert!(
+            body.contains(
+                "Undone (ADR 0259):\n- \"Route me\" was undone: the last slot serves again"
+            ),
             "{body}"
         );
         assert!(body.contains("What failed:"), "{body}");

@@ -390,14 +390,24 @@ impl TaskStore {
             }
         }
         crate::queen_sources::confirm_answer(tx, body)?;
+        // An undo is the worker's that ran the change, so a second opinion
+        // asks for none (ADR 0259).
+        let undo = match purpose {
+            WorkerMessagePurpose::AssignedTask => crate::queen_undos::asked(body)?,
+            WorkerMessagePurpose::ScoutSecondOpinion => None,
+        };
+        let told = undo.map(|_| crate::queen_undos::with_report_line(body));
         let message = Self::insert_task_message(
             tx,
             task_id,
             MessageEnd::queen(),
             MessageEnd::worker(worker_id),
-            body,
+            told.as_deref().unwrap_or(body),
             now,
         )?;
+        if let Some(broke) = undo {
+            crate::queen_undos::record_ask(tx, task_id, worker_id, broke, now)?;
+        }
         // Her message to the task's own worker is her answer to a wait on her
         // (ADR 0166), recorded with it so neither exists without the other.
         // The coordination pass brings the task back.

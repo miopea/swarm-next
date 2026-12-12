@@ -22,8 +22,8 @@ else the release carries.
 This release has database updates: it adds the tables that hold the
 operator's recorded orders (schema 254), an order's kind and the spare
 worker limits (schema 255), which daily notices were written (schema 256),
-and the ticket replies Queen posted (schema 257). Nothing already stored
-changes.
+the ticket replies Queen posted (schema 257), and what was undone (schema
+258). Nothing already stored changes.
 
 ### New features
 
@@ -77,6 +77,10 @@ changes.
   promises, refuses or apologises stays with you, and so does resolving a
   ticket you are asked about. The reply's card in Needs you says when Queen
   could post it.
+- When something Queen allowed or released breaks, she has the worker put it
+  back first, using only the undo that change saved. You get a notice when the
+  worker reports, saying what broke and what was put back, and Queen's daily
+  summary lists it. If it could not be put back, she sends you one card.
 
 ### Fixes
 

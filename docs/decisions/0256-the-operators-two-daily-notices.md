@@ -68,9 +68,8 @@ own page, never a wait. Nothing posted them on a schedule.
 
 - The operator reads one list each morning instead of walking Needs you to
   find what has sat longest.
-- Undone work is not listed yet. Nothing records an undo until part 5 of the
-  spec (Queen's authority changes) builds undoing first; that part adds its
-  line to this summary.
+- Undone work is listed from ADR 0259, which records an undo. Until it was
+  built, nothing did.
 - Wakes are Swarm's, done within Queen's limits (ADR 0250); the summary
   counts them because the spec puts them in her day.
 - A Hive whose operator never set Night Watch hours gets no daily notices.

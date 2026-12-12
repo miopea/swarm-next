@@ -261,6 +261,7 @@ impl TaskStore {
             )?;
             crate::review_return_history::record_answer(&tx, request_id, now)?;
         }
+        crate::queen_undos::record_report(&tx, task_id, worker_id, body, now)?;
         insert_control_room_event(&tx, ControlRoomEventKind::TasksChanged)?;
         tx.commit()?;
         Ok(message)
