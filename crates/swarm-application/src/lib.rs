@@ -6829,7 +6829,8 @@ mod tests {
         let (service, t) = (&hive.service, &hive.tasks);
         let ids_of = |tasks: Vec<Task>| tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
         let visible = ids_of(service.list_visible_tasks(worker).unwrap());
-        assert_eq!(visible, [t.held, t.abandoned, t.active]);
+        // What a worker is on comes first (ADR 0262).
+        assert_eq!(visible, [t.active, t.held, t.abandoned]);
         assert!(service.task_readable_by(reader, t.elsewhere).unwrap());
         assert!(service.visible_task(reader, t.elsewhere).unwrap().is_none());
         assert_eq!(

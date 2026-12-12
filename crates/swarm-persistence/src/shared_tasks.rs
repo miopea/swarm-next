@@ -1621,7 +1621,8 @@ mod tests {
         );
         assert_eq!(
             last_note(&store, tasks[1].id),
-            "Swarm handed this shared task to Petal 2, which was resting with no work of its own."
+            "Swarm handed this shared task to Petal 2, which was resting with no work of its own. \
+             It went first: normal priority."
         );
         assert_eq!(
             shared_repository(&store, tasks[2].id).as_deref(),
