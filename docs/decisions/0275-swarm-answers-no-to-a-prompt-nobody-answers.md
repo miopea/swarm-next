@@ -14,6 +14,8 @@
   which says that Swarm answers no dialog; ADR 0256, whose
   waiting notice now lists these too; ADR 0272, where a review now says when a
   prompt ends by itself.
+- Amended by: ADR 0276. A prompt of a kind the operator switched on in Settings
+  is answered yes as it opens, and never waits.
 
 ## Context
 

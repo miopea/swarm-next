@@ -5075,6 +5075,27 @@ impl TaskService {
         )?)
     }
 
+    /// Whether this worker's permission prompt passes without asking the
+    /// operator, recorded when it does (ADR 0276). Always false for a worker
+    /// with no live session, which has no prompt open.
+    ///
+    /// # Errors
+    /// Returns database failures.
+    pub fn prompt_passes_unasked(
+        &self,
+        principal: AgentPrincipal,
+        id: swarm_domain::PromptAnswerId,
+        tool: &str,
+        now: i64,
+    ) -> Result<bool, ApplicationError> {
+        if principal.active_session_id.is_none() {
+            return Ok(false);
+        }
+        Ok(self
+            .store
+            .prompt_passes_unasked(id, principal.worker_id, tool, now)?)
+    }
+
     /// Creates a typed request for operator judgment using the authenticated agent identity.
     ///
     /// # Errors

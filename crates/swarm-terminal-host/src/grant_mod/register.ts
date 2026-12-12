@@ -7,7 +7,8 @@ import type { Hook, Register } from 'claude-code'
 // it, and passes on what Swarm says to the worker (ADR 0130). And it refuses a
 // merge of someone else's pull request in the operator's own public
 // repository unless the operator granted that exact merge (ADR 0179). A
-// permission prompt nobody answers in time, it answers no (ADR 0275).
+// permission prompt nobody answers in time, it answers no (ADR 0275), and one
+// the operator chose to let pass never waits for them (ADR 0276).
 const HOST: string = __SWARM_HOST__
 const CONFIG: string = __SWARM_MCP_CONFIG__
 const PROMPT_WAIT_SECONDS: number = __SWARM_PROMPT_WAIT_SECONDS__
@@ -116,9 +117,51 @@ const MERGE_UNCHECKED =
 const ANSWERED_NO = /^(?!(?:AskUserQuestion|ExitPlanMode|Agent|Task|Workflow|Monitor)$)/
 
 // The calls in flight, by id. `asked` is said when Claude's checks end in
-// asking, and `over` when the call may run or has ended.
-type Prompt = { tool: string; waits: () => boolean; asked: () => void; over: () => void }
+// asking, and `over` when the call may run or has ended. `mayPass` is whether
+// Claude asks by its own check alone, for a call the operator may have chosen
+// to let pass.
+type Prompt = {
+  tool: string
+  input: unknown
+  mayPass: boolean
+  waits: () => boolean
+  asked: (mayPass: boolean) => void
+  over: () => void
+}
 const prompts = new Map<string, Prompt>()
+
+// The prompts the operator can let pass (ADR 0276), by what each would do.
+// Reading or listing an artifact, unless it saves a copy where the worker
+// says. And a command that names no hidden file, password or key, in one line
+// with no substitution or escape in it: Claude says whether a call only reads,
+// which says nothing about what it would show.
+const ARTIFACT_READ = /^(?:read|list)$/
+const EXPANDS = /[$`\\\n\r]/
+const PRIVATE =
+  /(?:^|[\s/=:,(])\.[a-z_]|secret|credential|passw|token|private|\bkeys?\b|[._-]key\b|\.(?:pem|p12|pfx|kdbx)\b|\bid_[a-z0-9]+|\benviron\b|\b(?:print)?env\b/i
+const canPass = (tool: string, input: unknown): boolean => {
+  const call = (input ?? {}) as Record<string, unknown>
+  if (tool === 'Artifact') {
+    return (
+      typeof call.action === 'string' &&
+      ARTIFACT_READ.test(call.action) &&
+      call.out_dir === undefined
+    )
+  }
+  return (
+    tool === 'Bash' &&
+    typeof call.command === 'string' &&
+    !call.dangerouslyDisableSandbox &&
+    !EXPANDS.test(call.command) &&
+    !PRIVATE.test(call.command.replace(/['"]/g, ''))
+  )
+}
+// The same call, as far as a dialog says which one it is about.
+const isSameCall = (tool: string, one: unknown, other: unknown): boolean => {
+  const field = tool === 'Bash' ? 'command' : 'action'
+  const of = (input: unknown): unknown => (input as Record<string, unknown> | null)?.[field]
+  return of(one) === of(other)
+}
 
 // What the worker reads when Swarm could not be told. Otherwise Swarm's own
 // words come back, with the task they are on.
@@ -148,6 +191,22 @@ async function nobodyAnswered(
   return (told?.exitCode === 0 && told.stdout.trim()) || NOT_RECORDED
 }
 
+// Whether the operator lets this prompt pass. Swarm is asked each time, so
+// turning the switch off holds from the next prompt on. No answer is no yes.
+async function letPass(
+  $: Parameters<Hook<'classic.PermissionRequest'>>[0],
+  tool: string,
+  action: string | undefined,
+): Promise<boolean> {
+  const asked = await $.process
+    .run([HOST, 'provider-prompt-pass', CONFIG], {
+      stdin: JSON.stringify({ tool, action }),
+      timeoutMs: 10_000,
+    })
+    .catch(() => undefined)
+  return asked?.exitCode === 0 && asked.stdout.trim() === 'pass'
+}
+
 export const register: Register = on => {
   // A prompt nobody answers (ADR 0275). Claude's dialog stands meanwhile, and
   // an answer in it settles the call first. Returning while the call still
@@ -163,16 +222,23 @@ export const register: Register = on => {
       timer?.cancel()
     }
     const unanswered = new Promise<{ deny: string }>(resolve => {
-      const asked = (): void => {
-        if (isOver || timer !== undefined) return
-        timer = $.clock.after(PROMPT_WAIT_SECONDS * 1000, async () => {
-          const deny = await nobodyAnswered($, e.tool, action)
-          // Answered while Swarm was being told: that answer stands.
-          if (!isOver) resolve({ deny })
-        })
+      const prompt: Prompt = {
+        tool: e.tool,
+        input: e,
+        mayPass: false,
+        waits: () => timer !== undefined && !isOver,
+        asked: mayPass => {
+          prompt.mayPass = mayPass
+          if (isOver || timer !== undefined) return
+          timer = $.clock.after(PROMPT_WAIT_SECONDS * 1000, async () => {
+            const deny = await nobodyAnswered($, e.tool, action)
+            // Answered while Swarm was being told: that answer stands.
+            if (!isOver) resolve({ deny })
+          })
+        },
+        over,
       }
-      const waits = (): boolean => timer !== undefined && !isOver
-      prompts.set(id, { tool: e.tool, waits, asked, over })
+      prompts.set(id, prompt)
     })
     try {
       return await Promise.race([next(e), unanswered])
@@ -185,7 +251,11 @@ export const register: Register = on => {
   on('tool.check', { tool: ANSWERED_NO }, async ($, e, next) => {
     const verdict = await next(e)
     if (verdict.decision === 'ask' && e.tool_use_id !== undefined) {
-      prompts.get(e.tool_use_id)?.asked()
+      // An ask from a rule, a hook, a setting or a plugin is somebody's choice
+      // to be asked, and no switch of Swarm's answers it.
+      const isOwnCheck = !verdict.rule && !verdict.hook && !verdict.setting && !verdict.plugin
+      const reads = e.isReadOnly === true
+      prompts.get(e.tool_use_id)?.asked(isOwnCheck && reads && canPass(e.tool, e.input))
     }
     return verdict
   }).catch(($, e, next) => next(e))
@@ -197,12 +267,14 @@ export const register: Register = on => {
 
   // The dialog opens. Swarm's own hook beneath has said which tool asks; this
   // adds when Swarm answers it, and only for a prompt that is being waited on.
+  // A prompt the operator lets pass is then answered yes. If Claude does not
+  // take that yes, the dialog stands and the wait goes on as for any other.
   on('classic.PermissionRequest', async ($, e, next) => {
     const answer = await next(e)
-    const isWaitedOn = [...prompts.values()].some(
+    const waiting = [...prompts.values()].filter(
       prompt => prompt.tool === e.tool_name && prompt.waits(),
     )
-    if (answer.decision === undefined && isWaitedOn) {
+    if (answer.decision === undefined && waiting.length > 0) {
       const now = Math.floor((await $.clock.now()) / 1000)
       await $.process.run([HOST, 'provider-turn'], {
         stdin: JSON.stringify({
@@ -215,6 +287,17 @@ export const register: Register = on => {
         }),
         timeoutMs: 5_000,
       })
+      // The dialog does not say which call it is about. Where two would do the
+      // same, both have to be ones that may pass.
+      const same = waiting.filter(prompt => isSameCall(e.tool_name, prompt.input, e.tool_input))
+      if (
+        same.length > 0 &&
+        same.every(prompt => prompt.mayPass) &&
+        canPass(e.tool_name, e.tool_input) &&
+        (await letPass($, e.tool_name, actionOf(e.tool_input)))
+      ) {
+        return { ...answer, decision: { behavior: 'allow' } }
+      }
     }
     return answer
   }).catch(($, e, next) => next(e))

@@ -14,6 +14,7 @@ import CheckGateSettings from "./CheckGateSettings";
 import WorkerModelSettings from "./WorkerModelSettings";
 import SpareWorkersSettings from "./SpareWorkersSettings";
 import QueenReleasesSettings from "./QueenReleasesSettings";
+import PromptPassSettings from "./PromptPassSettings";
 import TaskReadsSettings from "./TaskReadsSettings";
 import WorkerSkillsSettings from "./WorkerSkillsSettings";
 import QueenGrantsSettings from "./QueenGrantsSettings";
@@ -477,6 +478,7 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
       {shows("settings-queen-grants") && operatorToken && <QueenGrantsSettings operatorToken={operatorToken} />}
       {shows("settings-queen-ticket-updates") && operatorToken && <QueenTicketUpdatesSettings operatorToken={operatorToken} />}
       {shows("settings-task-reads") && operatorToken && <TaskReadsSettings operatorToken={operatorToken} />}
+      {shows("settings-prompt-passes") && operatorToken && <PromptPassSettings operatorToken={operatorToken} />}
       {shows("settings-check-gate") && operatorToken && <CheckGateSettings operatorToken={operatorToken} />}
       {shows("settings-answers") && operatorToken && <NativeAnswerResolution operatorToken={operatorToken} />}
       {shows("settings-worker-access") && (

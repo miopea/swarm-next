@@ -176,6 +176,11 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
       { name: "report-a-finding", summary: "Makes a reported finding checkable by its reader, and rules out the ways a session's own view fakes an absence.", roles: ["queen", "worker"], enabled: true },
     ] };
   }
+  // ?promptPasses=on is a Hive where reading artifacts passes unasked (ADR 0276).
+  if (path === "/api/v1/runtime/prompt-passes") {
+    const on = new URLSearchParams(window.location.search).get("promptPasses") === "on";
+    return { artifact_reads: { enabled: on, passed_in_7_days: on ? 23 : 0 }, read_only_commands: { enabled: false, passed_in_7_days: 0 } };
+  }
   // ?taskReads=on is a Hive whose workers read production for their task unasked (ADR 0146).
   if (path === "/api/v1/runtime/task-reads") {
     return { enabled: new URLSearchParams(window.location.search).get("taskReads") === "on" };

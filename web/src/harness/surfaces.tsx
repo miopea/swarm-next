@@ -15,6 +15,7 @@ import ProviderUpdatesFixture from "./ProviderUpdatesFixture";
 import SettingsRestartFixture from "./SettingsRestartFixture";
 import QueenReleasesSettings from "../settings/QueenReleasesSettings";
 import SpareWorkersSettings from "../settings/SpareWorkersSettings";
+import PromptPassSettings from "../settings/PromptPassSettings";
 import TaskReadsSettings from "../settings/TaskReadsSettings";
 import WorkerSkillsSettings from "../settings/WorkerSkillsSettings";
 import QueenGrantsSettings from "../settings/QueenGrantsSettings";
@@ -371,6 +372,7 @@ export const SURFACES: Surface[] = [
   { id: "queen-ticket-updates", title: "Ticket updates", why: "Off, as a Hive starts; add ?ticketUpdates=on for one whose Queen posts replies that only state a fact. Nothing is saved.", render: () => <QueenTicketUpdatesSettings operatorToken="fixture" /> },
   { id: "worker-skills", title: "Swarm skills", why: "Both of Swarm's skills on, as a Hive starts; add ?swarmSkills=off for one whose checkpoint is off. Nothing is saved.", render: () => <WorkerSkillsSettings operatorToken="fixture" /> },
   { id: "task-reads", title: "Task reads", why: "Off, as a Hive starts; add ?taskReads=on for one whose workers read production for their task unasked. Nothing is saved.", render: () => <TaskReadsSettings operatorToken="fixture" /> },
+  { id: "prompt-passes", title: "Permission prompts", why: "Both kinds asking, as a Hive starts; add ?promptPasses=on for one where reading artifacts passes. Nothing is saved.", render: () => <PromptPassSettings operatorToken="fixture" /> },
   { id: "settings-restart", title: "Settings need a restart", why: "One worker started before Queen releases was turned on; ?settings=several for three workers behind five settings. Nothing is restarted.", render: () => <SettingsRestartFixture /> },
   { id: "engine-auto-update", title: "Worker engine updates itself", why: "A waiting engine update held up by a worker mid-turn; ?state=off, ?state=updated, ?state=partway, ?state=day or ?state=restart (the engine named four workers: Swarm vouches for one, says why three hold it, and brought back one it stopped) for the other states and the Needs you item. Nothing is stopped.", render: () => <EngineAutoUpdateFixture /> },
   { id: "provider-updates", title: "Claude update", why: "Two workers behind Claude 2.1.310 that Swarm moves itself; ?state=refused for one Claude refused, ?state=mixed for a Codex worker beside them; ?state=mixed-refused for both; ?state=many for five Codex workers. Nothing is restarted.", render: () => <ProviderUpdatesFixture /> },

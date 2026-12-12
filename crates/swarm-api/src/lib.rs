@@ -75,6 +75,7 @@ mod plan_usage;
 mod presence;
 mod presentation;
 mod private_store;
+mod prompt_passes;
 mod provider_activity;
 mod provider_updates;
 mod provider_usage;
@@ -4981,6 +4982,10 @@ fn api_router(state: AppState) -> Router {
             &format!("/mcp{}", swarm_terminal::UNANSWERED_PROMPT_PATH_SUFFIX),
             post(unanswered_prompt).layer(DefaultBodyLimit::max(MAX_UNANSWERED_PROMPT_BODY_BYTES)),
         )
+        .route(
+            &format!("/mcp{}", swarm_terminal::PROMPT_PASS_PATH_SUFFIX),
+            post(prompt_passes::ask).layer(DefaultBodyLimit::max(MAX_UNANSWERED_PROMPT_BODY_BYTES)),
+        )
         // Discovery for an outside tool. PUBLIC, and deliberately so: these are
         // the documents a client reads to find out how to authenticate, and
         // putting them behind the credential they exist to obtain is a loop.
@@ -5561,6 +5566,14 @@ fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/runtime/worker-skills/{name}",
             put(worker_skills::set_worker_skill),
+        )
+        .route(
+            "/api/v1/runtime/prompt-passes",
+            get(prompt_passes::prompt_passes),
+        )
+        .route(
+            "/api/v1/runtime/prompt-passes/{kind}",
+            put(prompt_passes::set_prompt_pass),
         )
         .route(
             "/api/v1/runtime/worker-engine-auto-update",
@@ -17190,6 +17203,62 @@ mod tests {
             crate::worker_skills::WORKER_SKILLS.len(),
             "{read}"
         );
+    }
+
+    /// ⚠️ ADR 0276: every prompt asks until the operator lets its kind pass,
+    /// and only their credential does, so a worker cannot answer its own
+    /// prompts from this machine.
+    #[tokio::test]
+    async fn only_the_operators_credential_lets_a_kind_of_prompt_pass() {
+        let app = router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(TaskStore::in_memory().unwrap()),
+        );
+        let all = "/api/v1/runtime/prompt-passes";
+        let asks = serde_json::json!({
+            "artifact_reads": { "enabled": false, "passed_in_7_days": 0 },
+            "read_only_commands": { "enabled": false, "passed_in_7_days": 0 },
+        });
+        assert_eq!(
+            response_json(authorized_get(app.clone(), all).await).await,
+            asks
+        );
+
+        let turn_on = serde_json::json!({ "enabled": true });
+        let from_this_machine = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("{all}/artifact_reads"))
+                    .header("host", "127.0.0.1:8420")
+                    .header("content-type", "application/json")
+                    .body(Body::from(turn_on.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(from_this_machine.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response_json(authorized_get(app.clone(), all).await).await,
+            asks
+        );
+
+        let on = send_json(
+            app.clone(),
+            "PUT",
+            &format!("{all}/artifact_reads"),
+            turn_on.clone(),
+        )
+        .await;
+        assert_eq!(on.status(), StatusCode::OK);
+        let on = response_json(on).await;
+        assert_eq!(on["artifact_reads"]["enabled"], true);
+        assert_eq!(on["read_only_commands"]["enabled"], false, "only that one");
+
+        let unknown = send_json(app, "PUT", &format!("{all}/everything"), turn_on).await;
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     }
 
     /// ⚠️ ADR 0146: a worker reading production for its own task unasked is off

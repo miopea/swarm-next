@@ -1,6 +1,6 @@
 // Runs the grant mod Swarm writes through the ways a permission prompt ends
-// (ADR 0275), with a stand-in for Claude's engine. Argument: the module's
-// path. Prints what each way did, as JSON. Only the tests use it.
+// (ADR 0275, ADR 0276), with a stand-in for Claude's engine. Argument: the
+// module's path. Prints what each way did, as JSON. Only the tests use it.
 import { pathToFileURL } from 'node:url'
 const { register } = await import(pathToFileURL(process.argv.at(-1)).href)
 
@@ -13,8 +13,21 @@ const hears = ({ tool }, e) =>
   tool === undefined || (tool instanceof RegExp ? tool.test(e.tool) : tool === e.tool)
 
 // One prompt, from the call to its end. `person` is what happens once the
-// dialog is open, and `swarm` what the helper that tells Swarm answers.
-async function prompt({ input, verdict = 'ask', other = {}, person, swarm }) {
+// dialog is open, `swarm` what the helper that tells Swarm answers, and
+// `switched` what the helper that asks whether it may pass does. With
+// `ignoresYes`, Claude takes no yes from a hook.
+async function prompt({
+  id = 'call-1',
+  input,
+  verdict = 'ask',
+  why = {},
+  isReadOnly,
+  other = {},
+  person,
+  swarm,
+  switched = 'ask',
+  ignoresYes = false,
+}) {
   const ran = []
   const timers = []
   const $ = {
@@ -30,6 +43,7 @@ async function prompt({ input, verdict = 'ask', other = {}, person, swarm }) {
     process: {
       run: async (argv, { stdin }) => {
         ran.push({ helper: argv[1], input: JSON.parse(stdin) })
+        if (argv[1] === 'provider-prompt-pass') return { exitCode: 0, stdout: `${switched}\n` }
         return argv[1] === 'provider-unanswered' ? swarm() : { exitCode: 0, stdout: '' }
       },
     },
@@ -38,18 +52,18 @@ async function prompt({ input, verdict = 'ask', other = {}, person, swarm }) {
     hooks
       .filter(each => each.event === event && hears(each.matcher, e))
       .reduceRight((next, { hook }) => e => hook($, e, next), core)(e)
-  const call = { tool_use_id: 'call-1', ...input }
+  const call = { tool_use_id: id, ...input }
   const { tool, tool_use_id, ...tool_input } = call
   const run = () => say('tool.run', call, async () => ({ result: 'ran' }))
   const pass = () => timers.filter(timer => !timer.cancelled).forEach(timer => timer.fn())
   const answer = await say('tool.call', call, async () => {
-    const { decision } = await say('tool.check', { tool, tool_use_id, input: tool_input }, async () => ({
-      decision: verdict,
-    }))
+    const check = { tool, tool_use_id, input: tool_input, isReadOnly }
+    const { decision } = await say('tool.check', check, async () => ({ decision: verdict, ...why }))
     if (decision === 'allow') return run()
     const asked = { hook_event_name: 'PermissionRequest', session_id: 's', tool_name: tool, tool_input }
     const settled = await say('classic.PermissionRequest', asked, async () => other)
-    if (settled.decision) return { deny: 'by another hook' }
+    if (settled.decision?.behavior === 'deny') return { deny: 'by another hook' }
+    if (settled.decision?.behavior === 'allow' && !ignoresYes) return run()
     return person({ run, pass })
   })
   return { answer, ran, timers: timers.map(({ ms, cancelled }) => ({ ms, cancelled })) }
@@ -62,6 +76,35 @@ const nobody = async ({ pass }) => {
   pass()
   return never
 }
+// A prompt the operator would be asked about, with the switch on.
+const on = (input, more = {}) =>
+  prompt({
+    input,
+    isReadOnly: true,
+    switched: 'pass',
+    person: async () => ({ deny: 'by the person' }),
+    swarm: recorded,
+    ...more,
+  })
+const command = (command, more = {}) => on({ tool: 'Bash', command }, more)
+// Two calls of one command, the first out of the sandbox and still open when
+// the second asks.
+async function twins() {
+  let close
+  const closed = new Promise(resolve => (close = resolve))
+  let opened
+  const open = new Promise(resolve => (opened = resolve))
+  const first = command('ls /srv/logs', {
+    id: 'call-2',
+    input: { tool: 'Bash', command: 'ls /srv/logs', dangerouslyDisableSandbox: true },
+    person: () => (opened(), closed),
+  })
+  await open
+  const second = await command('ls /srv/logs')
+  close({ deny: 'by the person' })
+  await first
+  return second
+}
 let tell
 const telling = new Promise(resolve => (tell = resolve))
 console.log(
@@ -72,7 +115,7 @@ console.log(
       person: nobody,
       swarm: async () => ({ exitCode: 0, stdout: '' }),
     }),
-    allowed: await prompt({ input, person: ({ run }) => run(), swarm: recorded }),
+    allowed: await prompt({ input, isReadOnly: true, person: ({ run }) => run(), swarm: recorded }),
     refused: await prompt({ input, person: async () => ({ deny: 'by the person' }), swarm: recorded }),
     // The person allows it while Swarm is being told that nobody had, and the
     // call runs on past Swarm's answer.
@@ -99,5 +142,32 @@ console.log(
       person: async () => ({ result: 'answered' }),
       swarm: recorded,
     }),
+    switch: {
+      reads: await on(input),
+      lists: await on({ tool: 'Artifact', action: 'list' }),
+      looks: await command('ls /srv/logs'),
+      searches: await command("grep -rn 'left over' /srv/logs/*.log"),
+      is_off: await on(input, { switched: 'ask' }),
+      is_not_taken: await on(input, { ignoresYes: true, person: nobody }),
+      unsaid: await on(input, { isReadOnly: undefined }),
+      publishes: await on({ tool: 'Artifact', action: 'publish' }),
+      no_action: await on({ tool: 'Artifact' }),
+      saves_elsewhere: await on({ ...input, out_dir: '/srv/www' }),
+      other_tool: await on({ tool: 'ArtifactData', action: 'list' }),
+      writes: await command('rm /srv/logs/a', { isReadOnly: undefined }),
+      leaves_the_sandbox: await command('', {
+        input: { tool: 'Bash', command: 'ls /srv/logs', dangerouslyDisableSandbox: true },
+      }),
+      hidden_file: await command('cat /srv/app/.env'),
+      hidden_file_quoted: await command(`cat /srv/app/."e"nv`),
+      key: await command('cat /srv/app/server.key'),
+      credential: await command('head -5 /srv/credentials.json'),
+      substitutes: await command('cat $(ls /srv)'),
+      a_rule_asks: await command('ls /srv/logs', { why: { rule: 'Bash(ls:*)' } }),
+      a_setting_asks: await command('ls /etc', { why: { setting: 'permissions.x' } }),
+      a_hook_asks: await on(input, { why: { hook: 'PreToolUse' } }),
+      a_plugin_asks: await on(input, { why: { plugin: 'lab' } }),
+      twins: await twins(),
+    },
   }),
 )

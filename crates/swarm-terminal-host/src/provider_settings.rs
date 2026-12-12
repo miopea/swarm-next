@@ -721,7 +721,10 @@ console.log(JSON.stringify(results))
                 .map(|ran| ran["helper"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(helpers("allowed"), ["provider-turn"]);
+        assert_eq!(
+            helpers("allowed"),
+            ["provider-turn", "provider-prompt-pass"]
+        );
         assert_eq!(helpers("refused"), ["provider-turn"]);
         assert!(
             helpers("other_hook").is_empty(),
@@ -733,6 +736,78 @@ console.log(JSON.stringify(results))
             assert!(helpers(unasked).is_empty(), "{unasked}");
         }
         assert_eq!(ends["question"]["answer"], json!({"result": "answered"}));
+    }
+
+    /// ADR 0276: with the switch on, a prompt of a kind the operator chose is
+    /// answered yes. With it off, or when Claude takes no yes from Swarm, it
+    /// waits for a person, and is answered no when nobody comes.
+    #[test]
+    fn the_grant_mod_answers_yes_only_where_the_operator_switched_it_on() {
+        let ends = prompts_through_the_grant_mod();
+        let ways = &ends["switch"];
+        for passes in ["reads", "lists", "looks", "searches"] {
+            let way = &ways[passes];
+            assert_eq!(way["answer"], json!({"result": "ran"}), "{passes}");
+            assert_eq!(way["timers"][0]["cancelled"], true, "{passes}");
+        }
+        // What it asks to see or run stays with the worker.
+        for (passes, sent) in [
+            ("reads", json!({"tool": "Artifact", "action": "read"})),
+            ("looks", json!({"tool": "Bash"})),
+        ] {
+            let asked = json!({"helper": "provider-prompt-pass", "input": sent});
+            assert_eq!(
+                ways[passes]["ran"].as_array().unwrap().last(),
+                Some(&asked),
+                "{passes}"
+            );
+        }
+
+        assert_eq!(ways["is_off"]["answer"], json!({"deny": "by the person"}));
+        assert_eq!(
+            ways["is_not_taken"]["answer"],
+            json!({"deny": "Swarm answered no."})
+        );
+    }
+
+    /// ADR 0276: everything else still asks a person, and Swarm is not even
+    /// asked whether it may pass.
+    #[test]
+    fn the_grant_mod_asks_a_person_about_every_other_prompt() {
+        let ends = prompts_through_the_grant_mod();
+        for way in [
+            "unsaid",
+            "publishes",
+            "no_action",
+            "saves_elsewhere",
+            "other_tool",
+            "writes",
+            "leaves_the_sandbox",
+            "hidden_file",
+            "hidden_file_quoted",
+            "key",
+            "credential",
+            "substitutes",
+            "a_rule_asks",
+            "a_setting_asks",
+            "a_hook_asks",
+            "a_plugin_asks",
+            "twins",
+        ] {
+            let way_ended = &ends["switch"][way];
+            assert_eq!(
+                way_ended["answer"],
+                json!({"deny": "by the person"}),
+                "{way}"
+            );
+            let helpers = way_ended["ran"].as_array().unwrap();
+            assert!(
+                helpers
+                    .iter()
+                    .all(|ran| ran["helper"] != "provider-prompt-pass"),
+                "{way}"
+            );
+        }
     }
 
     /// Whether the grant mod Swarm writes sends each command to the gate,
