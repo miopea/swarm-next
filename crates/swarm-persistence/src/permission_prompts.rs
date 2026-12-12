@@ -59,6 +59,19 @@ impl StoppedWorker {
     }
 }
 
+/// Whether the worker with this id stands at a prompt now. Only the operator
+/// answers one, so its stopped work is not Queen's to recover (ADR 0272).
+macro_rules! stands_at_a_prompt {
+    ($worker:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM permission_prompts stopped WHERE stopped.worker_id = ",
+            $worker,
+            ")"
+        )
+    };
+}
+pub(crate) use stands_at_a_prompt;
+
 /// Whether the task aliased `$task` can be moved by nobody but the stopped
 /// worker aliased `worker`: it is that worker's, or it is shared and no other
 /// live worker of the repository is free of a prompt.

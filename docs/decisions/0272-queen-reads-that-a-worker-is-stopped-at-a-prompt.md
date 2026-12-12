@@ -50,6 +50,17 @@ Measured on one Hive, 2026-12-08 to 2026-12-12:
 5. **It wakes nobody.** A prompt starts no review. She could do nothing in one
    that the operator's push has not already asked for.
 
+6. **What it has not moved is not hers to recover.** Swarm asks Queen to look at
+   a worker's work when it stops moving. While that worker stands at a prompt it
+   does not: the work is not in her attention list, wakes her for nothing and is
+   not asked for when she finishes. It is hers again once the prompt is answered
+   and the work still has not moved. A card waiting for the operator already held
+   such work off her list, and a prompt is the same wait.
+
+   Her own record of the wait did not help, because it holds only until that
+   task or that screen changes. In three days, 51 of her reviews ended
+   incomplete over a worker at a prompt, 43 of them over nothing else.
+
 All of these read the rows ADR 0206 writes. Nothing new is stored, and there is
 no schema change.
 

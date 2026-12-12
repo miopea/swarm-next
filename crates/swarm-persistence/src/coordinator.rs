@@ -184,6 +184,11 @@ const STALE_OWNED_WORK_CANDIDATES_SQL: &str = concat!(
                    WHERE decision.id IN (SELECT decision_id FROM task_decision_membership WHERE task_id=task.id)
                      AND decision.state = 'pending'
                )
+               -- Nor while its worker stands at a prompt, which is the same
+               -- wait: only the operator answers one (ADR 0272).
+               AND NOT ",
+    crate::permission_prompts::stands_at_a_prompt!("worker.id"),
+    "
              ORDER BY MAX(task.updated_at, COALESCE(acted.acted_at, 0), task.asked_at),
                       task.id LIMIT ?3"
 );
@@ -264,6 +269,9 @@ const UNSTARTED_WORK_CANDIDATES_SQL: &str = concat!(
                      AND active.state = 'active' AND active.removed_at IS NULL
                      AND active.id <> task.id
                )
+               AND NOT ",
+    crate::permission_prompts::stands_at_a_prompt!("worker.id"),
+    "
                AND NOT EXISTS (
                    SELECT 1 FROM coordinator_actions action
                    WHERE action.kind = 'assigned_ready_work_not_started_attention'
@@ -294,6 +302,15 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                AND action.state = 'completed'
                AND task.updated_at = action.evidence_revision
                AND session.worker_id = action.worker_id
+               -- What a worker stopped at a prompt has not moved is not Queen's
+               -- to recover: only the operator answers it, and it is in Needs
+               -- you (ADR 0272). Her record of that held until its screen or its
+               -- task changed, so 51 of her runs in three days ended incomplete
+               -- over one. The row counts again once the prompt is answered.
+               AND NOT (action.kind IN ('stale_owned_work_attention',
+                       'assigned_ready_work_not_started_attention',
+                       'owned_work_never_briefed_attention')
+                   AND ", crate::permission_prompts::stands_at_a_prompt!("action.worker_id"), ")
                AND (
                    (action.kind = 'worker_filed_draft_attention'
                        AND task.state = 'draft' AND task.assigned_worker_id IS NULL
@@ -5344,6 +5361,18 @@ mod tests {
                 [worker.id.to_string()],
             )
             .unwrap();
+        store
+            .sync_permission_prompts(&[(worker.id, None)], &[], 401)
+            .unwrap();
+        assert!(
+            store
+                .assigned_ready_work_not_started_candidates(401, 300)
+                .unwrap()
+                .is_empty()
+        );
+        store
+            .sync_permission_prompts(&[], &[worker.id], 401)
+            .unwrap();
         let candidate = store
             .assigned_ready_work_not_started_candidates(401, 300)
             .unwrap()
@@ -5423,6 +5452,24 @@ mod tests {
         assert_eq!(candidate[0].task_id, task);
         assert_eq!(candidate[0].task_revision, 100);
         assert_eq!(candidate[0].age_seconds, 900);
+
+        // Nor while it stands at a prompt, which the operator answers.
+        store
+            .sync_permission_prompts(&[(worker, None)], &[], 1_000)
+            .unwrap();
+        assert!(
+            store
+                .stale_owned_work_candidates(1_000, 600)
+                .unwrap()
+                .is_empty()
+        );
+        store
+            .sync_permission_prompts(&[], &[worker], 1_000)
+            .unwrap();
+        assert_eq!(
+            store.stale_owned_work_candidates(1_000, 600).unwrap().len(),
+            1
+        );
 
         store
             .renew_worker_engagement(session, None, 1_000, 300)

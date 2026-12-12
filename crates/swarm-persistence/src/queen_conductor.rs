@@ -3389,6 +3389,17 @@ mod tests {
         assert_eq!(status.actionable_count, 1);
         assert_eq!(status.state, QueenAutomationState::Queued);
 
+        // Not while its worker stands at a prompt (ADR 0272).
+        let woken_for = || store.queen_automation_status(402).unwrap().actionable_count;
+        store
+            .sync_permission_prompts(&[(worker.id, None)], &[], 402)
+            .unwrap();
+        assert_eq!(woken_for(), 0);
+        store
+            .sync_permission_prompts(&[], &[worker.id], 402)
+            .unwrap();
+        assert_eq!(woken_for(), 1);
+
         store.transition_task(task.id, TaskState::Active).unwrap();
         assert!(store.current_coordinator_attention(0).unwrap().is_empty());
         assert_eq!(

@@ -943,6 +943,51 @@ mod tests {
         )
     }
 
+    /// Only the operator answers a prompt, so what a worker stopped at one has
+    /// not moved neither wakes Queen nor leaves her run incomplete, whatever
+    /// she records. Measured 2026-12-12: 51 of her runs in three days ended
+    /// incomplete over such a worker.
+    #[test]
+    fn work_stopped_at_a_prompt_is_not_queens_to_recover() {
+        let store = TaskStore::in_memory().unwrap();
+        let (input, mut facts) = fixture(&store);
+        facts.activity = RecoveryTerminalActivity::Resting;
+        let worker = input.identity.worker_id;
+        let covered = || {
+            store
+                .queen_recovery_coverage(&input.run_id, &[facts.clone()], true, NOW)
+                .unwrap()
+        };
+        let woken_for = || store.queen_automation_status(NOW).unwrap().actionable_count;
+        let missing = swarm_domain::QueenReviewCoverage::Missing {
+            task_ids: vec![input.identity.task_id],
+        };
+        assert_eq!(
+            covered(),
+            missing,
+            "a worker at rest with no prompt is hers"
+        );
+        assert_eq!(woken_for(), 1);
+
+        store
+            .sync_permission_prompts(&[(worker, Some("Artifact (read)".into()))], &[], NOW)
+            .unwrap();
+        assert_eq!(
+            covered(),
+            swarm_domain::QueenReviewCoverage::Covered {
+                waiting_obligations: 0
+            }
+        );
+        assert_eq!(woken_for(), 0);
+        assert!(store.current_coordinator_attention(NOW).unwrap().is_empty());
+
+        store
+            .sync_permission_prompts(&[], &[worker], NOW + 60)
+            .unwrap();
+        assert_eq!(covered(), missing, "answered, and nothing has moved");
+        assert_eq!(woken_for(), 1);
+    }
+
     #[test]
     fn recovery_receipt_accepts_delivered_continuations_only() {
         for (state, delivered, accepted) in [
