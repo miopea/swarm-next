@@ -8,7 +8,7 @@
   "To build" list.
 - Builds on: ADR 0209 (read-later notices), ADR 0247 (recorded orders and
   the Hive's morning), ADR 0249 (Queen's own limits), ADR 0250 (spare
-  workers).
+  workers), ADR 0255 (one ask reaches the operator once).
 
 ## Context
 
@@ -46,7 +46,8 @@ own page, never a wait. Nothing posted them on a schedule.
    and every silence three Rechecks found, that began a day or more before.
    A command card Queen may still grant is hers, not the operator's, and is
    left out, as are Queen's late drafts and reviews (ADR 0249): those wait on
-   her. Oldest first, at most 40 lines, with the rest counted and pointed to
+   her. A wait that joined a card is listed as that card (ADR 0255). Oldest
+   first, at most 40 lines, with the rest counted and pointed to
    Needs you.
 5. **What Queen did.** Counted from the record between yesterday's morning
    and this one:
@@ -88,6 +89,7 @@ own page, never a wait. Nothing posted them on a schedule.
 - Queen's summary counts only her own routing within the window, her GO
   for a merge, and a completed wake; it lists her incomplete runs, an
   unconfirmed wake and her refused message, and not a worker's;
+- a wait that joined a card is listed once, as its card;
 - a notice another pass has already claimed is not posted again, while the
   other one is;
 - nothing posts with nothing to say, a morning already settled stays

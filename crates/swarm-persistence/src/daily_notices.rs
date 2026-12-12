@@ -141,10 +141,10 @@ fn waiting_notice(
             ),
         ));
     }
-    for wait in waits
-        .iter()
-        .filter(|wait| wait.queen_late.is_none() && wait.waiting_since <= cutoff)
-    {
+    // A wait that joined a card is listed as that card (ADR 0255).
+    for wait in waits.iter().filter(|wait| {
+        wait.queen_late.is_none() && wait.asked_on.is_none() && wait.waiting_since <= cutoff
+    }) {
         let worker = wait.worker_name.as_deref().unwrap_or("Its worker");
         let line = match &wait.silence {
             Some(silence) => format!(
@@ -869,6 +869,40 @@ mod tests {
             !body.contains("not hers"),
             "a worker's message is not hers: {body}"
         );
+    }
+
+    #[test]
+    fn a_wait_that_joined_a_card_is_listed_once_as_its_card() {
+        let hive = hive(true);
+        let courier = working(&hive, "Courier switch");
+        hive.store
+            .transition_task_with_note(
+                courier,
+                TaskState::Blocked,
+                "Waiting on: operator\nNeeds: Choose the courier",
+            )
+            .unwrap();
+        sql(
+            &hive.store,
+            "UPDATE task_waits SET created_at = ?2 WHERE task_id = ?1",
+            rusqlite::params![courier.to_string(), morning() - 2 * DAY],
+        );
+        card(
+            &hive,
+            Some(courier),
+            "Which courier?",
+            morning() - 2 * DAY + 60,
+        );
+
+        assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 1);
+        let posted = notices(&hive.store);
+        let (title, body) = &posted[0];
+        assert_eq!(title, "1 thing has waited on you a day or more");
+        assert!(
+            body.contains("Which courier?") && body.contains("Holds up: Courier switch."),
+            "{body}"
+        );
+        assert!(!body.contains("Choose the courier"), "listed twice: {body}");
     }
 
     #[test]
