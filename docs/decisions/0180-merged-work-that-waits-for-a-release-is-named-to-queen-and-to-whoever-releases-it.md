@@ -15,6 +15,8 @@
   operator one card for the release line, whose Release it is their go.
 - Amended by: ADR 0278. A row makes its task Queen's, and the operator's answer
   to a card that names the task ends it.
+- Amended by: ADR 0280. Work whose release waits for a task Queen named raises
+  no row and no reminder, and its wait starts again when that task is done.
 - Amends:
   - ADR 0039: a coordinator row may now cause one message to a worker.
   - ADR 0149: a message about a task the worker is named to release is not

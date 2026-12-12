@@ -286,7 +286,7 @@ pub struct LaneStep {
     pub wait: Option<TaskWaitView>,
     pub blocked_until: Option<i64>,
     /// Its prerequisites that can still finish: neither completed, abandoned
-    /// nor removed.
+    /// nor removed. For work in Awaiting release, what its release waits for.
     pub waits_on: Vec<crate::TaskId>,
     /// A Check task's check that still holds it: no result yet, and its
     /// time not yet come (ADR 0222).
@@ -301,7 +301,8 @@ pub struct LaneStep {
 }
 
 /// The task another task waits on, for its row: "Blocked by <title>" (ADR
-/// 0240). A Review or a Draft behind a prerequisite names it too (ADR 0248).
+/// 0240). A Review or a Draft behind a prerequisite names it too (ADR 0248),
+/// and so does merged work whose release waits for one (ADR 0280).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LaneThrough {
     pub task_id: crate::TaskId,
@@ -352,9 +353,10 @@ impl LaneThrough {
     }
 
     /// The task a Review or a Draft waits on: the first of its
-    /// prerequisites that can still finish (ADR 0248). A Blocked task's is
-    /// read with its lane by [`BlockedLane::read`]. None in any other state,
-    /// with nothing to wait on, or when `lookup` cannot find it.
+    /// prerequisites that can still finish (ADR 0248). For work in Awaiting
+    /// release, the first task its release waits for (ADR 0280). A Blocked
+    /// task's is read with its lane by [`BlockedLane::read`]. None in any
+    /// other state, with nothing to wait on, or when `lookup` cannot find it.
     #[must_use]
     pub fn behind(
         step: &LaneStep,
@@ -362,7 +364,7 @@ impl LaneThrough {
     ) -> Option<Self> {
         if !matches!(
             step.state,
-            crate::TaskState::Review | crate::TaskState::Draft
+            crate::TaskState::Review | crate::TaskState::Draft | crate::TaskState::AwaitingRelease
         ) {
             return None;
         }

@@ -1,6 +1,8 @@
 # ADR 0076: Explicit task prerequisites, separate from queue order
 
 Status: Accepted under QUEUE-01 and QUEEN-02 of the daily-driver maturity plan.
+Amended by ADR 0280: on work in Awaiting release, the same command records what
+its release waits for, which stops no move of the task.
 
 ## Decision
 

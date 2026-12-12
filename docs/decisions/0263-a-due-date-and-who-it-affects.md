@@ -5,6 +5,7 @@
 - Decided by: the operator, 2026-12-12 (UTC), who ordered the priority system
   ADR 0262 starts: "actually set a priority on things that matter and not just
   put tasks in a line".
+- Amended by: ADR 0280. Merged work that waits for a task lends it its date too.
 - Amends: ADR 0262, decisions 1, 3 and 4. It adds a step for due work and puts
   broken and security work in the urgent one.
 

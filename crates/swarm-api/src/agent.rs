@@ -1140,7 +1140,11 @@ struct AgentMcp {
 /// 75: wording only (ADR 0275). Queen's worker list says that Swarm may answer a
 /// prompt no, and when. A session holding the older text reads the same time in
 /// the list itself.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 75;
+/// 76: `whole_release` on `swarm_transition_task` and on
+/// `swarm_set_task_prerequisite`, for Queen (ADR 0280). A session holding the
+/// older list still records what one parked task ships after, with
+/// `prerequisite_id`, and cannot say that a whole release waits.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 76;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1160,7 +1164,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 75;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "fdf2f61b96b4af1645254970a2a0f28f19c9673e1fcfe61cee715daf9c73b56a";
+    "4ae9cf9e908ec0e6e5361ac557d52613b1b2d3fd75a37450bbdbeb8245321fa9";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1282,7 +1286,7 @@ pub(super) const QUEEN_WAIT_GUIDANCE: &str = "WAITS ON YOU. A worker that needs 
 
 /// Who releases parked work, and what Swarm does when merged work waits
 /// (ADR 0180, ADR 0181).
-pub(super) const QUEEN_RELEASE_WAIT_GUIDANCE: &str = "MERGED WORK WAITING FOR ITS RELEASE. When you park a task in awaiting_release and someone other than its assignee will release it, name them with release_worker_id on swarm_transition_task. If merged work then waits too long, coordination attention shows one row for its repository: 30 minutes after the merge when unfinished work waits on it, or once it has waited longer than 90% of that repository's recent release waits. Swarm reminds whoever releases it once, as Swarm and not as you; that reminder authorises nothing, so your go is still what releases it. Work whose pending card waits on the operator raises no row and no reminder, because the operator already has it in Needs you: another task's row in that repository names it, and its wait starts again at the operator's answer. The row itself never tells the operator. If the work still waits an hour after its threshold, Swarm files the operator one card for that repository, filed for whoever releases it, with one button, Release it. Their press is the operator's go for that release and reaches the releaser as the answer to that card. While it is pending it holds your row for that repository, as any operator card does; your go still releases the work meanwhile, and Swarm takes the card down when the work leaves Awaiting release. No one else can withdraw it. WORK PRODUCTION ALREADY RUNS WAITS FOR NO RELEASE, and it is yours at once: record its production deployment again with swarm_record_deployment, with the same environment and reference, and name each thing still owed in steps_left. Swarm files each as its own task and the released one completes; no hold is recorded on it.";
+pub(super) const QUEEN_RELEASE_WAIT_GUIDANCE: &str = "MERGED WORK WAITING FOR ITS RELEASE. When you park a task in awaiting_release and someone other than its assignee will release it, name them with release_worker_id on swarm_transition_task. WHEN IT SHIPS ONLY AFTER ANOTHER TASK, name that task with prerequisite_id on the same call, and add whole_release when everything merged in the repository waits for it. Written only in the note, nobody ranks that task for what it holds up, and nobody is told when it is done. Recorded, it raises no row or reminder while it waits, and Swarm tells whoever releases it when the wait is over; on parked work, swarm_set_task_prerequisite records it or takes it back. If merged work then waits too long, coordination attention shows one row for its repository: 30 minutes after the merge when unfinished work waits on it, or once it has waited longer than 90% of that repository's recent release waits. Swarm reminds whoever releases it once, as Swarm and not as you; that reminder authorises nothing, so your go is still what releases it. Work whose pending card waits on the operator raises no row and no reminder, because the operator already has it in Needs you: another task's row in that repository names it, and its wait starts again at the operator's answer. The row itself never tells the operator. If the work still waits an hour after its threshold, Swarm files the operator one card for that repository, filed for whoever releases it, with one button, Release it. Their press is the operator's go for that release and reaches the releaser as the answer to that card. While it is pending it holds your row for that repository, as any operator card does; your go still releases the work meanwhile, and Swarm takes the card down when the work leaves Awaiting release. No one else can withdraw it. WORK PRODUCTION ALREADY RUNS WAITS FOR NO RELEASE, and it is yours at once: record its production deployment again with swarm_record_deployment, with the same environment and reference, and name each thing still owed in steps_left. Swarm files each as its own task and the released one completes; no hold is recorded on it.";
 
 pub(super) const QUEEN_EVIDENCE_GUIDANCE: &str = "EVIDENCE BEFORE ESCALATION. Missing facts are not automatically missing operator authority. Obtain task-scoped evidence through the owning worker when existing access and authority permit it; use guarded task messages or a properly assigned investigation task, not an approval for routine investigation. Keep the real scope choice open until the evidence returns. If access, permission, scope or judgment is genuinely missing, ask the operator for that exact boundary and explain why it prevents investigation. Never infer new authority from a read-only label or bypass a permission refusal. Each decision button must have one unambiguous outcome, not combine operator execution with authorization for a worker to execute.";
 
@@ -3762,29 +3766,56 @@ impl AgentMcp {
         }
     }
 
-    /// Queen's park that names who releases the task (ADR 0180).
-    fn park_naming_releaser(
+    /// Parks a task in Awaiting release, naming who releases it (ADR 0180),
+    /// what it ships after (ADR 0280), or both.
+    fn park_task(
         &self,
         task_id: TaskId,
         input: &TransitionTaskInput,
-        releaser: &str,
-        names_a_blocker: bool,
+        named: Option<swarm_application::BlockerLink>,
     ) -> Result<swarm_domain::Task, ApplicationError> {
-        if names_a_blocker {
-            return Err(ApplicationError::TransitionNotPermitted(
-                "release_worker_id names who releases a task parked in Awaiting release; \
-                 a block names what it waits on instead. Use one or the other."
-                    .into(),
-            ));
+        let refused = |why: &str| Err(ApplicationError::TransitionNotPermitted(why.into()));
+        if input.state != TaskState::AwaitingRelease {
+            return refused(
+                "release_worker_id and whole_release are for a task parked in Awaiting release; \
+                 any other move leaves them out.",
+            );
         }
-        let releaser = WorkerId::from_str(releaser)
+        let ships_after = match named {
+            Some(swarm_application::BlockerLink::Prerequisite(needed)) => {
+                Some(swarm_application::ShipsAfter {
+                    needed,
+                    whole_release: input.whole_release,
+                })
+            }
+            Some(swarm_application::BlockerLink::Decision(_)) => {
+                return refused(
+                    "A pending card on this task holds its release by itself, so parking it \
+                     needs no decision_id. Leave it out; name the unfinished task it ships \
+                     after, if there is one, with prerequisite_id.",
+                );
+            }
+            None if input.whole_release => {
+                return refused(
+                    "whole_release says that everything merged in this repository waits for \
+                     prerequisite_id. Name that task too.",
+                );
+            }
+            None => None,
+        };
+        let releaser = input
+            .release_worker_id
+            .as_deref()
+            .map(WorkerId::from_str)
+            .transpose()
             .map_err(|_| ApplicationError::MalformedIdentifier("release worker id"))?;
-        self.tasks.transition_task_naming_releaser(
+        self.tasks.park_task(
             self.principal,
             task_id,
             input.state,
             &input.note,
             releaser,
+            ships_after,
         )
     }
 
@@ -3817,8 +3848,8 @@ impl AgentMcp {
         }
         let store = self.tasks.store();
         let blocker = named_blocker(&input)?;
-        let task = if let Some(releaser) = &input.release_worker_id {
-            self.park_naming_releaser(task_id, &input, releaser, blocker.is_some())?
+        let task = if input.names_a_release(blocker.is_some()) {
+            self.park_task(task_id, &input, blocker)?
         } else {
             self.tasks.transition_task_naming_blocker(
                 self.principal,
@@ -3866,6 +3897,12 @@ impl AgentMcp {
         {
             object.insert("comes_back".to_owned(), json!(comes_back_answer(&when)));
         }
+        if input.state == TaskState::AwaitingRelease
+            && let Some(step) = self.ships_after_step(task_id, &input.note)
+            && let Some(object) = payload.as_object_mut()
+        {
+            object.insert("ships_after_step".to_owned(), json!(step));
+        }
         // SHOWN, NEVER REFUSED (ADR 0171). The move has already happened; this
         // only tells the worker what Queen will see beside it, so a failed
         // read leaves it out rather than reporting a move that succeeded as
@@ -3890,6 +3927,17 @@ impl AgentMcp {
             }
         }
         structured(payload)
+    }
+
+    /// What to do about unfinished work a park note names and nothing records
+    /// its release as waiting for (ADR 0280). The move stands, so a failed
+    /// read says nothing.
+    fn ships_after_step(&self, task_id: TaskId, note: &str) -> Option<String> {
+        self.tasks
+            .store()
+            .named_without_a_release_hold(task_id, note)
+            .ok()
+            .and_then(|named| release_hold_step(&named))
     }
 
     /// ADR 0201: Ready work nobody holds routes itself, and the answer says
@@ -5925,6 +5973,26 @@ fn named_blocker(
     })
 }
 
+/// A wait only in words is ranked by nobody, and nobody is told when it ends.
+/// Nothing when the note names no such work.
+fn release_hold_step(named: &[swarm_domain::NamedTask]) -> Option<String> {
+    if named.is_empty() {
+        return None;
+    }
+    let tasks = named
+        .iter()
+        .map(|task| format!("{} \"{}\"", task.id, task.title))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "Your note names unfinished work: {tasks}. If this task ships only after one of them, \
+         record it with swarm_set_task_prerequisite on this task, with whole_release when \
+         everything merged here waits too. It is then ranked by what it holds up, and whoever \
+         releases this is told when it is done. If nothing here waits for it, there is nothing \
+         to do."
+    ))
+}
+
 /// When work that was set aside is handed out again (ADR 0270).
 fn comes_back_answer(when: &swarm_persistence::ComesBack) -> String {
     use swarm_persistence::ComesBack;
@@ -6714,6 +6782,20 @@ struct TransitionTaskInput {
     /// it, when that is not its assignee (ADR 0180).
     #[serde(default)]
     release_worker_id: Option<String>,
+    /// Queen only, when parking in Awaiting release: whether everything merged
+    /// in the repository waits for `prerequisite_id` too (ADR 0280).
+    #[serde(default)]
+    whole_release: bool,
+}
+
+impl TransitionTaskInput {
+    /// Whether the move says something of the release that carries the task,
+    /// which only a park may.
+    fn names_a_release(&self, names_a_blocker: bool) -> bool {
+        self.whole_release
+            || self.release_worker_id.is_some()
+            || (self.state == TaskState::AwaitingRelease && names_a_blocker)
+    }
 }
 
 #[derive(Deserialize)]
@@ -7842,12 +7924,13 @@ fn assign_task_tool() -> Tool {
 fn task_prerequisite_tool() -> Tool {
     tool(
         "swarm_set_task_prerequisite",
-        "Queen only: add or remove an explicit local task prerequisite with a reason: what this task needs from that one. A reason that says only which goes first is refused; leave it Ready, set aside from Active if it had started, and use swarm_promote_task to order work. Add to Blocked or Review work; keep finished work in Review and never rewind Active work to create a link. For a Review waiting on a shared verification prerequisite, record the exact upstream task instead of leaving the wait only in the review request. Self-links, cycles and graph limits are enforced. Only a present Completed prerequisite satisfies the link; removed or abandoned work does not. Clearing prerequisites restores the remaining review owner or Queen's blocked-work reassessment, not automatic completion or resume. Read prerequisites on swarm_list_tasks; use full task IDs. Workers stay in their own repository; Queen creates and assigns cross-worker work. The answer leaves out the task's description and blocker note.",
+        "Queen only: add or remove an explicit local task prerequisite with a reason: what this task needs from that one. A reason that says only which goes first is refused; leave it Ready, set aside from Active if it had started, and use swarm_promote_task to order work. Add to Blocked or Review work; keep finished work in Review and never rewind Active work to create a link. ON WORK IN AWAITING RELEASE it says what the release waits for, and stops nothing else: the task you name is ranked by what it holds up, nobody is asked why the work has not shipped, and whoever releases it is told when that task is done. For a Review waiting on a shared verification prerequisite, record the exact upstream task instead of leaving the wait only in the review request. Self-links, cycles and graph limits are enforced. Only a present Completed prerequisite satisfies the link; removed or abandoned work does not. Clearing prerequisites restores the remaining review owner or Queen's blocked-work reassessment, not automatic completion or resume. Read prerequisites on swarm_list_tasks; use full task IDs. Workers stay in their own repository; Queen creates and assigns cross-worker work. The answer leaves out the task's description and blocker note.",
         &json!({"type":"object", "properties": {
             "task_id":{"type":"string","format":"uuid"},
             "prerequisite_id":{"type":"string","format":"uuid"},
             "operation":{"type":"string","enum":["add","remove"]},
-            "reason":{"type":"string","minLength":1,"maxLength":2048}
+            "reason":{"type":"string","minLength":1,"maxLength":2048},
+            "whole_release":{"type":"boolean","description":"On work in Awaiting release only: true when everything merged in its repository waits for that task too. Leave it out when this task alone does."}
         }, "required":["task_id","prerequisite_id","operation","reason"],"additionalProperties":false}),
         false,
     )
@@ -8144,7 +8227,8 @@ fn transition_task_tool() -> Tool {
             "properties": {
                 "task_id": { "type": "string", "format": "uuid" },
                 "state": { "type": "string", "enum": ["draft", "ready", "active", "blocked", "review", "awaiting_release", "completed", "abandoned"] },
-                "prerequisite_id": { "type": "string", "format": "uuid", "description": "WHEN BLOCKING ON ANOTHER TASK: the task this one waits on, linked in the same call that blocks, so the board sees when it finishes; a task named only in prose is invisible to it. A new link needs a line in the note: \"Needs from it: <what that task makes that this one cannot go on without>\". Use this or decision_id when the blocker is a task or an operator decision. A wait on someone off the board, on Queen, on the operator or on a date needs neither: name it in the note as this tool's description says, and leave both out. Review cannot hold a wait, so never send waiting work there." },
+                "prerequisite_id": { "type": "string", "format": "uuid", "description": "WHEN BLOCKING ON ANOTHER TASK: the task this one waits on, linked in the same call that blocks, so the board sees when it finishes; a task named only in prose is invisible to it. A new link needs a line in the note: \"Needs from it: <what that task makes that this one cannot go on without>\". Use this or decision_id when the blocker is a task or an operator decision. A wait on someone off the board, on Queen, on the operator or on a date needs neither: name it in the note as this tool's description says, and leave both out. Review cannot hold a wait, so never send waiting work there. QUEEN, WHEN PARKING IN awaiting_release: the unfinished task this one ships after, with the same line in the note; it is then ranked by what it holds up, and whoever releases this is told when it is done." },
+                "whole_release": { "type": "boolean", "description": "WITH prerequisite_id, WHEN PARKING IN awaiting_release: true when everything merged in this repository waits for that task, such as a production swap held for another repository's release. Leave it out when only this task waits." },
                 "decision_id": { "type": "string", "format": "uuid", "description": "WHEN BLOCKING: the operator decision this one waits on, as an alternative to prerequisite_id. Name the decision you are actually waiting on; a link the board cannot resolve is prose with extra steps." },
                 "release_worker_id": { "type": "string", "format": "uuid", "description": "QUEEN ONLY, WHEN PARKING IN awaiting_release: the worker who will release this task, when that is not its assignee. Swarm reminds that worker once if the merged work waits too long, lets them tell you on this task what the release waits on, and does not hold your messages about it behind their own Active work. It authorises nothing; your go still does. Leave it out when the assignee releases. It lasts this stay only." },
                 "note": { "type": "string", "maxLength": 4000, "description": "Concise blocker reason, review handoff, or completion verification evidence. Required for Completed. THIS GOES TO THE RECORD, NOT TO A WORKER: it lands in the task history and is never part of the brief a worker is handed, so an instruction written here reaches nobody unless they call swarm_read_task_history. To steer the worker that picks this up, correct the task with swarm_amend_task_facts — an amendment travels beside the task and is delivered by swarm_list_tasks. If the work itself needs to change rather than a fact about it, say so in a new task or ask the operator; nothing an agent can write redirects work that is already described." }
@@ -10854,7 +10938,7 @@ prefix"
                     "release_worker_id": releaser.id,
                     "prerequisite_id": task.id,
                 }),
-                "a releaser and a blocker together",
+                "work does not ship after itself",
             ),
         ] {
             let refused = park(token, arguments).await;
@@ -10878,6 +10962,161 @@ prefix"
         );
         let named = tell_queen().await;
         assert_ne!(named["result"]["isError"], true, "{named}");
+    }
+
+    /// Two merged tasks of one repository, and an unfinished one in another that
+    /// their release needs.
+    struct HeldRelease {
+        bridge: AgentBridge,
+        store: TaskStore,
+        queen: String,
+        swap: TaskId,
+        fix: TaskId,
+        strings: TaskId,
+        _directory: tempfile::TempDir,
+    }
+
+    impl HeldRelease {
+        fn new() -> Self {
+            let (bridge, store, queen_id, worker_id, directory) = setup();
+            let session = swarm_domain::WorkerSessionId::new();
+            store.bind_worker_session(worker_id, session).unwrap();
+            let merged = |title: &str| {
+                let task = store.create_task(title, "/workspace/petal").unwrap();
+                store.transition_task(task.id, TaskState::Ready).unwrap();
+                store.assign_task(task.id, session).unwrap();
+                store.transition_task(task.id, TaskState::Active).unwrap();
+                store.transition_task(task.id, TaskState::Review).unwrap();
+                task.id
+            };
+            let (swap, fix) = (merged("The swap"), merged("A merged fix"));
+            let strings = store
+                .create_task("Write the strings", "/workspace/fern")
+                .unwrap()
+                .id;
+            store.transition_task(strings, TaskState::Ready).unwrap();
+            Self {
+                queen: bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap()),
+                bridge,
+                store,
+                swap,
+                fix,
+                strings,
+                _directory: directory,
+            }
+        }
+
+        async fn park(&self, task: TaskId, rest: &Value) -> Value {
+            let mut arguments = json!({"task_id": task, "state": "awaiting_release"});
+            arguments
+                .as_object_mut()
+                .unwrap()
+                .extend(rest.as_object().unwrap().clone());
+            let bridge = self.bridge.clone();
+            call_review_test_tool(bridge, &self.queen, "swarm_transition_task", arguments).await
+        }
+
+        /// What the answer to a park asks Queen to record, if anything.
+        fn asked(answer: &Value) -> Option<&str> {
+            assert_ne!(answer["result"]["isError"], true, "{answer}");
+            answer["result"]["structuredContent"]["ships_after_step"].as_str()
+        }
+
+        async fn change(&self, operation: &str, task: TaskId) {
+            let arguments = json!({
+                "task_id": task,
+                "prerequisite_id": self.strings,
+                "operation": operation,
+                "reason": "Its strings.",
+            });
+            let bridge = self.bridge.clone();
+            let answer = call_review_test_tool(
+                bridge,
+                &self.queen,
+                "swarm_set_task_prerequisite",
+                arguments,
+            )
+            .await;
+            assert_ne!(answer["result"]["isError"], true, "{answer}");
+        }
+
+        /// The task the board says this one ships after.
+        fn ships_after(&self, task: TaskId) -> Option<TaskId> {
+            let board = self.store.list_tasks().unwrap();
+            let row = board.into_iter().find(|row| row.id == task).unwrap();
+            row.lane_through.map(|through| through.task_id)
+        }
+    }
+
+    /// Queen records what merged work ships after on the move that parks it, so
+    /// the needed task is ranked by it (ADR 0280). Written only in her note,
+    /// nothing read it.
+    #[tokio::test]
+    async fn queen_records_what_a_release_waits_for_as_she_parks_it() {
+        let held = HeldRelease::new();
+        let (swap, strings) = (held.swap, held.strings);
+        for (rest, why) in [
+            (
+                json!({"prerequisite_id": strings, "note": "Merged."}),
+                "the note does not say what it needs",
+            ),
+            (
+                json!({"whole_release": true, "note": "Needs from it: its strings"}),
+                "a whole release waits for a task",
+            ),
+            (
+                json!({"decision_id": strings, "note": "Needs from it: its strings"}),
+                "a card holds the release by itself",
+            ),
+        ] {
+            let refused = held.park(swap, &rest).await;
+            assert_eq!(refused["result"]["isError"], true, "{why}: {refused}");
+            assert_eq!(held.store.get_task(swap).unwrap().state, TaskState::Review);
+        }
+        let note = format!("Merged. Ships after {strings}.\nNeeds from it: its strings");
+        let parked = held
+            .park(
+                swap,
+                &json!({"prerequisite_id": strings, "whole_release": true, "note": note}),
+            )
+            .await;
+        assert_eq!(HeldRelease::asked(&parked), None, "it is recorded");
+        assert_eq!(held.ships_after(swap), Some(strings));
+        assert!(
+            held.store.get_task(swap).unwrap().prerequisites.is_empty(),
+            "nothing stops the task itself"
+        );
+        // The rest of that release waits with it, so nobody is asked again.
+        let note = json!({"note": format!("Goes out with {swap}, after {strings}.")});
+        let mate = held.park(held.fix, &note).await;
+        assert_eq!(HeldRelease::asked(&mate), None, "{mate}");
+        assert_eq!(held.ships_after(held.fix), Some(strings));
+    }
+
+    /// Named only in her note, the answer says how to record it, and the link
+    /// tool records it on work already parked and takes it back.
+    #[tokio::test]
+    async fn a_wait_only_in_a_park_note_is_asked_about_and_recorded_later() {
+        let held = HeldRelease::new();
+        let (fix, strings) = (held.fix, held.strings);
+        let note = json!({"note": format!("Goes out after {strings}.")});
+        let parked = held.park(fix, &note).await;
+        let step = HeldRelease::asked(&parked).unwrap_or_default();
+        assert!(
+            step.starts_with(&format!(
+                "Your note names unfinished work: {strings} \"Write the strings\"."
+            )),
+            "{parked}"
+        );
+        assert_eq!(held.ships_after(fix), None);
+        held.change("add", fix).await;
+        assert_eq!(held.ships_after(fix), Some(strings));
+        assert_eq!(
+            held.store.get_task(fix).unwrap().state,
+            TaskState::AwaitingRelease
+        );
+        held.change("remove", fix).await;
+        assert_eq!(held.ships_after(fix), None);
     }
 
     /// Tools Queen holds and a worker must never see. Recording work is not on

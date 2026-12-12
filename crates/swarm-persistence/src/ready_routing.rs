@@ -26,7 +26,7 @@ const MAX_ROUTED_PER_PASS: usize = 64;
 /// is, a current worker before an archived one. A folder's path need not be
 /// inside its repository's directory, so the path alone cannot say.
 macro_rules! home_repository {
-    ($workspace:literal) => {
+    ($workspace:expr) => {
         concat!(
             "(SELECT home.repository FROM worker_profiles home
               WHERE home.workspace = ",

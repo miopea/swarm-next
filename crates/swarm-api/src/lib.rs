@@ -3170,6 +3170,25 @@ impl AppState {
     /// releases nothing and moves nothing.
     fn observe_merged_work_waiting(&self, store: &TaskStore) {
         let now = unix_timestamp();
+        // First, so a wait that ended starts the clock again before anything
+        // reads it (ADR 0280).
+        match store.end_release_holds(now) {
+            Ok(holds) => {
+                if holds.ended > 0 {
+                    tracing::info!(ended = holds.ended, "what merged work waited for is done");
+                    self.control_room_notify.notify_waiters();
+                }
+                if holds.deferred > 0 {
+                    tracing::warn!(
+                        deferred = holds.deferred,
+                        "a releaser is told later: the message queue is full"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(message = %error, "ended release holds could not be read");
+            }
+        }
         // Cards come first, so a line the operator now holds raises no row
         // for Queen in the same pass.
         self.file_release_cards(store, now);

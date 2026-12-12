@@ -126,6 +126,11 @@ pub struct ReleaseCardDue {
     /// operator. They are not named again (ADR 0181), only counted as
     /// carried.
     pub held_for_operator: Vec<TaskId>,
+    /// The unfinished tasks Queen recorded that a release here waits for, in
+    /// words (ADR 0280). The card still comes, as the operator chose: it is
+    /// the floor under every merged task. It says what it would go out
+    /// without.
+    pub waits_for: Vec<String>,
 }
 
 /// What filing one due card did.
@@ -233,7 +238,7 @@ impl TaskStore {
             if covered.contains(&row.workspace) {
                 continue;
             }
-            if row.card == "operator" {
+            if row.held_by == "operator" {
                 if let Ok(task) = TaskId::from_str(&row.task_id) {
                     held_for_operator
                         .entry(row.workspace.clone())
@@ -243,7 +248,7 @@ impl TaskStore {
                 continue;
             }
             let waited =
-                now - release_wait_started_at(row.merged_at, row.parked_at, row.card_answered_at);
+                now - release_wait_started_at(row.merged_at, row.parked_at, row.restarted_at);
             let (tail, _) = tails
                 .get(&row.workspace)
                 .copied()
@@ -311,6 +316,7 @@ impl TaskStore {
                 slow_tail_measured: measured,
                 waiting,
                 held_for_operator: held_for_operator.remove(&workspace).unwrap_or_default(),
+                waits_for: crate::release_holds::what_releases_wait_for(&connection, &workspace)?,
                 workspace,
             });
         }
@@ -498,7 +504,7 @@ fn park_note(
 }
 
 /// The first `limit` characters, with an ellipsis when it was cut.
-fn excerpt(text: &str, limit: usize) -> String {
+pub(crate) fn excerpt(text: &str, limit: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= limit {
         flat
@@ -509,7 +515,7 @@ fn excerpt(text: &str, limit: usize) -> String {
 }
 
 /// The repository's name, from its workspace path.
-fn repository(workspace: &str) -> &str {
+pub(crate) fn repository(workspace: &str) -> &str {
     Path::new(workspace)
         .file_name()
         .and_then(|name| name.to_str())
@@ -550,6 +556,18 @@ fn card_wording(due: &ReleaseCardDue) -> CardWording {
         )
     };
 
+    let summary = if due.waits_for.is_empty() {
+        summary
+    } else {
+        format!(
+            "{summary} Queen recorded that a release here waits for {}.",
+            match due.waits_for.len() {
+                1 => "another task".to_owned(),
+                count => format!("{count} other tasks"),
+            }
+        )
+    };
+
     let reason = card_reason(due);
 
     let risk = format!(
@@ -584,8 +602,13 @@ fn card_wording(due: &ReleaseCardDue) -> CardWording {
 /// What waits, what holds each task, and who releases it.
 fn card_reason(due: &ReleaseCardDue) -> String {
     let mut reason = format!(
-        "Swarm filed this card, not a worker (ADR 0205). Merged work in {} has waited past its threshold, and still waits an hour after Queen and whoever releases it were told.\n\nWaiting for this release:\n",
-        due.workspace
+        "Swarm filed this card, not a worker (ADR 0205). Merged work in {} has waited past its threshold, and still waits an hour {}.\n\nWaiting for this release:\n",
+        due.workspace,
+        if due.waits_for.is_empty() {
+            "after Queen and whoever releases it were told"
+        } else {
+            "later"
+        }
     );
     for task in due.waiting.iter().take(MAX_NAMED_TASKS) {
         let _ = write!(
@@ -629,6 +652,22 @@ fn card_reason(due: &ReleaseCardDue) -> String {
         let _ = write!(
             reason,
             "\nAlso merged here and already on another card of yours: {named}{more}. A release here carries them too.\n"
+        );
+    }
+    if !due.waits_for.is_empty() {
+        reason.push_str("\nQueen recorded that a release here waits for:\n");
+        for needed in due.waits_for.iter().take(MAX_NAMED_TASKS) {
+            let _ = writeln!(reason, "- {needed}");
+        }
+        if due.waits_for.len() > MAX_NAMED_TASKS {
+            let _ = writeln!(
+                reason,
+                "- and {} more.",
+                due.waits_for.len() - MAX_NAMED_TASKS
+            );
+        }
+        reason.push_str(
+            "Leave this card to wait for that. Release it sends the work out without it.\n",
         );
     }
     let _ = match &due.releaser_stands_in_for {
@@ -745,11 +784,14 @@ mod tests {
     ) -> TaskId {
         let task = reviewed_task(hive, title);
         hive.store
-            .transition_task_naming_releaser(
+            .transition_task_parking(
                 task,
                 TaskState::AwaitingRelease,
                 note,
-                releaser,
+                crate::Parking {
+                    releaser,
+                    ships_after: None,
+                },
                 &TaskActivityActor::system(),
             )
             .unwrap();
@@ -1241,6 +1283,64 @@ mod tests {
         let lines = due(&hive, now + 120);
         assert_eq!(lines.len(), 1, "the other task is due at once");
         assert_eq!(lines[0].task_id, second);
+    }
+
+    /// The card is the floor under every merged task, so a hold does not take
+    /// it away (ADR 0280). It says what the work would go out without.
+    #[test]
+    fn a_held_releases_card_says_what_it_waits_for() {
+        let hive = hive();
+        let swap = park_merged(&hive, "The swap", "", None, MERGED);
+        let strings = hive
+            .store
+            .create_task("Write the strings", "/workspace/fern")
+            .unwrap();
+        hive.store
+            .hold_release(
+                swap,
+                &crate::ReleaseHold {
+                    needed: strings.id,
+                    whole_release: true,
+                    reason: "its strings",
+                },
+                &TaskActivityActor::operator(),
+                PARKED,
+            )
+            .unwrap();
+        let now = MERGED + DAY + HOUR + 60;
+        let lines = due(&hive, now);
+        assert_eq!(
+            lines[0].waits_for,
+            [format!("\"Write the strings\" ({}): draft", strings.id)]
+        );
+        let card = file_due(&hive, now)[0];
+        let card = hive
+            .store
+            .list_decision_requests()
+            .unwrap()
+            .into_iter()
+            .find(|decision| decision.id == card)
+            .unwrap();
+        assert!(
+            card.summary
+                .ends_with("Queen recorded that a release here waits for another task."),
+            "{}",
+            card.summary
+        );
+        assert!(
+            card.reason.contains(&format!(
+                "Queen recorded that a release here waits for:\n- \"Write the strings\" ({}): \
+                 draft\nLeave this card to wait for that. Release it sends the work out without it.",
+                strings.id
+            )),
+            "{}",
+            card.reason
+        );
+        assert!(
+            !card.reason.contains("were told"),
+            "nobody was told to release it: {}",
+            card.reason
+        );
     }
 
     #[test]
