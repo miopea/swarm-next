@@ -25,7 +25,7 @@ test("turning one kind of prompt on leaves the other asking", async () => {
   expect(screen.queryByText(/in the last 7 days/)).not.toBeInTheDocument();
 
   fireEvent.click(artifacts);
-  expect(await screen.findByText("Passed once in the last 7 days.")).toBeInTheDocument();
+  expect(await screen.findByText("Swarm said yes once in the last 7 days, including any Claude then refused.")).toBeInTheDocument();
   expect(artifacts).toBeChecked();
   expect(commands).not.toBeChecked();
   expect(String(fetch.mock.calls[1]?.[0])).toContain("/api/v1/runtime/prompt-passes/artifact_reads");

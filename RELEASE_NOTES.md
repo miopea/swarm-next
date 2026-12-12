@@ -168,14 +168,16 @@ already stored changes.
 - You can let harmless permission prompts pass without asking you. Settings,
   Authority has a card, Let these pass without asking you, with a switch for
   reading and listing artifacts and one for commands that Claude itself marks as
-  read-only. Both are off until you turn them on, and only you can. With the
-  first on, workers open pages from other organizations too. Publishing or
-  changing an artifact still asks. Of the commands, only simple ones that list,
+  read-only. Both are off until you turn them on, and only you can. Publishing
+  or changing an artifact still asks. Claude opens some pages only on your own
+  yes, such as a public one from another organization: it refuses Swarm's yes
+  there, and the worker's next try asks you. Of the commands, only simple ones that list,
   show or search files pass: one with a wildcard asks, and so does one that
   names a hidden file, a password or a key. A search through a whole folder can
   still show what is in its hidden files. Each switch shows how many prompts
-  passed in the last 7 days. If Claude does not take Swarm's yes, the prompt
-  asks you as before. (after the worker engine update)
+  Swarm said yes to in the last 7 days, including any Claude then refused. If
+  Claude does not take Swarm's yes, the prompt asks you as before. (after the
+  worker engine update)
 - Every worker of a shared repository shows how much Ready work waits for any
   of them, such as "70 shared ready", whether it is awake or asleep. Choose
   Show its Ready tasks in a worker's menu to see that work in the order Swarm
