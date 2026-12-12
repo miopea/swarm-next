@@ -33,11 +33,12 @@ use swarm_application::{
     NotAskedBecause, RefusalOutcome, TaskRequest, TaskService,
 };
 use swarm_domain::{
-    ApiaryTaskId, DecisionRequestId, DecisionRequestKind, DecisionRequestState, DecisionUrgency,
-    HiveId, IndependentCheckState, IndependentCheckVerdict, JiraProjectBindingId,
-    LaunchModelChange, QueenActionClass, QueenAutomationOutcome, QueenAutomationState, TaskId,
-    TaskPriority, TaskState, WorkerId, WorkerMessagePurpose, WorkerRole, independent_check_basis,
-    independent_check_state, launch_model_change, validate_independent_check,
+    ApiaryTaskId, CommitSettlement, DecisionRequestId, DecisionRequestKind, DecisionRequestState,
+    DecisionUrgency, HiveId, IndependentCheckState, IndependentCheckVerdict, JiraProjectBindingId,
+    LaunchModelChange, QueenActionClass, QueenAutomationOutcome, QueenAutomationState,
+    TaskCommitReport, TaskId, TaskPriority, TaskState, WorkerId, WorkerMessagePurpose, WorkerRole,
+    commit_settlement, independent_check_basis, independent_check_state, launch_model_change,
+    validate_independent_check,
 };
 use swarm_persistence::{
     CompletionEvidence, IndependentCheckRecording, IndependentCheckResult, JiraIssueSnapshot,
@@ -48,8 +49,8 @@ use tokio::sync::Notify;
 use tower::ServiceExt;
 
 use crate::short_reads::{
-    MOST_EVENTS, USUAL_EVENTS, full_task, history_events, history_messages, left_out,
-    messages_read_now, newest_messages, recorded_commits, roster_entry, shared_with,
+    MOST_EVENTS, USUAL_EVENTS, commits_on_file, full_task, history_events, history_messages,
+    left_out, messages_read_now, newest_messages, recorded_commits, roster_entry, shared_with,
     uncovered_work, without_empty_fields, written_task,
 };
 
@@ -1009,7 +1010,9 @@ struct AgentMcp {
 /// stopped at a prompt (ADR 0272). The attention list has a new section,
 /// `workers_at_a_prompt`, which an older list cannot ask for by name; each
 /// review says the same without being asked.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 72;
+/// 73: a task's history counts its recorded commits under `evidence` and names
+/// the newest. Wording only: no name or argument moved.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 73;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -3430,7 +3433,17 @@ impl AgentMcp {
         // approvals would make every earlier reading of those records
         // unreproducible, so this reports what the evidence tables already hold
         // and records written long before it existed read correctly too.
-        let evidence = self.tasks.read_task_evidence(self.principal, task_id)?;
+        let mut evidence = without_empty_fields(json!(
+            self.tasks.read_task_evidence(self.principal, task_id)?
+        ));
+        // Recorded commits are evidence too. Left out, they read as never
+        // recorded: on 2026-12-12 Queen asked for two that were on file.
+        if let (Some(report), Some(fields)) = (
+            self.tasks.store().task_commit_report(task_id)?,
+            evidence.as_object_mut(),
+        ) {
+            fields.insert("commits".into(), commits_on_file(&report));
+        }
         // THE EXCHANGE, because the tool that sends one says it is readable
         // here. It was not: messages live in their own table and this returned
         // events and evidence only, so a documented property of the channel was
@@ -3469,7 +3482,7 @@ impl AgentMcp {
             // the whole history, which is the same failure this tool exists to
             // fix one level up.
             "truncated": page.truncated,
-            "evidence": without_empty_fields(json!(evidence)),
+            "evidence": evidence,
             "messages": history_messages(&messages, &current),
         });
         if let Some(object) = reply.as_object_mut() {
@@ -3635,8 +3648,11 @@ impl AgentMcp {
         } else {
             (task, None)
         };
-        let next_step =
-            review_evidence_next_step(input.state, &store.completion_evidence(task_id)?);
+        let next_step = review_evidence_next_step(
+            input.state,
+            &store.completion_evidence(task_id)?,
+            store.task_commit_report(task_id)?.as_ref(),
+        );
         let mut payload = written_task(&task);
         // A worker starting or resuming work needs its brief, and after a
         // compaction it no longer has it: 195 of one worker's 738 starts.
@@ -5823,35 +5839,53 @@ fn ready_routing_answer(
     }
 }
 
-/// What a worker still owes after moving a task to Review.
+/// What a worker still owes after moving a task to Review, read from what it
+/// already reported.
 ///
-/// A task that ships records evidence with one call, which auto-completes it.
-/// A task that ships nothing needs a claim, then Queen's approval, then a
-/// transition — three steps against one, and nothing prompted the first. So a
-/// worker wrote "nothing shipped" in its handoff and stopped, because prose is
-/// not the tool call, and the task sat in Review looking unfinished. Three did
-/// in one day.
+/// Said here because this is the moment it is actionable. A worker that shipped
+/// nothing used to write so in its handoff and stop, because prose is not the
+/// tool call, and the task sat in Review looking unfinished.
 ///
-/// Said here because this is the moment it is actionable and the moment the
-/// answer is known. The two routes are stated as equals on purpose: shipping
-/// nothing is frequently the correct outcome, and a prompt that reads as "you
-/// should have deployed" would push workers away from recording it honestly.
+/// ⚠️ ONE TEXT FOR EVERY TASK SAID THE WRONG THING TO MOST. It asked for the
+/// commits first and then for a deployment or a claim that nothing deploys. In
+/// three days up to 2026-12-12, 306 of 670 handoffs had their commits on file
+/// and were asked for them again, and code waiting for its merge was asked for
+/// one of two records that would both have been false.
 ///
-/// Deliberately not an error and deliberately not an auto-approval. The
-/// transition is legitimate and stands; the worker still records its own claim
-/// and Queen still approves it, because the party deciding its work needs no
-/// evidence cannot also be the party accepting that decision.
+/// Deliberately not an error and deliberately not an approval: the move stands,
+/// and whoever decides its work needs no evidence cannot also accept that.
 fn review_evidence_next_step(
     state: TaskState,
     evidence: &CompletionEvidence,
+    report: Option<&TaskCommitReport>,
 ) -> Option<&'static str> {
     if state != TaskState::Review {
         return None;
     }
     match evidence {
-        CompletionEvidence::None => Some(
-            "This task is in Review with no completion evidence recorded. Report what it built with swarm_record_task_commits first — an EMPTY list is a valid answer and means it built nothing. Then, if something shipped, record it with swarm_record_deployment; if nothing shipped — a spike, an investigation, a documentation change, a defensible no-change-needed — record that with swarm_record_no_deployment, which needs that commit report to stand on. Both are complete answers, and neither is a lesser one; this cannot be closed until one of them exists, and a handoff that says so in prose is not the record.",
-        ),
+        CompletionEvidence::None => Some(match commit_settlement(report) {
+            CommitSettlement::NotReported => {
+                "Nobody has reported what this built. Do it now with swarm_record_task_commits. An EMPTY list is a valid answer and means it built nothing; saying so in the handoff is not the record."
+            }
+            CommitSettlement::NothingBuilt => {
+                "Nothing is owed: you reported that this built nothing, so Swarm closes it by itself. If something did go live, record it with swarm_record_deployment."
+            }
+            CommitSettlement::DocumentationOnly => {
+                "Nothing is owed: it is documentation and the default branch holds it, so Swarm closes it by itself."
+            }
+            CommitSettlement::DocumentationOffDefaultBranch => {
+                "Nothing is owed until its pull request merges. Swarm then closes it by itself; after a squash, record it with swarm_record_no_deployment instead."
+            }
+            CommitSettlement::BuiltCode if every_commit_landed(report) => {
+                "Its code is on the default branch. When it runs somewhere, record that with swarm_record_deployment. Nothing else is owed until then."
+            }
+            CommitSettlement::BuiltCode => {
+                "Nothing is owed until its pull request merges. Then record the commit that landed with swarm_record_task_commits, and Swarm moves it on. Record a deployment once it runs somewhere."
+            }
+            CommitSettlement::Unestablished => {
+                "Swarm cannot tell what this built: a recorded commit was not found, or lists no files, as a merge commit does. Queen reads it. Record a deployment with swarm_record_deployment once it runs somewhere."
+            }
+        }),
         // A CLAIM ON FILE IS NOT NECESSARILY A CLAIM ABOUT NOW.
         //
         // This said "nothing further is needed from you", which was true about
@@ -5873,6 +5907,16 @@ fn review_evidence_next_step(
         ),
         CompletionEvidence::Deployed | CompletionEvidence::ExemptionApproved => None,
     }
+}
+
+/// Whether the default branch held every commit when it was reported.
+fn every_commit_landed(report: Option<&TaskCommitReport>) -> bool {
+    report.is_some_and(|report| {
+        report
+            .commits
+            .iter()
+            .all(|commit| commit.on_default_branch == Some(true))
+    })
 }
 
 /// Says that a brief entry is not the task. What each of its fields means is
@@ -7135,7 +7179,7 @@ fn read_task_history_tool() -> Tool {
         "swarm_read_task_history",
         "Read one task in full: the task, its activity log, its completion evidence AND the Queen-worker exchange on it. Read all of them before accepting or rejecting finished work. A worker reads its own tasks, and any task listed in `read_links` on one of them.\n\n\
          A field that is not there is empty or false, and a delivery state that is not there is `delivered`. `left_out` says what this reply left out and how to read it; without it, every event and message is here. `actor_kind`, `sender` or `recipient` `worker` with no id beside it is the worker the task is assigned to.\n\n\
-         `task` is the task with its amendments, so a closed or resting task's brief is read here. `events` is every state change and the complete note written with it, including a worker's handoff: outcome notifications carry only an excerpt, so this is where the whole report is. `evidence` is NOT in the log: a no-deployment claim, its approval and a recorded deployment write their own records and no event, so `events` that show no evidence do not mean there is none. An empty `evidence` means none was recorded. `independent_check` is the worker's check of its own commits (ADR 0171): not_checked, checked (verdict, what ran, findings) or stale (commits recorded after it, named in since); it is not there when the task built no code, and nothing is refused for a missing, failed or stale one.\n\n\
+         `task` is the task with its amendments, so a closed or resting task's brief is read here. `events` is every state change and the complete note written with it, including a worker's handoff: outcome notifications carry only an excerpt, so this is where the whole report is. `evidence` is NOT in the log: a no-deployment claim, its approval and a recorded deployment write their own records and no event, so `events` that show no evidence do not mean there is none. Its `commits` counts the commits recorded for the task and names the newest; it is not there while nobody has reported any. An empty `evidence` means none was recorded. `independent_check` is the worker's check of its own commits (ADR 0171): not_checked, checked (verdict, what ran, findings) or stale (commits recorded after it, named in since); it is not there when the task built no code, and nothing is refused for a missing, failed or stale one.\n\n\
          `messages` is oldest first, and a message is not a state change. queued or held has not been typed into the recipient's terminal yet. A message addressed to you that still waits is delivered by this read: `read_now` says so, and Swarm does not type it to you again, so act on it now (ADR 0271). uncertain, rejected, cancelled and resolved are different outcomes, not ordinary pending work. `held_behind` names the recipient's other Active task a queued message waits for: a worker gets messages about its other tasks only between tasks, so it arrives once that task leaves Active, or when the worker reads it here, and resending does not speed it up. A message about its own task in review or awaiting_release is never held this way (ADR 0149), nor one to the worker you named to release a task (ADR 0180). `reached_the_current_session` says only whether the session a message was delivered into is still open: false does NOT prove it was unread, since a resumed conversation may retain it. Never resend solely because the session ended, and never treat delivered as proof of comprehension, progress or an answered question: read the worker's latest answer, the evidence and the terminal first.",
         &json!({
             "type": "object",
@@ -16731,11 +16775,43 @@ prefix"
         assert_eq!(response["result"]["isError"], false, "{response}");
         let content = &response["result"]["structuredContent"];
         assert!(!content["events"].as_array().unwrap().is_empty());
-        assert!(content["evidence"].is_object());
+        assert_eq!(content["evidence"], json!({}), "nobody reported commits");
         assert!(content["messages"].is_array());
         assert!(content["review_request"].is_null());
         assert_eq!(content["current_task"]["state"], "completed");
         assert_eq!(content["current_task"]["next_move_owner"], "nobody");
+
+        // Two commits on file read as two, with the newest named.
+        for (at, sha) in [(10, "a".repeat(40)), (20, "b".repeat(40))] {
+            let commit = swarm_domain::TaskCommit {
+                sha,
+                verdict: swarm_domain::CommitVerdict::Present,
+                subject: "Work".into(),
+                changed_paths: vec!["src/petal.rs".into()],
+                found_in: None,
+                on_default_branch: Some(true),
+            };
+            store
+                .record_task_commits(
+                    task.id,
+                    "/workspace/petal",
+                    swarm_domain::CommitRepositoryState::Read,
+                    &[commit],
+                    at,
+                )
+                .unwrap();
+        }
+        let reported = call_review_test_tool(
+            bridge.clone(),
+            &token,
+            "swarm_read_task_history",
+            json!({"task_id": task.id.to_string(), "limit": 10}),
+        )
+        .await;
+        assert_eq!(
+            reported["result"]["structuredContent"]["evidence"]["commits"],
+            json!({ "recorded": 2, "newest": "b".repeat(40) })
+        );
 
         let unrelated = store
             .create_task("Another worker's work", "/workspace/other")
@@ -19466,18 +19542,13 @@ prefix"
         let prompt = review["result"]["structuredContent"]["next_step"]
             .as_str()
             .expect("a worker with nothing recorded is told so in the transition response");
-        // Both routes, stated as equals: shipping nothing is a correct outcome
-        // and must not be discouraged into a false deployment claim.
-        assert!(prompt.contains("swarm_record_no_deployment"));
-        assert!(prompt.contains("swarm_record_deployment"));
-        assert!(prompt.contains("prose is not the record"));
-        // ⚠️ AND IT NAMES THE PRECONDITION, which is the whole reason this
-        // prompt exists rather than only the refusal. Since 2026-09-04 a
-        // no-deployment claim needs a commit report to stand on, so a prompt
-        // that sent a worker straight to swarm_record_no_deployment would be
-        // routing thirty workers into a refusal it could have prevented.
+        // The one record that settles this, and that saying it in the handoff
+        // does not. Since 2026-09-04 a no-deployment claim needs a commit report
+        // to stand on, so this asks for the report and not for the claim.
         assert!(prompt.contains("swarm_record_task_commits"));
         assert!(prompt.contains("EMPTY list"));
+        assert!(prompt.contains("in the handoff is not the record"));
+        assert!(!prompt.contains("swarm_record_no_deployment"), "{prompt}");
 
         // FOLLOWING THE PROMPT'S OWN INSTRUCTION, rather than testing a path it
         // does not tell anyone to take. Nothing was built here, and an empty
@@ -19550,6 +19621,78 @@ prefix"
             "a claimed exemption must still name the action that supersedes it: {settled}"
         );
         assert!(!settled.contains("nothing further is needed"), "{settled}");
+    }
+
+    /// Handing in says only what is still owed. Commits already recorded are
+    /// not asked for again, and code waiting for its merge is asked for neither
+    /// a deployment nor a claim that nothing deploys, because both would be
+    /// false. Measured 2026-12-12: 306 of 670 handoffs in three days were asked
+    /// for commits already on file.
+    #[test]
+    fn handing_in_asks_only_for_what_is_not_recorded_yet() {
+        let report = |commits: &[(&str, Option<bool>)]| TaskCommitReport {
+            task_id: TaskId::new(),
+            workspace: "/workspace/petal".into(),
+            repository_state: swarm_domain::CommitRepositoryState::Read,
+            reported_at: 1,
+            commits: commits
+                .iter()
+                .map(|(path, landed)| swarm_domain::TaskCommit {
+                    sha: "a".repeat(40),
+                    verdict: swarm_domain::CommitVerdict::Present,
+                    subject: "Work".into(),
+                    changed_paths: if path.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![(*path).to_owned()]
+                    },
+                    found_in: None,
+                    on_default_branch: *landed,
+                })
+                .collect(),
+        };
+        let owed = |report: Option<&TaskCommitReport>| {
+            let text =
+                review_evidence_next_step(TaskState::Review, &CompletionEvidence::None, report)
+                    .unwrap();
+            assert!(text.chars().count() <= 250, "{text}");
+            text
+        };
+
+        assert!(owed(None).contains("swarm_record_task_commits"));
+
+        let nothing = owed(Some(&report(&[])));
+        assert!(nothing.contains("Swarm closes it by itself"), "{nothing}");
+
+        let unmerged = report(&[("src/petal.rs", Some(false))]);
+        let unmerged = owed(Some(&unmerged));
+        assert!(
+            unmerged.starts_with("Nothing is owed until its pull request merges")
+                && !unmerged.contains("swarm_record_no_deployment")
+                && !unmerged.contains("swarm_record_deployment"),
+            "{unmerged}"
+        );
+
+        let landed = owed(Some(&report(&[("src/petal.rs", Some(true))])));
+        assert!(
+            landed.contains("swarm_record_deployment")
+                && !landed.contains("swarm_record_task_commits"),
+            "{landed}"
+        );
+
+        let notes = owed(Some(&report(&[("docs/petal.md", Some(true))])));
+        assert!(notes.contains("Swarm closes it by itself"), "{notes}");
+        let notes = owed(Some(&report(&[("docs/petal.md", Some(false))])));
+        assert!(notes.contains("until its pull request merges"), "{notes}");
+
+        let unreadable = owed(Some(&report(&[("", Some(true))])));
+        assert!(unreadable.contains("Queen reads it"), "{unreadable}");
+
+        assert_eq!(
+            review_evidence_next_step(TaskState::Active, &CompletionEvidence::None, None),
+            None,
+            "only a handoff is told"
+        );
     }
 
     /// A worker whose checkout is `workspace`, holding one Active task there.

@@ -129,6 +129,9 @@ would not wake now (schema 263). Nothing already stored changes.
   or the plan's weekly usage keeps a repository's sleeping workers asleep, its
   queue stays with the worker that is awake. Before, the first task of that queue
   went to Queen, and all she could do was write down why the others stay asleep.
+- A worker that hands work in is told only what is still owed. Every handoff used
+  to ask for its commits and a deployment, whether or not they were recorded, and
+  asked the same of work that had not been merged yet.
 - A task in Review that Queen has asked its worker about now shows the worker
   as the next to move, until that worker answers. It used to show Queen, and
   her reviews ended incomplete over work that was not hers. She now says with
