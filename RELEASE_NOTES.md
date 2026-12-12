@@ -182,6 +182,11 @@ changes.
   shortens the messages too. On one Hive the same reads came back a third
   smaller. Nothing anyone wrote is cut short, and a reply that leaves older
   entries out says how many and how to read them.
+- A worker can put a task down without calling it blocked. When something else
+  has to go first, the task goes back to Ready with a note saying what, stays
+  with its worker, keeps its place, and comes back to that worker by itself. Its
+  row on the board shows the note. You can do the same from Change status or by
+  dragging the task to Ready.
 - Editing a worker in Settings reads top to bottom in one column. Its fields are
   one width and its text one set of sizes, each explanation sits under the field
   it explains, and there is one set of bees instead of two.

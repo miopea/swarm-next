@@ -8,6 +8,8 @@
   of tasks that can be picked up".
 - Amends: ADR 0198, decision 9 (who can be handed shared work), and ADR 0200 (how
   work is kept in order).
+- Amended by: ADR 0270. Active work that only makes way goes back to Ready, so
+  decision 3 and the first point under "Not addressed here" no longer hold.
 - Builds on: ADR 0240 (Blocked is a wait on another task), ADR 0262 (the
   ranking), ADR 0263 (due dates).
 

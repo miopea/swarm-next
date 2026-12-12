@@ -3821,8 +3821,8 @@ impl TaskStore {
             None
         };
         // ACTIVE TO READY IS WORK SET ASIDE, NOT WORK UNSTARTED (ADR 0270). Its
-        // ticket stays in progress, its placing holds, and its worker is
-        // briefed on it again.
+        // ticket and the Apiary's copy stay in progress, its placing holds, and
+        // its worker is briefed on it again.
         let set_aside = current == TaskState::Active && target == TaskState::Ready;
         if !set_aside {
             jira::queue_jira_transition(&transaction, id, target, actor)?;
@@ -3912,7 +3912,9 @@ impl TaskStore {
         if reporting_session_id.is_some() && !set_aside {
             acknowledge_task_dispatch(&transaction, id)?;
         }
-        federation_tasks::record_local_apiary_task_lifecycle_intent(&transaction, id, target)?;
+        if !set_aside {
+            federation_tasks::record_local_apiary_task_lifecycle_intent(&transaction, id, target)?;
+        }
         transaction.execute(
             "INSERT INTO task_activity (
                  task_id, kind, from_state, to_state, note, actor_kind, actor_id

@@ -1284,9 +1284,9 @@ fn standing_brief(role: WorkerRole, choices: HiveChoices) -> String {
             "{shared}\n\n\
              You are a worker. Your authority is your current assignment and nothing \
              wider.\n\n\
-             Report through the lifecycle — Active, Blocked, Review, or back to Ready when \
-             something else goes first — as you go, because a silent worker is \
-             indistinguishable from a stopped one. You cannot complete your own work by assertion. Move finished work to Review and record its \
+             Report through the lifecycle — Active, Blocked, Review — as you go, because \
+             a silent worker is indistinguishable from a stopped one. You cannot complete \
+             your own work by assertion. Move finished work to Review and record its \
              evidence. The deterministic coordinator settles supported evidence without \
              another Queen approval. An unsupported no-deployment claim is \
              not approval. Work you notice outside your assignment is filed with \
@@ -6824,7 +6824,7 @@ fn sleep_worker_tool() -> Tool {
 fn promote_task_tool() -> Tool {
     tool(
         "swarm_promote_task",
-        "Queen only: put one task first in the order work is handed out, with the reason. Swarm ranks Ready work by itself (ADR 0262): urgent, then work that has waited too long, then high, normal and low; a task stands as high as the most important open task waiting on it; inside a step the one that frees the most open tasks goes first, then the longest wait; and each 2 days in Ready lifts a task one step. So a true priority and real prerequisites usually put work where it belongs, and you need this only when something they cannot say makes a task come first, such as people being affected now. The latest placing goes first, after the operator's own, and it ends when the task starts. A Blocked task can be placed: what it waits on goes first until it can start. Never Block other work to steer the order; the board would then say it waits on something it does not. IT NEVER CHANGES A TASK'S STATE, so a Draft is refused: triage a draft with swarm_transition_task (ready, blocked naming the unfinished task it waits on, or abandoned).",
+        "Queen only: put one task first in the order work is handed out, with the reason. Swarm ranks Ready work by itself (ADR 0262): urgent, then work that has waited too long, then high, normal and low; a task stands as high as the most important open task waiting on it; inside a step the one that frees the most open tasks goes first, then the longest wait; and each 2 days in Ready lifts a task one step. So a true priority and real prerequisites usually put work where it belongs, and you need this only when something they cannot say makes a task come first, such as people being affected now. The latest placing goes first, after the operator's own, and it ends when the work is handed in, blocked or closed. A Blocked task can be placed: what it waits on goes first until it can start. Never Block other work to steer the order; the board would then say it waits on something it does not. IT NEVER CHANGES A TASK'S STATE, so a Draft is refused: triage a draft with swarm_transition_task (ready, blocked naming the unfinished task it waits on, or abandoned).",
         &json!({
             "type": "object",
             "properties": {
