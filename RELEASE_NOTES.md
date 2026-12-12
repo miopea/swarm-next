@@ -116,6 +116,10 @@ the ticket replies Queen posted (schema 257), and what was undone (schema
   Done to press as well. What a task waits on you to do is now an item in
   the same list as the cards, oldest first after anything time-sensitive,
   and it carries the instructions its worker wrote, not just the one line.
+- A Check no longer waits for good on finished work that has no deployment to
+  record, such as a correction to live data. It now starts when that work's
+  task closes. When the task is abandoned instead, its waiting Check closes
+  with it.
 
 ## 1.33.0
 
