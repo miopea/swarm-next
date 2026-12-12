@@ -1,5 +1,24 @@
 # Open product questions
 
+## Who reviews what Swarm tells a new model — December 12, 2026
+
+[A new model release](49-a-new-model-release.md) is the review to run when the
+Claude model a worker or Queen runs changes. It lists what in Swarm steers the
+model, asks of each whether the new model still needs it, and sends any cut to
+the operator first.
+
+Open: who runs it each time? Two ways, and either could be wrong:
+
+- **A standing duty of Queen's.** She sees each release as it reaches the Hive.
+  The cost is one more procedure in her runs, which this same review is meant
+  to keep short.
+- **A task filed for each release,** for Swarm's own worker. Nothing is added to
+  Queen's runs. The cost is that someone has to notice the release and file it.
+
+Neither would be right if releases come too often for a review each, or so
+rarely that the review is forgotten. Then the review would belong on a fixed
+date instead.
+
 ## When a change Swarm makes to itself is accepted — December 12, 2026
 
 Swarm has nothing that changes its own rules, prompts or playbooks, and
