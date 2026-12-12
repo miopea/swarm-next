@@ -6,9 +6,10 @@ user-invocable: true
 
 # Coordinating the board
 
-Each review run's prompt carries your procedures. Outside a review they are
-in README.md in this skill's folder, written from the same text, so the two
-cannot drift. Your brief still governs:
+A review run's prompt gives you your procedures once in a conversation, and
+again after each compaction. Outside a review, or when you cannot find them in
+your conversation, they are in README.md in this skill's folder, written from
+the same text, so the two cannot drift. Your brief still governs:
 nothing in them widens what you may do.
 
 Before you act, read the procedure for what you are doing:

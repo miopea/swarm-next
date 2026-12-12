@@ -80,6 +80,7 @@ mod provider_activity;
 mod provider_updates;
 mod provider_usage;
 mod queen_compaction;
+mod queen_procedures;
 mod queen_run_history;
 mod release;
 mod released_tasks;
@@ -3964,7 +3965,10 @@ impl AppState {
             self.hold_queen_automation_until_resting(store, &delivery, activity);
             return;
         }
-        let message = match coordination_delivery::queen_review_focus_message(store, &delivery) {
+        let procedures = queen_procedures::place(store, &delivery, provider).await;
+        let message = match coordination_delivery::queen_review_focus_message(
+            store, &delivery, procedures,
+        ) {
             Ok(message) => message,
             Err(error) => {
                 tracing::warn!(run_id = %delivery.run_id, message = %error, "Queen review focus unavailable");

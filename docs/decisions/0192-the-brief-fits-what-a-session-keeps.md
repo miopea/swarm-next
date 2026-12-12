@@ -11,6 +11,8 @@
 - Amended by: ADR 0194. A resumed conversation keeps the brief it was first
   given until it is compacted, so each start also hands it the brief. And by
   ADR 0199: `coordinate` indexes Queen's procedures, and its README holds them.
+  And by ADR 0279: a review's prompt carries them once in a conversation, and
+  again after each compaction.
 
 ## Context
 
