@@ -60,9 +60,11 @@ pub(crate) use sharer;
 /// repository's workers is live (ADR 0198), with two exceptions:
 ///
 /// - no worker of its repository is live, so nobody Swarm could hand it to;
-/// - it heads its repository's queue, has waited Ready two hours, and a
-///   worker of that repository is asleep. Queen decides whether that worker
-///   wakes.
+/// - it heads its repository's queue, something in that queue has waited
+///   Ready two hours, and a worker of that repository is asleep. Queen decides
+///   whether that worker wakes. The head is the one Swarm hands over next
+///   (ADR 0262), and the wait is the queue's longest, so important work that
+///   keeps arriving does not start the two hours again.
 ///
 /// Only the head counts, so a queue of 88 is one task on her list, not 88.
 /// Measured 2026-12-11: 88 tasks waited up to 20 hours behind the one worker
@@ -86,9 +88,12 @@ macro_rules! shared_work_for_queen {
             ".shared_repository AND ",
             $crate::shared_tasks::sharer!("sharer"),
             ")
-                   OR (",
-            $crate::shared_tasks::ready_since!($task),
-            " <= ",
+                   OR ((SELECT MIN(",
+            $crate::shared_tasks::ready_since!("waited"),
+            ") FROM tasks waited WHERE waited.shared_repository = ",
+            $task,
+            ".shared_repository AND waited.state = 'ready' AND waited.removed_at IS NULL)
+                       <= ",
             $now,
             " - 7200
                        AND EXISTS (SELECT 1 FROM worker_profiles sleeper
@@ -107,6 +112,8 @@ macro_rules! shared_work_for_queen {
             ".shared_repository
                              AND head.state = 'ready' AND head.removed_at IS NULL
                            ORDER BY ",
+            $crate::ready_order::ready_place!("head"),
+            ", ",
             $crate::shared_tasks::ready_since!("head"),
             ", head.id
                            LIMIT 1))))"
@@ -352,8 +359,8 @@ impl TaskStore {
     /// returns to Shared, and so does untouched work Queen pinned (ADR 0200).
     /// Ready work nobody holds is routed by its repository (ADR 0201), so what
     /// it shares is handed over in the same pass. Then each Shared Ready task,
-    /// in board order, goes to the first of its repository's workers that is
-    /// live, in `resting`,
+    /// in ranked order (ADR 0262), goes to the first of its repository's
+    /// workers that is live, in `resting`,
     /// unengaged, admitted by presence, and holds no Active or Ready task.
     /// Each hand-over is its own transaction, and it takes the task only where
     /// the task is still Shared, so two passes cannot both take one task.
@@ -377,7 +384,10 @@ impl TaskStore {
         for _ in 0..MAX_HAND_OVERS_PER_PASS {
             let mut connection = self.connection()?;
             let transaction = connection.transaction()?;
+            crate::ready_order::refresh_and_announce(&transaction, now)?;
             let Some(hand_over) = next_hand_over(&transaction, now, resting)? else {
+                // Nothing to hand over, and the order is still the new one.
+                transaction.commit()?;
                 break;
             };
             if !hand_over_within(&transaction, &hand_over)? {
@@ -904,7 +914,7 @@ struct HandOver {
     worker_name: String,
 }
 
-/// The next Shared Ready task in board order that a resting worker of its
+/// The next Shared Ready task in ranked order that a resting worker of its
 /// repository can take, with the first such worker in profile order.
 fn next_hand_over(
     transaction: &rusqlite::Transaction<'_>,
@@ -954,7 +964,7 @@ fn next_hand_over(
     if workers.is_empty() {
         return Ok(None);
     }
-    let mut statement = transaction.prepare(
+    let mut statement = transaction.prepare(concat!(
         "SELECT t.id, t.shared_repository FROM tasks t
          WHERE t.shared_repository IS NOT NULL AND t.assigned_worker_id IS NULL
            AND t.state = 'ready' AND t.removed_at IS NULL
@@ -965,8 +975,10 @@ fn next_hand_over(
                LEFT JOIN tasks upstream ON upstream.id = p.prerequisite_id
                WHERE p.task_id = t.id AND (upstream.id IS NULL
                  OR upstream.removed_at IS NOT NULL OR upstream.state != 'completed'))
-         ORDER BY t.position, t.id",
-    )?;
+         ORDER BY ",
+        crate::ready_order::ready_place!("t"),
+        ", t.id"
+    ))?;
     let tasks = statement
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))

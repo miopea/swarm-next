@@ -1,4 +1,5 @@
 import type { Task } from "../api";
+import { compareInQueue } from "../tasks/taskBoardModel";
 import { laneOf } from "../tasks/taskWait";
 
 /**
@@ -75,14 +76,14 @@ export function workerWork(tasks: Task[]): WorkerWork {
     .filter((task) => task.state !== "completed" && task.state !== "abandoned")
     .sort((left, right) => {
       const stateOrder = rank(WORK_ORDER, left.state) - rank(WORK_ORDER, right.state);
-      return stateOrder || left.position - right.position || left.created_at - right.created_at;
+      return stateOrder || compareInQueue(left, right) || left.created_at - right.created_at;
     });
 
   if (open.length === 0) return { openCount: 0 };
 
   const current = [...open].sort((left, right) => {
     const stateOrder = rank(CURRENT_ORDER, left.state) - rank(CURRENT_ORDER, right.state);
-    return stateOrder || left.position - right.position || left.created_at - right.created_at;
+    return stateOrder || compareInQueue(left, right) || left.created_at - right.created_at;
   })[0];
 
   // Blocked counts the Blocked lane only; work waiting on a date reads as

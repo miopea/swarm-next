@@ -1,7 +1,7 @@
 import type { DragEvent } from "react";
 
 import type { Task, Worker } from "../api";
-import { TASK_TABS, enteredStateAt, repositoryOf, tabOf } from "./taskBoardModel";
+import { TASK_TABS, enteredStateAt, readyOrderLine, repositoryOf, tabOf } from "./taskBoardModel";
 import { priorityLabels } from "./TaskMetadata";
 import { taskAge } from "./taskAge";
 import { waitLine, waitingBehindLine } from "./taskWait";
@@ -37,7 +37,8 @@ function updatedAgo(at: number, now: number) {
 
 /**
  * One task on one line: title, repository, how long it has been in its state,
- * worker and priority, with a blocked task's wait in a few words (ADR 0211).
+ * worker and priority, with a blocked task's wait in a few words (ADR 0211)
+ * or a Ready task's place in its queue and why (ADR 0262).
  * Its title opens the full card under it.
  */
 export default function TaskRow({ task, workers, open, cardId, now, onToggle, onOpenNeedsYou, draggable, dropTarget, onDragStart, onDragEnd, onDragTarget, onDragLeave, onDropBefore }: Props) {
@@ -48,7 +49,7 @@ export default function TaskRow({ task, workers, open, cardId, now, onToggle, on
     : task.assigned_worker_id
       ? workers.find((worker) => worker.id === task.assigned_worker_id)?.name ?? "Assigned"
       : "Unassigned";
-  const wait = waitLine(task) ?? waitingBehindLine(task, workers);
+  const wait = waitLine(task) ?? waitingBehindLine(task, workers) ?? readyOrderLine(task);
   const waitingOnYou = task.next_move_owner === "operator";
   const entered = enteredStateAt(task);
   return (

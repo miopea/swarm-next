@@ -159,7 +159,7 @@ mod tests {
             }
             other => panic!("expected a refusal naming awaiting_release, got {other:?}"),
         }
-        match service.promote_task(principal, draft.id) {
+        match service.promote_task(principal, draft.id, "Needed first", 102) {
             Err(ApplicationError::Refused(reason)) => {
                 assert!(reason.contains("swarm_transition_task"), "{reason}");
             }
@@ -169,11 +169,29 @@ mod tests {
             service.store().get_task(draft.id).unwrap().state,
             TaskState::Draft
         );
-        let promoted = service.promote_task(principal, approved.id).unwrap();
+        // Work past Ready has no place in the order, and the refusal says so.
+        match service.promote_task(principal, approved.id, "Needed first", 102) {
+            Err(ApplicationError::Refused(reason)) => {
+                assert!(reason.contains("Ready or Blocked"), "{reason}");
+            }
+            other => panic!("expected a refusal naming what can be placed, got {other:?}"),
+        }
+        let ready = service
+            .store()
+            .create_task("Queued fixture", "/workspace/demo")
+            .unwrap();
+        service
+            .store()
+            .transition_task(ready.id, TaskState::Ready)
+            .unwrap();
+        let promoted = service
+            .promote_task(principal, ready.id, "Needed first", 102)
+            .unwrap();
         assert_eq!(
             promoted.state,
-            TaskState::Review,
+            TaskState::Ready,
             "promotion changes no state"
         );
+        assert_eq!(promoted.ready_order.unwrap().reason, "placed by Queen");
     }
 }

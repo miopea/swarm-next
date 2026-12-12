@@ -58,6 +58,8 @@ export {
   fetchTasks,
   fetchSettledTasks,
   reorderTasks,
+  placeTask,
+  clearTaskPlace,
   removeTask,
   restoreTask,
   completeTaskWait,

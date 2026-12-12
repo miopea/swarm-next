@@ -114,6 +114,21 @@ export type SharedTaskMark = SharedRepository & {
   workers: { id: string; name: string }[];
 };
 
+/** Where a Ready task stands in the order work is handed out, and why (ADR 0262). */
+export type ReadyPlace = {
+  /** Its place among every Ready task that can start, from 1. */
+  place: number;
+  /** Its place in its own queue: its worker's, or its shared repository's. */
+  queue_place: number;
+  tier: "placed" | "urgent" | "waited_too_long" | "high" | "normal" | "low";
+  /** How many open tasks wait on it. */
+  frees: number;
+  /** Who placed this task itself, or null when the ranking decides. */
+  placed_by: "operator" | "queen" | null;
+  /** Why it stands there, in words. */
+  reason: string;
+};
+
 /** The board lanes of blocked work (ADR 0210, ADR 0240). "waiting_on_others" is the Waiting on tab. */
 export type TaskLane = "blocked" | "scheduled" | "waiting_on_others";
 
@@ -209,6 +224,8 @@ export type Task = {
   lane_through?: { task_id: string; title: string; returns_at?: number | null; moved_by?: WaitMover | null } | null;
   /** What a Check task checks (ADR 0222). Absent on every other task. */
   check?: TaskCheck | null;
+  /** Its place in the order (ADR 0262). Absent until it is Ready and can start. */
+  ready_order?: ReadyPlace | null;
   /** The tasks its work was split into (ADR 0227). Absent on every other task. */
   split_into?: TaskSplitPiece[];
   prerequisites?: TaskPrerequisite[];
@@ -318,6 +335,22 @@ export async function reorderTasks(operatorToken: string, taskIds: string[]): Pr
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ task_ids: taskIds }),
   });
+  return response.json() as Promise<Task[]>;
+}
+
+/** Puts a Ready task just above `before`, or first when that is left out (ADR 0262). */
+export async function placeTask(operatorToken: string, taskId: string, before?: string): Promise<Task[]> {
+  const response = await authenticatedFetch(operatorToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/place`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(before === undefined ? {} : { before }),
+  });
+  return response.json() as Promise<Task[]>;
+}
+
+/** Lets the ranking decide a placed task's place again. */
+export async function clearTaskPlace(operatorToken: string, taskId: string): Promise<Task[]> {
+  const response = await authenticatedFetch(operatorToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/place`, { method: "DELETE" });
   return response.json() as Promise<Task[]>;
 }
 

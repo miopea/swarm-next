@@ -1,0 +1,783 @@
+//! Where each Ready task stands, stored once for every reader (ADR 0262).
+//!
+//! The rule is [`swarm_domain::rank_ready_work`]. This loads what it reads and
+//! keeps its answer in `ready_places`, so the hand-over, the briefings,
+//! Queen's list and the board cannot name different heads. Whoever hands work
+//! out refreshes it in its own transaction first. A reader that only shows it
+//! may be one delivery pass behind.
+
+use std::str::FromStr;
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use swarm_domain::{
+    ControlRoomEventKind, RankedWork, ReadyEntry, ReadyPlace, ReadyPlacedBy, ReadyPlacing,
+    TaskActivityActor, TaskId, TaskPriority, TaskState, rank_ready_work,
+};
+
+use crate::shared_tasks::{parse_task_id, ready_since};
+use crate::{TaskStore, TaskStoreError, insert_control_room_event};
+
+/// The longest reason a placing keeps.
+const MAX_PLACING_REASON_CHARS: usize = 500;
+/// How far down a queue the operator can drop a task. The drop places
+/// everything above it too, and urgent work filed later goes after all of it.
+const MAX_PLACES_BY_HAND: usize = 10;
+
+pub(crate) fn migrate_ready_order(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "-- Tasks somebody put first. The latest sequence goes first. A placing
+         -- ends when its task starts.
+         CREATE TABLE IF NOT EXISTS task_placings (
+             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+             task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+             placed_by TEXT NOT NULL CHECK (placed_by IN ('operator', 'queen')),
+             reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+             placed_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS ready_places (
+             task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+             place INTEGER NOT NULL UNIQUE,
+             details TEXT NOT NULL CHECK (json_valid(details))
+         );",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
+/// The place of the task aliased `$task`, with unranked work last. A task has
+/// none until the next delivery pass, or while it cannot start.
+macro_rules! ready_place {
+    ($task:literal) => {
+        concat!(
+            "COALESCE((SELECT ranked.place FROM ready_places ranked WHERE ranked.task_id = ",
+            $task,
+            ".id), 9223372036854775807)"
+        )
+    };
+}
+pub(crate) use ready_place;
+
+/// Ranks the Ready work as it stands in `transaction`, and stores the answer
+/// when it differs from the last one. Whether it differed.
+pub(crate) fn refresh(transaction: &Transaction<'_>, now: i64) -> Result<bool, TaskStoreError> {
+    let ranked = rank_ready_work(&open_work(transaction)?, &open_waits(transaction)?, now)
+        .into_iter()
+        .map(|(task_id, place)| Ok((task_id.to_string(), place.place, details(&place)?)))
+        .collect::<Result<Vec<_>, TaskStoreError>>()?;
+    let stored = transaction
+        .prepare("SELECT task_id, place, details FROM ready_places ORDER BY place")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<Vec<(String, u32, String)>, _>>()?;
+    if ranked == stored {
+        return Ok(false);
+    }
+    transaction.execute("DELETE FROM ready_places", [])?;
+    let mut insert = transaction
+        .prepare("INSERT INTO ready_places (task_id, place, details) VALUES (?1, ?2, ?3)")?;
+    for (task_id, place, details) in &ranked {
+        insert.execute(params![task_id, place, details])?;
+    }
+    Ok(true)
+}
+
+/// Refreshes, and tells the open boards when the order moved.
+pub(crate) fn refresh_and_announce(
+    transaction: &Transaction<'_>,
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    if refresh(transaction, now)? {
+        insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
+    }
+    Ok(())
+}
+
+fn details(place: &ReadyPlace) -> Result<String, TaskStoreError> {
+    serde_json::to_string(place)
+        .map_err(|error| TaskStoreError::IntegrityFailure(format!("ready place: {error}")))
+}
+
+/// Ready, Active and Blocked work. A Draft lends nothing to what it waits on:
+/// Queen has not accepted its priority. Reviewed work waits on nothing.
+fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStoreError> {
+    let mut statement = transaction.prepare(concat!(
+        "SELECT t.id, t.priority, placing.placed_by, placing.sequence,
+                CASE WHEN t.state = 'ready'
+                  AND NOT EXISTS (SELECT 1 FROM task_decision_membership membership
+                      JOIN decision_requests decision ON decision.id = membership.decision_id
+                      WHERE membership.task_id = t.id AND decision.state = 'pending')
+                  AND NOT EXISTS (SELECT 1 FROM task_prerequisites p
+                      LEFT JOIN tasks upstream ON upstream.id = p.prerequisite_id
+                      WHERE p.task_id = t.id AND (upstream.id IS NULL
+                        OR upstream.removed_at IS NOT NULL OR upstream.state != 'completed'))
+                THEN ",
+        ready_since!("t"),
+        " END,
+                COALESCE(t.shared_repository, t.assigned_worker_id)
+         FROM tasks t LEFT JOIN task_placings placing ON placing.task_id = t.id
+         WHERE t.removed_at IS NULL AND t.state IN ('ready', 'active', 'blocked')"
+    ))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(id, priority, placed_by, sequence, since, queue)| {
+            Ok(RankedWork {
+                id: parse_task_id(&id)?,
+                priority: TaskPriority::from_str(&priority)
+                    .map_err(|_| TaskStoreError::IntegrityFailure("task priority".into()))?,
+                placing: placed_by.zip(sequence).map(|(by, sequence)| ReadyPlacing {
+                    by: if by == "operator" {
+                        ReadyPlacedBy::Operator
+                    } else {
+                        ReadyPlacedBy::Queen
+                    },
+                    sequence,
+                }),
+                ready: since.map(|since| ReadyEntry { since, queue }),
+            })
+        })
+        .collect()
+}
+
+/// Each open task waiting on another open one: the waiting task first.
+fn open_waits(transaction: &Transaction<'_>) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
+    transaction
+        .prepare(
+            "SELECT p.task_id, p.prerequisite_id FROM task_prerequisites p
+             JOIN tasks waiting ON waiting.id = p.task_id
+             JOIN tasks needed ON needed.id = p.prerequisite_id
+             WHERE waiting.removed_at IS NULL AND needed.removed_at IS NULL
+               AND waiting.state IN ('ready', 'active', 'blocked')
+               AND needed.state IN ('ready', 'active', 'blocked')",
+        )?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|(waiting, needed)| Ok((parse_task_id(&waiting)?, parse_task_id(&needed)?)))
+        .collect()
+}
+
+/// Ends the placing of a task that moved to `state`. A placing says what to
+/// take first, so it is done once the work has started, and it holds while
+/// the task waits.
+pub(crate) fn end_placing(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+    state: TaskState,
+) -> Result<(), TaskStoreError> {
+    if !matches!(
+        state,
+        TaskState::Draft | TaskState::Ready | TaskState::Blocked
+    ) {
+        transaction.execute(
+            "DELETE FROM task_placings WHERE task_id = ?1",
+            [task_id.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+impl TaskStore {
+    /// Puts one task at the front of the order, until it starts (ADR 0262).
+    ///
+    /// A Blocked task can be placed: it goes first once it returns, and what it
+    /// waits on goes first until then.
+    ///
+    /// # Errors
+    /// Refuses a task that has started or is closed, and an empty or overlong
+    /// reason.
+    pub fn place_task_first(
+        &self,
+        task_id: TaskId,
+        by: ReadyPlacedBy,
+        actor: &TaskActivityActor,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
+        let reason = valid_reason(reason)?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        place(&transaction, task_id, by, reason, now)?;
+        note(
+            &transaction,
+            task_id,
+            actor,
+            &format!("Placed first: {reason}"),
+        )?;
+        refresh(&transaction, now)?;
+        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The operator's move on the board: `task_id` goes just above `before`.
+    ///
+    /// Everything its queue shows above that point is placed above it too.
+    /// Otherwise the ranking could put the moved task somewhere else than
+    /// where the operator dropped it.
+    ///
+    /// # Errors
+    /// Refuses a task with no place in the order, on either side of the move,
+    /// and a slot below the first ten of its queue.
+    pub fn place_task_before(
+        &self,
+        task_id: TaskId,
+        before: TaskId,
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        refresh(&transaction, now)?;
+        let place_of = |id: TaskId| -> Result<(i64, Option<String>), TaskStoreError> {
+            transaction
+                .query_row(
+                    "SELECT ranked.place, COALESCE(t.shared_repository, t.assigned_worker_id)
+                     FROM ready_places ranked JOIN tasks t ON t.id = ranked.task_id
+                     WHERE ranked.task_id = ?1",
+                    [id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or(TaskStoreError::NotWaitingToStart)
+        };
+        let (_, queue) = place_of(task_id)?;
+        let (below, _) = place_of(before)?;
+        let above = transaction
+            .prepare(
+                "SELECT ranked.task_id FROM ready_places ranked JOIN tasks t ON t.id = ranked.task_id
+                 WHERE ranked.place < ?1 AND ranked.task_id != ?2
+                   AND COALESCE(t.shared_repository, t.assigned_worker_id) IS ?3
+                 ORDER BY ranked.place",
+            )?
+            .query_map(params![below, task_id.to_string(), queue], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if above.len() >= MAX_PLACES_BY_HAND {
+            return Err(TaskStoreError::PlacedTooFarDown);
+        }
+        // The latest placing goes first, so the lowest of them is placed first.
+        let moved = "Moved on the board by the operator";
+        place(&transaction, task_id, ReadyPlacedBy::Operator, moved, now)?;
+        for id in above.iter().rev() {
+            let kept = "Kept above a task the operator moved";
+            place(
+                &transaction,
+                parse_task_id(id)?,
+                ReadyPlacedBy::Operator,
+                kept,
+                now,
+            )?;
+        }
+        note(
+            &transaction,
+            task_id,
+            &TaskActivityActor::operator(),
+            &format!("{moved}, to place {} in its queue", above.len() + 1),
+        )?;
+        refresh(&transaction, now)?;
+        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Takes a task's placing away, so the ranking decides its place again.
+    ///
+    /// # Errors
+    /// Refuses a task nobody placed.
+    pub fn clear_task_placing(
+        &self,
+        task_id: TaskId,
+        actor: &TaskActivityActor,
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let cleared = transaction.execute(
+            "DELETE FROM task_placings WHERE task_id = ?1",
+            [task_id.to_string()],
+        )?;
+        if cleared == 0 {
+            return Err(TaskStoreError::NotFound);
+        }
+        note(&transaction, task_id, actor, "No longer placed first")?;
+        refresh(&transaction, now)?;
+        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+fn valid_reason(reason: &str) -> Result<&str, TaskStoreError> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.chars().count() > MAX_PLACING_REASON_CHARS {
+        return Err(TaskStoreError::InvalidPlacingReason);
+    }
+    Ok(reason)
+}
+
+fn place(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+    by: ReadyPlacedBy,
+    reason: &str,
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    let waiting: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND removed_at IS NULL
+             AND state IN ('ready', 'blocked'))",
+        [task_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if !waiting {
+        return Err(TaskStoreError::NotWaitingToStart);
+    }
+    let by = match by {
+        ReadyPlacedBy::Operator => "operator",
+        ReadyPlacedBy::Queen => "queen",
+    };
+    transaction.execute(
+        "DELETE FROM task_placings WHERE task_id = ?1",
+        [task_id.to_string()],
+    )?;
+    transaction.execute(
+        "INSERT INTO task_placings (task_id, placed_by, reason, placed_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![task_id.to_string(), by, reason, now],
+    )?;
+    Ok(())
+}
+
+fn note(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+    actor: &TaskActivityActor,
+    note: &str,
+) -> Result<(), TaskStoreError> {
+    transaction.execute(
+        "INSERT INTO task_activity (task_id, kind, actor_kind, actor_id, note)
+         VALUES (?1, 'noted', ?2, ?3, ?4)",
+        params![
+            task_id.to_string(),
+            actor.kind.to_string(),
+            actor.id.as_deref(),
+            note
+        ],
+    )?;
+    Ok(())
+}
+
+/// Ranks as a delivery pass does, for a test that reads without one.
+#[cfg(test)]
+pub(crate) fn rank_now(store: &TaskStore, now: i64) {
+    let mut connection = store.connection().unwrap();
+    let transaction = connection.transaction().unwrap();
+    refresh(&transaction, now).unwrap();
+    transaction.commit().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use swarm_domain::{NextMoveOwner, ProviderKind, ReadyTier, Task, WorkerId, WorkerSessionId};
+
+    use super::*;
+
+    const DAY: i64 = 24 * 60 * 60;
+
+    fn now(store: &TaskStore) -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn ready(store: &TaskStore, title: &str, priority: &str) -> TaskId {
+        let task = store.create_task(title, "/projects/petal-1").unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET priority = ?2 WHERE id = ?1",
+                params![task.id.to_string(), priority],
+            )
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        task.id
+    }
+
+    /// Ready since `days` ago.
+    fn waited(store: &TaskStore, task: TaskId, days: i64) {
+        // Read before the store is held: one connection, one holder.
+        let since = now(store) - days * DAY;
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = ?2
+                 WHERE task_id = ?1 AND to_state = 'ready'",
+                params![task.to_string(), since],
+            )
+            .unwrap();
+    }
+
+    fn rank(store: &TaskStore) {
+        rank_now(store, now(store));
+    }
+
+    /// The Ready work in the order the board shows it.
+    fn board(store: &TaskStore) -> Vec<Task> {
+        store
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .filter(|task| task.state == TaskState::Ready)
+            .collect()
+    }
+
+    fn ids(tasks: &[Task]) -> Vec<TaskId> {
+        tasks.iter().map(|task| task.id).collect()
+    }
+
+    fn operator() -> TaskActivityActor {
+        TaskActivityActor::operator()
+    }
+
+    fn place_first(store: &TaskStore, task: TaskId, by: ReadyPlacedBy, reason: &str) {
+        store
+            .place_task_first(task, by, &operator(), reason, now(store))
+            .unwrap();
+    }
+
+    /// Filed last and important: the case Queen used to solve by hand.
+    #[test]
+    fn the_board_lists_ready_work_by_rank_and_says_why() {
+        let store = TaskStore::in_memory().unwrap();
+        let low = ready(&store, "Tidy", "low");
+        let normal = ready(&store, "Improve", "normal");
+        let high = ready(&store, "Fix what is broken", "high");
+        rank(&store);
+        let listed = board(&store);
+        assert_eq!(ids(&listed), [high, normal, low]);
+        let order = listed[0].ready_order.as_ref().unwrap();
+        assert_eq!((order.place, order.tier), (1, ReadyTier::High));
+        assert_eq!(order.reason, "high");
+        // The same age that lifts it is said beside it.
+        waited(&store, low, 7);
+        rank(&store);
+        let listed = board(&store);
+        assert_eq!(ids(&listed), [low, high, normal]);
+        assert_eq!(
+            listed[0].ready_order.as_ref().unwrap().reason,
+            "low, Ready 7 days"
+        );
+    }
+
+    /// A link made after the work was ranked, and the waiting task's end.
+    #[test]
+    fn a_link_lifts_what_it_waits_on_until_the_waiting_task_closes() {
+        let store = TaskStore::in_memory().unwrap();
+        let first = ready(&store, "Normal, and first filed", "normal");
+        let needed = ready(&store, "Low", "low");
+        let launch = ready(&store, "Launch work", "high");
+        store
+            .add_task_prerequisite(launch, needed, "Needs it", &operator(), now(&store))
+            .unwrap();
+        rank(&store);
+        let listed = board(&store);
+        assert_eq!(ids(&listed), [needed, first, launch]);
+        assert_eq!(
+            listed[2].ready_order, None,
+            "it cannot start, so it has no place and holds nothing up"
+        );
+        store.transition_task(launch, TaskState::Abandoned).unwrap();
+        rank(&store);
+        assert_eq!(ids(&board(&store)), [first, needed]);
+    }
+
+    #[test]
+    fn placing_a_task_puts_it_first_and_leaves_the_rest_in_order() {
+        let store = TaskStore::in_memory().unwrap();
+        let first = ready(&store, "First", "normal");
+        let second = ready(&store, "Second", "normal");
+        let third = ready(&store, "Third", "low");
+        waited(&store, first, 1);
+        place_first(&store, third, ReadyPlacedBy::Queen, "Members see it now");
+        let listed = board(&store);
+        assert_eq!(ids(&listed), [third, first, second]);
+        let order = listed[0].ready_order.as_ref().unwrap();
+        assert_eq!(order.placed_by, Some(ReadyPlacedBy::Queen));
+        let history = store.list_task_activity(third, 5).unwrap().events;
+        assert_eq!(
+            history.last().unwrap().note,
+            "Placed first: Members see it now"
+        );
+        // Placing it again changes nothing, so nobody checks the order first.
+        place_first(&store, third, ReadyPlacedBy::Queen, "Still first");
+        assert_eq!(ids(&board(&store)), [third, first, second]);
+        // The latest placing goes first, and the operator's before Queen's.
+        place_first(&store, second, ReadyPlacedBy::Operator, "Mine");
+        place_first(&store, first, ReadyPlacedBy::Queen, "After the operator's");
+        assert_eq!(ids(&board(&store)), [second, first, third]);
+    }
+
+    /// Nothing else ends it: a placing that outlived its purpose would put a
+    /// returned task ahead of work nobody compared it with.
+    #[test]
+    fn a_placing_ends_when_the_task_starts_or_is_taken_back() {
+        let store = TaskStore::in_memory().unwrap();
+        let other = ready(&store, "High", "high");
+        let placed = ready(&store, "Low", "low");
+        place_first(&store, placed, ReadyPlacedBy::Operator, "Before the call");
+        // Held, and back: it is still first.
+        store.transition_task(placed, TaskState::Blocked).unwrap();
+        store.transition_task(placed, TaskState::Ready).unwrap();
+        rank(&store);
+        assert_eq!(ids(&board(&store)), [placed, other]);
+        for state in [TaskState::Active, TaskState::Review, TaskState::Ready] {
+            store.transition_task(placed, state).unwrap();
+        }
+        rank(&store);
+        assert_eq!(ids(&board(&store)), [other, placed]);
+        // Taken back by hand.
+        place_first(&store, placed, ReadyPlacedBy::Operator, "First after all");
+        store
+            .clear_task_placing(placed, &operator(), now(&store))
+            .unwrap();
+        assert_eq!(ids(&board(&store)), [other, placed]);
+        assert!(matches!(
+            store.clear_task_placing(placed, &operator(), now(&store)),
+            Err(TaskStoreError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn work_that_has_started_or_closed_cannot_be_placed() {
+        let store = TaskStore::in_memory().unwrap();
+        let draft = store.create_task("Draft", "/projects/petal-1").unwrap().id;
+        let task = ready(&store, "Done", "normal");
+        let place = |task| {
+            store.place_task_first(
+                task,
+                ReadyPlacedBy::Queen,
+                &operator(),
+                "Because",
+                now(&store),
+            )
+        };
+        assert!(matches!(
+            place(draft),
+            Err(TaskStoreError::NotWaitingToStart)
+        ));
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            store.transition_task(task, state).unwrap();
+            assert!(matches!(
+                place(task),
+                Err(TaskStoreError::NotWaitingToStart)
+            ));
+        }
+        let open = ready(&store, "Open", "normal");
+        assert!(matches!(
+            store.place_task_first(open, ReadyPlacedBy::Queen, &operator(), "  ", 1),
+            Err(TaskStoreError::InvalidPlacingReason)
+        ));
+    }
+
+    /// A drop places everything above it, so a deep one would hold back every
+    /// urgent task filed after it.
+    #[test]
+    fn a_slot_below_the_first_ten_is_left_to_the_ranking() {
+        let store = TaskStore::in_memory().unwrap();
+        let tasks: Vec<_> = (0..12)
+            .map(|index| ready(&store, &format!("Task {index}"), "normal"))
+            .collect();
+        for (index, task) in tasks.iter().enumerate() {
+            waited(&store, *task, 1);
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE task_activity SET occurred_at = occurred_at + ?2
+                     WHERE task_id = ?1 AND to_state = 'ready'",
+                    params![task.to_string(), index],
+                )
+                .unwrap();
+        }
+        rank(&store);
+        assert_eq!(ids(&board(&store)), tasks);
+        let refused = store.place_task_before(tasks[11], tasks[10], now(&store));
+        assert!(matches!(refused, Err(TaskStoreError::PlacedTooFarDown)));
+        assert_eq!(ids(&board(&store)), tasks, "nothing moved");
+        store
+            .place_task_before(tasks[11], tasks[9], now(&store))
+            .unwrap();
+        assert_eq!(ids(&board(&store))[9], tasks[11]);
+        let urgent = ready(&store, "Filed later", "urgent");
+        rank(&store);
+        assert_eq!(ids(&board(&store))[10], urgent);
+    }
+
+    /// The operator drops a task into a slot, and it stays in that slot.
+    #[test]
+    fn moving_a_task_on_the_board_puts_it_where_it_was_dropped() {
+        let store = TaskStore::in_memory().unwrap();
+        let [one, two, three, four] = ["high", "normal", "low", "low"]
+            .map(|priority| ready(&store, &format!("{priority} task"), priority));
+        for (task, days) in [(one, 1), (two, 1), (three, 1), (four, 0)] {
+            waited(&store, task, days);
+        }
+        let moved = |task, before| {
+            store.place_task_before(task, before, now(&store)).unwrap();
+            ids(&board(&store))
+        };
+        rank(&store);
+        assert_eq!(ids(&board(&store)), [one, two, three, four]);
+        assert_eq!(moved(four, two), [one, four, two, three], "up");
+        assert_eq!(moved(one, three), [four, two, one, three], "down");
+        assert_eq!(moved(three, four), [three, four, two, one], "to the top");
+        let draft = store.create_task("Draft", "/projects/petal-1").unwrap().id;
+        assert!(matches!(
+            store.place_task_before(draft, one, now(&store)),
+            Err(TaskStoreError::NotWaitingToStart)
+        ));
+    }
+
+    fn worker(store: &TaskStore, name: &str, position: i64) -> WorkerId {
+        let workspace = format!("/projects/petal-{position}");
+        let worker = store
+            .create_worker(name, ProviderKind::ClaudeCode, &workspace, false, position)
+            .unwrap()
+            .id;
+        store
+            .set_worker_repository(worker, Some("/projects/petal/.git"))
+            .unwrap();
+        worker
+    }
+
+    fn rest(store: &TaskStore, worker: WorkerId) -> WorkerSessionId {
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker, session).unwrap();
+        session
+    }
+
+    /// Every reader names the same head: the board, Queen's list, the next
+    /// hand-over and its briefing.
+    #[test]
+    fn every_reader_agrees_on_the_head() {
+        let store = TaskStore::in_memory().unwrap();
+        let (awake, _asleep) = (worker(&store, "Awake", 1), worker(&store, "Asleep", 2));
+        let oldest = ready(&store, "Waited longest", "normal");
+        let head = ready(&store, "Filed last, and high", "high");
+        waited(&store, oldest, 1);
+        let session = rest(&store, awake);
+        // The first pass shares both and ranks them; the worker is not resting.
+        store
+            .settle_shared_work(now(&store), &HashSet::new())
+            .unwrap();
+        let listed = board(&store);
+        assert_eq!(ids(&listed), [head, oldest], "the board");
+        assert_eq!(listed[0].ready_order.as_ref().unwrap().queue_place, 1);
+        assert_eq!(listed[0].next_move_owner, NextMoveOwner::Queen, "her list");
+        assert_eq!(listed[1].next_move_owner, NextMoveOwner::Worker);
+
+        let pass = store
+            .settle_shared_work(now(&store), &HashSet::from([session]))
+            .unwrap();
+        assert_eq!(pass.handed_over, [(head, awake)], "the hand-over");
+        let briefed = store
+            .claim_task_dispatches(now(&store), &HashSet::new())
+            .unwrap();
+        assert_eq!(
+            briefed
+                .iter()
+                .map(|brief| brief.task_id)
+                .collect::<Vec<_>>(),
+            [head],
+            "the briefing"
+        );
+    }
+
+    /// A worker's own queue is briefed in the same order, and a task that
+    /// cannot start does not hold up the one behind it.
+    #[test]
+    fn a_worker_is_briefed_by_rank_past_work_that_cannot_start() {
+        let store = TaskStore::in_memory().unwrap();
+        let only = worker(&store, "Only", 1);
+        rest(&store, only);
+        let low = ready(&store, "Low, filed first", "low");
+        let held = ready(&store, "High, and waiting", "high");
+        let normal = ready(&store, "Normal", "normal");
+        let outside = store
+            .create_task("Not started", "/projects/petal-1")
+            .unwrap()
+            .id;
+        store
+            .add_task_prerequisite(held, outside, "Needs it", &operator(), now(&store))
+            .unwrap();
+        for task in [low, held, normal] {
+            store
+                .assign_task_to_worker_as(task, only, &operator())
+                .unwrap();
+        }
+        let briefed = store
+            .claim_task_dispatches(now(&store), &HashSet::new())
+            .unwrap();
+        assert_eq!(
+            briefed
+                .iter()
+                .map(|brief| brief.task_id)
+                .collect::<Vec<_>>(),
+            [normal]
+        );
+        let holds = store.held_task_dispatches(now(&store)).unwrap();
+        let behind = holds
+            .iter()
+            .find(|hold| hold.task_id == low.to_string())
+            .unwrap();
+        assert_eq!(behind.reason, crate::DispatchHold::WaitingItsTurn);
+    }
+
+    /// Queen's hold on a task covers it until something about that task
+    /// changes. Its place moves with the work around it, so it is not evidence.
+    #[test]
+    fn a_place_that_moves_does_not_uncover_queens_hold() {
+        let store = TaskStore::in_memory().unwrap();
+        let held = ready(&store, "Held", "normal");
+        rank(&store);
+        let evidence = || store.queen_task_review_evidence(held).unwrap();
+        let before = evidence();
+        ready(&store, "Arrives, and goes first", "high");
+        rank(&store);
+        let place = |task| store.get_task(task).unwrap().ready_order.unwrap().place;
+        assert_eq!(place(held), 2);
+        assert_eq!(evidence().evidence_revision, before.evidence_revision);
+    }
+
+    /// One order, stored once: an unchanged queue is not written again, so an
+    /// idle Hive wakes no board.
+    #[test]
+    fn an_unchanged_order_is_not_written_again() {
+        let store = TaskStore::in_memory().unwrap();
+        ready(&store, "One", "normal");
+        let at = now(&store);
+        let mut connection = store.connection().unwrap();
+        let transaction = connection.transaction().unwrap();
+        assert!(refresh(&transaction, at).unwrap());
+        assert!(!refresh(&transaction, at + 1).unwrap());
+    }
+}

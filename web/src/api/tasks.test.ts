@@ -4,11 +4,13 @@ import { changeTaskPrerequisite } from "./tasks";
 import {
   answerTaskWait,
   assignTask,
+  clearTaskPlace,
   createTask,
   fetchRecentTaskActivity,
   fetchRemovedTasks,
   fetchTaskActivity,
   fetchTasks,
+  placeTask,
   reorderTasks,
   removeTask,
   restoreTask,
@@ -155,4 +157,16 @@ test("lists and restores removed local work through explicit recovery endpoints"
   await expect(restoreTask("operator", "task/one")).resolves.toEqual(task);
   expect(fetch).toHaveBeenNthCalledWith(1, "/api/v1/tasks/removed", expect.any(Object));
   expect(fetch).toHaveBeenNthCalledWith(2, "/api/v1/tasks/task%2Fone/restore", expect.objectContaining({ method: "POST" }));
+});
+
+test("a Ready task is placed above another, first, or given back to the ranking (ADR 0262)", async () => {
+  const fetch = vi.fn().mockImplementation(async () => new Response("[]", { status: 200 }));
+  vi.stubGlobal("fetch", fetch);
+  await placeTask("operator", "task/one", "task-two");
+  await placeTask("operator", "task/one");
+  await clearTaskPlace("operator", "task/one");
+  const url = "/api/v1/tasks/task%2Fone/place";
+  expect(fetch).toHaveBeenNthCalledWith(1, url, expect.objectContaining({ method: "PUT", body: JSON.stringify({ before: "task-two" }) }));
+  expect(fetch).toHaveBeenNthCalledWith(2, url, expect.objectContaining({ method: "PUT", body: "{}" }));
+  expect(fetch).toHaveBeenNthCalledWith(3, url, expect.objectContaining({ method: "DELETE" }));
 });

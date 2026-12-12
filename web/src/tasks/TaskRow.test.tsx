@@ -104,3 +104,21 @@ test("a task that just entered its state says so plainly", () => {
   expect(row.getByText("In Review for under a minute")).toBeInTheDocument();
   expect(row.getByText("Updated just now")).toBeInTheDocument();
 });
+
+test("a Ready task says its place in its queue and why, or that it cannot start (ADR 0262)", () => {
+  const ready_order = { place: 14, queue_place: 2, tier: "high" as const, frees: 3, placed_by: null, reason: "high priority, 3 tasks wait on it" };
+  renderRow({ state: "ready", ready_order });
+  expect(screen.getByText("2nd in its queue · high priority, 3 tasks wait on it")).toBeInTheDocument();
+  cleanup();
+  for (const [queue_place, words] of [[1, "1st"], [3, "3rd"], [11, "11th"], [21, "21st"]] as const) {
+    renderRow({ state: "ready", ready_order: { ...ready_order, queue_place } });
+    expect(screen.getByText(`${words} in its queue · ${ready_order.reason}`)).toBeInTheDocument();
+    cleanup();
+  }
+  // Not ranked yet says nothing; the place comes with the next pass.
+  renderRow({ state: "ready" });
+  expect(screen.queryByText(/in its queue|Cannot start/)).not.toBeInTheDocument();
+  cleanup();
+  renderRow({ state: "ready", prerequisites: [{ task_id: "other", title: "Other", state: "active" } as never] });
+  expect(screen.getByText("Cannot start yet · waits on 1 unfinished task")).toBeInTheDocument();
+});

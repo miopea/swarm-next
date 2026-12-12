@@ -1,5 +1,5 @@
 import type { JiraTaskLink, Task, TaskPriority, TaskState, Worker } from "../api";
-import { isClosedTaskState, isOpenTaskState } from "../api/tasks";
+import { isClosedTaskState, isOpenTaskState, prerequisiteOutstanding } from "../api/tasks";
 import { laneOf, returnsAt } from "./taskWait";
 
 /**
@@ -135,25 +135,51 @@ export function enteredStateAt(task: Task): number {
 
 const priorityOrder: Record<TaskPriority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
 
+/**
+ * Queue order: Ready work by the place the server gave it (ADR 0262), with
+ * work that has none last; anything else by its own position.
+ */
+export function compareInQueue(left: Task, right: Task): number {
+  const place = (task: Task) => (task.state === "ready" ? task.ready_order?.place ?? Number.MAX_SAFE_INTEGER : 0);
+  return place(left) - place(right) || left.position - right.position;
+}
+
+/** The queue a task is handed out from: its shared repository's, else its worker's. */
+export function queueOf(task: Task): string | null {
+  return task.shared?.repository ?? task.assigned_worker_id;
+}
+
+function ordinal(value: number): string {
+  const teens = value % 100 >= 11 && value % 100 <= 13;
+  return `${value}${teens ? "th" : ["th", "st", "nd", "rd"][value % 10] ?? "th"}`;
+}
+
+/** A Ready task's place in its queue and why, for its row (ADR 0262). Null for any other task. */
+export function readyOrderLine(task: Task): string | null {
+  if (task.state !== "ready") return null;
+  if (task.ready_order) return `${ordinal(task.ready_order.queue_place)} in its queue · ${task.ready_order.reason}`;
+  const waits = (task.prerequisites ?? []).filter(prerequisiteOutstanding).length;
+  return waits === 0 ? null : `Cannot start yet · waits on ${waits} unfinished task${waits === 1 ? "" : "s"}`;
+}
+
 function taskComparator(
   order: TaskOrder,
   workerNames: Map<string, string>,
   jiraProjects: Map<string, string>,
 ): (left: Task, right: Task) => number {
-  const byPosition = (left: Task, right: Task) => left.position - right.position;
-  switch (order) {
-    case "priority": return (left, right) => priorityOrder[left.priority] - priorityOrder[right.priority] || byPosition(left, right);
-    case "newest": return (left, right) => right.created_at - left.created_at || byPosition(left, right);
+    switch (order) {
+    case "priority": return (left, right) => priorityOrder[left.priority] - priorityOrder[right.priority] || compareInQueue(left, right);
+    case "newest": return (left, right) => right.created_at - left.created_at || compareInQueue(left, right);
     // updated_at moves whenever anything touches a task, including
     // automation, so it answers "what changed recently"; created_at answers
     // "what has been waiting longest", which surfaces neglect.
-    case "oldest": return (left, right) => left.created_at - right.created_at || byPosition(left, right);
-    case "in_state": return (left, right) => enteredStateAt(left) - enteredStateAt(right) || byPosition(left, right);
-    case "returns": return (left, right) => (returnsAt(left) ?? Infinity) - (returnsAt(right) ?? Infinity) || byPosition(left, right);
-    case "updated": return (left, right) => right.updated_at - left.updated_at || byPosition(left, right);
-    case "worker": return (left, right) => (workerNames.get(left.assigned_worker_id ?? "") ?? "Unassigned").localeCompare(workerNames.get(right.assigned_worker_id ?? "") ?? "Unassigned") || byPosition(left, right);
-    case "project": return (left, right) => (jiraProjects.get(left.id) ?? "Local work").localeCompare(jiraProjects.get(right.id) ?? "Local work") || byPosition(left, right);
-    case "queue": return byPosition;
+    case "oldest": return (left, right) => left.created_at - right.created_at || compareInQueue(left, right);
+    case "in_state": return (left, right) => enteredStateAt(left) - enteredStateAt(right) || compareInQueue(left, right);
+    case "returns": return (left, right) => (returnsAt(left) ?? Infinity) - (returnsAt(right) ?? Infinity) || compareInQueue(left, right);
+    case "updated": return (left, right) => right.updated_at - left.updated_at || compareInQueue(left, right);
+    case "worker": return (left, right) => (workerNames.get(left.assigned_worker_id ?? "") ?? "Unassigned").localeCompare(workerNames.get(right.assigned_worker_id ?? "") ?? "Unassigned") || compareInQueue(left, right);
+    case "project": return (left, right) => (jiraProjects.get(left.id) ?? "Local work").localeCompare(jiraProjects.get(right.id) ?? "Local work") || compareInQueue(left, right);
+    case "queue": return compareInQueue;
   }
 }
 

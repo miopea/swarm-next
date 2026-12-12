@@ -73,6 +73,7 @@ mod queen_releases;
 mod queen_sources;
 mod queen_ticket_updates;
 mod queen_undos;
+mod ready_order;
 pub use permission_prompts::PermissionPrompt;
 mod release_cards;
 pub use release_cards::{
@@ -641,7 +642,9 @@ const DAILY_NOTICES_SCHEMA_MARKER: i64 = 256;
 const QUEEN_TICKET_UPDATES_SCHEMA_MARKER: i64 = 257;
 /// What Queen asked to have undone, and what came of it (ADR 0259).
 const QUEEN_UNDOS_SCHEMA_MARKER: i64 = 258;
-const CURRENT_SCHEMA_VERSION: i64 = QUEEN_UNDOS_SCHEMA_MARKER;
+/// Where each Ready task stands, and what somebody put first (ADR 0262).
+const READY_ORDER_SCHEMA_MARKER: i64 = 259;
+const CURRENT_SCHEMA_VERSION: i64 = READY_ORDER_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1298,6 +1301,16 @@ pub enum TaskStoreError {
     ProviderConversationUnavailable,
     #[error("task order must contain every open task exactly once")]
     InvalidTaskOrder,
+    #[error("say in 1 to 500 characters why this task goes first")]
+    InvalidPlacingReason,
+    #[error(
+        "only Ready or Blocked work has a place in the order; this task is a draft, has started or is closed"
+    )]
+    NotWaitingToStart,
+    #[error(
+        "only the first 10 places of a queue are set by hand; below that the ranking decides, so put this task first or change its priority"
+    )]
+    PlacedTooFarDown,
     #[error("dogfood report notes and evidence are missing or exceed their private bounds")]
     InvalidDogfoodReport,
     #[error("dogfood report attachment identity is invalid")]
@@ -2761,7 +2774,11 @@ impl TaskStore {
                    -- Whether its release has waited past its limit, which makes
                    -- the next move Queen's (ADR 0246). Index 34, appended last
                    -- for the same reason.
-                   ", crate::release_waits::awaiting_release_for_queen!("t", "unixepoch()"), "
+                   ", crate::release_waits::awaiting_release_for_queen!("t", "unixepoch()"), ",
+                   -- Where a Ready task stands, and why (ADR 0262). Index 35,
+                   -- appended last for the same reason.
+                   (SELECT ranked.details FROM ready_places ranked
+                    WHERE ranked.task_id = t.id AND t.state = 'ready')
             FROM tasks t
             LEFT JOIN task_assignments a
               ON a.task_id = t.id AND a.released_at IS NULL
@@ -2874,7 +2891,14 @@ impl TaskStore {
         let sql = format!(
             "{projection}\n            WHERE t.removed_at IS NULL {extra}\n{ordering}",
             projection = Self::TASK_PROJECTION,
-            ordering = "            ORDER BY CASE t.state WHEN 'completed' THEN 1 ELSE 0 END,\n                     CASE t.state WHEN 'completed' THEN -t.updated_at ELSE t.position END,\n                     t.id",
+            ordering = concat!(
+                "            ORDER BY CASE t.state WHEN 'active' THEN 0 WHEN 'ready' THEN 1 WHEN 'completed' THEN 3 ELSE 2 END,
+                     CASE WHEN t.state = 'ready' THEN ",
+                crate::ready_order::ready_place!("t"),
+                " END,
+                     CASE t.state WHEN 'completed' THEN -t.updated_at ELSE t.position END,
+                     t.id"
+            ),
         );
         let mut statement = connection.prepare(&sql)?;
         let mut tasks = statement
@@ -3024,58 +3048,10 @@ impl TaskStore {
         })
     }
 
-    /// Moves one open task to the front of the delivery order.
-    ///
-    /// DELIVERY ORDER IS `position`, NOT `priority`. `deliverable_briefings`
-    /// orders by `t.position`, and the head-of-line rule that holds a briefing
-    /// back orders by `earlier.position` — neither consults priority anywhere.
-    /// Priority is carried into the brief so the worker knows how urgent the
-    /// work is; it does not decide what arrives first.
-    ///
-    /// Which left a reviewer with no lever at all. Queen sets priority
-    /// deliberately, watched a HIGH item sit eight deep behind five normal ones
-    /// because she filed it last, and the only way she found to move it forward
-    /// was to BLOCK a lower-value task to shorten the queue ahead of it. That is
-    /// an honest use of Blocked and plainly a workaround — it makes the board
-    /// lie about why something is waiting.
-    ///
-    /// Built on `reorder_open_tasks` rather than writing positions directly, so
-    /// the same validation applies: the full open set, no duplicates, nothing
-    /// invented. A promote is a reorder with one element moved, and it cannot
-    /// corrupt an order the way a hand-supplied list can.
-    ///
-    /// # Errors
-    /// Returns `NotFound` when the task is not open, and propagates the
-    /// reordering rules otherwise.
-    pub fn promote_open_task(&self, task_id: TaskId) -> Result<Vec<Task>, TaskStoreError> {
-        let hive_id = self.local_hive_identity()?.hive.id;
-        let order = {
-            let connection = self.connection()?;
-            let mut statement = connection.prepare(
-                "SELECT id FROM tasks
-                 WHERE hive_id = ?1 AND state NOT IN ('completed','abandoned')
-                       AND removed_at IS NULL
-                 ORDER BY position, id",
-            )?;
-            statement
-                .query_map([hive_id.to_string()], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let wanted = task_id.to_string();
-        if !order.iter().any(|id| id == &wanted) {
-            return Err(TaskStoreError::NotFound);
-        }
-        let mut promoted = vec![task_id];
-        promoted.extend(
-            order
-                .iter()
-                .filter(|id| *id != &wanted)
-                .filter_map(|id| TaskId::from_str(id).ok()),
-        );
-        self.reorder_open_tasks(&promoted)
-    }
-
     /// Replaces the complete open-task order for the local Hive atomically.
+    ///
+    /// How the board lists work that is not Ready. It decides nothing about
+    /// what is handed out: Ready work goes by `ready_order` (ADR 0262).
     ///
     /// # Errors
     /// Rejects incomplete, duplicate, oversized, foreign-Hive, or completed-task input.
@@ -3808,6 +3784,7 @@ impl TaskStore {
              WHERE id = ?1",
             params![id.to_string(), target.to_string(), block_deadline],
         )?;
+        ready_order::end_placing(&transaction, id, target)?;
         if matches!(target, TaskState::Completed | TaskState::Abandoned) {
             decisions::withdraw_command_requests_of_closed_task(&transaction, id)?;
         }
@@ -5565,6 +5542,11 @@ fn migrate_daily_notice_schema_steps(
     if schema_version < QUEEN_UNDOS_SCHEMA_MARKER {
         // Empty: no undo was recorded before this step.
         crate::queen_undos::migrate_queen_undos(transaction, QUEEN_UNDOS_SCHEMA_MARKER)?;
+    }
+    if schema_version < READY_ORDER_SCHEMA_MARKER {
+        // Empty: the first delivery pass ranks the Ready work, and no placing
+        // was recorded as one before this step.
+        crate::ready_order::migrate_ready_order(transaction, READY_ORDER_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -8023,6 +8005,18 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         lane_through: None,
         check,
         split_into,
+        // Index 35 (ADR 0262).
+        ready_order: row
+            .get::<_, Option<String>>(35)?
+            .map(|details| serde_json::from_str(&details))
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    35,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
         wait,
         outcome_delivery_state: outcome_delivery_state
             .map(|value| TaskOutcomeDeliveryState::from_str(&value))
@@ -8895,109 +8889,6 @@ mod tests {
         );
         assert!(matches!(
             store.list_task_activity_before(TaskId::new(), 30, Some(1)),
-            Err(TaskStoreError::NotFound)
-        ));
-    }
-
-    /// Queen's lever on what arrives first, because priority is not one.
-    ///
-    /// Delivery orders by `position` — `deliverable_briefings` orders by
-    /// `t.position` and the head-of-line rule by `earlier.position`. Neither
-    /// consults `priority` anywhere. Priority travels with the brief so the
-    /// worker knows how urgent the work is; it decides nothing about sequence.
-    ///
-    /// Queen set a task high, watched it sit eight deep behind five normal ones
-    /// because she had filed it last, and found only one way to move it: BLOCK
-    /// a lower-value task to shorten the queue ahead of it. That works and it
-    /// makes the board lie — Blocked means waiting on something else, and the
-    /// something else was her.
-    #[test]
-    fn promoting_a_task_moves_it_to_the_front_without_disturbing_the_rest() {
-        let store = TaskStore::in_memory().unwrap();
-        let first = store.create_task("First", "/workspace").unwrap();
-        let second = store.create_task("Second", "/workspace").unwrap();
-        let third = store.create_task("Third", "/workspace").unwrap();
-
-        let promoted = store.promote_open_task(third.id).unwrap();
-
-        assert_eq!(
-            promoted.iter().map(|task| task.id).collect::<Vec<_>>(),
-            vec![third.id, first.id, second.id],
-            "the promoted task leads and everything else keeps its relative order"
-        );
-        assert_eq!(
-            promoted
-                .iter()
-                .map(|task| task.position)
-                .collect::<Vec<_>>(),
-            vec![0, 1, 2],
-            "positions stay dense, so the next promote reasons about the same numbers"
-        );
-    }
-
-    /// Promoting what is already first is a no-op rather than an error.
-    ///
-    /// Queen should not have to check the order before acting on urgency; that
-    /// is the work this exists to save.
-    #[test]
-    fn promoting_the_task_that_already_leads_changes_nothing() {
-        let store = TaskStore::in_memory().unwrap();
-        let first = store.create_task("First", "/workspace").unwrap();
-        let second = store.create_task("Second", "/workspace").unwrap();
-
-        let promoted = store.promote_open_task(first.id).unwrap();
-
-        assert_eq!(
-            promoted.iter().map(|task| task.id).collect::<Vec<_>>(),
-            vec![first.id, second.id]
-        );
-    }
-
-    /// NOTHING STARVES, and that is why this is a promote rather than an
-    /// ordering rule.
-    ///
-    /// A queue sorted by priority starves normal work whenever high-priority
-    /// work keeps arriving — the failure the brief warned about before asking
-    /// for one. Position is a total order that only changes when somebody
-    /// deliberately changes it, so promoting one task moves every other task
-    /// exactly one place back and none of them can be moved back twice by the
-    /// same act. Work filed and forgotten still reaches the front.
-    #[test]
-    fn a_promoted_task_pushes_others_back_by_one_and_never_further() {
-        let store = TaskStore::in_memory().unwrap();
-        let first = store.create_task("First", "/workspace").unwrap();
-        let second = store.create_task("Second", "/workspace").unwrap();
-        let third = store.create_task("Third", "/workspace").unwrap();
-
-        store.promote_open_task(third.id).unwrap();
-        let after = store.promote_open_task(second.id).unwrap();
-
-        // Two promotions, and the task nobody promoted has moved back exactly
-        // twice — not repeatedly, and not to the end.
-        assert_eq!(
-            after.iter().map(|task| task.id).collect::<Vec<_>>(),
-            vec![second.id, third.id, first.id]
-        );
-    }
-
-    /// A task that is not open cannot be promoted, and says so rather than
-    /// silently reordering nothing.
-    #[test]
-    fn a_completed_task_cannot_be_promoted() {
-        let store = TaskStore::in_memory().unwrap();
-        let done = store.create_task("Done", "/workspace").unwrap();
-        store.create_task("Open", "/workspace").unwrap();
-        for state in [
-            TaskState::Ready,
-            TaskState::Active,
-            TaskState::Review,
-            TaskState::Completed,
-        ] {
-            store.transition_task(done.id, state).unwrap();
-        }
-
-        assert!(matches!(
-            store.promote_open_task(done.id),
             Err(TaskStoreError::NotFound)
         ));
     }
@@ -12533,6 +12424,14 @@ mod tests {
             undo_sql: "DROP TABLE queen_undos;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master
                  WHERE type = 'table' AND name = 'queen_undos')",
+        },
+        // Where each Ready task stands, and what somebody put first (ADR 0262).
+        SchemaStep {
+            table: "ready_places",
+            artifact: "",
+            undo_sql: "DROP TABLE ready_places; DROP TABLE task_placings;",
+            probe_sql: "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table'
+                AND name IN ('ready_places', 'task_placings')",
         },
     ];
 

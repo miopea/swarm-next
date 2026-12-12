@@ -41,7 +41,7 @@ import EmailTaskIntake from "./EmailTaskIntake";
 import TaskBoardControls, { type TaskProjectChoice } from "./TaskBoardControls";
 import TaskCard from "./TaskCard";
 import TaskRow from "./TaskRow";
-import { TASK_TABS, buildTaskBoardView, repositoryChoices, tabOf, withOthersInPlace } from "./taskBoardModel";
+import { TASK_TABS, buildTaskBoardView, queueOf, repositoryChoices, tabOf, withOthersInPlace } from "./taskBoardModel";
 import { DEFAULT_TASK_VIEW, TASK_VIEW_FILTERS, type TaskView } from "./taskView";
 import { projectTaskQueues } from "../queues/taskQueueProjection";
 
@@ -84,6 +84,10 @@ type Props = {
   onJiraImported: () => Promise<void>;
   onEmailImported?: () => Promise<void>;
   onReorder: (taskIds: string[]) => Promise<void>;
+  /** Puts a Ready task just above `before`, or first without one (ADR 0262). */
+  onPlace?: (taskId: string, before?: string) => Promise<void>;
+  /** Lets the ranking decide a placed task's place again. */
+  onClearPlace?: (taskId: string) => Promise<void>;
   /** Asked when the completed panel opens, so settled work can be refreshed. */
   onCompletedPanelOpen?: () => void;
   /** The tab, order, filters and open card, kept in the address (ADR 0211). */
@@ -160,6 +164,8 @@ export default function TaskBoard({
   onJiraImported,
   onEmailImported = onJiraImported,
   onReorder,
+  onPlace,
+  onClearPlace,
   onCompletedPanelOpen,
   view = DEFAULT_TASK_VIEW,
   onViewChange,
@@ -373,9 +379,15 @@ export default function TaskBoard({
   const { rows, unverified: unverifiedTasks, completed: completedTasks, jiraByTask } = taskView;
   const focusedTaskCompleted = Boolean(focusTaskId && completedTasks.some((task) => task.id === focusTaskId));
   const filtered = TASK_VIEW_FILTERS.some((key) => view[key] !== DEFAULT_TASK_VIEW[key]);
-  // Any filter hides tasks, and a move among hidden ones lands somewhere the
-  // operator cannot see. Only a whole tab, in queue order, reorders.
-  const canReorder = taskView.order === "queue" && !filtered;
+  // Ready work has the order the ranking gave it, and a move there names the
+  // task it goes above, so a filter hides nothing the move depends on
+  // (ADR 0262). It moves within its own queue: another queue's order says
+  // nothing about it.
+  const ranked = view.tab === "ready";
+  // Elsewhere a filter hides tasks, and a move among hidden ones lands
+  // somewhere the operator cannot see. Only a whole tab, in queue order,
+  // reorders.
+  const canReorder = taskView.order === "queue" && (ranked ? Boolean(onPlace) : !filtered);
   // No refresh prop: the write emits a TasksChanged control-room event and the
   // board already re-reads on that stream, which is how every other mutation
   // here lands.
@@ -391,6 +403,23 @@ export default function TaskBoard({
   // queue, which the server takes only whole.
   const taskReorder = useReorderDrag(rows.map((task) => task.id), (taskIds) => void onReorder(withOthersInPlace(taskView.queueOrder, taskIds)));
   const draggedTask = tasks.find((task) => task.id === taskReorder.draggedId);
+  const takesDrop = (task: Task) => canReorder
+    && (!ranked || Boolean(draggedTask?.ready_order && task.ready_order && queueOf(draggedTask) === queueOf(task)));
+
+  function dropBefore(task: Task) {
+    if (!takesDrop(task)) return;
+    if (!ranked) { taskReorder.dropBefore(task.id); return; }
+    if (draggedTask && draggedTask.id !== task.id) void onPlace?.(draggedTask.id, task.id);
+    taskReorder.end();
+  }
+
+  /** The row a move swaps with: the next one, or the next of its queue in Ready. */
+  function neighbour(index: number, offset: -1 | 1): Task | undefined {
+    if (!ranked) return rows[index + offset];
+    if (!rows[index].ready_order) return undefined;
+    const queue = rows.filter((task) => task.ready_order && queueOf(task) === queueOf(rows[index]));
+    return queue[queue.indexOf(rows[index]) + offset];
+  }
 
   // The view itself takes the tab, so the selected tab says where the card is.
   useEffect(() => {
@@ -439,8 +468,15 @@ export default function TaskBoard({
   }, [composeOpen, composeRequest]);
 
   function moveTaskAt(index: number, offset: -1 | 1) {
+    const other = neighbour(index, offset);
+    if (!other) return;
+    if (ranked) {
+      // Later is the next one going earlier.
+      const [moved, below] = offset === -1 ? [rows[index], other] : [other, rows[index]];
+      void onPlace?.(moved.id, below.id);
+      return;
+    }
     const target = index + offset;
-    if (target < 0 || target >= rows.length) return;
     const taskIds = rows.map((task) => task.id);
     [taskIds[index], taskIds[target]] = [taskIds[target], taskIds[index]];
     void onReorder(withOthersInPlace(taskView.queueOrder, taskIds));
@@ -474,8 +510,10 @@ export default function TaskBoard({
         onFetchJiraComments={onFetchJiraComments}
         onAddJiraComment={onAddJiraComment}
         onRetryJira={onRetryJira}
-        canMoveEarlier={canReorder && index > 0}
-        canMoveLater={canReorder && index < rows.length - 1}
+        canMoveEarlier={canReorder && Boolean(neighbour(index, -1))}
+        canMoveLater={canReorder && Boolean(neighbour(index, 1))}
+        onPutFirst={ranked && onPlace ? () => void onPlace(task.id) : undefined}
+        onClearPlace={ranked && onClearPlace && task.ready_order?.placed_by ? () => void onClearPlace(task.id) : undefined}
         onMoveEarlier={() => moveTaskAt(index, -1)}
         onMoveLater={() => moveTaskAt(index, 1)}
         onDropBefore={() => undefined}
@@ -674,13 +712,13 @@ export default function TaskBoard({
                       now={now}
                       onToggle={() => onViewChange?.({ open: open ? null : task.id })}
                       onOpenNeedsYou={onOpenNeedsYou}
-                      draggable={canReorder && !busy}
-                      dropTarget={canReorder && taskReorder.dropTargetId === task.id && taskReorder.draggedId !== task.id}
+                      draggable={canReorder && !busy && (!ranked || Boolean(task.ready_order))}
+                      dropTarget={takesDrop(task) && taskReorder.dropTargetId === task.id && taskReorder.draggedId !== task.id}
                       onDragStart={taskReorder.start}
                       onDragEnd={taskReorder.end}
-                      onDragTarget={() => { if (canReorder) taskReorder.target(task.id); }}
+                      onDragTarget={() => { if (takesDrop(task)) taskReorder.target(task.id); }}
                       onDragLeave={() => { if (canReorder) taskReorder.leave(task.id); }}
-                      onDropBefore={() => { if (canReorder) taskReorder.dropBefore(task.id); }}
+                      onDropBefore={() => dropBefore(task)}
                     />
                   </TaskRowWithCard>
                 );

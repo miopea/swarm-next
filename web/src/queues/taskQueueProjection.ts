@@ -1,6 +1,7 @@
 import type { BlockedEscalation, HeldBriefing, RecoveryQueueItem } from "../api";
 import { isOpenTaskState, prerequisiteSatisfied, type Task } from "../api/tasks";
 import type { Worker } from "../api/workers";
+import { compareInQueue } from "../tasks/taskBoardModel";
 
 /** Server ownership has already accounted for other pending operator decisions. */
 export function clarificationOwnsTask(task: Task): boolean {
@@ -9,7 +10,7 @@ export function clarificationOwnsTask(task: Task): boolean {
     && (task.clarification_waits?.length ?? 0) > 0;
 }
 
-/** Presentation only: roster order, then the dispatcher's recorded position/id order. */
+/** Presentation only: roster order, then the order the work is handed out (ADR 0262). */
 export function groupQueueByWorker(tasks: Task[], workers: Worker[]) {
   const roster = new Map(workers.map(worker => [worker.id, worker]));
   const groups = new Map<string | null, Task[]>();
@@ -29,7 +30,7 @@ export function groupQueueByWorker(tasks: Task[], workers: Worker[]) {
     workerId,
     name: workerId == null ? "Unassigned" : workerId.split("|")
       .map(id => roster.get(id)?.name ?? `Worker unavailable (${id})`).join(" + "),
-    tasks: items.sort((a, b) => a.position - b.position || compareId(a.id, b.id)),
+    tasks: items.sort((a, b) => compareInQueue(a, b) || compareId(a.id, b.id)),
   })).sort((a, b) => {
     if (a.workerId == null) return 1;
     if (b.workerId == null) return -1;
