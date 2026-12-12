@@ -1554,3 +1554,28 @@ test("only the opened row edits in place: the full view is the one editor while 
   expect(card.queryByRole("form", { name: `Edit ${task.title}` })).not.toBeInTheDocument();
   expect(screen.getAllByLabelText("Title")).toHaveLength(1);
 });
+
+test("a worker's Ready list marks its own work among the work its repository shares", () => {
+  const shop = { repository: "/workspace/swarm/.git", label: "swarm" };
+  const daisy: Worker = { ...worker, shared_repository: shop };
+  const ready = (id: string, title: string, place: number, patch: Partial<Task>): Task => ({
+    ...task, id, title, state: "ready", ready_order: { place, queue_place: place, tier: "normal", frees: 0, placed_by: null, reason: "normal priority" }, ...patch,
+  });
+  const tasks = [
+    ready("own", "Finish the reload", 2, { assigned_worker_id: worker.id }),
+    ready("shared", "Add paging", 1, { shared: { ...shop, workers: [{ id: worker.id, name: "Daisy" }] } }),
+  ];
+  renderBoard({ tasks, workers: [daisy], view: { ...DEFAULT_TASK_VIEW, worker: worker.id } });
+  const rows = within(screen.getByRole("tabpanel")).getAllByRole("listitem");
+  expect(rows.map((row) => row.getAttribute("data-task-id"))).toEqual(["shared", "own"]);
+  expect(within(rows[0]).getByText("Shared")).toBeInTheDocument();
+  // Two queues in one list, so a place says which it is in.
+  expect(within(rows[0]).getByText(/^1st in the shared queue/)).toBeInTheDocument();
+  expect(within(rows[1]).getByText(/^2nd in its queue/)).toBeInTheDocument();
+  expect(within(rows[1]).getByText("Daisy’s own")).toBeInTheDocument();
+  cleanup();
+
+  // On the whole board every worker's work is listed, so nothing is marked.
+  renderBoard({ tasks, workers: [daisy], view: DEFAULT_TASK_VIEW });
+  expect(screen.queryByText("Daisy’s own")).not.toBeInTheDocument();
+});

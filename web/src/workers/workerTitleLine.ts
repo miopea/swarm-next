@@ -1,5 +1,6 @@
 import type { DecisionRequest, Task, Worker } from "../api";
 import { needsOperatorDecision } from "../decisions/decisionAttention";
+import { sharedWith } from "../tasks/taskBoardModel";
 import { comesBackByItself, returnsAt } from "../tasks/taskWait";
 import { workerAttention } from "./workerAttention";
 
@@ -24,7 +25,9 @@ function when(seconds: number) {
  *    task, which is work the board cannot see;
  * 4. "Back <time>: <title>" for its soonest task that comes back by itself,
  *    or "Nothing waiting", when it rests. The state word beside its name
- *    already says Resting, and the rail is narrow.
+ *    already says Resting, and the rail is narrow. While its repository has
+ *    shared work Ready, whose number is under this line, it says "Nothing of
+ *    its own waiting".
  *
  * Undefined for a sleeping worker, Queen, and a state the line does not
  * describe (with you, blocked), where the caller keeps its own line.
@@ -55,6 +58,6 @@ export function workerTitleLine(
   const next = tasks
     .filter((task) => task.assigned_worker_id === worker.id && comesBackByItself(task) && returnsAt(task) !== null)
     .sort((left, right) => (returnsAt(left) ?? 0) - (returnsAt(right) ?? 0) || left.position - right.position)[0];
-  if (!next) return { text: "Nothing waiting" };
+  if (!next) return { text: tasks.some((task) => task.state === "ready" && sharedWith(task, worker)) ? "Nothing of its own waiting" : "Nothing waiting" };
   return { text: `Back ${when(returnsAt(next) ?? 0)}: ${next.title}` };
 }

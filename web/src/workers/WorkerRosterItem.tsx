@@ -4,6 +4,8 @@ import { TEMPORARY_PROVIDERS, type Worker } from "../api";
 import WorkerAvatar from "./WorkerAvatar";
 import CursorMenu, { pointFromElement, type MenuPoint } from "../shared/CursorMenu";
 import { heldForAnswer, workerAttention, workerSilence } from "./workerAttention";
+import SharedReadyLine from "./SharedReadyLine";
+import type { SharedReady } from "./workerWork";
 
 type Props = {
   worker: Worker;
@@ -12,6 +14,8 @@ type Props = {
   /** The worker is busy with no Active task: work the board cannot see (ADR 0220). */
   untracked?: boolean;
   workSummary?: string;
+  /** The Ready work its repository's workers share, which every one of them shows. */
+  sharedReady?: SharedReady;
   busy: boolean;
   /**
    * Why this worker's controls are inert, when they are.
@@ -24,6 +28,8 @@ type Props = {
   onOpen: () => void;
   onStart: () => void;
   onStop: () => void;
+  /** Opens the board on this worker's Ready list. Queen has none. */
+  onOpenReady?: () => void;
   /**
    * Opens a scratch shell in this worker's workspace.
    *
@@ -41,7 +47,7 @@ type Props = {
   onRelease?: () => void;
 };
 
-export default function WorkerRosterItem({ worker, selected, detail, untracked = false, workSummary, busy, busyReason, onOpen, onStart, onStop, onOpenShell, onSpawnTemporary, onAdopt, onRelease }: Props) {
+export default function WorkerRosterItem({ worker, selected, detail, untracked = false, workSummary, sharedReady, busy, busyReason, onOpen, onStart, onStop, onOpenReady, onOpenShell, onSpawnTemporary, onAdopt, onRelease }: Props) {
   const [menuPoint, setMenuPoint] = useState<MenuPoint>();
   const [, refreshAttention] = useState(0);
   const primaryAction = worker.running ? onOpen : onStart;
@@ -99,6 +105,7 @@ export default function WorkerRosterItem({ worker, selected, detail, untracked =
             ? <small className="worker-untracked" title="Busy with no task Active, so the board cannot see what it is doing">{detail}</small>
             : <small title={detail}>{detail}</small>}
           {workSummary ? <span className="worker-work-summary" title={`Open work: ${workSummary}`}>{workSummary}</span> : null}
+          <SharedReadyLine shared={sharedReady} />
           {attention.backgroundWork ? <span className="worker-work-summary">{attention.backgroundWork}</span> : null}
           {attention.notice ? <span className="worker-notice" title={attention.notice}>{attention.notice}</span> : null}
         </span>
@@ -123,6 +130,9 @@ export default function WorkerRosterItem({ worker, selected, detail, untracked =
           <button role="menuitem" onClick={() => run(primaryAction)}>
             {primaryActionLabel}
           </button>
+          {onOpenReady && (
+            <button role="menuitem" onClick={() => run(onOpenReady)}>Show its Ready tasks</button>
+          )}
           {onOpenShell && (
             <button role="menuitem" onClick={() => run(onOpenShell)}>Open a shell here</button>
           )}
