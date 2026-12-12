@@ -6,6 +6,8 @@
   left one question to the builder: whether checks a repository does not
   require can hold a task.
 - Amends: ADR 0115, section 2 (what counts) and section 3 (which commit).
+- Amended: 2026-12-12, after Queen's review. A check is a name from one
+  workflow, not a name alone (section 1).
 
 ## Context
 
@@ -28,8 +30,28 @@ the three days to 2026-12-12, it would have held 71, and never released them:
 
 ## Decision
 
-1. **A check is judged by its newest run on a commit,** matched by name, as
-   GitHub matches a required check. A later run has the larger GitHub id.
+1. **A check is judged by its newest run on a commit.** A later run has the
+   larger GitHub id. A check is a name from one workflow:
+   - GitHub names an Actions check run after its job alone. Two workflows with
+     a job of one name give two runs of that name on a commit. By name alone,
+     one's pass hides the other's failure: one repository's commit had its
+     iOS build fail and its Android build pass two minutes later.
+   - So a run is read with the workflow file whose run made its check suite,
+     one more read per commit. Two workflows' jobs of one name are judged
+     apart, and named with the file, such as "build (ios.yml)".
+   - One workflow run again on the commit is still one check, decided by its
+     newest run. A suite is not the key: each run of a workflow makes a suite
+     of its own.
+   - A run from another app has no workflow, and its name alone keys it.
+   - If the workflows cannot be read, the commit's CI is unreadable, as when
+     its runs cannot be: the task is not held, and its history says why (ADR
+     0115). Judged by name alone instead, a pass could hide a failure without
+     a word. A repository with no workflows answers with an empty list, so it
+     reads normally. Not checked: a repository with Actions turned off.
+   - A required check is still matched by name, as GitHub matches it. Where
+     two workflows' jobs share a required name, both count.
+   - A cancelled run is answered only by the same workflow's check on a later
+     commit (section 2).
 2. **A cancelled run is judged by the same check on the commits after it** on
    its branch, oldest first:
    - the first later run of that check that was not cancelled decides it;
