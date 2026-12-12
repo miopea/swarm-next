@@ -43,6 +43,21 @@ macro_rules! word_counts {
 }
 pub(crate) use word_counts;
 
+/// Whether the message `m` carries the operator's word now: Swarm marked it as
+/// it was sent, and its sender's word has counted without a break since. So
+/// taking the word back ends what it said, and naming the worker again gives
+/// none of that back.
+macro_rules! carries_the_word {
+    () => {
+        "(m.operator_word = 1 AND EXISTS(
+             SELECT 1 FROM worker_word_changes named
+             WHERE named.id = (SELECT MAX(last.id) FROM worker_word_changes last
+                               WHERE last.worker_id = m.sender_worker_id)
+               AND named.counts = 1 AND named.changed_at <= m.created_at))"
+    };
+}
+pub(crate) use carries_the_word;
+
 /// Its messages keep the mark they were sent with. Every message already
 /// there was sent before any worker was named.
 pub(crate) fn migrate_worker_word(
@@ -159,17 +174,17 @@ fn bounded<'text>(
 }
 
 /// Whether `message` is one whose word Queen may cite as the operator's: sent
-/// by a worker they had named, whom they have not since taken back.
+/// by a worker they had named, whom they have not taken back since, not even
+/// to name it again.
 pub(crate) fn speaks_for_the_operator(
     connection: &Connection,
     message: &str,
 ) -> rusqlite::Result<bool> {
     connection.query_row(
         concat!(
-            "SELECT EXISTS(SELECT 1 FROM task_messages m
-                 WHERE m.id = ?1 AND m.operator_word = 1 AND ",
-            word_counts!("m.sender_worker_id"),
-            " = 1)"
+            "SELECT EXISTS(SELECT 1 FROM task_messages m WHERE m.id = ?1 AND ",
+            carries_the_word!(),
+            ")"
         ),
         [message.trim().to_ascii_lowercase()],
         |row| row.get(0),
@@ -205,16 +220,27 @@ fn binding(connection: &Connection, id: &str, now: i64) -> Result<Option<String>
 }
 
 fn marked_message(connection: &Connection, id: &str) -> Result<Marked, TaskStoreError> {
-    let found: Option<(String, String, String, String)> = connection
+    let found: Option<(String, String, String, String, bool)> = connection
         .query_row(
-            "SELECT m.id, m.task_id, m.sender_worker_id, p.name
-             FROM task_messages m JOIN worker_profiles p ON p.id = m.sender_worker_id
-             WHERE m.id = ?1 AND m.operator_word = 1",
+            concat!(
+                "SELECT m.id, m.task_id, m.sender_worker_id, p.name, ",
+                carries_the_word!(),
+                " FROM task_messages m JOIN worker_profiles p ON p.id = m.sender_worker_id
+                 WHERE m.id = ?1 AND m.operator_word = 1"
+            ),
             [id.trim().to_ascii_lowercase()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((id, task, worker, worker_name)) = found else {
+    let Some((id, task, worker, worker_name, still_counts)) = found else {
         return Err(refused(
             "That is not a message from a worker whose word counts as the operator's, so it \
              carries a worker's word and no more. Swarm marks the ones that do with \
@@ -222,6 +248,13 @@ fn marked_message(connection: &Connection, id: &str) -> Result<Marked, TaskStore
              recorded",
         ));
     };
+    if !still_counts {
+        return Err(refused(format!(
+            "The operator took back {worker_name}'s word after this message was sent, so it no \
+             longer carries theirs. Nothing was recorded. Do nothing more on it. If you had \
+             already done something, say so in a note on that task"
+        )));
+    }
     Ok(Marked {
         id,
         task: TaskId::from_str(&task).map_err(|_| rusqlite::Error::InvalidQuery)?,
@@ -416,11 +449,10 @@ impl TaskStore {
             .prepare(concat!(
                 "SELECT m.id, p.name, m.created_at, m.body
                  FROM task_messages m JOIN worker_profiles p ON p.id = m.sender_worker_id
-                 WHERE m.operator_word = 1 AND m.delivered_at IS NOT NULL
-                   AND m.created_at > ?1 AND ",
-                word_counts!("m.sender_worker_id"),
-                " = 1 AND NOT EXISTS (SELECT 1 FROM operator_word_records r
-                                      WHERE r.message_id = m.id)
+                 WHERE m.delivered_at IS NOT NULL AND m.created_at > ?1 AND ",
+                carries_the_word!(),
+                " AND NOT EXISTS (SELECT 1 FROM operator_word_records r
+                                  WHERE r.message_id = m.id)
                  ORDER BY m.created_at, m.id"
             ))?
             .query_map([now - OPEN_FOR_SECONDS], |row| {
@@ -444,9 +476,10 @@ impl TaskStore {
     /// and tells that worker.
     ///
     /// # Errors
-    /// Refuses a message Swarm did not mark, a change that names no task on
-    /// this board, and a hold that names no order in force or resolved
-    /// decision. Returns persistence errors.
+    /// Refuses a message Swarm did not mark, one whose worker the operator has
+    /// taken back since, a change that names no task on this board, and a hold
+    /// that names no order in force or resolved decision. Returns persistence
+    /// errors.
     pub fn record_operator_word(
         &self,
         queen: WorkerId,
@@ -753,6 +786,56 @@ mod tests {
         assert!(hive.store.open_operator_word(NOW + 2).unwrap().is_empty());
     }
 
+    /// Taken back is for good: no record stands on an old message, and naming
+    /// the worker again covers only what it says from then on.
+    #[test]
+    fn what_was_taken_back_stays_so_when_the_worker_is_named_again() {
+        let hive = hive();
+        let sale = hive
+            .store
+            .create_task("Sale page", "/workspace/shop")
+            .unwrap()
+            .id;
+        let before = tells(&hive, hive.scout, hive.desk, "Sale page first.", NOW);
+        let done = [change(sale, "Put it first.")];
+        let record = |message: &TaskMessage, at: i64| {
+            let outcome = WordOutcome::Done {
+                changes: &done,
+                doubt: None,
+            };
+            hive.store
+                .record_operator_word(hive.queen, &message.id, outcome, at)
+        };
+        let carries = |message: &TaskMessage| {
+            let speaks =
+                super::speaks_for_the_operator(&hive.store.connection().unwrap(), &message.id)
+                    .unwrap();
+            let shown = hive
+                .store
+                .task_messages(hive.desk)
+                .unwrap()
+                .iter()
+                .any(|listed| listed.id == message.id && listed.operator_word);
+            assert_eq!(speaks, shown, "what Queen reads is what she may cite");
+            speaks
+        };
+        assert!(carries(&before));
+
+        for (counts, at) in [(false, NOW + 1), (true, NOW + 2)] {
+            hive.store.set_worker_word(hive.scout, counts, at).unwrap();
+            assert!(!carries(&before), "named: {counts}");
+            let refusal = why(record(&before, at));
+            assert!(refusal.contains("took back Lookout's word"), "{refusal}");
+            assert!(notes(&hive.store, sale).is_empty());
+            assert!(hive.store.open_operator_word(at).unwrap().is_empty());
+        }
+
+        let after = tells(&hive, hive.scout, hive.desk, "Sale page first.", NOW + 3);
+        assert!(carries(&after));
+        assert!(!carries(&before));
+        assert!(record(&after, NOW + 4).unwrap().told);
+    }
+
     #[test]
     fn queen_and_a_temporary_worker_cannot_be_named() {
         let hive = hive();
@@ -1029,6 +1112,11 @@ mod tests {
         hive.store
             .set_worker_word(hive.scout, true, NOW + 2)
             .unwrap();
-        close(&sent.id).unwrap();
+        assert!(
+            matches!(close(&sent.id), Err(TaskStoreError::QueenSource(_))),
+            "naming it again gives back nothing it said before"
+        );
+        let again = tells(&hive, hive.scout, hive.desk, "Drop it, please.", NOW + 3);
+        close(&again.id).unwrap();
     }
 }

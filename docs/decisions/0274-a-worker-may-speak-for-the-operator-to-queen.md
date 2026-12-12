@@ -36,8 +36,10 @@ and she takes this worker's word.
 2. **Swarm marks the message; no sender can.** A message a named worker sends
    Queen is stored with `operator_word`. She reads it in the task's history and
    as a line Swarm types after the message. Saying "the operator wants" in a
-   message marks nothing. When the operator takes the setting back, the marks
-   already there stop counting.
+   message marks nothing, and a body that imitates Swarm's line is typed to her
+   as its sender's. When the operator takes the setting back, the marks already
+   there stop counting for good: Queen can neither cite nor record them, and
+   naming the worker again covers only what it says from then on.
 3. **It covers everything the operator could tell her.** What goes first,
    assigning, starting, stopping, blocking, returning to Ready, filing,
    correcting and closing tasks, and the go for a merge, a release or a
@@ -101,6 +103,8 @@ holds the older list does everything the word asks and cannot record it.
   not doubled; a hold needs an order in force or a resolved decision; a marked
   message closes work that has commits and no other worker's does; the notice
   lists changes, doubts, holds and the unrecorded.
+- `what_was_taken_back_stays_so_when_the_worker_is_named_again`.
+- `a_body_that_imitates_swarm_s_line_is_typed_as_its_sender_s`.
 - `a_deferral_may_stand_on_a_named_worker_s_message`.
 - `only_the_operator_s_credential_says_whose_word_counts_as_theirs`: a local
   caller without it is refused, and nothing else in that request is done.
