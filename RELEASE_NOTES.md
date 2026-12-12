@@ -119,6 +119,11 @@ already stored changes.
   tasks". The parked work says "Ships after" and who moves that. Nobody is
   chased about it meanwhile, and Swarm tells whoever releases it as soon as the
   wait is over.
+- Finished work in Review that waits for another task now counts for that task.
+  It moves up with the finished work's priority and date, and says how much of
+  it there is: "29 tasks wait on it, 19 of them finished". The longer finished
+  work waits, and the more of it there is, the higher the task goes, though
+  never above urgent work or work due soon.
 - A task blocked on another now says what it needs from it, and the board
   shows that beside the link. Queen and workers can no longer block a task
   only because another one should go first. That work stays Ready, where
