@@ -14,7 +14,7 @@ use swarm_domain::{
 use crate::night_watch::NightWatchConfiguration;
 use crate::queen_grants::queen_card;
 use crate::task_waits::{
-    pending_decision_holds, returned_review_owed, unfinished_prerequisite_holds,
+    pending_decision_holds, review_owed_by_worker, unfinished_prerequisite_holds,
 };
 use crate::{TaskStore, TaskStoreError, insert_control_room_event};
 
@@ -78,7 +78,7 @@ const QUEEN_DRAFTS_AND_REVIEWS: &str = concat!(
     unfinished_prerequisite_holds!("task"),
     "
        AND NOT (task.state = 'review' AND ",
-    returned_review_owed!("task"),
+    review_owed_by_worker!("task"),
     ")
        AND NOT ",
     pending_decision_holds!("task"),
