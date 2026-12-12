@@ -152,6 +152,8 @@ pub struct TaskDispatch {
     /// waited on them for, when they answered it that way rather than with
     /// Done (ADR 0196). It is how the work goes on, so it travels with it.
     pub operator_wait_answer: Option<String>,
+    /// Why the task was set aside after it started, when it was (ADR 0270).
+    pub set_aside: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -792,6 +794,8 @@ fn deliverable_briefings(
         briefing.operator_rulings = resolved_rulings(transaction, &briefing.task_id.to_string())?;
         briefing.operator_wait_answer =
             operator_wait_answer(transaction, &briefing.task_id.to_string())?;
+        briefing.set_aside =
+            crate::set_aside::set_aside(transaction, briefing.task_id)?.map(|aside| aside.why);
     }
     Ok(briefings)
 }
@@ -831,6 +835,7 @@ fn task_dispatch_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskDispa
         jira_issue_key: row.get(11)?,
         // Loaded separately, with the rulings.
         operator_wait_answer: None,
+        set_aside: None,
     })
 }
 

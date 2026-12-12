@@ -6,10 +6,10 @@
 //! task makes which this one needs, and one whose only reason is order is
 //! refused with the moves that do order work.
 //!
-//! Active work is the exception. It has no move back to Ready, so stepping
-//! aside for something that must go first is still a block, and it says so.
+//! Active work that only makes way for something else is set aside instead: it
+//! goes back to Ready (ADR 0270).
 
-use crate::{TaskState, task_waits::marker};
+use crate::task_waits::marker;
 
 /// The line of a Blocked note that says it.
 pub const PREREQUISITE_NEED_MARKER: &str = "Needs from it:";
@@ -52,7 +52,9 @@ const ORDER_PHRASES: &[&str] = &[
 const ORDER_MOVES: &str = "Leave this one Ready: Swarm hands out Ready work by what matters, and a \
      better-placed task goes first even to a worker that holds Ready work of its own. To move \
      the other one up, say when it is due or who it affects with swarm_propose_task_importance, \
-     or have Queen put it first with swarm_promote_task.";
+     or have Queen put it first with swarm_promote_task. Active work that must make way goes \
+     back to Ready too, with a note saying what goes first, and comes back to its worker by \
+     itself.";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PrerequisiteNeedError {
@@ -70,8 +72,7 @@ impl std::fmt::Display for PrerequisiteNeedError {
                  the note: \"{PREREQUISITE_NEED_MARKER} <what that task makes that this one \
                  cannot go on without>\", for example \"{PREREQUISITE_NEED_MARKER} the column it \
                  adds to orders\". The board shows it beside the link.\n\nIf this one could start \
-                 without it, it is not blocked, and order is not a wait. {ORDER_MOVES} Active work \
-                 that must step aside for that task says so on the same line."
+                 without it, it is not blocked, and order is not a wait. {ORDER_MOVES}"
             ),
             Self::TooLong => write!(
                 formatter,
@@ -90,28 +91,27 @@ impl std::fmt::Display for PrerequisiteNeedError {
 
 impl std::error::Error for PrerequisiteNeedError {}
 
-/// What the note says this task, now in `state`, needs from the one it is
-/// being blocked on.
+/// What the note says this task needs from the one it is being blocked on.
 ///
 /// # Errors
-/// Refuses a note with no such line, one that is too long, and, unless the
-/// task is Active, one that says only which of the two goes first.
-pub fn prerequisite_need(note: &str, state: TaskState) -> Result<&str, PrerequisiteNeedError> {
+/// Refuses a note with no such line, one that is too long, and one that says
+/// only which of the two goes first.
+pub fn prerequisite_need(note: &str) -> Result<&str, PrerequisiteNeedError> {
     let need = marker(note, PREREQUISITE_NEED_MARKER).ok_or(PrerequisiteNeedError::Missing)?;
     if need.len() > MAX_PREREQUISITE_NEED_BYTES {
         return Err(PrerequisiteNeedError::TooLong);
     }
-    refuse_only_order(need, state)?;
+    refuse_only_order(need)?;
     Ok(need)
 }
 
-/// Refuses a reason for a link that says only which of the two goes first, on
-/// a task that could simply stay Ready.
+/// Refuses a reason for a link that says only which of the two goes first: the
+/// task could simply be Ready.
 ///
 /// # Errors
 /// Refuses it with the moves that order work.
-pub fn refuse_only_order(reason: &str, state: TaskState) -> Result<(), PrerequisiteNeedError> {
-    if state != TaskState::Active && says_only_order(reason) {
+pub fn refuse_only_order(reason: &str) -> Result<(), PrerequisiteNeedError> {
+    if says_only_order(reason) {
         return Err(PrerequisiteNeedError::OnlyOrder(reason.trim().to_owned()));
     }
     Ok(())
@@ -140,18 +140,18 @@ mod tests {
         let note = "The export reads a column that does not exist yet.\n\
                     Needs from it: the paid_at column it adds to orders";
         assert_eq!(
-            prerequisite_need(note, TaskState::Ready),
+            prerequisite_need(note),
             Ok("the paid_at column it adds to orders")
         );
         // A wait on a person has a Needs line of its own, and it is not this.
         let person = "Waiting on: Queen\nNeeds: which table it goes in";
         assert_eq!(
-            prerequisite_need(person, TaskState::Ready),
+            prerequisite_need(person),
             Err(PrerequisiteNeedError::Missing)
         );
         let long = format!("Needs from it: {}", "x".repeat(501));
         assert_eq!(
-            prerequisite_need(&long, TaskState::Active),
+            prerequisite_need(&long),
             Err(PrerequisiteNeedError::TooLong)
         );
     }
@@ -165,15 +165,10 @@ mod tests {
             "It is higher-priority work",
         ] {
             let note = format!("Needs from it: {need}");
-            for state in [TaskState::Draft, TaskState::Ready, TaskState::Blocked] {
-                assert!(prerequisite_need(&note, state).is_err(), "{state}: {need}");
-            }
-            // Active work has nowhere else to go, so it says why and steps aside.
-            assert_eq!(prerequisite_need(&note, TaskState::Active), Ok(need));
-            let refused = prerequisite_need(&note, TaskState::Ready)
-                .expect_err(need)
-                .to_string();
+            let refused = prerequisite_need(&note).expect_err(need).to_string();
             assert!(refused.contains(need), "{refused}");
+            // Where Active work that must make way goes instead (ADR 0270).
+            assert!(refused.contains("goes back to Ready too"), "{refused}");
             assert!(refused.contains("swarm_promote_task"), "{refused}");
             assert!(
                 refused.contains("swarm_propose_task_importance"),
@@ -193,7 +188,7 @@ mod tests {
             "the priority field it adds to the form",
         ] {
             assert_eq!(
-                prerequisite_need(&format!("Needs from it: {need}"), TaskState::Ready),
+                prerequisite_need(&format!("Needs from it: {need}")),
                 Ok(need)
             );
         }

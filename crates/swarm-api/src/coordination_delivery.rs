@@ -2269,6 +2269,9 @@ fn named_command(command: &str) -> String {
     }
 }
 
+/// How much of the note a task was set aside with its next brief carries.
+const SET_ASIDE_BRIEF_CHARS: usize = 240;
+
 pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMessage {
     let title = terminal_safe_text(&delivery.title);
     // The operator's instruction governs how the work is approached, so it is
@@ -2299,6 +2302,22 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
                  swarm_read_task_history before going on."
                     .to_owned()
             }
+        });
+    // It had started and made way for something else (ADR 0270). Its worker may
+    // have done a great deal since, so the brief says this is not new work.
+    let set_aside = delivery
+        .set_aside
+        .as_deref()
+        .map_or_else(String::new, |why| {
+            let why = terminal_safe_text(why);
+            let mut start = why.chars().take(SET_ASIDE_BRIEF_CHARS).collect::<String>();
+            if why.chars().count() > SET_ASIDE_BRIEF_CHARS {
+                start.push('…');
+            }
+            format!(
+                " It had started and was set aside: \"{start}\". Go on from where it stopped: its \
+             branch and its history are as they were left."
+            )
         });
     // A person wrote in and is waiting on that thread. Finishing the work tells
     // them nothing, so answering them is part of the work rather than a chore
@@ -2392,8 +2411,8 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
         cadence: if delivery.generation == 0 { Cadence::Immediate } else { Cadence::Cooled },
         busy: BusyPolicy::Wait,
         bytes: format!(
-            "[Swarm task {} assigned] {}.{}{}{}{}{} Call swarm_list_tasks now and work from its authoritative task details and linked evidence. If this task is on none of the listing's pages, stop; its assignment changed.\r",
-            delivery.task_id, title, instruction, answer, ruling, requester, jira,
+            "[Swarm task {} assigned] {}.{}{}{}{}{}{} Call swarm_list_tasks now and work from its authoritative task details and linked evidence. If this task is on none of the listing's pages, stop; its assignment changed.\r",
+            delivery.task_id, title, instruction, set_aside, answer, ruling, requester, jira,
         )
         .into_bytes(),
         marker: delivery_marker(delivery.task_id),
@@ -5650,6 +5669,7 @@ mod tests {
                     email_requester: None,
                     jira_issue_key: None,
                     operator_wait_answer: None,
+                    set_aside: None,
                 };
                 let initial_cadence = task_dispatch_message(&dispatch).cadence;
                 for generation in [1, 2, i64::MAX] {
@@ -5761,9 +5781,7 @@ mod tests {
         // test for the bug. Distinct prefixes here are what make the check real,
         // and the ease of losing it is the second half of this defect: eight
         // characters of a UUIDv7 is a ~65 second bucket, not an identity.
-        let task: TaskId = "01a06300-0000-7000-8000-000000000001"
-            .parse()
-            .expect("a fixed task id");
+        let task: TaskId = "01a06300-0000-7000-8000-000000000001".parse().unwrap();
         let message_id = "01a0f00d-0000-7000-8000-000000000002".to_owned();
         let built: Vec<(&str, CoordinationMessage)> = vec![
             (
@@ -5783,6 +5801,7 @@ mod tests {
                     email_requester: None,
                     jira_issue_key: None,
                     operator_wait_answer: None,
+                    set_aside: None,
                 }),
             ),
             (

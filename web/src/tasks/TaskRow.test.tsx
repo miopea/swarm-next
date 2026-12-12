@@ -106,6 +106,19 @@ test("a task that just entered its state says so plainly", () => {
   expect(row.getByText("Updated just now")).toBeInTheDocument();
 });
 
+test("a started task that made way says for what, beside its place (ADR 0270)", () => {
+  const ready_order = { place: 1, queue_place: 1, tier: "normal" as const, frees: 0, placed_by: null, reason: "normal priority" };
+  const set_aside = { why: "Paused for the **granted card**. The branch is pushed at 1a2b3c4.", at: seconds - 60 };
+  const { row } = renderRow({ state: "ready", ready_order, set_aside });
+  expect(row.getByText("Set aside: Paused for the granted card.")).toBeInTheDocument();
+  expect(row.getByText("1st in its queue · normal priority")).toBeInTheDocument();
+  cleanup();
+  // The operator may say nothing, and a task that moved on is not set aside.
+  expect(renderRow({ state: "ready", set_aside: { ...set_aside, why: "" } }).row.getByText("Set aside after it started")).toBeInTheDocument();
+  cleanup();
+  expect(renderRow({ state: "active", set_aside }).row.queryByText(/^Set aside/)).toBeNull();
+});
+
 test("a Ready task says its place in its queue and why, or that it cannot start (ADR 0262)", () => {
   const ready_order = { place: 14, queue_place: 2, tier: "high" as const, frees: 3, placed_by: null, reason: "high priority, 3 tasks wait on it" };
   renderRow({ state: "ready", ready_order });

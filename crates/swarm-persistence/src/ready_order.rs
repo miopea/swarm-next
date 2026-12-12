@@ -201,18 +201,22 @@ pub(crate) fn open_waits(
         .collect()
 }
 
-/// Ends the placing of a task that moved to `state`. A placing says what to
-/// take first, so it is done once the work has started, and it holds while
-/// the task waits.
+/// Ends the placing of a task that moved on. A placing says what to take first,
+/// so it holds while the task waits to start, and while it is worked on or set
+/// aside (ADR 0270). It is done once the work is handed in, stops on a wait, or
+/// closes.
 pub(crate) fn end_placing(
     transaction: &Transaction<'_>,
     task_id: TaskId,
-    state: TaskState,
+    from: TaskState,
+    to: TaskState,
 ) -> Result<(), TaskStoreError> {
-    if !matches!(
-        state,
-        TaskState::Draft | TaskState::Ready | TaskState::Blocked
-    ) {
+    let keeps = match to {
+        TaskState::Draft | TaskState::Ready | TaskState::Active => true,
+        TaskState::Blocked => from != TaskState::Active,
+        _ => false,
+    };
+    if !keeps {
         transaction.execute(
             "DELETE FROM task_placings WHERE task_id = ?1",
             [task_id.to_string()],

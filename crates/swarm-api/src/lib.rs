@@ -13138,6 +13138,7 @@ mod tests {
             email_requester: None,
             jira_issue_key: None,
             operator_wait_answer: None,
+            set_aside: None,
         };
 
         let rendered =
@@ -13209,6 +13210,7 @@ mod tests {
             email_requester: None,
             jira_issue_key: None,
             operator_wait_answer: None,
+            set_aside: None,
         };
 
         let rendered =
@@ -13260,6 +13262,7 @@ mod tests {
             email_requester: None,
             jira_issue_key: None,
             operator_wait_answer: None,
+            set_aside: None,
         };
 
         let rendered =
@@ -13297,6 +13300,7 @@ mod tests {
             email_requester: None,
             jira_issue_key: None,
             operator_wait_answer: None,
+            set_aside: None,
         };
 
         let rendered =
@@ -13333,6 +13337,7 @@ mod tests {
             email_requester: None,
             jira_issue_key: None,
             operator_wait_answer: Some(answer.into()),
+            set_aside: None,
         };
         let render = |dispatch: &TaskDispatch| {
             String::from_utf8_lossy(&task_dispatch_message(dispatch).bytes).into_owned()
@@ -13366,6 +13371,22 @@ mod tests {
             pointed.contains("read it in swarm_read_task_history before going on"),
             "{pointed}"
         );
+        assert!(!short.contains("set aside"), "{short}");
+
+        // Started work that made way says so, and how much of it there is to
+        // pick up again (ADR 0270).
+        let aside = |why: &str| {
+            let mut brief = dispatch("Go on.");
+            brief.set_aside = Some(why.into());
+            render(&brief)
+        };
+        let resumed = aside("The reload\ngoes first.");
+        assert!(
+            resumed.contains("It had started and was set aside: \"The reload goes first.\""),
+            "{resumed}"
+        );
+        let long = aside(&"z".repeat(300));
+        assert!(long.contains(&format!("{}…", "z".repeat(240))), "{long}");
     }
 
     #[test]
@@ -13389,6 +13410,7 @@ mod tests {
             email_requester: Some("Lynn\u{1b}[31m Kuczyra".into()),
             jira_issue_key: None,
             operator_wait_answer: None,
+            set_aside: None,
         };
 
         let message = task_dispatch_message(&dispatch).bytes;
@@ -13425,6 +13447,7 @@ mod tests {
             email_requester: None,
             jira_issue_key: Some("IS-1\u{1b}[31m0".into()),
             operator_wait_answer: None,
+            set_aside: None,
         };
 
         let message = task_dispatch_message(&dispatch).bytes;
@@ -13456,6 +13479,7 @@ mod tests {
             email_requester: None,
             jira_issue_key: None,
             operator_wait_answer: None,
+            set_aside: None,
         };
 
         let rendered =
@@ -13485,6 +13509,7 @@ mod tests {
             email_requester: None,
             jira_issue_key: None,
             operator_wait_answer: None,
+            set_aside: None,
         };
         let message = task_dispatch_message(&dispatch).bytes;
         // The operator's instruction governs how the work is approached, so a

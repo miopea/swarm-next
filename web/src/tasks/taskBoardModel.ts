@@ -1,5 +1,6 @@
 import type { JiraTaskLink, Task, TaskPriority, TaskState, Worker } from "../api";
 import { isClosedTaskState, isOpenTaskState, prerequisiteOutstanding } from "../api/tasks";
+import { noteGist } from "./noteGist";
 import { laneOf, returnsAt } from "./taskWait";
 
 /**
@@ -160,6 +161,13 @@ export function readyOrderLine(task: Task): string | null {
   if (task.ready_order) return `${ordinal(task.ready_order.queue_place)} in its queue · ${task.ready_order.reason}`;
   const waits = (task.prerequisites ?? []).filter(prerequisiteOutstanding).length;
   return waits === 0 ? null : `Cannot start yet · waits on ${waits} unfinished task${waits === 1 ? "" : "s"}`;
+}
+
+/** What a started task made way for, for its row (ADR 0270). Null for any other task. */
+export function setAsideLine(task: Task): string | null {
+  if (task.state !== "ready" || !task.set_aside) return null;
+  const why = noteGist(task.set_aside.why);
+  return why ? `Set aside: ${why}` : "Set aside after it started";
 }
 
 function taskComparator(

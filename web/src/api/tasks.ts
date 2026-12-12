@@ -238,6 +238,8 @@ export type Task = {
   check?: TaskCheck | null;
   /** Its place in the order (ADR 0262). Absent until it is Ready and can start. */
   ready_order?: ReadyPlace | null;
+  /** Why it is Ready after it started, and when (ADR 0270). Absent on every other task. */
+  set_aside?: { why: string; at: number } | null;
   /** When it is due and who it affects (ADR 0263). Absent while its record says neither. */
   importance?: TaskImportance | null;
   /** The tasks its work was split into (ADR 0227). Absent on every other task. */

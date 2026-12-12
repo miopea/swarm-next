@@ -123,14 +123,15 @@ macro_rules! shared_work_for_queen {
 pub(crate) use shared_work_for_queen;
 
 /// When the task aliased `$task` last became Ready, or its creation when no
-/// move is recorded.
+/// move is recorded. Setting it aside is not becoming Ready: it keeps the age
+/// it was handed out with, so it goes after nothing it was ahead of (ADR 0270).
 macro_rules! ready_since {
     ($task:literal) => {
         concat!(
             "COALESCE((SELECT max(entry.occurred_at) FROM task_activity entry
                  WHERE entry.task_id = ",
             $task,
-            ".id AND entry.to_state = 'ready'
+            ".id AND entry.to_state = 'ready' AND entry.from_state IS NOT 'active'
                    AND entry.kind IN ('created', 'state_changed')), ",
             $task,
             ".created_at)"

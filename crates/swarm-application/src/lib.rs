@@ -3326,8 +3326,7 @@ impl TaskService {
     ) -> Result<Task, ApplicationError> {
         require_queen(principal)?;
         if matches!(change.operation, swarm_domain::PrerequisiteOperation::Add) {
-            let state = self.store.get_task(change.task_id)?.state;
-            swarm_domain::refuse_only_order(&change.reason, state)
+            swarm_domain::refuse_only_order(&change.reason)
                 .map_err(|error| ApplicationError::TransitionNotPermitted(error.to_string()))?;
         }
         let actor = TaskActivityActor::worker(principal.worker_id);
@@ -4484,8 +4483,7 @@ impl TaskService {
                     .iter()
                     .any(|link| link.decision_id == decision_id) => {}
             BlockerLink::Prerequisite(prerequisite_id) => {
-                let state = self.store.get_task(task_id)?.state;
-                let need = swarm_domain::prerequisite_need(note, state)
+                let need = swarm_domain::prerequisite_need(note)
                     .map_err(|error| ApplicationError::TransitionNotPermitted(error.to_string()))?;
                 self.apply_prerequisite_change(
                     &actor,
@@ -4780,13 +4778,19 @@ impl TaskService {
             {
                 return Err(ApplicationError::NotAuthorized);
             }
-            if !matches!(
-                target,
-                TaskState::Active | TaskState::Blocked | TaskState::Review
-            ) {
+            let sets_aside = task.state == TaskState::Active && target == TaskState::Ready;
+            if !sets_aside
+                && !matches!(
+                    target,
+                    TaskState::Active | TaskState::Blocked | TaskState::Review
+                )
+            {
                 return Err(ApplicationError::TransitionNotPermitted(
                     worker_transition_refusal(target),
                 ));
+            }
+            if sets_aside {
+                check_set_aside(note)?;
             }
             // A draft is not started work, so deciding that it waits is triage,
             // and triage is Queen's (ADR 0152). The store would admit the move
@@ -4821,6 +4825,9 @@ impl TaskService {
                 self.record_named_blocker(principal, task_id, blocker, note, now)?;
             }
             self.refuse_a_block_nobody_owns(task_id, note, now)?;
+        }
+        if target == TaskState::Ready && self.store.get_task(task_id)?.state == TaskState::Active {
+            check_set_aside(note)?;
         }
         require_completion_evidence(&self.store, target, task_id, note)?;
         if target == TaskState::Active {
@@ -5710,6 +5717,12 @@ fn require_completion_evidence(
     Ok(())
 }
 
+/// An agent that sets Active work aside says what goes first (ADR 0270).
+fn check_set_aside(note: &str) -> Result<(), ApplicationError> {
+    swarm_domain::check_set_aside_note(note)
+        .map_err(|error| ApplicationError::TransitionNotPermitted(error.to_string()))
+}
+
 /// Why a worker cannot make this move, and what to do instead.
 ///
 /// NAMES THE REMEDY, not just the rule. A refusal that only states a
@@ -5719,13 +5732,13 @@ fn require_completion_evidence(
 /// written.
 fn worker_transition_refusal(target: TaskState) -> String {
     match target {
-        TaskState::Ready => "Returning work to Ready is Queen's, not yours: Ready means UNSTARTED to everything that reads it, so moving finished work there erases that it was done. If you need it re-routed or picked up by somebody else, say so with swarm_message_queen. If you cannot continue, use Blocked with the reason.".to_owned(),
+        TaskState::Ready => "Only Active work goes back to Ready by its worker, to make way for something that goes first; from anywhere else the move is Queen's. Finished work stays in Review: in Ready it would be handed out to be done again. If you need it re-routed or picked up by somebody else, say so with swarm_message_queen. If you cannot continue, use Blocked with the reason.".to_owned(),
         TaskState::Completed => "You cannot self-certify completion: evidence must be checked by machinery or someone OTHER than the author. Move it to Review with your handoff and record the evidence. The deterministic coordinator settles supported evidence without another Queen approval. Queen handles exceptions, conflicting evidence, and genuine judgment; an unsupported no-deployment claim is not approval.".to_owned(),
         TaskState::AwaitingRelease => "Awaiting Release is for work Queen has ACCEPTED and that is merely unshipped, so it is hers to set. Move it to Review with your handoff; if it is finished and waiting on a merge, say that in the handoff and she can park it there.".to_owned(),
         TaskState::Abandoned => "Abandoning work is Queen's. If you believe it is superseded or should not continue, move it to Review and say so in the handoff, or raise it with swarm_message_queen.".to_owned(),
         TaskState::Draft => "Nothing goes back to Draft. Work does not become unfiled again; if it was filed wrongly, say so with swarm_message_queen.".to_owned(),
         TaskState::Active | TaskState::Blocked | TaskState::Review => {
-            "You may report Active, Blocked or Review for your own assignment.".to_owned()
+            "You may report Active, Blocked or Review for your own assignment, and set Active work aside as Ready.".to_owned()
         }
     }
 }
@@ -7874,28 +7887,62 @@ mod tests {
         );
     }
 
-    /// Active work has no move back to Ready, so a block is still how it steps
-    /// aside for work that must go first.
+    /// Active work that only makes way for something else goes back to Ready
+    /// (ADR 0270). Blocked on it, the board named a wait that did not exist.
     #[test]
-    fn active_work_may_step_aside_for_a_task_that_goes_first() {
+    fn active_work_makes_way_by_going_back_to_ready() {
         let (service, queen, worker) = setup();
         let (task, principal) = worker_active_on(&service, &queen, &worker, "Tidy the labels");
         let urgent = service
             .store
             .create_task("Payments fail", "/workspace/petal")
             .unwrap();
+        let state = || service.store.get_task(task).unwrap().state;
+        let refused = |result: Result<Task, ApplicationError>, says: &str| match result {
+            Err(ApplicationError::TransitionNotPermitted(reason)) => {
+                assert!(reason.contains(says), "{reason}");
+            }
+            other => panic!("must be refused with {says:?}, got {other:?}"),
+        };
 
-        let blocked = service
-            .transition_task_naming_blocker(
+        refused(
+            service.transition_task_naming_blocker(
                 principal,
                 task,
                 TaskState::Blocked,
                 "Needs from it: nothing, Queen ordered that the other one goes first",
                 Some(BlockerLink::Prerequisite(urgent.id)),
                 10,
-            )
-            .expect("it has nowhere else to go");
-        assert_eq!(blocked.state, TaskState::Blocked);
+            ),
+            "back to Ready",
+        );
+        let aside = |by: AgentPrincipal, note: &str| {
+            service.transition_task(by, task, TaskState::Ready, note)
+        };
+        refused(aside(principal, " "), "what goes first");
+        refused(
+            aside(principal, "Waiting on: Queen\nNeeds: which label wins"),
+            "move it to Blocked",
+        );
+        refused(aside(AgentPrincipal::from(&queen), ""), "what goes first");
+        assert_eq!(state(), TaskState::Active, "a refused move moves nothing");
+
+        let set_aside = aside(principal, "Payments fail, so that goes first.").unwrap();
+        assert_eq!(set_aside.state, TaskState::Ready);
+        assert_eq!(set_aside.assigned_worker_id, Some(worker.id));
+        assert_eq!(
+            set_aside.set_aside.map(|aside| aside.why).as_deref(),
+            Some("Payments fail, so that goes first.")
+        );
+
+        // Work handed in is not set aside: that way back is still Queen's.
+        for target in [TaskState::Active, TaskState::Review] {
+            service
+                .transition_task(principal, task, target, "Done")
+                .unwrap();
+        }
+        refused(aside(principal, "One more look"), "Only Active work");
+        assert_eq!(state(), TaskState::Review);
     }
 
     #[test]
@@ -10217,8 +10264,12 @@ mod tests {
     fn a_refused_transition_says_which_rule_and_what_to_do_instead() {
         let ready = worker_transition_refusal(TaskState::Ready);
         assert!(
-            ready.contains("UNSTARTED"),
+            ready.contains("handed out to be done again"),
             "it must say WHY, not just that it is refused: {ready}"
+        );
+        assert!(
+            ready.contains("Only Active work goes back to Ready"),
+            "and which move to Ready is the worker's own: {ready}"
         );
         assert!(
             ready.contains("swarm_message_queen") && ready.contains("Blocked"),

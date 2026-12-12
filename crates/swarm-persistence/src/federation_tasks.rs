@@ -1787,10 +1787,15 @@ fn stage_wait_updates(
 /// Whether the Apiary's shared ledger accepts a move. It holds no
 /// prerequisites or decision links, so a shared draft has nothing it could
 /// wait behind, and Draft to Blocked stays refused there even though a Hive's
-/// own board admits it behind unfinished work (ADR 0152).
+/// own board admits it behind unfinished work (ADR 0152). Work set aside on a
+/// Hive (ADR 0270) still reaches Ready there through Blocked, the walk every
+/// Hive already knows.
 fn shared_ledger_allows(current: TaskState, target: TaskState) -> bool {
     current.can_transition_to(target)
-        && !(current == TaskState::Draft && target == TaskState::Blocked)
+        && !matches!(
+            (current, target),
+            (TaskState::Draft, TaskState::Blocked) | (TaskState::Active, TaskState::Ready)
+        )
 }
 
 fn next_lifecycle_transition(current: TaskState, desired: TaskState) -> Option<TaskState> {
@@ -3071,6 +3076,22 @@ mod tests {
         assert_eq!(
             next_lifecycle_transition(TaskState::Ready, TaskState::Blocked),
             Some(TaskState::Blocked)
+        );
+    }
+
+    /// A Keeper on an older release refuses Active to Ready, so work set aside
+    /// here (ADR 0270) reaches Ready there by the walk it knows.
+    #[test]
+    fn work_set_aside_reaches_the_shared_ledger_through_blocked() {
+        assert!(TaskState::Active.can_transition_to(TaskState::Ready));
+        assert!(!shared_ledger_allows(TaskState::Active, TaskState::Ready));
+        assert_eq!(
+            next_lifecycle_transition(TaskState::Active, TaskState::Ready),
+            Some(TaskState::Blocked)
+        );
+        assert_eq!(
+            next_lifecycle_transition(TaskState::Blocked, TaskState::Ready),
+            Some(TaskState::Ready)
         );
     }
 
