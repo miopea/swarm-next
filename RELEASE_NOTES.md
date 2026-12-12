@@ -148,10 +148,12 @@ let pass (schema 266). Nothing already stored changes.
   reading and listing artifacts and one for commands that Claude itself marks as
   read-only. Both are off until you turn them on, and only you can. With the
   first on, workers open pages from other organizations too. Publishing or
-  changing an artifact still asks, and so does a command that names a hidden
-  file, a password or a key. Each switch shows how many prompts passed in the
-  last 7 days. If Claude does not take Swarm's yes, the prompt asks you as
-  before. (after the worker engine update)
+  changing an artifact still asks. Of the commands, only simple ones that list,
+  show or search files pass: one with a wildcard asks, and so does one that
+  names a hidden file, a password or a key. A search through a whole folder can
+  still show what is in its hidden files. Each switch shows how many prompts
+  passed in the last 7 days. If Claude does not take Swarm's yes, the prompt
+  asks you as before. (after the worker engine update)
 
 ### Fixes
 

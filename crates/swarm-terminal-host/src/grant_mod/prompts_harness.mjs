@@ -105,6 +105,11 @@ async function twins() {
   await first
   return second
 }
+// Which of the commands it is given pass, where Claude says each only reads.
+const passes = []
+for (const each of JSON.parse(process.env.COMMANDS ?? '[]')) {
+  passes.push((await command(each)).answer.result === 'ran')
+}
 let tell
 const telling = new Promise(resolve => (tell = resolve))
 console.log(
@@ -146,7 +151,6 @@ console.log(
       reads: await on(input),
       lists: await on({ tool: 'Artifact', action: 'list' }),
       looks: await command('ls /srv/logs'),
-      searches: await command("grep -rn 'left over' /srv/logs/*.log"),
       is_off: await on(input, { switched: 'ask' }),
       is_not_taken: await on(input, { ignoresYes: true, person: nobody }),
       unsaid: await on(input, { isReadOnly: undefined }),
@@ -158,16 +162,12 @@ console.log(
       leaves_the_sandbox: await command('', {
         input: { tool: 'Bash', command: 'ls /srv/logs', dangerouslyDisableSandbox: true },
       }),
-      hidden_file: await command('cat /srv/app/.env'),
-      hidden_file_quoted: await command(`cat /srv/app/."e"nv`),
-      key: await command('cat /srv/app/server.key'),
-      credential: await command('head -5 /srv/credentials.json'),
-      substitutes: await command('cat $(ls /srv)'),
       a_rule_asks: await command('ls /srv/logs', { why: { rule: 'Bash(ls:*)' } }),
       a_setting_asks: await command('ls /etc', { why: { setting: 'permissions.x' } }),
       a_hook_asks: await on(input, { why: { hook: 'PreToolUse' } }),
       a_plugin_asks: await on(input, { why: { plugin: 'lab' } }),
       twins: await twins(),
     },
+    passes,
   }),
 )

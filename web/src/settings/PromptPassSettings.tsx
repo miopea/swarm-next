@@ -11,7 +11,7 @@ const KINDS: readonly { kind: PromptPassKind; name: string; what: string }[] = [
   {
     kind: "read_only_commands",
     name: "Commands that only read",
-    what: "Claude's own check decides whether a command only reads. One that names a hidden file, a password or a key still asks you, and so does one it is unsure of.",
+    what: "Simple commands that list, show or search files. Claude's own check must say that one only reads. One that names a hidden file, a password or a key still asks you, and so does any with a wildcard. A search through a whole folder can still show what is in its hidden files.",
   },
 ];
 

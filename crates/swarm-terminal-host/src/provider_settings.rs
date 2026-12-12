@@ -645,6 +645,12 @@ console.log(JSON.stringify(results))
     /// What the grant mod Swarm writes does with a prompt, for each way one
     /// ends, run in node, which CI installs.
     fn prompts_through_the_grant_mod() -> Value {
+        prompts_through_the_grant_mod_with(&[])
+    }
+
+    /// The same, and whether each of `commands` passes, with the switch on and
+    /// Claude saying of each that it only reads.
+    fn prompts_through_the_grant_mod_with(commands: &[&str]) -> Value {
         let directory = tempfile::tempdir().unwrap();
         let folder = grant_mod(
             &directory.path().join("worker.json"),
@@ -657,6 +663,7 @@ console.log(JSON.stringify(results))
             .args(["--experimental-strip-types", "--no-warnings"])
             .arg(harness)
             .arg(folder.join("hooks/register.ts"))
+            .env("COMMANDS", json!(commands).to_string())
             .output()
             .expect("node runs the grant mod, as CI installs it");
         assert!(
@@ -745,7 +752,7 @@ console.log(JSON.stringify(results))
     fn the_grant_mod_answers_yes_only_where_the_operator_switched_it_on() {
         let ends = prompts_through_the_grant_mod();
         let ways = &ends["switch"];
-        for passes in ["reads", "lists", "looks", "searches"] {
+        for passes in ["reads", "lists", "looks"] {
             let way = &ways[passes];
             assert_eq!(way["answer"], json!({"result": "ran"}), "{passes}");
             assert_eq!(way["timers"][0]["cancelled"], true, "{passes}");
@@ -770,6 +777,91 @@ console.log(JSON.stringify(results))
         );
     }
 
+    /// ADR 0276: of the commands that only read, a plain one passes. One that
+    /// names something private asks, however the name is spelled, because any
+    /// character or program that could stand in for part of it asks too.
+    #[test]
+    fn the_grant_mod_lets_only_a_plain_command_pass() {
+        let plain = [
+            "ls -la /srv/logs",
+            "cat ../notes/a.md ./b.txt",
+            "cd /srv && cat notes.md 2>/dev/null | head -20",
+            "grep -rn 'left over' /srv/logs 2>&1 | sort | uniq -c",
+            "tail -n 5 \"/srv/logs/one day.log\"; wc -l /srv/logs/a.log",
+            "diff /srv/a.json /srv/b.json || true",
+            "find /srv/logs -name a.log -mtime -2",
+        ];
+        let private = [
+            // Named outright.
+            "cat /srv/app/.env",
+            "cat /srv/app/.ssh/config",
+            "cat /srv/app/server.key",
+            "cat /srv/app/server.pem",
+            "cat /srv/app/keys.json",
+            "cat /srv/app/prod_key_2 /srv/app/keystore",
+            "cat /srv/app/prod_env",
+            "cat /srv/app/id_rsa",
+            "head -5 /srv/credentials.json",
+            "cat /srv/Secrets/a",
+            "cat /proc/self/environ",
+            // With quotes inside the name.
+            "cat /srv/app/.\"e\"nv",
+            "cat /srv/app/'.'env",
+            "cat /srv/app/ser'ver.k'ey",
+            // After anything bash ends a word at, or an option.
+            "cat ls;cat<.netrc",
+            "cat <.netrc",
+            "cat a|cat .netrc",
+            "cat a&cat .netrc",
+            "diff a --to-file=.netrc",
+            "grep -f.netrc a",
+            "cat a,.netrc:.b",
+            "cat ..netrc",
+            "cat /srv/app/.-env",
+            // With a wildcard, a bracket or a brace for part of it, also where
+            // a program reads the pattern and not bash.
+            "cat /srv/app/.*",
+            "cat /srv/app/.[e]nv",
+            "head -5 /srv/app/.?nv",
+            "cat /srv/app/{.netrc,b}",
+            "cat /srv/app/?netrc",
+            "cat /srv/app/s*t.json",
+            "cat /srv/app/server.k?y",
+            "cat /srv/app/server.p[e]m",
+            "grep -r '' /srv/app --include='?netrc'",
+            "rg -g '*netrc' ''",
+            "cat /srv/app/+(x).pe@(m)",
+            "cat <(cat a)",
+            // With a substitution, an escape or another line.
+            "cat $(ls /srv)",
+            "cat `ls /srv`",
+            "cat $HOME/a",
+            "cat /srv/app/\\.netrc",
+            "cat a\ncat b",
+            // By a program that makes up the name, or starts another.
+            "ls /srv/app | xargs cat",
+            "echo /srv/app/Qnetrc | sed 's/Q/./e'",
+            "awk '(getline < (\"/srv/app/\" \".\" \"netrc\")) > 0'",
+            "ls /srv/app | sort --files0-from=-",
+            "find /srv/app -name a -exec cat b ';'",
+            "rg --pre cat x /srv/app",
+            "sh -c 'cat a'",
+            "'cat' a; \"sh\" b",
+            "X=a cat b",
+            "git -C /srv/app log",
+            "printenv",
+        ];
+        let commands = [&plain[..], &private[..]].concat();
+        let ends = prompts_through_the_grant_mod_with(&commands);
+        for (index, command) in commands.iter().enumerate() {
+            assert_eq!(
+                ends["passes"][index],
+                json!(index < plain.len()),
+                "{command:?}"
+            );
+        }
+    }
+
     /// ADR 0276: everything else still asks a person, and Swarm is not even
     /// asked whether it may pass.
     #[test]
@@ -783,11 +875,6 @@ console.log(JSON.stringify(results))
             "other_tool",
             "writes",
             "leaves_the_sandbox",
-            "hidden_file",
-            "hidden_file_quoted",
-            "key",
-            "credential",
-            "substitutes",
             "a_rule_asks",
             "a_setting_asks",
             "a_hook_asks",

@@ -37,9 +37,20 @@ each kind, both off until the operator turns them on:
   names. Every other action, and the tools for an artifact's data and comments,
   still ask.
 - **Commands that only read**: a Bash command that Claude's own check holds to be
-  read-only. Swarm does not judge that from the text. It still asks for one that
-  leaves the sandbox, has more than one line, a substitution or an escape, or
-  names a hidden file, an environment, a password, a token or a key.
+  read-only. Swarm does not judge that from the text. What such a command would
+  show is another matter, and Claude's check does not say. So only a plain one
+  passes:
+  - it stays in the sandbox;
+  - every program it starts is one of a short list that lists, shows or searches
+    files, such as `ls`, `cat`, `grep` and `find`;
+  - it has no wildcard, bracket, brace, substitution, escape or second line,
+    quoted or not;
+  - it names no hidden file, environment, password, token or key.
+
+  The last rule alone can be written around, because a wildcard or a program such
+  as `xargs` or `sed` can stand in for part of a name. The two before it are what
+  make a name spell itself out. `git` is not on the list: in a folder that is not
+  the worker's, its settings can start other programs.
 
 A prompt of either kind still asks when a rule, a hook, a setting or a plugin is
 what asked. That is somebody's own choice to be asked.
@@ -86,6 +97,9 @@ worker could make, is refused.
 - The list of names that still ask is a courtesy, not a wall. A worker that can
   run commands can read what its account can read, and most read-only commands
   never asked. It keeps Swarm's yes from being what printed a password.
+- A command that searches or compares a whole folder can still show what is in
+  its hidden files, and a link with an ordinary name can point to one. The card
+  in Settings says the first.
 - It may rarely act for commands: ten in four and a half days asked at all, and
   which of them only read was not recorded.
 - Schema 266 adds `prompt_pass_settings` and `passed_prompts`.
@@ -96,11 +110,14 @@ worker could make, is refused.
 
 - The mod as Swarm writes it, run under node: both kinds pass with the switch on,
   and wait for a person with it off. A yes Claude does not take ends in the timed
-  no. Seventeen prompts that must still ask do, and Swarm is not asked about them,
-  among them a publish, a copy saved elsewhere, a hidden file, a key, a
-  substitution, an ask from a rule, a setting, a hook and a plugin, and two open
-  calls of one command of which one leaves the sandbox. Taking out any one of
-  four guards fails a test.
+  no. Twelve prompts that must still ask do, and Swarm is not asked about them,
+  among them a publish, a copy saved elsewhere, an ask from a rule, a setting, a
+  hook and a plugin, and two open calls of one command of which one leaves the
+  sandbox. Taking out any one of four guards fails a test.
+- Seven plain commands pass and 51 others ask, each a way to spell or make up a
+  private name. Taking out any one of the five rules lets some of them through.
+  Of 12,000 random spellings that pass, run in bash beside files with hidden and
+  private names, none opened one; of 1,500 that ask, 136 would have.
 - Store and API tests on a real SQLite store: nothing passes until its own kind
   is on; off holds from the next prompt; one prompt asked twice counts once; a
   loopback request without the operator's credential changes nothing.

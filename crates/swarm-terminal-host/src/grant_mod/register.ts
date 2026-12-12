@@ -132,13 +132,37 @@ const prompts = new Map<string, Prompt>()
 
 // The prompts the operator can let pass (ADR 0276), by what each would do.
 // Reading or listing an artifact, unless it saves a copy where the worker
-// says. And a command that names no hidden file, password or key, in one line
-// with no substitution or escape in it: Claude says whether a call only reads,
-// which says nothing about what it would show.
+// says. And a plain command that names nothing private: Claude says whether a
+// call only reads, which says nothing about what it would show.
+//
+// No list of private names finds one that is not spelled out: a wildcard, a
+// bracket or a substitution stands in for part of it, in quotes or not, and a
+// program such as xargs, awk or sed can make it up. So a command passes only
+// in these characters and with these programs, and every other one asks.
 const ARTIFACT_READ = /^(?:read|list)$/
-const EXPANDS = /[$`\\\n\r]/
+const PLAIN = /^[\w \t./:=,@%+#^~|;&<>'"-]+$/
+const SHOWS =
+  /^(?:basename|cat|cd|cmp|cut|date|df|diff|dirname|du|echo|[ef]?grep|file|find|head|jq|ls|md5sum|nl|pwd|readlink|realpath|rg|sha256sum|sort|stat|tac|tail|tr|tree|true|uniq|wc|which)(?:\s|$)/
+// What such a program takes its names or another program from.
+const NAMES_OTHERS = /\s--?(?:exec|ok|pre|fi)/
+// A dot that begins a name, also one joined to its option as in `-f.netrc`.
+const HIDDEN = /(?:^|[^\w.-])\.+[^\s./|;&<>]|(?:^|\s)-\w*\.\w/
 const PRIVATE =
-  /(?:^|[\s/=:,(])\.[a-z_]|secret|credential|passw|token|private|\bkeys?\b|[._-]key\b|\.(?:pem|p12|pfx|kdbx)\b|\bid_[a-z0-9]+|\benviron\b|\b(?:print)?env\b/i
+  /secret|credential|passw|shadow|token|private|key|environ|(?<![a-z])(?:(?:print)?env(?![a-z])|id_)|\.(?:pem|p12|pfx|kdbx|jks)/i
+const isPlain = (command: string): boolean => {
+  const read = command.replace(/['"]/g, '')
+  // What bash starts: each part between pipes and the like, where a quoted
+  // text is one word that names no program here.
+  const starts = command
+    .replace(/'[^']*'|"[^"]*"/g, '?')
+    .replace(/\d*>&\d+|&>/g, ' ')
+    .split(/[|;&]+/)
+  return (
+    PLAIN.test(command) &&
+    starts.every(part => SHOWS.test(part.trim())) &&
+    ![NAMES_OTHERS, HIDDEN, PRIVATE].some(text => text.test(read))
+  )
+}
 const canPass = (tool: string, input: unknown): boolean => {
   const call = (input ?? {}) as Record<string, unknown>
   if (tool === 'Artifact') {
@@ -152,8 +176,7 @@ const canPass = (tool: string, input: unknown): boolean => {
     tool === 'Bash' &&
     typeof call.command === 'string' &&
     !call.dangerouslyDisableSandbox &&
-    !EXPANDS.test(call.command) &&
-    !PRIVATE.test(call.command.replace(/['"]/g, ''))
+    isPlain(call.command)
   )
 }
 // The same call, as far as a dialog says which one it is about.
