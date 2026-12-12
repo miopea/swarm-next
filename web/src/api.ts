@@ -609,7 +609,7 @@ export type EngineHolder = {
 
 export type WorkerEngineAutoUpdateView = {
   enabled: boolean;
-  /** When Swarm first saw the current engine update waiting. */
+  /** Since when an engine update has waited, from the first build that was not applied. */
   waiting_since?: number | null;
   refusal?: EngineUpdateRefusal | null;
   /** Every worker the engine's last answer refused, and what Swarm does about each. */

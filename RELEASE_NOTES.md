@@ -161,6 +161,9 @@ let pass (schema 266). Nothing already stored changes.
 
 ### Fixes
 
+- A worker engine update that waits now shows how long it has really waited. A
+  newer build in its place used to start the count again, so the card that
+  appears after a day could stay away.
 - Swarm asks you to update the worker engine only when the update changes what
   the workers run. A change to a board rule, such as which task goes first, used
   to ask too, and applying it stopped every worker for nothing.

@@ -288,7 +288,8 @@ pub(crate) struct EngineUpdateRefusal {
 pub(crate) struct AutoUpdateView {
     /// Whether it is on. Turned off in Settings, under Maintenance.
     enabled: bool,
-    /// When Swarm first saw the current engine update waiting.
+    /// Since when an engine update has waited, from the first build that was
+    /// not applied.
     waiting_since: Option<i64>,
     /// Why the waiting update has not applied itself yet.
     refusal: Option<EngineUpdateRefusal>,
