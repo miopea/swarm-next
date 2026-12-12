@@ -152,7 +152,7 @@ only in details, not as a quick action; that branch was not exercised.
 **Answered by the operator on 2026-09-18, in an interview run in the worker
 session: show a checked external wait as a hold, with explicit Last checked
 wording, instead of re-raising it to Queen every run.** Fresh evidence is still
-required before any action.
+required before any action. Built on 2026-12-12 (ADR 0267).
 
 PROVENANCE, AND IT IS CHECKABLE THIS TIME. Decision
 `01a0b73f-1263-7e73-9095-a0ef13c3dd9e` is resolved with `answered_how` of

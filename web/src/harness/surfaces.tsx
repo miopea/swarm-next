@@ -1032,6 +1032,24 @@ export const SURFACES: Surface[] = [
       }))} /></div>,
   },
   {
+    id: "queues-checked-wait",
+    title: "Waits Queen has checked",
+    why: "fictional holds between her runs: each sits under what it waits for, with when she last checked it (ADR 0267)",
+    render: () => {
+      const parked: Task[] = [
+        { ...demoTasks[3], id: "vendor-reply", title: "Turn on the new payment provider", next_move_owner: "queen", blocked_note: null, prerequisites: [] },
+        { ...demoTasks[3], id: "after-launch", title: "Remove the old sign-up page", next_move_owner: "queen", blocked_note: null, prerequisites: [] },
+      ];
+      return <QueuesView workers={demoWorkers} onOpenTask={() => undefined} recovery={{ items: [], truncated: false }} tasks={parked}
+        reviewQueue={{ checked_at: now, truncated: false, items: parked.map((task, index) => ({ task, previous_assessment: {
+          status: "no_active_review", recorded_at: now - 5_400,
+          assessment: index === 0
+            ? { kind: "external_condition", condition: "The provider's approval of the fictional account", evidence: "Their status page still says the account is under review.", source: "The provider's status page" }
+            : { kind: "operator_deferral", condition: "The launch the operator named", evidence: "They asked for this after the launch.", source: "Their saved decision" },
+        } })) }} />;
+    },
+  },
+  {
     id: "queues-prerequisites",
     title: "Explicit task prerequisites",
     why: "fictional blocked, completed and reopened prerequisite states, and a draft behind unfinished work; layout only",

@@ -200,11 +200,16 @@ pub struct QueenReviewAssessmentEvidence {
 /// `no_active_review` on an operator deferral as still applying, so a deferral
 /// saved on Review before the rule kept its task filed as "scheduled" and
 /// ordered behind real work whenever no run was open.
+///
+/// ⚠️ WHICH RUN RECORDED IT DOES NOT MATTER (ADR 0267). An outside wait counted
+/// only in the run that recorded it, though run coverage carries it and the
+/// operator ruled on 2026-09-18 that it is a hold and not new work. Her review
+/// list read this, so it offered every checked wait again in every run: on
+/// 2026-12-11, 371 of 439 holds repeated the one before with nothing new.
 #[must_use]
 pub fn queen_review_assessment_status(
     kind: QueenReviewDispositionKind,
-    recorded_run: &str,
-    current_run: Option<&str>,
+    in_a_run: bool,
     revision_matches: bool,
     state: TaskState,
     owner: NextMoveOwner,
@@ -213,10 +218,8 @@ pub fn queen_review_assessment_status(
         QueenReviewAssessmentStatus::EvidenceChanged
     } else if kind == QueenReviewDispositionKind::InsufficientEvidence {
         QueenReviewAssessmentStatus::InsufficientEvidence
-    } else if let Some(current_run) = current_run {
-        if kind.covers(state, owner)
-            && (kind == QueenReviewDispositionKind::OperatorDeferral || recorded_run == current_run)
-        {
+    } else if in_a_run {
+        if kind.covers(state, owner) {
             QueenReviewAssessmentStatus::CoveredForCurrentRun
         } else {
             QueenReviewAssessmentStatus::FreshExternalCheckRequired
@@ -683,43 +686,63 @@ mod tests {
         // A deferral saved on Review before the rule reads as needing a fresh
         // look in a run AND between runs, where the queue would otherwise file
         // it as scheduled.
-        for run in [Some("original"), Some("later"), None] {
+        for in_a_run in [true, false] {
             assert_eq!(
                 queen_review_assessment_status(
                     QueenReviewDispositionKind::OperatorDeferral,
-                    "original",
-                    run,
+                    in_a_run,
                     true,
                     TaskState::Review,
                     NextMoveOwner::Queen
                 ),
                 QueenReviewAssessmentStatus::FreshExternalCheckRequired,
-                "{run:?}"
+                "{in_a_run}"
             );
         }
-        // Blocked is unchanged: covered in any run, and still applying between.
-        assert_eq!(
-            queen_review_assessment_status(
-                QueenReviewDispositionKind::OperatorDeferral,
-                "original",
-                Some("later"),
-                true,
+    }
+
+    /// Both holds cover every run while nothing changed, and still apply
+    /// between runs (ADR 0267). An outside wait used to cover only the run
+    /// that recorded it.
+    #[test]
+    fn a_hold_covers_every_run_until_its_evidence_changes() {
+        for kind in [
+            QueenReviewDispositionKind::OperatorDeferral,
+            QueenReviewDispositionKind::ExternalCondition,
+        ] {
+            for state in [
                 TaskState::Blocked,
-                NextMoveOwner::Queen
-            ),
-            QueenReviewAssessmentStatus::CoveredForCurrentRun
-        );
-        assert_eq!(
-            queen_review_assessment_status(
-                QueenReviewDispositionKind::OperatorDeferral,
-                "original",
-                None,
-                true,
-                TaskState::Blocked,
-                NextMoveOwner::Queen
-            ),
-            QueenReviewAssessmentStatus::NoActiveReview
-        );
+                TaskState::Ready,
+                TaskState::AwaitingRelease,
+            ] {
+                let status = |in_a_run, unchanged| {
+                    queen_review_assessment_status(
+                        kind,
+                        in_a_run,
+                        unchanged,
+                        state,
+                        NextMoveOwner::Queen,
+                    )
+                };
+                assert_eq!(
+                    status(true, true),
+                    QueenReviewAssessmentStatus::CoveredForCurrentRun,
+                    "{kind:?} {state:?}"
+                );
+                assert_eq!(
+                    status(false, true),
+                    QueenReviewAssessmentStatus::NoActiveReview,
+                    "{kind:?} {state:?}"
+                );
+                for in_a_run in [true, false] {
+                    assert_eq!(
+                        status(in_a_run, false),
+                        QueenReviewAssessmentStatus::EvidenceChanged,
+                        "{kind:?} {state:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// A head past its limit is Queen's, and waking or releasing it may not be
@@ -963,12 +986,11 @@ mod tests {
 
     #[test]
     fn missing_evidence_is_never_a_verified_wait_in_any_run() {
-        for run in [None, Some("original"), Some("later")] {
+        for in_a_run in [true, false] {
             assert_eq!(
                 queen_review_assessment_status(
                     QueenReviewDispositionKind::InsufficientEvidence,
-                    "original",
-                    run,
+                    in_a_run,
                     true,
                     TaskState::Blocked,
                     NextMoveOwner::Queen
@@ -978,8 +1000,7 @@ mod tests {
             assert_eq!(
                 queen_review_assessment_status(
                     QueenReviewDispositionKind::InsufficientEvidence,
-                    "original",
-                    run,
+                    in_a_run,
                     false,
                     TaskState::Blocked,
                     NextMoveOwner::Queen

@@ -401,10 +401,17 @@ impl TaskStore {
                 // MAX_UNCHANGED_REVIEW_PASSES passes. times_seen rises only
                 // while the task has NOT moved state, so this skips repetition
                 // and never skips progress.
+                //
+                // A receipt from before its task last moved covers nothing, so
+                // it takes none of the bounded places: a hold pushed off this
+                // list would read as never recorded (ADR 0267).
                 "SELECT r.task_id FROM queen_task_review_receipts r JOIN tasks t ON t.id=r.task_id
                  WHERE t.removed_at IS NULL AND t.state NOT IN ('completed','abandoned')
                    AND t.hive_id=(SELECT hive_id FROM local_hive_identity WHERE singleton=1)
                    AND r.times_seen < ?1
+                   AND NOT EXISTS (SELECT 1 FROM task_activity moved
+                       WHERE moved.task_id = r.task_id AND moved.kind = 'state_changed'
+                         AND moved.sequence > r.recorded_sequence)
                  ORDER BY r.task_id LIMIT 65",
             )?;
             statement
@@ -534,8 +541,7 @@ fn task_review_snapshot(
             }
             let status = swarm_domain::queen_review_assessment_status(
                 assessment.kind,
-                &assessment.run_id,
-                current_run_id.as_deref(),
+                current_run_id.is_some(),
                 revision == obligation.evidence_revision,
                 task.state,
                 task.next_move_owner,
@@ -1091,17 +1097,23 @@ pub(super) fn task_review_evidence(
     // Nor when it is due or who it affects (ADR 0263). They say how soon it
     // should go, and a proposal about either is not news about its wait.
     task.importance = None;
-    if task.state == swarm_domain::TaskState::Blocked {
-        // A retained worker's new PTY is not new evidence about its blocker.
-        // Keep durable ownership, every task fact and all decision/message/
-        // activity sources below. Recovery receipts retain their own exact
-        // session fence; this normalization cannot cover worker execution.
+    // Nor its place on the board (ADR 0267). Moving one task renumbers the
+    // others and stamps each as updated: on 2026-12-12 that ended the
+    // operator's deferral of two tasks nobody had touched, nine times.
+    task.position = 0;
+    // A retained worker's new PTY is not new evidence about a wait either, in
+    // any state a hold covers. Keep durable ownership, every task fact and all
+    // decision/message/activity sources below. Active and Review work keeps
+    // its session fence, and recovery receipts keep their own, so this cannot
+    // cover worker execution.
+    if !matches!(
+        task.state,
+        swarm_domain::TaskState::Active | swarm_domain::TaskState::Review
+    ) {
         task.assigned_session_id = None;
         task.updated_at = 0;
-        digest.update(b"swarm-queen-blocked-review-evidence-v2");
-    } else {
-        digest.update(b"swarm-queen-review-evidence-v1");
     }
+    digest.update(b"swarm-queen-review-evidence-v3");
     let projection = serde_json::to_vec(&task)
         .map_err(|error| TaskStoreError::IntegrityFailure(error.to_string()))?;
     digest.update((projection.len() as u64).to_be_bytes());
@@ -2555,7 +2567,7 @@ mod tests {
     }
 
     #[test]
-    fn review_snapshot_distinguishes_reusable_history_from_a_new_check() {
+    fn review_snapshot_carries_a_check_into_the_next_run_until_evidence_changes() {
         use swarm_domain::QueenReviewAssessmentStatus as Status;
         let store = TaskStore::in_memory().unwrap();
         let input = external_wait(&store);
@@ -2615,9 +2627,11 @@ mod tests {
         let next = start_review(&store, 103);
         let snapshot = store.queen_task_review_snapshot(input.task_id).unwrap();
         assert_eq!(snapshot.current_run_id.as_deref(), Some(next.as_str()));
+        // Inverted by ADR 0267: this asked for a fresh check in every run,
+        // while that run's coverage already carried the saved one.
         assert_eq!(
             snapshot.previous_assessment.unwrap().status,
-            Status::FreshExternalCheckRequired
+            Status::CoveredForCurrentRun
         );
         store
             .append_task_correction(
@@ -3041,6 +3055,104 @@ mod tests {
             before,
             store.queen_task_review_evidence(input.task_id).unwrap()
         );
+    }
+
+    /// What happens to other tasks, or to its worker's terminal, does not end
+    /// a hold in any state one covers (ADR 0267). On 2026-12-12 each promotion
+    /// renumbered the board and ended the operator's deferral of two tasks
+    /// nobody had touched, nine times in 46 minutes.
+    #[test]
+    fn a_hold_outlives_other_tasks_moving_but_not_a_change_to_its_own() {
+        for path in [
+            &[][..],
+            &[TaskState::Ready][..],
+            &[TaskState::Ready, TaskState::Blocked][..],
+            &[
+                TaskState::Ready,
+                TaskState::Active,
+                TaskState::Review,
+                TaskState::AwaitingRelease,
+            ][..],
+        ] {
+            let store = TaskStore::in_memory().unwrap();
+            let held = store
+                .create_task("Held fixture", "/workspace/demo")
+                .unwrap();
+            let other = store.create_task("Moved first", "/workspace/demo").unwrap();
+            for state in path {
+                store.transition_task(held.id, *state).unwrap();
+            }
+            let worker = store
+                .create_worker(
+                    "Fixture",
+                    swarm_domain::ProviderKind::ClaudeCode,
+                    "/workspace/demo",
+                    false,
+                    0,
+                )
+                .unwrap();
+            let session = WorkerSessionId::new();
+            store.bind_worker_session(worker.id, session).unwrap();
+            store.assign_task_to_worker(held.id, worker.id).unwrap();
+            let before = store.queen_task_review_evidence(held.id).unwrap();
+
+            let place = store.get_task(held.id).unwrap().position;
+            store.reorder_open_tasks(&[other.id, held.id]).unwrap();
+            store.reorder_open_tasks(&[held.id, other.id]).unwrap();
+            store.reorder_open_tasks(&[other.id, held.id]).unwrap();
+            assert_ne!(
+                store.get_task(held.id).unwrap().position,
+                place,
+                "the premise: moving the other task renumbers this one"
+            );
+            store.release_session_assignments(session).unwrap();
+            store.release_worker_session(session).unwrap();
+            store
+                .bind_worker_session(worker.id, WorkerSessionId::new())
+                .unwrap();
+            assert_eq!(
+                before,
+                store.queen_task_review_evidence(held.id).unwrap(),
+                "{path:?}"
+            );
+
+            store
+                .append_task_correction(
+                    held.id,
+                    "The outside answer arrived",
+                    &TaskActivityActor::operator(),
+                )
+                .unwrap();
+            assert_ne!(
+                before,
+                store.queen_task_review_evidence(held.id).unwrap(),
+                "{path:?}"
+            );
+        }
+    }
+
+    /// A hold from before its task last moved covers nothing, so it takes no
+    /// place in the bounded list (ADR 0267).
+    #[test]
+    fn a_hold_its_task_has_moved_past_takes_no_place_in_the_list() {
+        let store = TaskStore::in_memory().unwrap();
+        let input = external_wait(&store);
+        store
+            .record_queen_review_disposition(&input, &TaskActivityActor::operator(), 101)
+            .unwrap();
+        let listed = || {
+            store
+                .queen_review_queue_snapshot()
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| item.task.id == input.task_id)
+        };
+        assert!(listed(), "the premise: a hold that stands is listed");
+        store
+            .transition_task(input.task_id, TaskState::Ready)
+            .unwrap();
+        assert!(!listed());
     }
 
     #[test]

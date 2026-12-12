@@ -9034,6 +9034,7 @@ mod tests {
             .execute("UPDATE tasks SET updated_at=100", [])
             .unwrap();
         let before = store.get_task(first.id).unwrap();
+        let moved = store.get_task(second.id).unwrap();
         let evidence = |id| {
             queen_review::task_review_evidence(&store.connection().unwrap(), id)
                 .unwrap()
@@ -9046,7 +9047,10 @@ mod tests {
             .unwrap();
         assert_eq!(store.get_task(first.id).unwrap(), before);
         assert_eq!(evidence(first.id), first_revision);
-        assert_ne!(evidence(second.id), second_revision);
+        // Its place moved, and that is no evidence about it (ADR 0267): this
+        // asserted the opposite, so reordering the board ended Queen's holds.
+        assert_ne!(store.get_task(second.id).unwrap().position, moved.position);
+        assert_eq!(evidence(second.id), second_revision);
         let writes = store.connection().unwrap().total_changes();
         store
             .reorder_open_tasks(&[first.id, third.id, second.id])
