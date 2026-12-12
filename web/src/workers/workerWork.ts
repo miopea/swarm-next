@@ -1,5 +1,6 @@
 import type { Task, Worker } from "../api";
-import { compareInQueue, sharedWith } from "../tasks/taskBoardModel";
+import { isOpenTaskState } from "../api/tasks";
+import { compareInQueue, repositoryOf } from "../tasks/taskBoardModel";
 import { laneOf } from "../tasks/taskWait";
 
 /**
@@ -107,22 +108,33 @@ export function workerWork(tasks: Task[]): WorkerWork {
   return { current, summary, openCount: open.length };
 }
 
-/** The Ready work a worker shares with the other workers of its repository. */
-export type SharedReady = {
-  count: number;
+/** The work of a worker's repository that no worker holds. */
+export type SharedWork = {
+  /** Ready work the repository's workers share. */
+  ready: number;
+  /** Everything else with no worker: shared work that waits, and work Queen has not routed. */
+  waiting: number;
   /** The repository's folder name. */
   repository: string;
 };
 
 /**
- * How much Ready work waits for `worker` and the others of its repository.
+ * The open work of `worker`'s repository that no worker holds.
  *
- * It is the repository's number, so each of them shows the same one, asleep
- * or not. Work a worker holds is in that worker's own summary instead, so no
- * task is counted twice on one line. Undefined when there is none.
+ * It is the repository's number, so each of its workers shows the same one,
+ * asleep or not. Work a worker holds is in that worker's own summary instead:
+ * the workers' own counts and this one add up to the repository's open work,
+ * with no task counted twice and none on no worker at all. Counting the Ready
+ * work alone left 25 blocked tasks that no worker showed. A worker of another
+ * kind in the same folder shares none of it, so it is not shown any (ADR 0200).
+ * Undefined when there is none.
  */
-export function sharedReady(worker: Worker, tasks: readonly Task[]): SharedReady | undefined {
-  if (!worker.shared_repository) return undefined;
-  const count = tasks.filter((task) => task.state === "ready" && sharedWith(task, worker)).length;
-  return count ? { count, repository: worker.shared_repository.label } : undefined;
+export function sharedWork(worker: Worker, tasks: readonly Task[]): SharedWork | undefined {
+  if (worker.role === "queen") return undefined;
+  const shared = worker.shared_repository;
+  const unheld = tasks.filter((task) => isOpenTaskState(task.state) && !task.assigned_worker_id
+    && (shared ? (task.shared?.repository ?? repositoryOf(task).key) === shared.repository : !task.shared && task.workspace === worker.workspace));
+  if (unheld.length === 0) return undefined;
+  const ready = unheld.filter((task) => task.state === "ready" && task.shared).length;
+  return { ready, waiting: unheld.length - ready, repository: shared?.label ?? repositoryOf(unheld[0]).label };
 }

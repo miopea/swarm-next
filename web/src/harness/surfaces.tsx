@@ -1359,7 +1359,7 @@ export const SURFACES: Surface[] = [
             detail={worker.workspace.split("/").pop() ?? ""}
             workSummary={index === 1 ? "1 active · 9 blocked · 10 scheduled · 9 waiting on · 2 ready" : undefined}
             // Two workers of one repository, one at work and one asleep.
-            sharedReady={index === 1 || index === 3 ? { count: 70, repository: "orchard-web" } : undefined}
+            sharedWork={index === 1 || index === 3 ? { ready: 70, waiting: 7, repository: "orchard-web" } : undefined}
             busy={false}
             onOpen={noop}
             onStart={noop}

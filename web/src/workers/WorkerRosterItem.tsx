@@ -4,8 +4,8 @@ import { TEMPORARY_PROVIDERS, type Worker } from "../api";
 import WorkerAvatar from "./WorkerAvatar";
 import CursorMenu, { pointFromElement, type MenuPoint } from "../shared/CursorMenu";
 import { heldForAnswer, workerAttention, workerSilence } from "./workerAttention";
-import SharedReadyLine from "./SharedReadyLine";
-import type { SharedReady } from "./workerWork";
+import SharedWorkLine from "./SharedWorkLine";
+import type { SharedWork } from "./workerWork";
 
 type Props = {
   worker: Worker;
@@ -15,7 +15,7 @@ type Props = {
   untracked?: boolean;
   workSummary?: string;
   /** The Ready work its repository's workers share, which every one of them shows. */
-  sharedReady?: SharedReady;
+  sharedWork?: SharedWork;
   busy: boolean;
   /**
    * Why this worker's controls are inert, when they are.
@@ -47,7 +47,7 @@ type Props = {
   onRelease?: () => void;
 };
 
-export default function WorkerRosterItem({ worker, selected, detail, untracked = false, workSummary, sharedReady, busy, busyReason, onOpen, onStart, onStop, onOpenReady, onOpenShell, onSpawnTemporary, onAdopt, onRelease }: Props) {
+export default function WorkerRosterItem({ worker, selected, detail, untracked = false, workSummary, sharedWork, busy, busyReason, onOpen, onStart, onStop, onOpenReady, onOpenShell, onSpawnTemporary, onAdopt, onRelease }: Props) {
   const [menuPoint, setMenuPoint] = useState<MenuPoint>();
   const [, refreshAttention] = useState(0);
   const primaryAction = worker.running ? onOpen : onStart;
@@ -105,7 +105,7 @@ export default function WorkerRosterItem({ worker, selected, detail, untracked =
             ? <small className="worker-untracked" title="Busy with no task Active, so the board cannot see what it is doing">{detail}</small>
             : <small title={detail}>{detail}</small>}
           {workSummary ? <span className="worker-work-summary" title={`Open work: ${workSummary}`}>{workSummary}</span> : null}
-          <SharedReadyLine shared={sharedReady} />
+          <SharedWorkLine shared={sharedWork} />
           {attention.backgroundWork ? <span className="worker-work-summary">{attention.backgroundWork}</span> : null}
           {attention.notice ? <span className="worker-notice" title={attention.notice}>{attention.notice}</span> : null}
         </span>

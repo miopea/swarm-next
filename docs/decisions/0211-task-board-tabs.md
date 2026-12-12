@@ -73,6 +73,18 @@ the filters and the order the operator had chosen.
    list now has both, in ranked order (ADR 0262). The worker's own rows say
    "<name>'s own", and a shared row gives its place in the shared queue. A
    worker's menu opens this list with "Show its Ready tasks".
+8. **A line above the tabs says what the open work is.** Added on 2026-12-12.
+   The operator read "323 open" beside workers that held far fewer and asked
+   what was hidden. A state does not answer how much there is to do: about a
+   third could start, and the rest was finished or waiting. The line gives the
+   total, then six parts that add up to it: can start, being worked on,
+   waiting, checks for later, built but not closed, and drafts. Every open
+   task is in exactly one. Ready work behind an unfinished task is waiting. A
+   Check is for later only while the check is what holds it. A state the page
+   does not know is waiting, so the parts still add up. Choosing a part is a
+   filter on every tab, kept in the address like the others, and it opens the
+   tab that holds most of that part. The numbers follow the other filters, and
+   never the part itself.
 
 ## Alternatives considered
 

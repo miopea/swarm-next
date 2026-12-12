@@ -51,7 +51,7 @@ export function returnsAt(task: Task): number | null {
  * A Check task's check while it is the task's own wait: it still holds, and
  * nobody's wait was set on top of it (ADR 0222).
  */
-function holdingCheck(task: Task) {
+export function holdingCheck(task: Task) {
   const check = task.check;
   if (!check?.holding) return null;
   return !task.wait || task.wait.kind === "date" ? check : null;

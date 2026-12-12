@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { TaskPriority } from "../api";
+import { OPEN_PARTS } from "./openParts";
 import { TASK_TABS, type TaskBoardQuery, type TaskBoardSort, type TaskBoardSource, type TaskTab } from "./taskBoardModel";
 
 /**
@@ -25,11 +26,12 @@ export const DEFAULT_TASK_VIEW: TaskView = {
   recent: false,
   shared: false,
   waitingOnYou: false,
+  part: "all",
   open: null,
 };
 
 /** The filters, which a reset clears; the tab, order and open card stay. */
-export const TASK_VIEW_FILTERS = ["text", "source", "project", "worker", "repository", "priority", "recent", "shared", "waitingOnYou"] as const;
+export const TASK_VIEW_FILTERS = ["text", "source", "project", "worker", "repository", "priority", "recent", "shared", "waitingOnYou", "part"] as const;
 
 const SORTS: readonly TaskBoardSort[] = ["default", "queue", "newest", "oldest", "in_state", "returns", "updated", "priority", "worker", "project"];
 const SOURCES: readonly TaskBoardSource[] = ["all", "jira", "email", "local"];
@@ -48,6 +50,7 @@ const PARAMETERS: Record<keyof TaskView, string> = {
   recent: "new",
   shared: "shared",
   waitingOnYou: "you",
+  part: "part",
   open: "task",
 };
 
@@ -72,6 +75,7 @@ export function readTaskView(search: string): TaskView {
     recent: flag("recent"),
     shared: flag("shared"),
     waitingOnYou: flag("waitingOnYou"),
+    part: oneOf(parameters.get(PARAMETERS.part), ["all", ...OPEN_PARTS.map((part) => part.id)], "all"),
     open: parameters.get(PARAMETERS.open) || null,
   };
 }

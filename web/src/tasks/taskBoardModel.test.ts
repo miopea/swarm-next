@@ -24,7 +24,7 @@ const jiraLink: JiraTaskLink = {
 
 const baseQuery: TaskBoardQuery = {
   tab: "ready", text: "", source: "all", sort: "queue", project: "all", worker: "all",
-  repository: "all", priority: "all", recent: false, shared: false, waitingOnYou: false,
+  repository: "all", priority: "all", recent: false, shared: false, waitingOnYou: false, part: "all",
 };
 
 const ids = (list: readonly Task[]) => list.map((task) => task.id);
@@ -276,6 +276,26 @@ test("blocked work splits into Blocked, Scheduled and Waiting on, soonest back f
   expect(view("blocked").allOpenCount).toBe(10);
   expect(all.map(tabOf)).toEqual(["draft", "ready", "blocked", null, "blocked", "scheduled", "scheduled", "scheduled", "waiting", "blocked", "waiting"]);
   expect(TASK_TABS.find((tab) => tab.id === "waiting")?.label).toBe("Waiting on");
+});
+
+test("a part of the open work narrows every tab, and opens the one that holds most of it", () => {
+  const review = { ...tasks[1], id: "review", state: "review", position: 4 } as Task;
+  const parked = ["parked-1", "parked-2"].map((id, index) => ({ ...tasks[1], id, state: "awaiting_release", position: 5 + index }) as Task);
+  const all = [...tasks, review, ...parked];
+  const everything = buildTaskBoardView(all, [jiraLink], [worker], baseQuery);
+  expect(everything.partCounts).toEqual({ can_start: 1, in_progress: 0, waiting: 1, check_later: 0, built: 3, draft: 1 });
+  expect(Object.values(everything.partCounts).reduce((sum, count) => sum + count, 0)).toBe(everything.allOpenCount);
+  expect(everything.partTab("built")).toBe("awaiting_release");
+  expect(everything.partTab("can_start")).toBe("ready");
+  expect(everything.partTab("in_progress")).toBeNull();
+
+  const built = buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, tab: "awaiting_release", part: "built" });
+  expect(ids(built.rows)).toEqual(["parked-1", "parked-2"]);
+  expect(built.tabCounts).toEqual({ draft: 0, ready: 0, active: 0, blocked: 0, scheduled: 0, waiting: 0, review: 1, awaiting_release: 2 });
+  // The line still says how much each part holds, or choosing one would empty the rest.
+  expect(built.partCounts).toEqual(everything.partCounts);
+  // The other filters do narrow it: one worker's work is not the board's.
+  expect(buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, worker: "unassigned" }).partCounts).toEqual({ can_start: 0, in_progress: 0, waiting: 0, check_later: 0, built: 0, draft: 1 });
 });
 
 test("reordering one tab leaves every other task where it stood in the queue", () => {

@@ -54,6 +54,12 @@ task read like any other.
    that worker's counts, so no task is in both. The line stands alone
    because a narrow rail cuts the counts line short. A resting worker whose
    repository has shared work Ready reads "Nothing of its own waiting".
+   Later that day the line gained the rest of the repository's work that no
+   worker holds, as "7 waiting, no worker": shared work that is blocked, and
+   work Queen has not routed. 25 blocked tasks had been on no worker's line
+   at all. The workers' own counts and this line now add up to the
+   repository's open work. A worker of another kind in the same folder is
+   never handed the shared work (ADR 0200), so its line does not count it.
 
 ## Alternatives considered
 

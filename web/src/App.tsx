@@ -190,6 +190,7 @@ import { isSurface, readSavedSurface, saveSurface, surfaceWasRequested, type Sur
 import { PresenceController, deviceClass, presenceDeviceId, type LockDetectionState } from "./presence/PresenceController";
 import { NotificationController, type NotificationCapabilityState } from "./notifications/NotificationController";
 import TaskBoardControls from "./tasks/TaskBoardControls";
+import { countParts, partsLine } from "./tasks/openParts";
 import { repositoryChoices, tabOf } from "./tasks/taskBoardModel";
 import { DEFAULT_TASK_VIEW, useTaskView } from "./tasks/taskView";
 import { SHARED_CHOICE_PREFIX } from "./tasks/TaskAssignment";
@@ -199,9 +200,9 @@ import { terminalWorkspace } from "./terminal/TerminalWorkspace";
 import WorkerRosterItem from "./workers/WorkerRosterItem";
 import WorkerAvatar from "./workers/WorkerAvatar";
 import WorkerContextBar from "./workers/WorkerContextBar";
-import SharedReadyLine from "./workers/SharedReadyLine";
+import SharedWorkLine from "./workers/SharedWorkLine";
 import { workerTitleLine } from "./workers/workerTitleLine";
-import { sharedReady, workerWork } from "./workers/workerWork";
+import { sharedWork, workerWork } from "./workers/workerWork";
 import { normalizeRosterQuery, orphanSessionMatchesRosterQuery, repositoryName, workerMatchesRosterQuery } from "./workers/workerRoster";
 import { useWorkerRailWidth } from "./layout/useWorkerRailWidth";
 import { hasActiveModal, useModalFocus } from "./shared/useModalFocus";
@@ -1959,6 +1960,7 @@ export function App() {
     ? workers.find((worker) => worker.id === terminalSelection.workerId)
     : activeSessionId ? workers.find((worker) => worker.active_session_id === activeSessionId) : undefined;
   const openTaskCount = tasks.filter((task) => isOpenTaskState(task.state)).length;
+  const openTaskParts = partsLine(countParts(tasks));
   // Count waiting task identities, not ordinary active work or duplicate
   // coordinator observations. The queue page uses this same projection.
   const queuedTaskCount = useMemo(() => projectTaskQueues(tasks, heldBriefings, blockedEscalations, workers, recoveryQueue?.items).taskCount,
@@ -2146,7 +2148,7 @@ export function App() {
     });
     return new Map([...grouped].map(([workerId, assigned]) => [workerId, workerWork(assigned)]));
   }, [tasks]);
-  const sharedReadyByWorker = useMemo(() => new Map(workers.map((worker) => [worker.id, sharedReady(worker, tasks)])), [workers, tasks]);
+  const sharedWorkByWorker = useMemo(() => new Map(workers.map((worker) => [worker.id, sharedWork(worker, tasks)])), [workers, tasks]);
   const activeWorkerWork = activeWorker ? workByWorker.get(activeWorker.id) : undefined;
   /** What each running worker is doing, for the line under its name (ADR 0220). */
   const titleLines = useMemo(
@@ -2332,7 +2334,7 @@ export function App() {
               <span className="surface-nav-item"><button className={surface === "workers" ? "selected" : ""} aria-current={surface === "workers" ? "page" : undefined} data-detached={surfaceIsDetached("workers") || undefined} aria-label={`Workers, ${liveWorkerCount} active of ${rosterWorkerCount}`} onClick={() => showSurface("workers")}>
                 <span><TerminalIcon /> Workers</span><small>{liveWorkerCount}/{rosterWorkerCount}</small>
               </button>{operatorToken && !detached ? <button type="button" className="surface-nav-popout" aria-label={`Open ${surfaceLabel("workers")} in a new window`} title={`Open ${surfaceLabel("workers")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("workers", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button> : null}</span>
-              <span className="surface-nav-item"><button className={surface === "tasks" ? "selected" : ""} aria-current={surface === "tasks" ? "page" : undefined} data-detached={surfaceIsDetached("tasks") || undefined} onClick={() => showSurface("tasks")}>
+              <span className="surface-nav-item"><button className={surface === "tasks" ? "selected" : ""} aria-current={surface === "tasks" ? "page" : undefined} data-detached={surfaceIsDetached("tasks") || undefined} title={openTaskCount ? `${openTaskCount} open: ${openTaskParts}` : undefined} onClick={() => showSurface("tasks")}>
                 <span><TaskIcon /> Tasks</span><small>{openTaskCount}</small>
               </button>{operatorToken && !detached ? <button type="button" className="surface-nav-popout" aria-label={`Open ${surfaceLabel("tasks")} in a new window`} title={`Open ${surfaceLabel("tasks")} in a new window. Workers keep running; a window only views them.`} onClick={() => setPopoutBlocked(!openSurfaceWindow("tasks", (url, name, features) => window.open(url, name, features)))}><PopoutIcon /></button> : null}</span>
               {/* Not a wait: the count is plain, with none of Needs you's
@@ -2479,7 +2481,7 @@ export function App() {
                   </div>
                 ) : null}
                 {surface === "tasks" ? (
-                  <TaskBoardControls view={taskView} onChange={changeTaskView} workers={workers} projects={taskProjects} repositories={taskRepositories} openCount={openTaskCount} busy={busy} onSync={() => void syncJiraBoard()} />
+                  <TaskBoardControls view={taskView} onChange={changeTaskView} workers={workers} projects={taskProjects} repositories={taskRepositories} busy={busy} onSync={() => void syncJiraBoard()} />
                 ) : null}
               </div>
               {surface === "tasks" ? null : workers.length === 0 && orphanSessions.length === 0 ? (
@@ -2509,7 +2511,7 @@ export function App() {
                         detail={worker.runtime_error ?? line?.text ?? task?.title ?? (worker.role === "queen" ? "Always-active command terminal" : worker.running ? `${repositoryName(worker.workspace)} · Ready for work` : `${repositoryName(worker.workspace)} · Sleeping`)}
                         untracked={!worker.runtime_error && line?.untracked === true}
                         workSummary={work?.summary}
-                        sharedReady={sharedReadyByWorker.get(worker.id)}
+                        sharedWork={sharedWorkByWorker.get(worker.id)}
                         busy={busy}
                         busyReason={busyLabel}
                         onOpen={() => sessionId && openWorker(sessionId)}
@@ -2832,7 +2834,7 @@ export function App() {
                           </small>
                         )}
                         {work?.summary ? <span className="worker-work-summary" title={`${worker.name}'s open work: ${work.summary}`}>Open work · {work.summary}</span> : null}
-                        <SharedReadyLine shared={sharedReadyByWorker.get(worker.id)} />
+                        <SharedWorkLine shared={sharedWorkByWorker.get(worker.id)} />
                       </span>
                       <span className={`presence ${detail.presence}`} aria-label={detail.state} />
                     </button>

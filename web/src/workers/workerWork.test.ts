@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import type { Task, Worker } from "../api";
-import { sharedReady, workerWork } from "./workerWork";
+import { sharedWork, workerWork } from "./workerWork";
 
 function task(id: string, state: Task["state"], position: number): Task {
   return {
@@ -173,10 +173,52 @@ test("every worker of a repository has the repository's shared Ready number, asl
   const tasks = [shared("one"), shared("two"), shared("blocked", "blocked"), shared("barn", "ready", "/projects/barn/.git"), { ...task("started", "ready", 1), assigned_worker_id: "awake" }];
 
   const awake = worker("awake", { running: true, attention_state: "resting" });
-  expect(sharedReady(awake, tasks)).toEqual({ count: 2, repository: "shop" });
-  expect(sharedReady(worker("asleep"), tasks)).toEqual({ count: 2, repository: "shop" });
+  expect(sharedWork(awake, tasks)).toEqual({ ready: 2, waiting: 1, repository: "shop" });
+  expect(sharedWork(worker("asleep"), tasks)).toEqual({ ready: 2, waiting: 1, repository: "shop" });
   // The task a worker started is in its own count alone.
   expect(workerWork(tasks.filter((candidate) => candidate.assigned_worker_id === "awake")).summary).toBe("1 ready");
-  expect(sharedReady(worker("alone", { shared_repository: undefined }), tasks)).toBeUndefined();
-  expect(sharedReady(awake, [])).toBeUndefined();
+  expect(sharedWork(worker("alone", { shared_repository: undefined }), tasks)).toBeUndefined();
+  expect(sharedWork(awake, [])).toBeUndefined();
+});
+
+/**
+ * The operator, 2026-12-12: "How are there 323 tasks open when the worker load
+ * is FAR less. Feels like a bunch are hidden". 25 of them were: blocked work
+ * with no worker was in no worker's number.
+ */
+test("the workers' own counts and the one for work nobody holds add up to the repository's open work", () => {
+  const shop = { repository: "/projects/shop/.git", label: "shop" };
+  const worker = (id: string, workspace: string, patch: Partial<Worker> = {}): Worker => ({
+    id, hive_id: "hive", name: id, role: "worker", provider: "claude_code", workspace,
+    autostart: false, board_read: false, system_access: "none", position: 1, active_session_id: null,
+    running: false, attention_state: "sleeping", created_at: 1, updated_at: 1, ...patch,
+  });
+  const sharers = [worker("shop-1", "/projects/shop", { shared_repository: shop }), worker("shop-2", "/projects/shop-2", { shared_repository: shop })];
+  const alone = worker("barn", "/projects/barn");
+  const states: Task["state"][] = ["draft", "ready", "active", "blocked", "review", "awaiting_release", "completed", "abandoned"];
+  const held = (by: Worker) => states.map((state, index) => ({ ...task(`${by.id}-${state}`, state, index), workspace: by.workspace, assigned_worker_id: by.id }));
+  const unheld = (id: string, state: Task["state"], folder: string, extra: Partial<Task> = {}): Task => ({ ...task(id, state, 1), workspace: folder, assigned_worker_id: null, ...extra });
+  const shared = { shared: { ...shop, workers: [] }, repository: shop };
+  const shopTasks = [
+    ...sharers.flatMap(held),
+    unheld("ready", "ready", "/projects/shop", shared),
+    unheld("blocked", "blocked", "/projects/shop-2", shared),
+    unheld("draft", "draft", "/projects/shop", { repository: shop }),
+    unheld("closed", "completed", "/projects/shop", { repository: shop }),
+  ];
+  const barnTasks = [...held(alone), unheld("barn-draft", "draft", "/projects/barn")];
+  const all = [...shopTasks, ...barnTasks];
+  const open = (list: Task[]) => list.filter((one) => one.state !== "completed" && one.state !== "abandoned").length;
+  const own = (one: Worker) => workerWork(all.filter((candidate) => candidate.assigned_worker_id === one.id)).openCount;
+
+  const shopShared = sharedWork(sharers[0], all);
+  expect(shopShared).toEqual({ ready: 1, waiting: 2, repository: "shop" });
+  expect(sharers.reduce((sum, one) => sum + own(one), 0) + 1 + 2).toBe(open(shopTasks));
+
+  expect(sharedWork(alone, all)).toEqual({ ready: 0, waiting: 1, repository: "barn" });
+  expect(own(alone) + 1).toBe(open(barnTasks));
+  // A worker of another kind in a sharer's folder is never handed the shared work.
+  expect(sharedWork(worker("shop-other", "/projects/shop"), all)).toEqual({ ready: 0, waiting: 1, repository: "shop" });
+  // Queen works in a folder too, and holds no work of a repository's.
+  expect(sharedWork(worker("queen", "/projects/barn", { role: "queen" }), all)).toBeUndefined();
 });

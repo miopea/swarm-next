@@ -251,12 +251,32 @@ test("creates a task with useful context and priority", () => {
   });
 });
 
+test("says what the open work is, and a part opens its own list", () => {
+  const onViewChange = vi.fn();
+  const one = (id: string, state: TaskState): Task => ({ ...task, id, title: id, state });
+  const tasks = [one("free", "ready"), one("on-it", "active"), one("stuck", "blocked"), one("shipped", "awaiting_release"), one("shipped-too", "awaiting_release"), one("checked", "review"), one("over", "completed")];
+  const { rerender, props } = renderBoard({ tasks, view: DEFAULT_TASK_VIEW, onViewChange });
+  const line = within(screen.getByRole("group", { name: "What the open work is" }));
+  expect(line.getByText("6 open")).toBeVisible();
+  expect(line.getAllByRole("button").map((button) => button.textContent)).toEqual(["1 can start", "1 being worked on", "1 waiting", "3 built, not closed"]);
+
+  fireEvent.click(line.getByRole("button", { name: "3 built, not closed" }));
+  expect(onViewChange).toHaveBeenLastCalledWith({ part: "built", tab: "awaiting_release", open: null });
+
+  // Choosing it again shows all of the work, on the tab already open.
+  rerender(<Board {...props} view={{ ...DEFAULT_TASK_VIEW, part: "built", tab: "awaiting_release" }} />);
+  expect(line.getByRole("button", { name: "3 built, not closed" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("tab", { name: "Ready 0 of 1 task" })).toBeVisible();
+  fireEvent.click(line.getByRole("button", { name: "3 built, not closed" }));
+  expect(onViewChange).toHaveBeenLastCalledWith({ part: "all", open: null });
+});
+
 test("offers one clear recovery action when filters hide every open task", () => {
   const onViewChange = vi.fn();
   renderBoard({
     view: {
       ...DEFAULT_TASK_VIEW, tab: "draft", sort: "newest", open: task.id,
-      text: "missing", source: "jira", project: "WEB", worker: worker.id, repository: "/elsewhere", priority: "low", recent: true, shared: true, waitingOnYou: true,
+      text: "missing", source: "jira", project: "WEB", worker: worker.id, repository: "/elsewhere", priority: "low", recent: true, shared: true, waitingOnYou: true, part: "built",
     },
     onViewChange,
   });
@@ -267,7 +287,7 @@ test("offers one clear recovery action when filters hide every open task", () =>
 
   // Every filter clears; the tab, the order and the open card stay.
   expect(onViewChange).toHaveBeenCalledExactlyOnceWith({
-    text: "", source: "all", project: "all", worker: "all", repository: "all", priority: "all", recent: false, shared: false, waitingOnYou: false,
+    text: "", source: "all", project: "all", worker: "all", repository: "all", priority: "all", recent: false, shared: false, waitingOnYou: false, part: "all",
   });
 });
 

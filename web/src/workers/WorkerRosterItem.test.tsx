@@ -258,11 +258,12 @@ test("a permanent worker is offered providers other than the one it runs", () =>
 test("a worker that shares a repository shows its shared Ready number and opens the list", () => {
   const onOpenReady = vi.fn();
   const daisy: Worker = { ...queen, id: "worker", name: "Daisy", role: "worker", running: false, active_session_id: null, attention_state: "sleeping" };
-  render(<WorkerRosterItem worker={daisy} selected={false} detail="Sleeping" workSummary="9 blocked · 2 ready" sharedReady={{ count: 70, repository: "shop" }} busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} onOpenReady={onOpenReady} />);
+  render(<WorkerRosterItem worker={daisy} selected={false} detail="Sleeping" workSummary="9 blocked · 2 ready" sharedWork={{ ready: 70, waiting: 7, repository: "shop" }} busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} onOpenReady={onOpenReady} />);
 
   // Beside its own count, which keeps the work it has started.
   expect(screen.getByText("9 blocked · 2 ready")).toBeInTheDocument();
   expect(screen.getByText("70 shared ready")).toHaveAttribute("title", expect.stringContaining("every worker of shop"));
+  expect(screen.getByText("7 waiting, no worker")).toHaveAttribute("title", expect.stringContaining("no worker holds"));
   fireEvent.click(screen.getByRole("button", { name: "Actions for Daisy" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Show its Ready tasks" }));
   expect(onOpenReady).toHaveBeenCalledOnce();

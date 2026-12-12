@@ -1,6 +1,7 @@
 import type { JiraTaskLink, Task, TaskPriority, TaskState, Worker } from "../api";
 import { isClosedTaskState, isOpenTaskState, prerequisiteOutstanding } from "../api/tasks";
 import { noteGist } from "./noteGist";
+import { emptyParts, partOf, type OpenPart } from "./openParts";
 import { laneOf, returnsAt } from "./taskWait";
 
 /**
@@ -68,6 +69,8 @@ export type TaskBoardQuery = {
   shared: boolean;
   /** Only work whose next move is the operator's. */
   waitingOnYou: boolean;
+  /** Only one part of the open work, or "all". */
+  part: OpenPart | "all";
 };
 
 export type TaskBoardView = {
@@ -79,6 +82,10 @@ export type TaskBoardView = {
   tabCounts: Record<TaskTab, number>;
   /** Each tab's tasks before the view's filters. */
   allTabCounts: Record<TaskTab, number>;
+  /** What the other filters leave in each part, whichever part is chosen. */
+  partCounts: Record<OpenPart, number>;
+  /** The tab that holds most of a part, so choosing it never opens an empty list. */
+  partTab: (part: OpenPart) => TaskTab | null;
   /** Every open task's id in queue order, for a reorder, which names them all. */
   queueOrder: string[];
   /**
@@ -204,6 +211,11 @@ function taskComparator(
   }
 }
 
+/** The tab with the most tasks in `counts`, or null when every one is empty. */
+function fullestTab(counts: Record<TaskTab, number>): TaskTab | null {
+  return TASK_TABS.reduce<TaskTab | null>((best, { id }) => (counts[id] > (best ? counts[best] : 0) ? id : best), null);
+}
+
 function emptyCounts(): Record<TaskTab, number> {
   return { draft: 0, ready: 0, active: 0, blocked: 0, scheduled: 0, waiting: 0, review: 0, awaiting_release: 0 };
 }
@@ -252,12 +264,22 @@ export function buildTaskBoardView(
 
   const tabCounts = emptyCounts();
   const allTabCounts = emptyCounts();
+  const partCounts = emptyParts();
+  const tabsOfPart = new Map<OpenPart, Record<TaskTab, number>>();
   const rows: Task[] = [];
   for (const task of allOpen) {
     const tab = tabOf(task);
     if (!tab) continue;
     allTabCounts[tab] += 1;
     if (!matchesOpen(task)) continue;
+    const part = partOf(task);
+    if (part) {
+      partCounts[part] += 1;
+      const tabs = tabsOfPart.get(part) ?? emptyCounts();
+      tabs[tab] += 1;
+      tabsOfPart.set(part, tabs);
+    }
+    if (query.part !== "all" && part !== query.part) continue;
     tabCounts[tab] += 1;
     if (tab === query.tab) rows.push(task);
   }
@@ -308,6 +330,8 @@ export function buildTaskBoardView(
     order,
     tabCounts,
     allTabCounts,
+    partCounts,
+    partTab: (part) => fullestTab(tabsOfPart.get(part) ?? emptyCounts()),
     queueOrder: [...allOpen].sort((left, right) => left.position - right.position).map((task) => task.id),
     unverified,
     // ABANDONED WORK BELONGS HERE, and the alternative was invisibility. It
