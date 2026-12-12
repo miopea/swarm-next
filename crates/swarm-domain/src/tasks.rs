@@ -540,6 +540,11 @@ pub struct TaskDetailsUpdate {
     pub priority: Option<TaskPriority>,
     pub workspace: Option<String>,
     pub operator_instruction: Option<String>,
+    /// Set or cleared by the operator, which confirms it (ADR 0263).
+    #[serde(default, skip_serializing_if = "crate::FactChange::is_keep")]
+    pub due_on: crate::FactChange<crate::TaskDueDate>,
+    #[serde(default, skip_serializing_if = "crate::FactChange::is_keep")]
+    pub impact: crate::FactChange<crate::TaskImpact>,
 }
 
 /// A correction of FACT appended to a task's description.
@@ -737,6 +742,10 @@ pub struct Task {
     /// (ADR 0262). Left out while it is not Ready or cannot start yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_order: Option<crate::ReadyPlace>,
+    /// When it is due and who it affects, confirmed and proposed (ADR 0263).
+    /// Left out while its record says neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importance: Option<crate::TaskImportance>,
 }
 
 /// Why a blocked task is waiting, as Queen's review recorded it.

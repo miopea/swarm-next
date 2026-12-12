@@ -1,4 +1,5 @@
-//! Where each Ready task stands, stored once for every reader (ADR 0262).
+//! Where each Ready task stands, stored once for every reader (ADR 0262,
+//! ADR 0263).
 //!
 //! The rule is [`swarm_domain::rank_ready_work`]. This loads what it reads and
 //! keeps its answer in `ready_places`, so the hand-over, the briefings,
@@ -10,11 +11,13 @@ use std::str::FromStr;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use swarm_domain::{
-    ControlRoomEventKind, RankedWork, ReadyEntry, ReadyPlace, ReadyPlacedBy, ReadyPlacing,
-    TaskActivityActor, TaskId, TaskPriority, TaskState, rank_ready_work,
+    ControlRoomEventKind, DUE_SOON_DAYS, RankedAt, RankedWork, ReadyEntry, ReadyPlace,
+    ReadyPlacedBy, ReadyPlacing, TaskActivityActor, TaskId, TaskPriority, TaskState,
+    rank_ready_work,
 };
 
 use crate::shared_tasks::{parse_task_id, ready_since};
+use crate::task_importance::{read_due_date, read_impact};
 use crate::{TaskStore, TaskStoreError, insert_control_room_event};
 
 /// The longest reason a placing keeps.
@@ -22,6 +25,9 @@ const MAX_PLACING_REASON_CHARS: usize = 500;
 /// How far down a queue the operator can drop a task. The drop places
 /// everything above it too, and urgent work filed later goes after all of it.
 const MAX_PLACES_BY_HAND: usize = 10;
+/// The last moment a calendar day is read for, at the start of the year 9999.
+/// A clock past it stands still rather than stopping all work.
+const LAST_CALENDAR_MOMENT: i64 = 253_370_764_800;
 
 pub(crate) fn migrate_ready_order(
     transaction: &Transaction<'_>,
@@ -62,7 +68,8 @@ pub(crate) use ready_place;
 /// Ranks the Ready work as it stands in `transaction`, and stores the answer
 /// when it differs from the last one. Whether it differed.
 pub(crate) fn refresh(transaction: &Transaction<'_>, now: i64) -> Result<bool, TaskStoreError> {
-    let ranked = rank_ready_work(&open_work(transaction)?, &open_waits(transaction)?, now)
+    let at = ranked_at(transaction, now)?;
+    let ranked = rank_ready_work(&open_work(transaction)?, &open_waits(transaction)?, at)
         .into_iter()
         .map(|(task_id, place)| Ok((task_id.to_string(), place.place, details(&place)?)))
         .collect::<Result<Vec<_>, TaskStoreError>>()?;
@@ -93,6 +100,28 @@ pub(crate) fn refresh_and_announce(
     Ok(())
 }
 
+/// The moment a ranking is made, with the days as the operator's clock has
+/// them: the zone of the Night Watch hours, or UTC where none are set.
+fn ranked_at(transaction: &Transaction<'_>, now: i64) -> Result<RankedAt, TaskStoreError> {
+    let unreadable = || TaskStoreError::IntegrityFailure(format!("no calendar day at {now}"));
+    let moment = now.clamp(0, LAST_CALENDAR_MOMENT);
+    let today = match crate::night_watch::read(transaction)? {
+        Some(clock) => clock.local_day(moment)?,
+        None => chrono::DateTime::from_timestamp(moment, 0)
+            .ok_or_else(unreadable)?
+            .date_naive(),
+    };
+    let soon = today
+        .checked_add_days(chrono::Days::new(u64::from(DUE_SOON_DAYS)))
+        .ok_or_else(unreadable)?;
+    let date = |day: chrono::NaiveDate| day.to_string().parse().map_err(|_| unreadable());
+    Ok(RankedAt {
+        now,
+        today: date(today)?,
+        soon: date(soon)?,
+    })
+}
+
 fn details(place: &ReadyPlace) -> Result<String, TaskStoreError> {
     serde_json::to_string(place)
         .map_err(|error| TaskStoreError::IntegrityFailure(format!("ready place: {error}")))
@@ -114,8 +143,10 @@ fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStore
                 THEN ",
         ready_since!("t"),
         " END,
-                COALESCE(t.shared_repository, t.assigned_worker_id)
+                COALESCE(t.shared_repository, t.assigned_worker_id),
+                known.due_on, known.impact
          FROM tasks t LEFT JOIN task_placings placing ON placing.task_id = t.id
+         LEFT JOIN task_importance known ON known.task_id = t.id
          WHERE t.removed_at IS NULL AND t.state IN ('ready', 'active', 'blocked')"
     ))?;
     let rows = statement
@@ -127,15 +158,18 @@ fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStore
                 row.get::<_, Option<i64>>(3)?,
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, Option<String>>(5)?,
+                (row.get(6)?, row.get(7)?),
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(id, priority, placed_by, sequence, since, queue)| {
+        .map(|(id, priority, placed_by, sequence, since, queue, known)| {
             Ok(RankedWork {
                 id: parse_task_id(&id)?,
                 priority: TaskPriority::from_str(&priority)
                     .map_err(|_| TaskStoreError::IntegrityFailure("task priority".into()))?,
+                due_on: read_due_date(known.0)?,
+                impact: read_impact(known.1)?,
                 placing: placed_by.zip(sequence).map(|(by, sequence)| ReadyPlacing {
                     by: if by == "operator" {
                         ReadyPlacedBy::Operator
@@ -294,49 +328,6 @@ impl TaskStore {
         Ok(())
     }
 
-    /// Corrects how important a task is, with the reason on its history.
-    /// Setting what it already is writes nothing.
-    ///
-    /// # Errors
-    /// Refuses a task that is gone, and an empty or overlong reason.
-    pub fn set_task_priority(
-        &self,
-        task_id: TaskId,
-        priority: TaskPriority,
-        actor: &TaskActivityActor,
-        reason: &str,
-        now: i64,
-    ) -> Result<(), TaskStoreError> {
-        let reason = valid_reason(reason)?;
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction()?;
-        let was: String = transaction
-            .query_row(
-                "SELECT priority FROM tasks WHERE id = ?1 AND removed_at IS NULL",
-                [task_id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(TaskStoreError::NotFound)?;
-        if was == priority.to_string() {
-            return Ok(());
-        }
-        transaction.execute(
-            "UPDATE tasks SET priority = ?2, updated_at = unixepoch() WHERE id = ?1",
-            params![task_id.to_string(), priority.to_string()],
-        )?;
-        note(
-            &transaction,
-            task_id,
-            actor,
-            &format!("Priority changed from {was} to {priority}: {reason}"),
-        )?;
-        refresh(&transaction, now)?;
-        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
-        transaction.commit()?;
-        Ok(())
-    }
-
     /// Takes a task's placing away, so the ranking decides its place again.
     ///
     /// # Errors
@@ -364,7 +355,7 @@ impl TaskStore {
     }
 }
 
-fn valid_reason(reason: &str) -> Result<&str, TaskStoreError> {
+pub(crate) fn valid_reason(reason: &str) -> Result<&str, TaskStoreError> {
     let reason = reason.trim();
     if reason.is_empty() || reason.chars().count() > MAX_PLACING_REASON_CHARS {
         return Err(TaskStoreError::InvalidPlacingReason);
@@ -404,7 +395,7 @@ fn place(
     Ok(())
 }
 
-fn note(
+pub(crate) fn note(
     transaction: &Transaction<'_>,
     task_id: TaskId,
     actor: &TaskActivityActor,
@@ -436,7 +427,9 @@ pub(crate) fn rank_now(store: &TaskStore, now: i64) {
 mod tests {
     use std::collections::HashSet;
 
-    use swarm_domain::{NextMoveOwner, ProviderKind, ReadyTier, Task, WorkerId, WorkerSessionId};
+    use swarm_domain::{
+        ImportanceChange, NextMoveOwner, ProviderKind, ReadyTier, Task, WorkerId, WorkerSessionId,
+    };
 
     use super::*;
 
@@ -816,7 +809,11 @@ mod tests {
         rank(&store);
         assert_eq!(ids(&board(&store)), [first, second]);
         let set = |priority, reason: &str| {
-            store.set_task_priority(second, priority, &operator(), reason, now(&store))
+            let change = ImportanceChange {
+                priority: Some(priority),
+                ..ImportanceChange::default()
+            };
+            store.set_task_importance(second, change, &operator(), reason, now(&store))
         };
         let notes = || -> Vec<String> {
             store
@@ -842,6 +839,43 @@ mod tests {
             set(TaskPriority::Low, " "),
             Err(TaskStoreError::InvalidPlacingReason)
         ));
+    }
+
+    /// Seven days is counted on the operator's calendar, not on the Hive's
+    /// clock: near midnight the two disagree about what day it is.
+    #[test]
+    fn a_task_is_due_soon_by_the_operators_own_calendar() {
+        let store = TaskStore::in_memory().unwrap();
+        let high = ready(&store, "High", "high");
+        let dated = ready(&store, "Dated", "low");
+        let due = |on: &str| {
+            let change = ImportanceChange {
+                due_on: swarm_domain::FactChange::Set(on.parse().unwrap()),
+                ..ImportanceChange::default()
+            };
+            store
+                .set_task_importance(dated, change, &operator(), "The launch plan", 0)
+                .unwrap();
+        };
+        due("2026-12-19");
+        // 2026-12-12 03:00Z, which is still Dec 11 in New York.
+        let at = 1_797_044_400;
+        rank_now(&store, at);
+        assert_eq!(ids(&board(&store)), [dated, high]);
+        assert_eq!(
+            board(&store)[0].ready_order.as_ref().unwrap().reason,
+            "due Dec 19"
+        );
+        let zone = crate::NightWatchConfiguration::new(false, "America/New_York", 22 * 60, 7 * 60);
+        store.set_night_watch_configuration(&zone.unwrap()).unwrap();
+        rank_now(&store, at);
+        assert_eq!(ids(&board(&store)), [high, dated], "eight days away there");
+        rank_now(&store, at + DAY);
+        assert_eq!(ids(&board(&store)), [dated, high]);
+        // A date that moves takes the task with it.
+        due("2026-12-30");
+        rank_now(&store, at + DAY);
+        assert_eq!(ids(&board(&store)), [high, dated]);
     }
 
     /// Queen's hold on a task covers it until something about that task

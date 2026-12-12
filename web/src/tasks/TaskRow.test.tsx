@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import type { Task, Worker } from "../api";
 import TaskRow from "./TaskRow";
+import { dueDay } from "./taskImportance";
 
 afterEach(cleanup);
 
@@ -121,4 +122,23 @@ test("a Ready task says its place in its queue and why, or that it cannot start 
   cleanup();
   renderRow({ state: "ready", prerequisites: [{ task_id: "other", title: "Other", state: "active" } as never] });
   expect(screen.getByText("Cannot start yet · waits on 1 unfinished task")).toBeInTheDocument();
+});
+
+test("a row says its due date once: in its facts, or in its place in the queue (ADR 0263)", () => {
+  const importance = { due_on: "2027-01-20" };
+  const day = dueDay(importance.due_on);
+  expect(renderRow({ state: "blocked", importance }).row.getByText(`Due ${day}`)).toBeInTheDocument();
+  cleanup();
+  const ready_order = { place: 1, queue_place: 1, tier: "due_soon" as const, frees: 0, placed_by: null, reason: "due Jan 20" };
+  const { row } = renderRow({ state: "ready", importance, ready_order });
+  expect(row.getByText("1st in its queue · due Jan 20")).toBeInTheDocument();
+  expect(row.queryByText(`Due ${day}`)).not.toBeInTheDocument();
+  cleanup();
+  // Urgent work's line gives another reason, so the date still shows.
+  const urgent = { ...ready_order, tier: "urgent" as const, reason: "broken for people now" };
+  expect(renderRow({ state: "ready", importance, ready_order: urgent }).row.getByText(`Due ${day}`)).toBeInTheDocument();
+  cleanup();
+  // A proposal decides nothing, so the row does not show it.
+  renderRow({ importance: { proposed: { due_on: "2027-01-20", reason: "The plan", by: "Daisy", at: 1 } } });
+  expect(screen.queryByText(/^Due /)).not.toBeInTheDocument();
 });

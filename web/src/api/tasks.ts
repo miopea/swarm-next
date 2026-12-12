@@ -120,13 +120,25 @@ export type ReadyPlace = {
   place: number;
   /** Its place in its own queue: its worker's, or its shared repository's. */
   queue_place: number;
-  tier: "placed" | "urgent" | "waited_too_long" | "high" | "normal" | "low";
+  tier: "placed" | "urgent" | "due_soon" | "waited_too_long" | "high" | "normal" | "low";
   /** How many open tasks wait on it. */
   frees: number;
   /** Who placed this task itself, or null when the ranking decides. */
   placed_by: "operator" | "queen" | null;
   /** Why it stands there, in words. */
   reason: string;
+};
+
+/** Who a task matters to (ADR 0263). */
+export type TaskImpact = "broken_now" | "security" | "dated_launch" | "improvement" | "tidy_up";
+
+/** When a task is due and who it affects. The order reads only what is confirmed (ADR 0263). */
+export type TaskImportance = {
+  /** A day, as YYYY-MM-DD, in the operator's own time zone. */
+  due_on?: string | null;
+  impact?: TaskImpact | null;
+  /** What somebody proposed and nobody has answered. `by` is null when the operator's own record made it. */
+  proposed?: { due_on?: string | null; impact?: TaskImpact | null; reason: string; by: string | null; at: number } | null;
 };
 
 /** The board lanes of blocked work (ADR 0210, ADR 0240). "waiting_on_others" is the Waiting on tab. */
@@ -226,6 +238,8 @@ export type Task = {
   check?: TaskCheck | null;
   /** Its place in the order (ADR 0262). Absent until it is Ready and can start. */
   ready_order?: ReadyPlace | null;
+  /** When it is due and who it affects (ADR 0263). Absent while its record says neither. */
+  importance?: TaskImportance | null;
   /** The tasks its work was split into (ADR 0227). Absent on every other task. */
   split_into?: TaskSplitPiece[];
   prerequisites?: TaskPrerequisite[];
@@ -281,6 +295,9 @@ export type TaskDraftInput = {
 export type TaskUpdateInput = Partial<Omit<TaskDraftInput, "worker_id">> & {
   workspace?: string;
   operator_instruction?: string;
+  /** Null takes it off, and leaving it out keeps it (ADR 0263). */
+  due_on?: string | null;
+  impact?: TaskImpact | null;
 };
 export type TaskCreateInput = Omit<TaskDraftInput, "worker_id"> & { workspace: string };
 

@@ -23,8 +23,8 @@ This release has database updates: it adds the tables that hold the
 operator's recorded orders (schema 254), an order's kind and the spare
 worker limits (schema 255), which daily notices were written (schema 256),
 the ticket replies Queen posted (schema 257), what was undone (schema 258),
-and the order Ready work goes in (schema 259). Nothing already stored
-changes.
+the order Ready work goes in (schema 259), and due dates and who a task
+affects (schema 260). Nothing already stored changes.
 
 ### New features
 
@@ -94,6 +94,13 @@ changes.
   Ready task on the Tasks page says its place in its queue and why. You can
   drag one among the first ten places, put it first, or let Swarm decide its
   place again from its menu. Queen has to say why when she puts a task first.
+- A task can have a due date, and can say who it affects: broken for people
+  now, a security risk, needed for a launch, an improvement or tidying up.
+  Broken and security work goes with the urgent work, and work due within 7
+  days comes right after it, before anything that only waited. Whatever due
+  work waits on is due with it. Workers propose both with what shows it, and a
+  proposal counts only when you or Queen confirm it: open the task and press
+  Use it or Turn it down, or set the two fields yourself.
 
 ### Fixes
 

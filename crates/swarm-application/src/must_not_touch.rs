@@ -83,7 +83,7 @@ mod tests {
     };
     use swarm_persistence::{MustNotTouchChange, TaskStore};
 
-    use crate::{AgentPrincipal, ApplicationError, TaskService};
+    use crate::{AgentPrincipal, ApplicationError, TaskRequest, TaskService};
 
     fn owned(patterns: &[&str]) -> Vec<String> {
         patterns
@@ -138,6 +138,17 @@ mod tests {
         }
     }
 
+    fn request<'a>(title: &'a str, limits: &'a [String]) -> TaskRequest<'a> {
+        TaskRequest {
+            title,
+            description: "",
+            priority: TaskPriority::Normal,
+            workspace: "/workspace/petal",
+            must_not_touch: limits,
+            importance: None,
+        }
+    }
+
     #[test]
     fn the_filer_sets_patterns_when_filing_and_unusable_ones_file_nothing() {
         let hive = hive();
@@ -146,11 +157,7 @@ mod tests {
             .service
             .file_task(
                 hive.worker,
-                "Speed up the board",
-                "",
-                TaskPriority::Normal,
-                "/workspace/petal",
-                &owned(&["crates/swarm-terminal/**"]),
+                &request("Speed up the board", &owned(&["crates/swarm-terminal/**"])),
             )
             .unwrap();
         assert_eq!(
@@ -161,11 +168,7 @@ mod tests {
         let before = hive.store.list_tasks().unwrap().len();
         let refused = hive.service.file_task(
             hive.worker,
-            "Climbs out",
-            "",
-            TaskPriority::Normal,
-            "/workspace/petal",
-            &owned(&["../elsewhere/**"]),
+            &request("Climbs out", &owned(&["../elsewhere/**"])),
         );
         assert!(
             matches!(refused, Err(ApplicationError::Refused(reason)) if reason.contains("climbs out"))
@@ -185,11 +188,7 @@ mod tests {
             .service
             .file_task(
                 hive.queen,
-                "Scoped work",
-                "",
-                TaskPriority::Normal,
-                "/workspace/petal",
-                &owned(&["web/**", "packaging/**"]),
+                &request("Scoped work", &owned(&["web/**", "packaging/**"])),
             )
             .unwrap();
         hive.store
@@ -261,11 +260,7 @@ mod tests {
             .service
             .file_task(
                 hive.queen,
-                "Scoped",
-                "",
-                TaskPriority::Normal,
-                "/workspace/petal",
-                &owned(&["crates/swarm-terminal/**"]),
+                &request("Scoped", &owned(&["crates/swarm-terminal/**"])),
             )
             .unwrap();
         let commits = [

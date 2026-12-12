@@ -50,6 +50,8 @@ pub use check_gate::{CheckGateSetting, CiCandidate};
 mod conversation_rotations;
 pub use conversation_rotations::{ConversationRotation, RotationHold};
 mod reported_conversations;
+mod task_importance;
+pub use task_importance::UnansweredImportance;
 mod task_intake;
 pub use task_intake::{IntakeFiling, OpenTaskTitle};
 mod github_asks;
@@ -64,7 +66,7 @@ pub use github_reviews::{
     GithubReviewVerdict, MAX_GITHUB_REVIEW_COMMENT_CHARS,
 };
 pub use independent_checks::{IndependentCheckRecording, IndependentCheckResult};
-pub use must_not_touch::MustNotTouchChange;
+pub use must_not_touch::{MustNotTouchChange, TaskFiling};
 pub use workspace_correction::WorkspaceCorrection;
 mod permission_prompts;
 mod queen_grants;
@@ -644,7 +646,9 @@ const QUEEN_TICKET_UPDATES_SCHEMA_MARKER: i64 = 257;
 const QUEEN_UNDOS_SCHEMA_MARKER: i64 = 258;
 /// Where each Ready task stands, and what somebody put first (ADR 0262).
 const READY_ORDER_SCHEMA_MARKER: i64 = 259;
-const CURRENT_SCHEMA_VERSION: i64 = READY_ORDER_SCHEMA_MARKER;
+/// When a task is due and who it affects (ADR 0263).
+const TASK_IMPORTANCE_SCHEMA_MARKER: i64 = 260;
+const CURRENT_SCHEMA_VERSION: i64 = TASK_IMPORTANCE_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1301,7 +1305,7 @@ pub enum TaskStoreError {
     ProviderConversationUnavailable,
     #[error("task order must contain every open task exactly once")]
     InvalidTaskOrder,
-    #[error("say in 1 to 500 characters why this task goes where you put it")]
+    #[error("say why in 1 to 500 characters")]
     InvalidPlacingReason,
     #[error(
         "only Ready or Blocked work has a place in the order; this task is a draft, has started or is closed"
@@ -2778,7 +2782,10 @@ impl TaskStore {
                    -- Where a Ready task stands, and why (ADR 0262). Index 35,
                    -- appended last for the same reason.
                    (SELECT ranked.details FROM ready_places ranked
-                    WHERE ranked.task_id = t.id AND t.state = 'ready')
+                    WHERE ranked.task_id = t.id AND t.state = 'ready'),
+                   -- When it is due and who it affects (ADR 0263). Index 36,
+                   -- appended last for the same reason.
+                   ", crate::task_importance::importance_json!("t"), "
             FROM tasks t
             LEFT JOIN task_assignments a
               ON a.task_id = t.id AND a.released_at IS NULL
@@ -3260,6 +3267,8 @@ impl TaskStore {
             && update.priority.is_none()
             && update.workspace.is_none()
             && update.operator_instruction.is_none()
+            && update.due_on.is_keep()
+            && update.impact.is_keep()
         {
             return Err(TaskStoreError::EmptyTaskDetailsUpdate);
         }
@@ -3324,6 +3333,18 @@ impl TaskStore {
              VALUES (?1, 'details_updated', ?2, ?3)",
             params![id.to_string(), actor.kind.to_string(), actor.id.as_deref()],
         )?;
+        let said = task_importance::change_facts(
+            &transaction,
+            id,
+            swarm_domain::ImportanceChange {
+                priority: None,
+                due_on: update.due_on,
+                impact: update.impact,
+            },
+        )?;
+        if !said.is_empty() {
+            ready_order::note(&transaction, id, actor, &said.join(". "))?;
+        }
         insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
         transaction.commit()?;
         drop(connection);
@@ -3785,6 +3806,14 @@ impl TaskStore {
             params![id.to_string(), target.to_string(), block_deadline],
         )?;
         ready_order::end_placing(&transaction, id, target)?;
+        if current == TaskState::Draft
+            && matches!(
+                target,
+                TaskState::Ready | TaskState::Active | TaskState::Blocked
+            )
+        {
+            task_importance::confirm_with_the_draft(&transaction, id, actor)?;
+        }
         if matches!(target, TaskState::Completed | TaskState::Abandoned) {
             decisions::withdraw_command_requests_of_closed_task(&transaction, id)?;
         }
@@ -5547,6 +5576,13 @@ fn migrate_daily_notice_schema_steps(
         // Empty: the first delivery pass ranks the Ready work, and no placing
         // was recorded as one before this step.
         crate::ready_order::migrate_ready_order(transaction, READY_ORDER_SCHEMA_MARKER)?;
+    }
+    if schema_version < TASK_IMPORTANCE_SCHEMA_MARKER {
+        // Empty: no task had either fact before this step, only its text.
+        crate::task_importance::migrate_task_importance(
+            transaction,
+            TASK_IMPORTANCE_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -8017,6 +8053,11 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
                     Box::new(error),
                 )
             })?,
+        // Index 36 (ADR 0263).
+        importance: row
+            .get::<_, Option<String>>(36)?
+            .map(|json| task_importance::importance_from(&json, 36))
+            .transpose()?,
         wait,
         outcome_delivery_state: outcome_delivery_state
             .map(|value| TaskOutcomeDeliveryState::from_str(&value))
@@ -12432,6 +12473,13 @@ mod tests {
             undo_sql: "DROP TABLE ready_places; DROP TABLE task_placings;",
             probe_sql: "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table'
                 AND name IN ('ready_places', 'task_placings')",
+        },
+        SchemaStep {
+            table: "task_importance",
+            artifact: "",
+            undo_sql: "DROP TABLE task_importance;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'task_importance')",
         },
     ];
 

@@ -1380,6 +1380,7 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
 .task-row-priority { grid-area: priority; justify-self: end; }
 .task-row-facts { grid-area: facts; display: flex; gap: 2px 12px; color: var(--quiet); font-size: .72rem; white-space: nowrap; }
 .task-row-repository { color: var(--muted); font-weight: 650; }
+.task-row-due { color: var(--ink); font-weight: 650; }
 .task-row-wait { grid-area: wait; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--muted); font-size: .76rem; }
 .task-row-wait > span { min-width: 0; overflow-wrap: anywhere; }
 .task-row-wait .task-waiting-on-you { min-height: 24px; }
@@ -2220,7 +2221,7 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 .task-detail-description { margin: 0; color: var(--text); line-height: 1.58; white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-detail-editor section:first-child { display: grid; gap: 7px; }
 .task-detail-editor textarea { min-height: 8rem; resize: vertical; }
-.task-detail-editor select { max-width: 16rem; }
+.task-detail-editor select, .task-detail-editor input[type="date"] { max-width: 16rem; }
 /* The task view's status control (ADR 0239). Closed, it is a row between the
    summary and the brief, which keeps the row that scrolls. Open, it takes that
    row and the brief and its footer step aside until it closes. */
@@ -2262,6 +2263,8 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 .task-fields-main, .task-fields-side { display: grid; align-content: start; gap: 5px; min-width: 0; }
 .task-fields-form label { font-size: .74rem; font-weight: 700; }
 .task-fields-form textarea { min-height: 5.5rem; resize: vertical; }
+.task-proposal { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; font-size: .8rem; }
+.task-proposal p { flex: 1 1 100%; margin: 0; overflow-wrap: anywhere; }
 .task-fields-form .task-detail-save-error, .task-fields-actions { grid-column: 1 / -1; }
 .task-fields-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 @container task-board (max-width: 760px) {

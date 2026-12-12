@@ -11,8 +11,8 @@ use std::str::FromStr as _;
 
 use rusqlite::params;
 use swarm_domain::{
-    IntakeSource, RecommendedWorker, Task, TaskActivityActor, TaskId, TaskIntake, TaskPriority,
-    TaskState, WorkerId,
+    IntakeSource, ProposedImportance, RecommendedWorker, Task, TaskActivityActor, TaskId,
+    TaskIntake, TaskPriority, TaskState, WorkerId,
 };
 
 use crate::{CONNECTION_WORKSPACE, TaskStore, TaskStoreError, insert_draft, task_from_row};
@@ -57,6 +57,8 @@ pub struct IntakeFiling<'a> {
     pub workspace: Option<&'a str>,
     pub recommended_worker: Option<WorkerId>,
     pub source: &'a IntakeSource,
+    /// What the tool proposes about its due date and who it affects (ADR 0263).
+    pub importance: Option<&'a ProposedImportance>,
 }
 
 /// An open task as an outside tool's search reads it: no description.
@@ -110,6 +112,14 @@ impl TaskStore {
                 filing.source.requested_by,
             ],
         )?;
+        if let Some(proposal) = filing.importance {
+            let created_at: i64 = transaction.query_row(
+                "SELECT created_at FROM tasks WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )?;
+            crate::task_importance::propose(&transaction, id, proposal, actor, created_at)?;
+        }
         transaction.commit()?;
         drop(connection);
         self.get_task(id)
@@ -254,6 +264,7 @@ mod tests {
             workspace,
             recommended_worker,
             source,
+            importance: None,
         }
     }
 

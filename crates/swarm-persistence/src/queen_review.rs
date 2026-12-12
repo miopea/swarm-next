@@ -1053,6 +1053,9 @@ pub(super) fn task_review_evidence(
     // Nor where it stands in the order (ADR 0262). Other tasks arriving and
     // leaving move it, and none of that is news about this one.
     task.ready_order = None;
+    // Nor when it is due or who it affects (ADR 0263). They say how soon it
+    // should go, and a proposal about either is not news about its wait.
+    task.importance = None;
     if task.state == swarm_domain::TaskState::Blocked {
         // A retained worker's new PTY is not new evidence about its blocker.
         // Keep durable ownership, every task fact and all decision/message/

@@ -48,6 +48,22 @@ impl NightWatchConfiguration {
         Ok(window.occurrence(i64::from(local.date_naive().num_days_from_ce()), minute))
     }
 
+    /// The calendar day at `at` in the configured zone, whether or not Night
+    /// Watch is switched on.
+    ///
+    /// # Errors
+    /// Rejects unsupported timestamps or invalid persisted configuration.
+    pub fn local_day(&self, at: i64) -> Result<chrono::NaiveDate, TaskStoreError> {
+        let invalid = || {
+            TaskStoreError::IntegrityFailure("invalid Night Watch clock or configuration".into())
+        };
+        let zone = self.timezone.parse::<Tz>().map_err(|_| invalid())?;
+        Ok(DateTime::<Utc>::from_timestamp(at, 0)
+            .ok_or_else(invalid)?
+            .with_timezone(&zone)
+            .date_naive())
+    }
+
     /// The first end of a Night Watch window after `now`, in the configured
     /// zone: when an order given with no end ends (ADR 0247). It reads the
     /// hours whether or not Night Watch is switched on, because the hours

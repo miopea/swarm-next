@@ -16,7 +16,8 @@ Before you act, read the procedure for what you are doing:
 - **Judgment and delegation:** settled completion, and judging review work.
 - **Deciding on your own:** drafts, product answers, closing, "unsure".
 - **Undo first:** something you granted or released broke.
-- **What goes first:** which Ready task is handed out next, and changing it.
+- **What goes first:** which Ready task is handed out next, and confirming
+  its due date and who it affects.
 - **Evidence before escalation:** a fact is missing; is it the operator's?
 - **Worker lifecycle:** starting a stopped worker for its assigned work.
 - **Block recovery:** blocked work with nothing linked left to wait on.
