@@ -1148,7 +1148,11 @@ struct AgentMcp {
 /// external condition also holds merged work in Awaiting release, as it has
 /// since ADR 0251. A session holding the older text reads the same in Queen's
 /// procedures.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 77;
+/// 78: wording only (ADR 0282). `swarm_transition_task` gives the Check line its
+/// fourth part, "Stays with me:", and `swarm_assign_task` says that a pin holds
+/// on a Check and that Ready work nobody has started returns to Shared. A
+/// session holding the older text files a Check any worker may be given.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 78;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
