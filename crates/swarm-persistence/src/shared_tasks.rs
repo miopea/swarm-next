@@ -26,6 +26,8 @@ use crate::{TaskStore, TaskStoreError, assign_task_within, insert_control_room_e
 
 /// The longest reason a pin may carry, in characters.
 pub const MAX_PIN_REASON_CHARS: usize = 500;
+// A Check's reason to stay with its worker is kept as a pin's (ADR 0282).
+const _: () = assert!(swarm_domain::MAX_CHECK_STAYS_CHARS <= MAX_PIN_REASON_CHARS);
 
 /// Hand-overs one pass may make. A pass makes at most one per worker, and each
 /// worker it gives a task to holds Ready work afterwards, so the loop ends by
@@ -301,8 +303,9 @@ impl TaskStore {
     /// Routes a task as Queen or the operator named it (ADR 0198, Decision 6).
     ///
     /// With a pin reason the task goes to the named worker alone, where a pin
-    /// holds (ADR 0200): the operator chose it, or the repository's workers
-    /// are not all the same kind. Otherwise, where that worker's repository is
+    /// holds: the operator chose it, the repository's workers are not all the
+    /// same kind (ADR 0200), or the task is a Check, which can need what the
+    /// worker that did the work has (ADR 0282). Otherwise, where that worker's repository is
     /// shared and the task is untouched, it becomes Shared, and a pin Queen
     /// asked for is reported as declined. Anything else is assigned as before.
     ///
@@ -324,23 +327,12 @@ impl TaskStore {
             Some(mark) => {
                 actor.kind == TaskActivityActorKind::Operator
                     || workers_differ_in_kind(&transaction, &mark.repository)?
+                    || is_check(&transaction, id)?
             }
             None => false,
         };
         let routing = if let (Some(reason), true) = (pin_reason, pin_holds) {
-            let worker = worker_name(&transaction, worker_id)?;
-            let sequence = assign_task_within(
-                &transaction,
-                id,
-                worker_id,
-                actor,
-                &format!("Pinned to {worker}: {reason}"),
-            )?;
-            transaction.execute(
-                "INSERT INTO task_routes (activity_sequence, task_id, route, worker_id, reason)
-                 VALUES (?1, ?2, 'pinned', ?3, ?4)",
-                params![sequence, id.to_string(), worker_id.to_string(), reason],
-            )?;
+            pin_within(&transaction, id, worker_id, actor, reason)?;
             TaskRouting::Pinned {
                 reason: reason.to_owned(),
             }
@@ -364,7 +356,8 @@ impl TaskStore {
     /// Settles shared work for one delivery pass (ADR 0198, Decisions 9 to 14).
     ///
     /// First a handed-over task whose worker stopped before starting it
-    /// returns to Shared, and so does untouched work Queen pinned (ADR 0200).
+    /// returns to Shared, and so does every other Ready task nobody has
+    /// started that one worker holds without a reason (ADR 0282).
     /// Ready work nobody holds is routed by its repository (ADR 0201), so what
     /// it shares is handed over in the same pass. Then each Shared Ready task,
     /// in ranked order (ADR 0262), goes to the first of its repository's
@@ -383,7 +376,7 @@ impl TaskStore {
         resting: &HashSet<WorkerSessionId>,
     ) -> Result<SharedWorkPass, TaskStoreError> {
         let mut returned = self.return_untouched_work_of_stopped_workers()?;
-        returned.extend(self.return_queens_pins_on_untouched_work()?);
+        returned.extend(self.return_held_work_nobody_started()?);
         let routed = self.route_unheld_ready_work()?;
         let mut pass = SharedWorkPass {
             returned,
@@ -570,72 +563,41 @@ impl TaskStore {
         Ok(returned)
     }
 
-    /// ADR 0200: untouched work Queen pinned to one worker returns to its
-    /// repository's shared work once every worker there is the same kind, so
-    /// none of them can lack what the pin was for. Ready and Blocked work both
-    /// return, Blocked with its wait, which brings it back Ready and Shared.
-    /// The operator's own pin stays, and so does started work.
-    fn return_queens_pins_on_untouched_work(&self) -> Result<Vec<TaskId>, TaskStoreError> {
+    /// ADR 0282: in a shared repository, Ready work nobody has started is
+    /// shared, whatever gave it to one worker: an assignment from before work
+    /// was shared, a Check for the worker that did the work, a follow-up, or a
+    /// block that worker put on it before starting. `HeldUnstarted::returns`
+    /// says what stays.
+    ///
+    /// Blocked work keeps its holder until it is Ready again, so whoever
+    /// blocked it still answers for the block. Queen's pins are the exception:
+    /// they return Blocked too, with their wait (ADR 0200).
+    fn return_held_work_nobody_started(&self) -> Result<Vec<TaskId>, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let candidates = {
-            let mut statement = transaction.prepare(concat!(
-                "SELECT t.id, t.assigned_worker_id, profile.repository, profile.name
-                 FROM tasks t
-                 JOIN task_routes route ON route.task_id = t.id AND route.route = 'pinned'
-                   AND route.worker_id = t.assigned_worker_id
-                   AND route.activity_sequence = (SELECT max(entry.sequence) FROM task_activity entry
-                       WHERE entry.task_id = t.id AND entry.kind IN ('assigned', 'unassigned'))
-                 JOIN task_activity pin ON pin.sequence = route.activity_sequence
-                   AND pin.actor_kind <> 'operator'
-                 JOIN worker_profiles profile ON profile.id = t.assigned_worker_id AND ",
-                sharer!("profile"),
-                " WHERE t.state IN ('ready', 'blocked') AND t.removed_at IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM task_activity started
-                       WHERE started.task_id = t.id AND started.kind = 'state_changed'
-                         AND started.to_state IN ('active', 'review', 'awaiting_release'))
-                   AND (SELECT count(*) FROM worker_profiles other
-                        WHERE other.repository = profile.repository AND ",
-                sharer!("other"),
-                ") >= 2
-                   AND (SELECT count(DISTINCT other.provider) FROM worker_profiles other
-                        WHERE other.repository = profile.repository AND ",
-                sharer!("other"),
-                ") = 1
-                 ORDER BY t.position, t.id
-                 LIMIT ?1"
-            ))?;
-            statement
-                .query_map([MAX_HAND_OVERS_PER_PASS], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let mut returned = Vec::with_capacity(candidates.len());
-        for (task_id, holder, repository, worker) in candidates {
-            let id = parse_task_id(&task_id)?;
-            release_pinned_holder(&transaction, id, &holder)?;
+        let held = held_unstarted_work(&transaction)?;
+        let mut returned = Vec::new();
+        for (held, why) in held
+            .iter()
+            .filter_map(|held| Some((held, held.returns()?)))
+            .take(MAX_HAND_OVERS_PER_PASS)
+        {
+            let id = parse_task_id(&held.task_id)?;
+            release_pinned_holder(&transaction, id, &held.holder)?;
             transaction.execute(
                 "UPDATE tasks SET assigned_worker_id = NULL, shared_repository = ?2,
                      updated_at = unixepoch()
                  WHERE id = ?1",
-                params![task_id, repository],
+                params![held.task_id, held.repository],
             )?;
-            let label = repository_label(&repository);
             transaction.execute(
                 "INSERT INTO task_activity (task_id, kind, actor_kind, note)
                  VALUES (?1, 'unassigned', 'system', ?2)",
                 params![
-                    task_id,
+                    held.task_id,
                     format!(
-                        "Returned to the shared work of {label}: untouched work is no longer \
-                         pinned to {worker}. Every worker of {label} is the same kind, so any of \
-                         them can take it (ADR 0200)."
+                        "Returned to the shared work of {}: {why}",
+                        repository_label(&held.repository)
                     )
                 ],
             )?;
@@ -664,6 +626,151 @@ impl TaskStore {
             .optional()?
             .unwrap_or(false))
     }
+}
+
+/// A task nobody has started that one worker of a shared repository holds, and
+/// how it came to hold it: Ready, or Blocked behind a pin.
+struct HeldUnstarted {
+    task_id: String,
+    holder: String,
+    holder_name: String,
+    repository: String,
+    state: String,
+    /// What the latest routing line meant, where that is kept.
+    route: Option<String>,
+    /// Who made that line.
+    routed_by: Option<String>,
+    /// Whether it has moved since, such as into a block and back.
+    moved_since: bool,
+    /// Whether a pin Queen or a Check's own line made still holds: its
+    /// repository's workers run more than one kind of provider, or it is a
+    /// Check.
+    pin_holds: bool,
+    /// Whether its holder is at work on another task.
+    holder_is_busy: bool,
+}
+
+impl HeldUnstarted {
+    /// Why it goes back to its repository's shared work, or `None` when its
+    /// holder keeps it. Four things keep it (ADR 0282):
+    ///
+    /// - the operator chose the worker;
+    /// - Queen pinned it where the workers differ in kind (ADR 0200);
+    /// - it is a Check whose pin says what only that worker has;
+    /// - Swarm has just handed it over, and the worker is about to start it.
+    fn returns(&self) -> Option<String> {
+        let label = repository_label(&self.repository);
+        let worker = &self.holder_name;
+        if self.routed_by.as_deref() == Some("operator") {
+            return None;
+        }
+        match self.route.as_deref() {
+            Some("pinned") if self.pin_holds => None,
+            Some("pinned") => Some(format!(
+                "untouched work is no longer pinned to {worker}. Every worker of {label} is the \
+                 same kind, so any of them can take it (ADR 0200)."
+            )),
+            _ if self.state != "ready" => None,
+            Some("handed_over") if !self.moved_since => self.holder_is_busy.then(|| {
+                format!(
+                    "{worker} started other work before it, so whoever is free takes it (ADR 0282)."
+                )
+            }),
+            _ => Some(format!(
+                "nobody has started it, so it does not wait for {worker} alone (ADR 0282)."
+            )),
+        }
+    }
+}
+
+/// Every task [`HeldUnstarted`] describes, in board order.
+fn held_unstarted_work(
+    transaction: &rusqlite::Transaction<'_>,
+) -> Result<Vec<HeldUnstarted>, TaskStoreError> {
+    let mut statement = transaction.prepare(concat!(
+        "SELECT t.id, t.assigned_worker_id, profile.name, profile.repository, t.state,
+                route.route, routed.actor_kind,
+                EXISTS (SELECT 1 FROM task_activity moved
+                    WHERE moved.task_id = t.id AND moved.kind = 'state_changed'
+                      AND moved.sequence > routed.sequence),
+                EXISTS (SELECT 1 FROM task_checks chk WHERE chk.task_id = t.id)
+                OR (SELECT count(DISTINCT other.provider) FROM worker_profiles other
+                 WHERE other.repository = profile.repository AND ",
+        sharer!("other"),
+        ") > 1,
+                EXISTS (SELECT 1 FROM tasks busy
+                    WHERE busy.assigned_worker_id = t.assigned_worker_id
+                      AND busy.state = 'active' AND busy.removed_at IS NULL)
+         FROM tasks t
+         JOIN worker_profiles profile ON profile.id = t.assigned_worker_id AND ",
+        sharer!("profile"),
+        " LEFT JOIN task_activity routed ON routed.sequence = (
+             SELECT max(entry.sequence) FROM task_activity entry
+             WHERE entry.task_id = t.id AND entry.kind IN ('assigned', 'unassigned'))
+         LEFT JOIN task_routes route ON route.activity_sequence = routed.sequence
+           AND route.worker_id = t.assigned_worker_id
+         WHERE t.removed_at IS NULL
+           AND (t.state = 'ready' OR (t.state = 'blocked' AND route.route = 'pinned'))
+           AND NOT EXISTS (SELECT 1 FROM task_activity started
+               WHERE started.task_id = t.id AND started.kind = 'state_changed'
+                 AND started.to_state IN ('active', 'review', 'awaiting_release'))
+           AND (SELECT count(*) FROM worker_profiles other
+                WHERE other.repository = profile.repository AND ",
+        sharer!("other"),
+        ") >= 2
+         ORDER BY t.position, t.id"
+    ))?;
+    statement
+        .query_map([], |row| {
+            Ok(HeldUnstarted {
+                task_id: row.get(0)?,
+                holder: row.get(1)?,
+                holder_name: row.get(2)?,
+                repository: row.get(3)?,
+                state: row.get(4)?,
+                route: row.get(5)?,
+                routed_by: row.get(6)?,
+                moved_since: row.get(7)?,
+                pin_holds: row.get(8)?,
+                holder_is_busy: row.get(9)?,
+            })
+        })?
+        .collect::<Result<_, _>>()
+        .map_err(Into::into)
+}
+
+/// Gives a task to one worker alone, with the reason on its card and in its
+/// history (ADR 0198). Whether a pin holds is its caller's to say.
+pub(crate) fn pin_within(
+    transaction: &rusqlite::Transaction<'_>,
+    id: TaskId,
+    worker_id: WorkerId,
+    actor: &TaskActivityActor,
+    reason: &str,
+) -> Result<(), TaskStoreError> {
+    let worker = worker_name(transaction, worker_id)?;
+    let sequence = assign_task_within(
+        transaction,
+        id,
+        worker_id,
+        actor,
+        &format!("Pinned to {worker}: {reason}"),
+    )?;
+    transaction.execute(
+        "INSERT INTO task_routes (activity_sequence, task_id, route, worker_id, reason)
+         VALUES (?1, ?2, 'pinned', ?3, ?4)",
+        params![sequence, id.to_string(), worker_id.to_string(), reason],
+    )?;
+    Ok(())
+}
+
+/// Whether the task is a Check (ADR 0222).
+fn is_check(connection: &rusqlite::Connection, id: TaskId) -> Result<bool, TaskStoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_checks WHERE task_id = ?1)",
+        [id.to_string()],
+        |row| row.get(0),
+    )?)
 }
 
 /// Whether a repository's counting workers run more than one kind of
@@ -1735,7 +1842,8 @@ mod tests {
         task
     }
 
-    /// A Ready task `worker` holds itself, beside its repository's shared work.
+    /// A Ready task `worker` holds itself, beside its repository's shared work:
+    /// the operator chose it, so it stays though nobody has started it.
     fn own_task(
         store: &TaskStore,
         worker: &swarm_domain::WorkerProfile,
@@ -1743,7 +1851,9 @@ mod tests {
         priority: &str,
     ) -> swarm_domain::Task {
         let task = ready_at(store, title, priority);
-        store.assign_task_to_worker(task.id, worker.id).unwrap();
+        store
+            .assign_task_to_worker_as(task.id, worker.id, &TaskActivityActor::operator())
+            .unwrap();
         task
     }
 
@@ -2057,6 +2167,192 @@ mod tests {
             );
             assert_eq!(shared_repository(&store, task), None);
         }
+    }
+
+    /// ADR 0282: whoever gave it to one worker, Ready work nobody has started
+    /// goes to whoever is free. Work already started stays, and so does what
+    /// the operator chose a worker for.
+    #[test]
+    fn ready_work_nobody_started_is_shared_whoever_assigned_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let assigned = |title: &str, actor: &TaskActivityActor| {
+            let task = ready_task(&store, title);
+            store
+                .assign_task_to_worker_as(task.id, family.first.id, actor)
+                .unwrap();
+            task.id
+        };
+        let by_queen = assigned("Assigned before work was shared", &family.queen);
+        let by_swarm = assigned("A follow-up Swarm filed", &TaskActivityActor::system());
+        let chosen = assigned("The operator's pick", &TaskActivityActor::operator());
+        let begun = assigned("Begun and set aside", &family.queen);
+        for state in [TaskState::Active, TaskState::Ready] {
+            store.transition_task(begun, state).unwrap();
+        }
+        let second = live(&store, &family.second);
+
+        let pass = store
+            .settle_shared_work(1, &HashSet::from([second]))
+            .unwrap();
+
+        assert_eq!(pass.returned, [by_queen, by_swarm]);
+        assert_eq!(
+            pass.handed_over,
+            [(by_queen, family.second.id)],
+            "the free worker has it in the same pass"
+        );
+        assert_eq!(
+            last_note(&store, by_swarm),
+            "Returned to the shared work of petal: nobody has started it, so it does not wait \
+             for Petal alone (ADR 0282)."
+        );
+        for kept in [chosen, begun] {
+            assert_eq!(
+                store.get_task(kept).unwrap().assigned_worker_id,
+                Some(family.first.id)
+            );
+        }
+        let again = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert!(
+            again.returned.is_empty(),
+            "a hand-over is not taken back: {again:?}"
+        );
+    }
+
+    /// ADR 0282: a worker that blocks work before starting it answers for the
+    /// block, and the work is everybody's once it is Ready again.
+    #[test]
+    fn a_task_blocked_before_anybody_started_it_comes_back_ready_as_shared() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let task = ready_task(&store, "Handed over, then blocked").id;
+        store
+            .route_task_as(task, family.first.id, None, &family.queen)
+            .unwrap();
+        store
+            .settle_shared_work(1, &HashSet::from([first]))
+            .unwrap();
+        park_for_two_days(&store, task);
+        assert!(
+            store
+                .settle_shared_work(1, &HashSet::new())
+                .unwrap()
+                .returned
+                .is_empty()
+        );
+        assert_eq!(
+            store.get_task(task).unwrap().assigned_worker_id,
+            Some(family.first.id),
+            "whoever blocked it keeps it while it is Blocked"
+        );
+
+        let in_three_days = now(&store) + 3 * 86_400;
+        assert_eq!(
+            store.resume_cleared_waits(in_three_days).unwrap().resumed,
+            [task]
+        );
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert_eq!(pass.returned, [task]);
+        assert!(store.task_is_shared(task).unwrap());
+        assert_eq!(queued_briefings(&store, task), 0, "nobody is briefed on it");
+    }
+
+    /// ADR 0282: a hand-over holds while its worker is about to start. Once
+    /// that worker starts something else, the task goes to whoever is free.
+    #[test]
+    fn a_handed_over_task_returns_when_its_worker_starts_other_work_first() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let task = shared_task(&store, &family, "Handed over", "normal").id;
+        store
+            .settle_shared_work(now(&store), &HashSet::from([first]))
+            .unwrap();
+        let other = own_task(&store, &family.first, "A review that came back", "normal").id;
+        store.transition_task(other, TaskState::Active).unwrap();
+        let second = live(&store, &family.second);
+
+        let pass = store
+            .settle_shared_work(now(&store), &HashSet::from([second]))
+            .unwrap();
+
+        assert_eq!(pass.returned, [task]);
+        assert_eq!(pass.handed_over, [(task, family.second.id)]);
+        let history = store.list_task_activity(task, 20).unwrap().events;
+        assert!(
+            history.iter().any(|entry| entry.note
+                == "Returned to the shared work of petal: Petal started other work before it, \
+                    so whoever is free takes it (ADR 0282)."),
+            "{history:?}"
+        );
+    }
+
+    /// ADR 0282: a due Check goes to any worker of its repository, unless its
+    /// own line says what only the first one has, or Queen pins it.
+    #[test]
+    fn a_due_check_is_shared_unless_it_says_why_it_stays() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        live(&store, &family.first);
+        let check_of = |title: &str, stays: &str| {
+            let task = ready_task(&store, title).id;
+            store.assign_task_to_worker(task, family.first.id).unwrap();
+            store.transition_task(task, TaskState::Active).unwrap();
+            store
+                .transition_task_with_note(
+                    task,
+                    TaskState::Review,
+                    &format!(
+                        "Check: the live strings\nAfter: at once from the development \
+                         deployment\nPass when: 22 of 22 match{stays}"
+                    ),
+                )
+                .unwrap();
+            store
+                .record_task_deployment(task, "development", "abc", now(&store))
+                .unwrap();
+            store
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT task_id FROM task_checks WHERE checks_task_id = ?1",
+                    [task.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+                .parse::<swarm_domain::TaskId>()
+                .unwrap()
+        };
+        let anyones = check_of("Anybody can read it", "");
+        let signed_in = check_of(
+            "Needs a sign-in",
+            "\nStays with me: the signed-in browser profile",
+        );
+        let queens = check_of("Queen keeps it", "");
+        let (_, routing) = store
+            .route_task_as(
+                queens,
+                family.first.id,
+                Some("its saved recordings"),
+                &family.queen,
+            )
+            .unwrap();
+        assert!(matches!(routing, TaskRouting::Pinned { .. }), "{routing:?}");
+
+        store.resume_cleared_waits(now(&store)).unwrap();
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+
+        assert_eq!(pass.returned, [anyones]);
+        for kept in [signed_in, queens] {
+            let task = store.get_task(kept).unwrap();
+            assert_eq!(task.state, TaskState::Ready);
+            assert_eq!(task.assigned_worker_id, Some(family.first.id));
+        }
+        let pins = store.task_route_marks().unwrap().pins;
+        assert_eq!(pins[&signed_in].reason, "the signed-in browser profile");
+        assert_eq!(pins[&queens].reason, "its saved recordings");
     }
 
     /// ADR 0200: returning a pin releases only what binds the task to its

@@ -4,9 +4,11 @@
 //! A Check task is an ordinary task for the worker who finished the work. It
 //! waits Blocked with no date until the deployment is recorded, then on a
 //! date wait for the deployment plus its After, so the return-at-a-date path
-//! hands it back. Its own handoff closes it: Swarm records the result and an
-//! empty commit report, and the sweep that settles work which built nothing
-//! completes it. A failed check also files a follow-up for the same worker.
+//! hands it back. Where several workers share the repository it then goes to
+//! any of them, unless it says what only the first one has (ADR 0282). Its own
+//! handoff closes it: Swarm records the result and an empty commit report, and
+//! the sweep that settles work which built nothing completes it. A failed check
+//! also files a follow-up for the worker that read it.
 //!
 //! A check whose bar is a count read at one moment is due at its deployment
 //! (ADR 0233): filed so with "After: at once", or handed in early by restating
@@ -540,13 +542,25 @@ pub(crate) fn file(
         ],
     )?;
     if let Some(worker) = origin.worker {
-        assign_task_within(
-            transaction,
-            id,
-            worker,
-            &TaskActivityActor::system(),
-            "The worker that finished the work it checks.",
-        )?;
+        // Where others share the repository, the one who did the work keeps it
+        // only for a reason (ADR 0282).
+        if let Some(why) = &request.stays_because {
+            crate::shared_tasks::pin_within(
+                transaction,
+                id,
+                worker,
+                &TaskActivityActor::system(),
+                why,
+            )?;
+        } else {
+            assign_task_within(
+                transaction,
+                id,
+                worker,
+                &TaskActivityActor::system(),
+                "The worker that finished the work it checks.",
+            )?;
+        }
     }
     let when = if at_once {
         format!("due at the {environment} deployment")
@@ -599,7 +613,7 @@ fn describe(title: &str, checked: TaskId, request: &CheckRequest) -> String {
          Read: <what you read, with its numbers>\n\
          Pass when: {pass_when}\n\
          Result: pass or fail\n\n\
-         A pass closes it. A fail closes it too, and files a follow-up for you linked to that task.",
+         A pass closes it. A fail closes it too, and files a follow-up linked to that task.",
         what = request.what,
         pass_when = request.pass_when,
     )
