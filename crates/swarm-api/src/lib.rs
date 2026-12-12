@@ -2508,27 +2508,44 @@ impl AppState {
         if !review_first {
             self.deliver_queen_automation(store, client).await;
         }
+        // This morning's notices of what waits on the operator and what Queen
+        // did, once each (ADR 0256).
+        if let Err(error) = store.post_daily_notices(unix_timestamp()) {
+            tracing::warn!(message = %error, "the daily notices could not be posted");
+        }
+        self.set_next_coordination_deadline(store);
+        true
+    }
+
+    /// The next moment the coordination pass must run whatever else happens:
+    /// a pacing cooldown's end (ADR 0140), Queen's next card limit (ADR 0249)
+    /// or the daily notices (ADR 0256).
+    fn set_next_coordination_deadline(&self, store: &TaskStore) {
         // Anything a pacing cooldown held back above goes when the cooldown
         // ends, not whenever the next call or tick happens to come (ADR 0140).
         // So does the moment Queen's limit passes on a card still hers
-        // (ADR 0249): the hand-on above runs at it, not at the next tick.
+        // (ADR 0249): the hand-on above runs at it, not at the next tick. So
+        // do the daily notices, at the end of Night Watch (ADR 0256).
         let now = unix_timestamp();
         match (
             store.next_coordination_cooldown_end(now),
             store.next_queen_card_limit(now),
+            store.next_daily_notices_at(now),
         ) {
-            (Ok(cooldown), Ok(limit)) => {
+            (Ok(cooldown), Ok(limit), Ok(notices)) => {
                 self.coordination_deadline
-                    .set(cooldown.into_iter().chain(limit).min());
+                    .set(cooldown.into_iter().chain(limit).chain(notices).min());
             }
-            (Err(error), _) => {
+            (Err(error), _, _) => {
                 tracing::warn!(message = %error, "the next pacing cooldown could not be read");
             }
-            (_, Err(error)) => {
+            (_, Err(error), _) => {
                 tracing::warn!(message = %error, "Queen's next card limit could not be read");
             }
+            (_, _, Err(error)) => {
+                tracing::warn!(message = %error, "the next daily notices could not be read");
+            }
         }
-        true
     }
 
     async fn run_deterministic_coordinator(&self, store: &TaskStore) {
