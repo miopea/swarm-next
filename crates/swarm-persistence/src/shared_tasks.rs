@@ -2229,4 +2229,78 @@ mod tests {
         assert_eq!(owner(newer.id), NextMoveOwner::Queen);
         store.release_worker_session(first).unwrap();
     }
+
+    /// A shared task waits on a prompt only while nobody else could take it,
+    /// and a worker's own task always does (ADR 0272). Measured 2026-12-12: a
+    /// queue stood over five hours behind a worker at a prompt, while every
+    /// hold on it said the worker was busy.
+    #[test]
+    fn a_queue_waits_on_a_prompt_only_while_no_other_worker_could_take_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let shared = ready_task(&store, "Anyone here could take it");
+        store
+            .route_task_as(shared.id, family.first.id, None, &family.queen)
+            .unwrap();
+        assert!(store.task_is_shared(shared.id).unwrap());
+        let held = ready_task(&store, "Petal is on this");
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET assigned_worker_id = ?2 WHERE id = ?1",
+                [held.id.to_string(), family.first.id.to_string()],
+            )
+            .unwrap();
+        live(&store, &family.first);
+        store.transition_task(held.id, TaskState::Active).unwrap();
+        assert!(store.stopped_workers().unwrap().is_empty());
+        assert!(store.stopped_workers_holding(held.id).unwrap().is_empty());
+
+        let tool = Some("Artifact (read)".to_owned());
+        store
+            .sync_permission_prompts(&[(family.first.id, tool.clone())], &[], 100)
+            .unwrap();
+        let stopped = store.stopped_workers().unwrap();
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0].worker_name, "Petal");
+        assert_eq!(stopped[0].asks(), "Artifact (read)");
+        assert_eq!(stopped[0].since, 100);
+        assert_eq!(stopped[0].task_id, Some(held.id.to_string()));
+        assert_eq!(stopped[0].task_title.as_deref(), Some("Petal is on this"));
+        assert_eq!(stopped[0].ready_behind_it, 1, "its sibling is asleep");
+        for task in [shared.id, held.id] {
+            assert_eq!(store.stopped_workers_holding(task).unwrap(), stopped);
+        }
+
+        // A sibling that runs free of a prompt can take shared work.
+        live(&store, &family.second);
+        assert!(store.stopped_workers_holding(shared.id).unwrap().is_empty());
+        assert_eq!(store.stopped_workers_holding(held.id).unwrap().len(), 1);
+        assert_eq!(store.stopped_workers().unwrap()[0].ready_behind_it, 0);
+
+        // Both at a prompt: the queue waits on both, the longest wait first.
+        store
+            .sync_permission_prompts(
+                &[(family.first.id, tool), (family.second.id, None)],
+                &[],
+                160,
+            )
+            .unwrap();
+        let both = store.stopped_workers_holding(shared.id).unwrap();
+        assert_eq!(
+            both.iter()
+                .map(|worker| (worker.worker_name.as_str(), worker.since))
+                .collect::<Vec<_>>(),
+            [("Petal", 100), ("Petal 2", 160)]
+        );
+        assert_eq!(both[1].asks(), "a tool Swarm could not name");
+
+        // Answered: nothing waits on it any more.
+        store
+            .sync_permission_prompts(&[], &[family.first.id], 190)
+            .unwrap();
+        assert!(store.stopped_workers_holding(shared.id).unwrap().is_empty());
+        assert!(store.stopped_workers_holding(held.id).unwrap().is_empty());
+    }
 }

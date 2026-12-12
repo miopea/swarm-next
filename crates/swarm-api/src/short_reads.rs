@@ -13,7 +13,7 @@
 
 use serde_json::{Map, Value, json};
 use swarm_domain::{QueenRunUncovered, Task, TaskCommit, TaskCommitReport, WorkerProfile};
-use swarm_persistence::{SharedTaskMark, TaskMessage};
+use swarm_persistence::{PermissionPrompt, SharedTaskMark, TaskMessage};
 
 /// The most events one history read returns.
 pub(crate) const MOST_EVENTS: usize = 200;
@@ -143,9 +143,14 @@ pub(crate) fn uncovered_work(uncovered: &QueenRunUncovered) -> Value {
 
 /// A worker as Queen's roster lists it. Its Hive, its place in the list, when
 /// it was last edited and the bee it wears decide nothing about where work goes.
-pub(crate) fn roster_entry(worker: &WorkerProfile) -> Value {
+/// A prompt it stands at does: it takes no work until the operator answers
+/// (ADR 0272).
+pub(crate) fn roster_entry(worker: &WorkerProfile, prompt: Option<&PermissionPrompt>) -> Value {
     let mut worker = without_empty_fields(json!(worker));
     if let Some(fields) = worker.as_object_mut() {
+        if let Some(prompt) = prompt {
+            fields.insert("permission_prompt".to_owned(), json!(prompt));
+        }
         for known in ["hive_id", "position", "updated_at", "mark"] {
             fields.remove(known);
         }

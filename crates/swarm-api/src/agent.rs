@@ -1005,7 +1005,11 @@ struct AgentMcp {
 /// worker going Active, and a finish says the way out of each state once. A
 /// session holding the older text misses nothing it needs: the task is read
 /// where it always was.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 71;
+/// 72: Queen's worker list, attention list and review evidence name a worker
+/// stopped at a prompt (ADR 0272). The attention list has a new section,
+/// `workers_at_a_prompt`, which an older list cannot ask for by name; each
+/// review says the same without being asked.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 72;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1025,7 +1029,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 71;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "0ca5cde7c177d5edcd7a868e52ceb25e94714429375623a5484e1b2a8cb39510";
+    "82b140f5854ccec8e089b13c43a46a87ffb2e69e5f2fed3afc5c0b9b869ec5f3";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1158,6 +1162,10 @@ pub(super) const QUEEN_EVIDENCE_GUIDANCE: &str = "EVIDENCE BEFORE ESCALATION. Mi
 /// every new conversation connects afresh.
 pub(super) const QUEEN_CARRIED_CONTEXT_GUIDANCE: &str = "CARRIED CONTEXT IS A POINTER, NOT AUTHORITY. A compaction summary, a memory or a note tells you where to look, not what is true. Re-verify rulings, decision answers and task state from the decision store and the board before you act on them. About once a week Swarm moves you onto a new conversation forked from your last one, and what that fork carries forward is carried context like any other.";
 
+/// What a stopped worker means for the work behind it (ADR 0272).
+const WAITS_ON_A_PROMPT: &str = "Nobody but these workers can move this task now, and each is stopped at a prompt in its terminal that only the operator can answer. Swarm already has it in the operator's Needs you, so file no card for it. A hold on this task says it waits for that answer, not for the worker to rest.";
+/// What every review says above the workers stopped at a prompt (ADR 0272).
+pub(super) const STOPPED_WORKERS_GUIDANCE: &str = "WORKERS STOPPED AT A PROMPT (ADR 0272). Each worker below waits for the operator to answer a prompt in its terminal, and does nothing until they do: it takes no task and reads no message. Swarm already has each one in the operator's Needs you, so file no card for it. Where a task waits for one of these workers, its hold says it waits for the operator's answer to that prompt, not for the worker to rest.";
 pub(super) const QUEEN_REVIEW_COVERAGE_GUIDANCE: &str = "REVIEW COVERAGE. Before finishing, account for every current Queen-owned task AND worker recovery obligation in coordination attention. Route actionable work with lifecycle tools and record real dependencies or decisions structurally. For Queen-owned waits, use swarm_read_review_evidence and swarm_record_review_disposition. For a checked worker recovery wait, use its exact current recovery_identity with swarm_record_recovery_assessment. The server checks current working, protected input and pending delivery automatically; do not add approval round trips. A delivered message does not prove execution resumed. Record an external condition only from a fresh check with actual evidence and source. A checked one carries into later runs while its evidence is unchanged, so re-check it when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it, not every run; an operator deferral requires an authenticated task-linked statement or resolved decision, not recollection or a worker's claim. A summary saying unchanged supplies no coverage. Uncovered runs finish as incomplete, not success. If you cannot finish, use incomplete rather than repeated finish calls; recovery remains yours unless a concrete issue genuinely requires the operator.";
 
 pub(super) const QUEEN_ACTIVE_RECOVERY_GUIDANCE: &str = "ACTIVE WORK RECOVERY. Check active_work_recovery before concluding that worker-owned work is progressing. An Active task with a currently resting terminal can need your help even though its next move belongs to the worker. A queued successor waiting behind that task is correct; leaving the earlier task stranded is not. Urgency orders your attention but is NOT a recovery requirement: low-priority work and tasks with no urgent successor must also progress. A recently restarted worker or an empty prompt does not prove that its previous task resumed; check actual progress rather than assuming it is between turns. Current terminal_observation supersedes an old terminal-unreadable explanation only for terminal visibility, not task completion or authority. Read the active task history, latest worker answer and existing message delivery first. If unfinished work can safely continue within its existing scope, use one concrete swarm_message_worker request to its current assignee to continue that SAME task and conversation or report its exact blocker. That guarded path rechecks session, task ownership, prompt and operator engagement; do not type directly, bypass a hold, change provider, restart context, or transition Active through Ready. Do not repeat a pending request or send generic kicks every review; assess the prior attempt first. Preserve verified external waits and operator deferrals. If safe recovery truly fails, create a concise task-linked operator decision with what you tried and what is needed.";
@@ -1601,8 +1609,12 @@ impl AgentMcp {
                 .list_workers(self.principal)
                 .and_then(|workers| {
                     let scout = self.tasks.scout_routing_facts(self.principal, now_seconds())?;
+                    let prompts = self.tasks.store().permission_prompts()?;
                     structured(json!({
-                        "workers": workers.iter().map(roster_entry).collect::<Vec<_>>(),
+                        "workers": workers
+                            .iter()
+                            .map(|worker| roster_entry(worker, prompts.get(&worker.id)))
+                            .collect::<Vec<_>>(),
                         "scout_routing": {
                             "durable_facts": scout,
                             "terminal_activity": "not_observed",
@@ -1643,6 +1655,11 @@ impl AgentMcp {
                                     "delivery_session_id": session_id,
                                     "next_action": "This durable review is unfinished even if provider compaction or a worker notification displaced its prompt. Reconcile current obligations under this exact run_id and finish it explicitly with swarm_finish_automation_run. Do not repeat prior side effects or start a replacement review. This observation is not proof the terminal is idle or permission to interrupt input."
                                 })),
+                                // Swarm has recorded these since ADR 0206 and
+                                // told only the operator: a queue stood behind
+                                // one for over five hours while its holds said
+                                // its worker was busy (ADR 0272).
+                                "workers_at_a_prompt": self.tasks.store().stopped_workers()?,
                                 "active_work_recovery": crate::coordination_attention_evidence::active_work_recovery(&attention, &terminal_evidence),
                                 "unexplained_briefing_observations": unexplained_briefings,
                                 "pending_decision_overlaps": {
@@ -1882,8 +1899,18 @@ impl AgentMcp {
                 .and_then(|input| self.tasks.reassess_task_block(self.principal, &input, crate::unix_timestamp()))
                 .and_then(|task| structured(written_task(&task))),
             "swarm_read_review_evidence" => parse::<ReviewEvidenceInput>(arguments)
-                .and_then(|input| self.tasks.read_queen_review_evidence(self.principal, input.task_id))
-                .and_then(structured),
+                .and_then(|input| {
+                    let evidence = self.tasks.read_queen_review_evidence(self.principal, input.task_id)?;
+                    let stopped = self.tasks.store().stopped_workers_holding(input.task_id)?;
+                    let mut answer = json!(evidence);
+                    if let (false, Some(object)) = (stopped.is_empty(), answer.as_object_mut()) {
+                        object.insert("waits_on_a_prompt".to_owned(), json!({
+                            "workers": stopped,
+                            "what_it_means": WAITS_ON_A_PROMPT,
+                        }));
+                    }
+                    structured(answer)
+                }),
             "swarm_record_review_disposition" => parse::<swarm_domain::QueenReviewDispositionInput>(arguments)
                 .and_then(|input| self.tasks.record_queen_review_disposition(self.principal, &input, crate::unix_timestamp()))
                 .and_then(structured),
@@ -7162,7 +7189,7 @@ fn message_queen_tool() -> Tool {
 fn list_workers_tool() -> Tool {
     tool(
         "swarm_list_workers",
-        "Queen only: list stable worker profiles, operator-reviewed routing descriptions, repository workspaces, and active session bindings before assigning work. A field that is not there is empty or false; a worker with no active_session_id is not running.",
+        "Queen only: list stable worker profiles, operator-reviewed routing descriptions, repository workspaces, and active session bindings before assigning work. `permission_prompt` names the prompt a worker stands at, and since when: it does nothing until the operator answers. A field that is not there is empty or false; a worker with no active_session_id is not running.",
         &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         true,
     )
@@ -7174,7 +7201,7 @@ fn list_coordination_attention_tool() -> Tool {
         "Queen only: list current deterministic coordination attention, including Ready work whose delivered brief did not start, Active work that is durably unchanged while its loaded worker is resting, and Active work whose worker exited. Recheck the current task, session, and next-move owner before acting. A queued briefing held for operator engagement or existing Active work is working as intended; do not interrupt it. blocked_by names earlier work holding up a queue, not permission to bypass it. Age alone is not a reason to escalate. Also lists FINISHED WORK NOTHING HAS SETTLED. The coordinator settles supported routine evidence without another Queen approval; you own remaining exceptions and judgments. Read task history, completion evidence, and messages before deciding. If a no-deployment claim needs judgment, use swarm_approve_no_deployment only after checking its basis. If evidence or an answer is missing, use swarm_return_reviewed_work with a specific request: the task stays in Review and the next move becomes the assigned worker's. Do not move reviewed work to Ready or Active to get attention. Work finished but waiting only to ship belongs in awaiting_release; you may create and assign a task to the owning worker to ship it, but this tool grants no deployment authority. Also lists MERGED WORK WAITING FOR ITS RELEASE (ADR 0180), one row per repository, naming who releases it, the merge commit, why it was raised and what waits on it; Swarm has already reminded that worker once, and the row clears itself when the task leaves awaiting_release. Use swarm_message_worker for task-scoped questions to a running worker; delivery waits for a safe prompt. Try safe scoped recovery first and request operator judgment only when you cannot move the work within existing authority. COMPACT BY DEFAULT (ADR 0185): one short row per item across every section (section, task_id, ref, title, state, owner, age_seconds, why), the board counts, and per section what was shown, what the filters left out and what limit_per_section left out. Filter with state, owner, workspace (exact path) and min_age_seconds; a row with no task is left out by a task filter, and counted. Read a section in full with detail \"full\" and sections [name] before acting on its rows: its guidance and every field are there. sections also narrows the compact answer.",
         &json!({ "type": "object", "properties": {
             "detail": { "type": "string", "enum": ["compact", "full"] },
-            "sections": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": crate::coordination_attention_compact::section_keys() } },
+            "sections": { "type": "array", "maxItems": crate::coordination_attention_compact::section_keys().len(), "items": { "type": "string", "enum": crate::coordination_attention_compact::section_keys() } },
             "state": { "type": "array", "maxItems": 8, "items": { "type": "string", "enum": ["draft", "ready", "active", "blocked", "review", "awaiting_release", "completed", "abandoned"] } },
             "owner": { "type": "array", "maxItems": 7, "items": { "type": "string", "enum": ["worker", "queen", "blocked", "operator", "release", "nobody"] } },
             "workspace": { "type": "string", "minLength": 1, "maxLength": 4096 },
@@ -7370,7 +7397,7 @@ fn add_intake(value: &mut Value, task: &swarm_domain::Task, intake: &swarm_domai
 fn read_queen_review_evidence_tool() -> Tool {
     tool(
         "swarm_read_review_evidence",
-        "Queen only: read current task facts, evidence revision and any saved assessment from one snapshot. previous_assessment.status explicitly says covered_for_current_run, fresh_external_check_required, evidence_changed or no_active_review. Reuse covered evidence without recording a duplicate assessment. An external wait from another run is re-checked when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it; otherwise its unchanged evidence carries. Saved condition/source are historical context, not new proof. Reading is not a review receipt and does not resume work. Inspect history where sources or facts need clarification. Route actionable work with task tools instead of recording it as a wait.",
+        "Queen only: read current task facts, evidence revision and any saved assessment from one snapshot. `waits_on_a_prompt` is there when only workers stopped at a prompt could move the task. previous_assessment.status explicitly says covered_for_current_run, fresh_external_check_required, evidence_changed or no_active_review. Reuse covered evidence without recording a duplicate assessment. An external wait from another run is re-checked when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it; otherwise its unchanged evidence carries. Saved condition/source are historical context, not new proof. Reading is not a review receipt and does not resume work. Inspect history where sources or facts need clarification. Route actionable work with task tools instead of recording it as a wait.",
         &json!({"type":"object","properties":{"task_id":{"type":"string","format":"uuid"}},"required":["task_id"],"additionalProperties":false}),
         true,
     )
@@ -20646,6 +20673,101 @@ prefix"
                 .unwrap()
                 .contains("reconcile it with swarm_reconcile_task_message"),
             "{content}"
+        );
+    }
+
+    /// ADR 0272: each place Queen reads about a worker, or about work that
+    /// waits for one, says when it is stopped at a prompt.
+    #[tokio::test]
+    async fn queen_reads_that_a_worker_is_stopped_at_a_prompt() {
+        let (bridge, store, queen_id, worker_id, _directory) = setup();
+        for agent in [queen_id, worker_id] {
+            store
+                .bind_worker_session(agent, swarm_domain::WorkerSessionId::new())
+                .unwrap();
+        }
+        let queen = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let [on, next] = ["Ship the sale page", "Then the footer"].map(|title| {
+            let task = store.create_task(title, "/workspace/petal").unwrap();
+            store
+                .transition_task(task.id, swarm_domain::TaskState::Ready)
+                .unwrap();
+            store.assign_task_to_worker(task.id, worker_id).unwrap();
+            task.id
+        });
+        store
+            .transition_task(on, swarm_domain::TaskState::Active)
+            .unwrap();
+        let read = |name: &'static str, arguments: Value| {
+            let (bridge, queen) = (bridge.clone(), queen.clone());
+            async move {
+                let answer = call_review_test_tool(bridge, &queen, name, arguments).await;
+                assert_eq!(answer["result"]["isError"], false, "{name}: {answer}");
+                answer["result"]["structuredContent"].clone()
+            }
+        };
+        let evidence = json!({ "task_id": next });
+        let attention = json!({ "sections": ["workers_at_a_prompt", "held_briefings"] });
+        let row = |answer: &Value, section: &str| {
+            answer["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["section"] == section)
+                .cloned()
+        };
+        let before = read("swarm_read_review_evidence", evidence.clone()).await;
+        assert!(before.get("waits_on_a_prompt").is_none(), "{before}");
+        let quiet = read("swarm_list_coordination_attention", attention.clone()).await;
+        assert!(row(&quiet, "workers_at_a_prompt").is_none(), "{quiet}");
+
+        let since = crate::unix_timestamp() - 600;
+        store
+            .sync_permission_prompts(
+                &[(worker_id, Some("Artifact (read)".to_owned()))],
+                &[],
+                since,
+            )
+            .unwrap();
+
+        let roster = read("swarm_list_workers", json!({})).await;
+        for listed in roster["workers"].as_array().unwrap() {
+            if listed["id"] == worker_id.to_string() {
+                assert_eq!(
+                    listed["permission_prompt"],
+                    json!({ "tool": "Artifact (read)", "since": since })
+                );
+            } else {
+                assert!(listed.get("permission_prompt").is_none(), "{listed}");
+            }
+        }
+        let waits = read("swarm_read_review_evidence", evidence).await["waits_on_a_prompt"].clone();
+        assert_eq!(waits["workers"][0]["tool"], "Artifact (read)");
+        assert_eq!(waits["workers"][0]["task_id"], on.to_string());
+        assert!(
+            waits["what_it_means"]
+                .as_str()
+                .unwrap()
+                .contains("file no card for it")
+        );
+        let seen = read("swarm_list_coordination_attention", attention).await;
+        let stopped = row(&seen, "workers_at_a_prompt").expect("the stopped worker is a row");
+        assert_eq!(stopped["task_id"], on.to_string());
+        assert!(stopped["age_seconds"].as_i64().unwrap() >= 600);
+        assert!(
+            stopped["why"].as_str().unwrap().contains(
+                "is stopped at a prompt (Artifact (read)) only the operator can answer; 1 Ready \
+                 behind it"
+            ),
+            "{stopped}"
+        );
+        let briefing = row(&seen, "held_briefings").expect("the next briefing is held");
+        assert!(
+            briefing["why"]
+                .as_str()
+                .unwrap()
+                .contains("held: stopped at a prompt (Artifact (read))"),
+            "{briefing}"
         );
     }
 

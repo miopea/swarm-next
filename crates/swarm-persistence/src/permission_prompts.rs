@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension as _, params};
 use serde::Serialize;
-use swarm_domain::WorkerId;
+use swarm_domain::{TaskId, WorkerId};
 
 use crate::{TaskStore, TaskStoreError, parse_domain_id};
 
@@ -28,6 +28,65 @@ pub struct PermissionPrompt {
     pub tool: Option<String>,
     /// When Swarm first saw this wait.
     pub since: i64,
+}
+
+/// A worker stopped at a prompt, and what stands behind it (ADR 0272).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct StoppedWorker {
+    pub worker_id: String,
+    pub worker_name: String,
+    /// The tool the prompt asks about, when the engine named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// When Swarm first saw this wait.
+    pub since: i64,
+    /// The Active task it stopped in the middle of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_title: Option<String>,
+    /// Ready tasks nobody else could take meanwhile.
+    pub ready_behind_it: i64,
+}
+
+impl StoppedWorker {
+    /// What the prompt asks about, in words.
+    #[must_use]
+    pub fn asks(&self) -> &str {
+        self.tool
+            .as_deref()
+            .unwrap_or("a tool Swarm could not name")
+    }
+}
+
+/// Whether the task aliased `$task` can be moved by nobody but the stopped
+/// worker aliased `worker`: it is that worker's, or it is shared and no other
+/// live worker of the repository is free of a prompt.
+macro_rules! waits_behind {
+    ($task:literal) => {
+        concat!(
+            "(",
+            $task,
+            ".assigned_worker_id = worker.id
+              OR (",
+            $task,
+            ".state = 'ready' AND ",
+            $task,
+            ".assigned_worker_id IS NULL AND ",
+            $task,
+            ".shared_repository = worker.repository AND ",
+            crate::shared_tasks::sharer!("worker"),
+            " AND NOT EXISTS (
+                     SELECT 1 FROM worker_profiles other
+                     JOIN worker_sessions live
+                       ON live.worker_id = other.id AND live.ended_at IS NULL
+                     WHERE other.repository = worker.repository AND other.id <> worker.id
+                       AND ",
+            crate::shared_tasks::sharer!("other"),
+            " AND NOT EXISTS (SELECT 1 FROM permission_prompts theirs
+                                         WHERE theirs.worker_id = other.id))))"
+        )
+    };
 }
 
 /// How long a closed prompt is kept (ADR 0218).
@@ -184,6 +243,68 @@ impl TaskStore {
             ))
         })?;
         Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+    }
+
+    /// Every worker stopped at a prompt, longest first, with what stands
+    /// behind it (ADR 0272).
+    ///
+    /// # Errors
+    /// Returns database failures.
+    pub fn stopped_workers(&self) -> Result<Vec<StoppedWorker>, TaskStoreError> {
+        self.stopped_workers_behind(None)
+    }
+
+    /// The stopped workers this task waits for: its own worker, or every live
+    /// worker that could take it when it is shared. Empty when somebody else
+    /// could still move it.
+    ///
+    /// # Errors
+    /// Returns database failures.
+    pub fn stopped_workers_holding(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Vec<StoppedWorker>, TaskStoreError> {
+        self.stopped_workers_behind(Some(task_id))
+    }
+
+    fn stopped_workers_behind(
+        &self,
+        task_id: Option<TaskId>,
+    ) -> Result<Vec<StoppedWorker>, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(concat!(
+            "SELECT worker.id, worker.name, prompt.tool, prompt.opened_at, active.id, active.title,
+                    (SELECT COUNT(*) FROM tasks waiting
+                      WHERE waiting.state = 'ready' AND waiting.removed_at IS NULL AND ",
+            waits_behind!("waiting"),
+            ")
+             FROM permission_prompts prompt
+             JOIN worker_profiles worker
+               ON worker.id = prompt.worker_id AND worker.archived_at IS NULL
+             LEFT JOIN tasks active ON active.id = (
+                 SELECT held.id FROM tasks held
+                 WHERE held.assigned_worker_id = worker.id
+                   AND held.state = 'active' AND held.removed_at IS NULL
+                 ORDER BY held.position, held.id LIMIT 1)
+             WHERE ?1 IS NULL
+                OR EXISTS (SELECT 1 FROM tasks asked
+                            WHERE asked.id = ?1 AND asked.removed_at IS NULL AND ",
+            waits_behind!("asked"),
+            ")
+             ORDER BY prompt.opened_at, worker.id"
+        ))?;
+        let rows = statement.query_map([task_id.map(|id| id.to_string())], |row| {
+            Ok(StoppedWorker {
+                worker_id: row.get(0)?,
+                worker_name: row.get(1)?,
+                tool: row.get(2)?,
+                since: row.get(3)?,
+                task_id: row.get(4)?,
+                task_title: row.get(5)?,
+                ready_behind_it: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 }
 
