@@ -204,6 +204,8 @@ would not wake now (schema 263). Nothing already stored changes.
 - Queen now sees when a worker is stopped at a prompt only you can answer, and
   which work waits behind it. She used to see that worker as busy. The prompt
   itself is in Needs you, as before.
+- Queen is no longer asked to recover work whose worker is stopped at such a
+  prompt. Her reviews used to end incomplete over it until you answered.
 
 ## 1.33.0
 
