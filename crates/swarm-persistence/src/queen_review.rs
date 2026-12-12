@@ -1771,6 +1771,10 @@ pub(crate) mod tests {
     }
 
     /// A question raised from `task_id` and answered by the operator at `answered_at`.
+    ///
+    /// The answer says to wait, so where it leaves the task with nothing to end
+    /// its block Swarm asks once more (ADR 0281). The operator keeps it parked
+    /// in the same moment, and the task is Queen's again.
     fn answered_decision(
         store: &TaskStore,
         task_id: TaskId,
@@ -1802,12 +1806,25 @@ pub(crate) mod tests {
         store
             .resolve_decision_request(decision, "Keep it parked", "Fixture ruling", "inbox")
             .unwrap();
+        for follow_up in store.list_decision_requests().unwrap() {
+            if follow_up.state != swarm_domain::DecisionRequestState::Pending {
+                continue;
+            }
+            store
+                .resolve_decision_request(
+                    follow_up.id,
+                    crate::parked_answers::KEEP_PARKED_WORK_ACTION,
+                    "",
+                    "inbox",
+                )
+                .unwrap();
+        }
         store
             .connection()
             .unwrap()
             .execute(
-                "UPDATE decision_requests SET resolved_at = ?2 WHERE id = ?1",
-                rusqlite::params![decision.to_string(), answered_at],
+                "UPDATE decision_requests SET resolved_at = ?1",
+                [answered_at],
             )
             .unwrap();
         decision
