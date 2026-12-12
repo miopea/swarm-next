@@ -6,6 +6,7 @@
   2026-12-06: Queen's pin holds only where a repository's workers differ in
   kind, and Shared work can be Blocked.
 - Date: 2026-12-04
+- Amended by: ADR 0262. Tasks go by rank, not in board order (decision 10).
 - Asked for by: the operator, on 2026-12-04, in chat. Two workers share one
   repository. One had caught up on its work and the other had a backlog, and
   the operator had to ask the first to ask Queen to move tasks across:

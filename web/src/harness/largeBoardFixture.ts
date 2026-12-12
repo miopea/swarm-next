@@ -114,7 +114,39 @@ export function largeBoardTasks(now: number): Task[] {
       tasks.push(task);
     }
   }
+  rankReady(tasks);
   return tasks;
+}
+
+/**
+ * The places the server would give the Ready work (ADR 0262): one placed by
+ * hand, one that waited too long, the rest by priority, and one that waits on
+ * another task and so has none.
+ */
+function rankReady(tasks: Task[]) {
+  const [held, ...ready] = tasks.filter((task) => task.state === "ready");
+  held.prerequisites = [{ task_id: held.id, prerequisite_id: tasks[0].id, title: tasks[0].title, state: "active", assigned_worker_id: WORKERS[0], removed: false, reason: "Reads what it writes", created_at: held.created_at }];
+  const tiers = ["urgent", "high", "normal", "low"] as const;
+  ready.sort((left, right) => tiers.indexOf(left.priority) - tiers.indexOf(right.priority));
+  const placed = ready[9];
+  const waited = ready[ready.length - 1];
+  waited.state_entered_at = waited.created_at = Math.floor(Date.now() / 1000) - 8 * DAY;
+  const rest = ready.filter((task) => task !== placed && task !== waited);
+  const order = [placed, ...rest.filter((task) => task.priority === "urgent"), waited, ...rest.filter((task) => task.priority !== "urgent")];
+  const queues = new Map<string | null, number>();
+  order.forEach((task, index) => {
+    const queue = task.shared?.repository ?? task.assigned_worker_id;
+    const queue_place = (queues.get(queue) ?? 0) + 1;
+    queues.set(queue, queue_place);
+    const frees = index % 5 === 2 ? 3 : index % 7 === 3 ? 1 : 0;
+    const waiting = frees === 0 ? "" : frees === 1 ? ", 1 task waits on it" : `, ${frees} tasks wait on it`;
+    task.ready_order = {
+      place: index + 1, queue_place, frees,
+      tier: task === placed ? "placed" : task === waited ? "waited_too_long" : task.priority,
+      placed_by: task === placed ? "operator" : null,
+      reason: task === placed ? "placed by the operator" : `${task.priority} priority${task === waited ? ", Ready 8 days" : ""}${waiting}`,
+    };
+  });
 }
 
 /**

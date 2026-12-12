@@ -9,6 +9,8 @@
   words: "platform is idle and has been, that is why tasks are not moving",
   and "If you cannot see the issue she never will see it."
 - Amends: ADR 0198 (who moves shared work).
+- Amended by: ADR 0262. The head is the first task in the ranking, and the two
+  hours count from the longest wait in its queue (decision 1).
 
 ## Context
 

@@ -5758,6 +5758,10 @@ fn api_router(state: AppState) -> Router {
         )
         .route("/api/v1/tasks/{task_id}/restore", post(tasks::restore_task))
         .route(
+            "/api/v1/tasks/{task_id}/place",
+            put(tasks::place_task).delete(tasks::clear_task_place),
+        )
+        .route(
             "/api/v1/tasks/{task_id}/wait-done",
             post(tasks::complete_task_wait),
         )
@@ -12382,7 +12386,11 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "task_outcome_queue_full",
             error.to_string(),
         ),
-        TaskStoreError::InvalidTaskOrder | TaskStoreError::InvalidWorkerOrder => ApiError::new(
+        TaskStoreError::InvalidTaskOrder
+        | TaskStoreError::InvalidWorkerOrder
+        | TaskStoreError::NotWaitingToStart
+        | TaskStoreError::PlacedTooFarDown
+        | TaskStoreError::InvalidPlacingReason => ApiError::new(
             StatusCode::CONFLICT,
             "task_order_conflict",
             error.to_string(),
@@ -26150,6 +26158,81 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// The operator's move on the Ready tab, and taking it back (ADR 0262).
+    #[tokio::test]
+    async fn the_operator_places_ready_work_and_takes_the_placing_back() {
+        let store = TaskStore::in_memory().unwrap();
+        let [first, second, draft] = ["First", "Second", "Draft"]
+            .map(|title| store.create_task(title, "/workspace").unwrap().id);
+        for task in [first, second] {
+            store
+                .transition_task(task, swarm_domain::TaskState::Ready)
+                .unwrap();
+        }
+        let app = router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(store),
+        );
+        let send = async |method: &str, task: swarm_domain::TaskId, body: String, token: &str| {
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("/api/v1/tasks/{task}/place"))
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        };
+        let ready = |tasks: &Value| -> Vec<String> {
+            tasks
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|task| task["state"] == "ready")
+                .map(|task| task["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        let placed = send("PUT", second, "{}".into(), "secret").await;
+        assert_eq!(placed.status(), StatusCode::OK);
+        let placed = response_json(placed).await;
+        assert_eq!(ready(&placed), [second.to_string(), first.to_string()]);
+        let order = &placed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["id"] == second.to_string())
+            .unwrap()["ready_order"];
+        assert_eq!(order["placed_by"], "operator");
+        assert_eq!(order["queue_place"], 1);
+
+        let moved = send(
+            "PUT",
+            first,
+            format!(r#"{{"before":"{second}"}}"#),
+            "secret",
+        )
+        .await;
+        assert_eq!(
+            ready(&response_json(moved).await),
+            [first.to_string(), second.to_string()]
+        );
+        for task in [first, second] {
+            let cleared = send("DELETE", task, String::new(), "secret").await;
+            assert_eq!(cleared.status(), StatusCode::OK);
+        }
+
+        let refused = send("PUT", draft, "{}".into(), "secret").await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        let unauthorized = send("PUT", second, "{}".into(), "wrong").await;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

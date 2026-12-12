@@ -52,9 +52,9 @@ waiting on a closed task.
   one more step for work that is finished, and the Check already reads whether
   the write is live.
 - **A list of stuck Checks for Queen.** With this rule there are none to list.
-- **A step at the upgrade for Checks already stuck.** The Hive measured has none
-  left. On another Hive, recording the deployment on the closed task starts its
-  Check, as it did here.
+- **A step at the upgrade for Checks already stuck.** The Hive measured had one
+  left at its upgrade. Recording the deployment on the closed task starts its
+  Check, as it did for the 26.
 
 ## Consequences
 

@@ -964,7 +964,10 @@ struct AgentMcp {
 /// older schema cannot file an order Swarm holds itself to.
 /// 60: `swarm_list_ticket_replies` and `swarm_post_ticket_update`, for Queen
 /// (ADR 0258). A session holding the older list cannot post a drafted reply.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 60;
+/// 61: `swarm_set_task_importance`, for Queen, and `swarm_promote_task` requires
+/// `reason` (ADR 0262). A session holding the older schema is refused when it
+/// puts a task first.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 61;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -974,7 +977,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 60;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 56. Update this and the revision together.
+/// The served surface as of revision 61. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -983,7 +986,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 60;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "4d1f1e111cd2cf40843481accb88cac634a230da26be7fa899817981f0a84722";
+    "6ddecb3eab6f7c1949bf00be81ce7d21984ba6ed92a9b661c263fccf1a03d030";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1088,6 +1091,10 @@ pub(super) const QUEEN_OWN_DECISIONS_GUIDANCE: &str = "DECIDING ON YOUR OWN. Dec
 /// Undoing first, when something Queen granted or released breaks (ADR 0259).
 pub(super) const QUEEN_UNDO_GUIDANCE: &str = "UNDO FIRST. When something you granted or released breaks, have it undone before anyone looks for a better fix (ADR 0259). Message the worker that ran it, on its task, with one line: \"Undo now: <what broke, and the undo its change saved>\". Swarm adds how it reports back. Use only an undo the change itself saved, which is the swap back or the values and rows its script wrote down; a new fix, a reversal written by hand or a database restore is not one. If that task has closed, file an urgent one for the same worker and send the line there. The undo's own command still needs its card, and you answer that card before anything else. When you give the go for a production release, ask its worker to check the live site afterwards and to swap back at once if that check fails. The worker answers with a line starting \"Undone:\" or \"Not undone:\"; Swarm then posts the operator a notice and lists it in your daily summary. If it was not undone, or the change saved no undo, file the operator one card at once saying what is broken and what you recommend.";
 
+/// What decides which Ready task goes first, and the one way to change it
+/// (ADR 0262). Queen once forgot the tool and had work Blocked to steer it.
+pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed (ADR 0262): its priority, the priority of whatever waits on it, how much it frees, and how long it has waited. `ready_order` on a Ready task says its place and why. So when you make a task Ready, check that its priority is true and that its real prerequisites are linked; those move it. Correct a wrong priority with swarm_set_task_importance and what shows it: urgent is broken for people now or a security hole, high has a date near or holds up work that does, normal is an improvement, low is tidying up. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason its priority and links cannot say, put it first with swarm_promote_task and the reason.";
+
 pub(super) const QUEEN_WAKE_GUIDANCE: &str = "WORKER LIFECYCLE. Use swarm_start_worker with a specific reason to start a stopped worker that needs to continue its assigned work. Preserve the task's actual state: do not cycle Active, Blocked or Review through Ready merely to wake its worker. Assigning READY work may queue a guarded automatic wake; recheck the worker and delivery before repeating an assignment. A current session and task ownership are different facts. Use swarm_sleep_worker for a deliberate stand-down. Starts remain subject to machine capacity and provider eligibility; experimental providers cannot be started by Queen during Night Watch. A hold is not permission to change provider, bypass policy or interrupt a running worker. Observe the live session and current task before deciding the next move.";
 
 pub(super) const QUEEN_BLOCK_RECOVERY_GUIDANCE: &str = "BLOCK RECOVERY. Read blocked_reassessment in swarm_list_coordination_attention. These tasks have no pending linked operator decision, unfinished explicit prerequisite, or future recorded hold; that is a reason to investigate, NOT proof that their blocker cleared. Read current task history and decisions, and ask the assigned worker when evidence is missing. When the blocker is verified cleared, use swarm_transition_task to move Blocked to Ready, preserving ownership and current active work. An unowned task then routes itself to its repository's workers (ADR 0201); assign it yourself only when the answer says routing unrouted. Capacity or your routing backlog is not a blocker. If another task is still required, record its verified prerequisite link; do not invent links from prose. For a verified future calendar window or dated operator instruction, use swarm_reassess_task_block with the latest activity sequence, checked evidence and not_before. A date written only in prose is not a scheduled hold. Preserve the source's time zone; do not invent a date or use a cooldown to hide work. When the date arrives Queen must recheck the gate; it does not authorize automatic resumption. Preserve explicit operator deferrals and external resource constraints. If recovery genuinely needs operator judgment, create one task-linked Needs You decision with the blocker, worker view and your concise recommendation. If several tasks genuinely wait on the same pending decision, read each task's current review evidence and use swarm_set_task_decision_link to record additional blockers. Keep one Needs You question; do not broaden command authorization. An answered or withdrawn decision is not a current gate: reassess each task's remaining blocker instead of keeping it parked on the old request. Do not leave an unfiled operator question buried in a block note or escalate solely because time passed.";
@@ -1168,10 +1175,11 @@ const _: () = assert!(BRIEF_MAX_CHARS < INSTRUCTIONS_KEPT_CHARS);
 /// Queen's procedures, which each review's prompt carries and her `coordinate`
 /// skill holds for outside a review. Too long to fit in her brief beside her
 /// rules (ADR 0192).
-pub(super) const QUEEN_PROCEDURES: [&str; 12] = [
+pub(super) const QUEEN_PROCEDURES: [&str; 13] = [
     QUEEN_JUDGMENT_GUIDANCE,
     QUEEN_OWN_DECISIONS_GUIDANCE,
     QUEEN_UNDO_GUIDANCE,
+    QUEEN_ORDER_GUIDANCE,
     QUEEN_EVIDENCE_GUIDANCE,
     QUEEN_WAKE_GUIDANCE,
     QUEEN_BLOCK_RECOVERY_GUIDANCE,
@@ -1358,6 +1366,7 @@ impl ServerHandler for AgentMcp {
                 retire_task_tool(),
                 hold_reviewed_work_tool(),
                 promote_task_tool(),
+                set_task_importance_tool(),
                 correct_task_workspace_tool(),
                 sleep_worker_tool(),
                 start_worker_tool(),
@@ -1498,6 +1507,7 @@ impl AgentMcp {
             "swarm_retire_task" => self.retire_task(arguments),
             "swarm_hold_reviewed_work" => self.hold_reviewed_work(arguments),
             "swarm_promote_task" => self.promote_task(arguments),
+            "swarm_set_task_importance" => self.set_task_importance(arguments),
             "swarm_correct_task_workspace" => self.correct_task_workspace(arguments),
             "swarm_sleep_worker" => self.sleep_worker(arguments).await,
             "swarm_start_worker" => self.start_worker(arguments).await,
@@ -2634,7 +2644,12 @@ impl AgentMcp {
         let input = parse::<PromoteTaskInput>(arguments)?;
         let task_id = TaskId::from_str(&input.task_id)
             .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
-        let task = self.tasks.promote_task(self.principal, task_id)?;
+        let task = self.tasks.promote_task(
+            self.principal,
+            task_id,
+            &input.reason,
+            crate::unix_timestamp(),
+        )?;
         // The state is in the reply because `promoted: true` alone read as the
         // task having moved on (ADR 0135).
         structured(json!({
@@ -2642,6 +2657,26 @@ impl AgentMcp {
             "promoted": true,
             "state": task.state,
             "state_changed": false,
+            "ready_order": task.ready_order,
+        }))
+    }
+
+    fn set_task_importance(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<SetTaskImportanceInput>(arguments)?;
+        let task_id = TaskId::from_str(&input.task_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
+        let task = self.tasks.set_task_priority(
+            self.principal,
+            task_id,
+            input.priority,
+            &input.reason,
+            crate::unix_timestamp(),
+        )?;
+        structured(json!({
+            "task_id": input.task_id,
+            "priority": task.priority,
+            "state": task.state,
+            "ready_order": task.ready_order,
         }))
     }
 
@@ -5534,6 +5569,12 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
     if let Some(wait) = &task.wait {
         entry.insert("wait".into(), json!(wait));
     }
+    if let Some(order) = &task.ready_order {
+        entry.insert(
+            "ready_order".into(),
+            json!({ "queue_place": order.queue_place, "reason": order.reason }),
+        );
+    }
     let prerequisites = task
         .prerequisites
         .iter()
@@ -5868,6 +5909,18 @@ struct StartWorkerInput {
 #[serde(deny_unknown_fields)]
 struct PromoteTaskInput {
     task_id: String,
+    /// Absent from a session that connected before it was asked for. The store
+    /// refuses an empty one and says what to write.
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetTaskImportanceInput {
+    task_id: String,
+    priority: TaskPriority,
+    reason: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -6488,13 +6541,42 @@ fn sleep_worker_tool() -> Tool {
 fn promote_task_tool() -> Tool {
     tool(
         "swarm_promote_task",
-        "Queen only: move one open task to the front of the delivery queue. THIS IS THE ONLY LEVER ON WHAT ARRIVES FIRST. Delivery order is the board's order — a task's position — and it does NOT consult priority: priority travels with the brief so the worker knows how urgent the work is, and decides nothing about sequence. So marking a task high does not move it, and a task filed last is delivered last however urgent it is. Use this rather than Blocking something else to shorten the queue ahead of it; that works, and it makes the board say a task is waiting on something when it is waiting on you. IT NEVER CHANGES A TASK'S STATE, so a Draft is refused: triage a draft with swarm_transition_task (ready, blocked naming the unfinished task it waits on, or abandoned).",
+        "Queen only: put one task first in the order work is handed out, with the reason. Swarm ranks Ready work by itself (ADR 0262): urgent, then work that has waited too long, then high, normal and low; a task stands as high as the most important open task waiting on it; inside a step the one that frees the most open tasks goes first, then the longest wait; and each 2 days in Ready lifts a task one step. So a true priority and real prerequisites usually put work where it belongs, and you need this only when something they cannot say makes a task come first, such as people being affected now. The latest placing goes first, after the operator's own, and it ends when the task starts. A Blocked task can be placed: what it waits on goes first until it can start. Never Block other work to steer the order; the board would then say it waits on something it does not. IT NEVER CHANGES A TASK'S STATE, so a Draft is refused: triage a draft with swarm_transition_task (ready, blocked naming the unfinished task it waits on, or abandoned).",
         &json!({
             "type": "object",
             "properties": {
-                "task_id": { "type": "string", "format": "uuid" }
+                "task_id": { "type": "string", "format": "uuid" },
+                "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": "Why this goes first, in words the operator can check. It goes on the task's history."
+                }
             },
-            "required": ["task_id"],
+            "required": ["task_id", "reason"],
+            "additionalProperties": false
+        }),
+        false,
+    )
+}
+
+fn set_task_importance_tool() -> Tool {
+    tool(
+        "swarm_set_task_importance",
+        "Queen only: correct an open task's priority, with the reason. Priority decides its place among Ready work (ADR 0262), and a task it waits on takes the same place, so correct the task that matters and not each one behind it. urgent: something is broken for people now, or a security hole. high: it has a date near, or work with a date waits on it. normal: an improvement. low: tidying up. Use this when the filer's priority is wrong; use swarm_promote_task only for what a priority cannot say. The reason goes on the task's history. It changes no state.",
+        &json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "format": "uuid" },
+                "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+                "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": "What shows that this is its true priority."
+                }
+            },
+            "required": ["task_id", "priority", "reason"],
             "additionalProperties": false
         }),
         false,
@@ -8526,6 +8608,19 @@ mod tests {
                 .transition_task(closed.id, TaskState::Abandoned)
                 .unwrap();
         }
+        // A Ready task says its place and why, which is what her guidance on
+        // order has her read (ADR 0262).
+        let first = store.create_task("Goes first", "/workspace").unwrap();
+        store.transition_task(first.id, TaskState::Ready).unwrap();
+        store
+            .place_task_first(
+                first.id,
+                swarm_domain::ReadyPlacedBy::Operator,
+                &swarm_domain::TaskActivityActor::operator(),
+                "Before the call",
+                1,
+            )
+            .unwrap();
         let token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
 
         let response =
@@ -8533,6 +8628,11 @@ mod tests {
 
         let listing = &response["result"]["structuredContent"];
         assert_eq!(listing["tasks"][0]["brief"], true, "{response}");
+        assert_eq!(
+            listing["tasks"][0]["ready_order"],
+            json!({ "queue_place": 1, "reason": "placed by the operator" }),
+            "{response}"
+        );
         assert!(
             !response.to_string().contains("AN OPEN DESCRIPTION"),
             "{response}"
@@ -9874,6 +9974,7 @@ mod tests {
         "swarm_hold_reviewed_work",
         // Ordering the board is routing, and routing is Queen's.
         "swarm_promote_task",
+        "swarm_set_task_importance",
         // Where work belongs is routing too (ADR 0214).
         "swarm_correct_task_workspace",
         // Standing a worker down is roster work. A worker stopping itself is a
@@ -19640,7 +19741,9 @@ mod tests {
             mcp_request(
                 Some(&queen_token),
                 "tools/call",
-                &json!({ "name": "swarm_promote_task", "arguments": { "task_id": task_id } }),
+                &json!({ "name": "swarm_promote_task", "arguments": {
+                    "task_id": task_id, "reason": "Members see it now"
+                } }),
             )
         };
 
@@ -19662,12 +19765,55 @@ mod tests {
             swarm_domain::TaskState::Draft
         );
 
+        // A session that connected before the reason was asked for.
+        let old_session = mcp_request(
+            Some(&queen_token),
+            "tools/call",
+            &json!({ "name": "swarm_promote_task", "arguments": { "task_id": ready.id } }),
+        );
+        let refused = response_json(handle(bridge.clone(), plain_state(), old_session).await).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("why this task goes where"), "{text}");
+
         let promoted = response_json(handle(bridge, plain_state(), promote(ready.id)).await).await;
         assert_eq!(promoted["result"]["isError"], false, "{promoted}");
         let content = &promoted["result"]["structuredContent"];
         assert_eq!(content["promoted"], true);
         assert_eq!(content["state"], "ready");
         assert_eq!(content["state_changed"], false);
+        assert_eq!(content["ready_order"]["place"], 1);
+        assert_eq!(content["ready_order"]["reason"], "placed by Queen");
+    }
+
+    /// Queen could not change a priority while it decided nothing. Now it
+    /// decides who goes first, so a wrong one is hers to correct (ADR 0262).
+    #[tokio::test]
+    async fn queen_corrects_a_priority_and_the_task_moves() {
+        let (bridge, store, queen_id, _, _) = setup();
+        let [first, second] = ["First", "Second"].map(|title| {
+            let task = store.create_task(title, "/workspace/petal").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            task.id
+        });
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let set = async |task_id: TaskId| {
+            let arguments = json!({
+                "task_id": task_id, "priority": "urgent", "reason": "Members see it now"
+            });
+            let name = "swarm_set_task_importance";
+            call_review_test_tool(bridge.clone(), &queen_token, name, arguments).await
+        };
+        let moved = set(second).await;
+        assert_eq!(moved["result"]["isError"], false, "{moved}");
+        let content = &moved["result"]["structuredContent"];
+        assert_eq!(content["priority"], "urgent");
+        assert_eq!(content["ready_order"]["place"], 1);
+        assert_eq!(content["ready_order"]["reason"], "urgent priority");
+
+        store.transition_task(first, TaskState::Abandoned).unwrap();
+        let refused = set(first).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
     }
 
     #[test]

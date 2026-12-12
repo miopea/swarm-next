@@ -733,6 +733,10 @@ pub struct Task {
     /// (ADR 0227). Left out on every other task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub split_into: Vec<crate::TaskSplitPiece>,
+    /// Where a Ready task stands in the order work is handed out, and why
+    /// (ADR 0262). Left out while it is not Ready or cannot start yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_order: Option<crate::ReadyPlace>,
 }
 
 /// Why a blocked task is waiting, as Queen's review recorded it.

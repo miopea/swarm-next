@@ -57,6 +57,9 @@ export type TaskCardProps = {
   canMoveLater: boolean;
   onMoveEarlier: () => void;
   onMoveLater: () => void;
+  /** Ready work only: puts it first, or lets the ranking decide again (ADR 0262). */
+  onPutFirst?: () => void;
+  onClearPlace?: () => void;
   onDropBefore: () => void;
   dropTarget: boolean;
   onDragTarget: () => void;
@@ -71,7 +74,7 @@ export type TaskCardProps = {
   editInPlace?: boolean;
 };
 
-export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, operatorToken, workers, busy, onUpdate, onRemove, onTransition, onMove, onChangeWait, onAssign, onStartWorker, onOpenWorker, onOpenTask, onOpenNeedsYou, prerequisiteCandidates = [], onPrerequisiteChanged, onFetchActivity, onFetchJiraComments, onAddJiraComment, onRetryJira, canMoveEarlier, canMoveLater, onMoveEarlier, onMoveLater, onDropBefore, dropTarget, onDragTarget, onDragLeave, onDragStart, onDragEnd, editInPlace = false }: TaskCardProps) {
+export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, operatorToken, workers, busy, onUpdate, onRemove, onTransition, onMove, onChangeWait, onAssign, onStartWorker, onOpenWorker, onOpenTask, onOpenNeedsYou, prerequisiteCandidates = [], onPrerequisiteChanged, onFetchActivity, onFetchJiraComments, onAddJiraComment, onRetryJira, canMoveEarlier, canMoveLater, onMoveEarlier, onMoveLater, onPutFirst, onClearPlace, onDropBefore, dropTarget, onDragTarget, onDragLeave, onDragStart, onDragEnd, editInPlace = false }: TaskCardProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [activity, setActivity] = useState<TaskActivityPage>();
   const [historyError, setHistoryError] = useState(false);
@@ -214,6 +217,8 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
           <button role="menuitem" onClick={() => runMenuAction(() => setDetailsOpen(true))}>Review and edit</button>
           <button role="menuitem" onClick={() => runMenuAction(toggleHistory)}>{historyOpen ? "Hide history" : "Show history"}</button>
           {onPrerequisiteChanged && (task.state === "blocked" || task.state === "review" || Boolean(task.prerequisites?.length)) && <button role="menuitem" disabled={busy} onClick={() => runMenuAction(() => setPrerequisitesOpen(true))}>Manage prerequisites</button>}
+          {onPutFirst && <button role="menuitem" disabled={busy || task.ready_order?.queue_place === 1} onClick={() => runMenuAction(onPutFirst)}>Put first in its queue</button>}
+          {onClearPlace && <button role="menuitem" disabled={busy} onClick={() => runMenuAction(onClearPlace)}>Let Swarm decide its place</button>}
           {task.state !== "completed" && <button role="menuitem" disabled={busy || !canMoveEarlier} onClick={() => runMenuAction(onMoveEarlier)}>Move earlier</button>}
           {task.state !== "completed" && <button role="menuitem" disabled={busy || !canMoveLater} onClick={() => runMenuAction(onMoveLater)}>Move later</button>}
           {task.state === "active" && <button className="danger-text" role="menuitem" disabled={busy} onClick={() => runMenuAction(() => void onTransition(task, "blocked"))}>Block task</button>}

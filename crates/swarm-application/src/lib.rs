@@ -3583,19 +3583,62 @@ impl TaskService {
         &self,
         principal: AgentPrincipal,
         task_id: TaskId,
+        reason: &str,
+        now: i64,
     ) -> Result<Task, ApplicationError> {
         require_queen(principal)?;
         if self.store.get_task(task_id)?.state == TaskState::Draft {
             return Err(ApplicationError::Refused(
-                "swarm_promote_task only moves a task to the front of the delivery queue and never changes its state, so it is refused on a Draft (ADR 0135). To triage this draft, use swarm_transition_task with state ready, blocked naming the unfinished task it waits on with prerequisite_id (ADR 0152), or abandoned if it should not be done."
+                "swarm_promote_task only puts a task first in the order work is handed out and never changes its state, so it is refused on a Draft (ADR 0135). To triage this draft, use swarm_transition_task with state ready, blocked naming the unfinished task it waits on with prerequisite_id (ADR 0152), or abandoned if it should not be done."
                     .to_owned(),
             ));
         }
-        self.store
-            .promote_open_task(task_id)?
-            .into_iter()
-            .find(|task| task.id == task_id)
-            .ok_or(ApplicationError::Store(TaskStoreError::NotFound))
+        match self.store.place_task_first(
+            task_id,
+            swarm_domain::ReadyPlacedBy::Queen,
+            &TaskActivityActor::worker(principal.worker_id),
+            reason,
+            now,
+        ) {
+            Ok(()) => self.store.get_task(task_id).map_err(Into::into),
+            Err(
+                error @ (TaskStoreError::NotWaitingToStart | TaskStoreError::InvalidPlacingReason),
+            ) => Err(ApplicationError::Refused(error.to_string())),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Corrects how important a task is, which decides its place in the order
+    /// (ADR 0262).
+    ///
+    /// # Errors
+    /// Denies a non-Queen caller, and refuses a closed task or a missing reason.
+    pub fn set_task_priority(
+        &self,
+        principal: AgentPrincipal,
+        task_id: TaskId,
+        priority: swarm_domain::TaskPriority,
+        reason: &str,
+        now: i64,
+    ) -> Result<Task, ApplicationError> {
+        require_queen(principal)?;
+        let state = self.store.get_task(task_id)?.state;
+        if matches!(state, TaskState::Completed | TaskState::Abandoned) {
+            return Err(ApplicationError::Refused(format!(
+                "this task is {state}, so its priority decides nothing"
+            )));
+        }
+        let actor = TaskActivityActor::worker(principal.worker_id);
+        match self
+            .store
+            .set_task_priority(task_id, priority, &actor, reason, now)
+        {
+            Ok(()) => self.store.get_task(task_id).map_err(Into::into),
+            Err(error @ TaskStoreError::InvalidPlacingReason) => {
+                Err(ApplicationError::Refused(error.to_string()))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Records why a reviewer does not consider shipped work finished.
@@ -6786,7 +6829,8 @@ mod tests {
         let (service, t) = (&hive.service, &hive.tasks);
         let ids_of = |tasks: Vec<Task>| tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
         let visible = ids_of(service.list_visible_tasks(worker).unwrap());
-        assert_eq!(visible, [t.held, t.abandoned, t.active]);
+        // What a worker is on comes first (ADR 0262).
+        assert_eq!(visible, [t.active, t.held, t.abandoned]);
         assert!(service.task_readable_by(reader, t.elsewhere).unwrap());
         assert!(service.visible_task(reader, t.elsewhere).unwrap().is_none());
         assert_eq!(

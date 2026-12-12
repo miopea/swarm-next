@@ -80,8 +80,8 @@ impl TaskStore {
         Ok(routing)
     }
 
-    /// Routes the Ready work nobody holds that a worker can take, in board
-    /// order: work in a repository with one worker, and untouched work in a
+    /// Routes the Ready work nobody holds that a worker can take, in ranked
+    /// order (ADR 0262): work in a repository with one worker, and untouched work in a
     /// repository with several. What only Queen can route is not read, so it
     /// is not read again on every pass.
     pub(crate) fn route_unheld_ready_work(
@@ -91,7 +91,9 @@ impl TaskStore {
             let connection = self.connection()?;
             let mut statement = connection.prepare(concat!(
                 "SELECT id FROM (
-                     SELECT t.id, t.position,
+                     SELECT t.id, ",
+                crate::ready_order::ready_place!("t"),
+                " AS place,
                          (SELECT count(*) FROM worker_profiles sharer
                           WHERE sharer.repository = ",
                 home_repository!("t.workspace"),
@@ -106,7 +108,7 @@ impl TaskStore {
                      WHERE t.state = 'ready' AND t.removed_at IS NULL
                        AND t.assigned_worker_id IS NULL AND t.shared_repository IS NULL)
                  WHERE workers = 1 OR (workers >= 2 AND NOT started)
-                 ORDER BY position, id
+                 ORDER BY place, id
                  LIMIT ?1"
             ))?;
             statement

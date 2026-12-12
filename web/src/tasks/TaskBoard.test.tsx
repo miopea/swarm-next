@@ -1069,15 +1069,16 @@ test("leaving the task board cancels an unfinished history read", async () => {
 test("a worker, source or project filter turns reordering off, though every row still shows", () => {
   // Both tasks match every filter below, so each row is on screen and the
   // only thing a filter changes is whether the queue may be reordered.
-  const first = { ...task, state: "ready" as const, assigned_worker_id: worker.id };
+  const first = { ...task, state: "draft" as const, assigned_worker_id: worker.id };
   const second = { ...first, id: "task-2", title: "Second task", position: 1 };
   const links = [jiraTaskLink, { ...jiraTaskLink, issue_id: "20002", issue_key: "WEB-43", task_id: second.id }];
-  const unfiltered = renderBoard({ tasks: [first, second], jiraTaskLinks: links });
+  const drafts = { ...DEFAULT_TASK_VIEW, tab: "draft" as const, sort: "queue" as const, open: first.id };
+  const unfiltered = renderBoard({ tasks: [first, second], jiraTaskLinks: links, view: drafts });
   expect(rowOf(first)).toHaveAttribute("draggable", "true");
   expect(screen.getByRole("article", { name: first.title })).toHaveAttribute("draggable", "true");
   unfiltered.unmount();
   for (const filter of [{ worker: worker.id }, { source: "jira" as const }, { project: "WEB" }]) {
-    const { unmount } = renderBoard({ tasks: [first, second], jiraTaskLinks: links, view: { ...DEFAULT_TASK_VIEW, open: first.id, ...filter } });
+    const { unmount } = renderBoard({ tasks: [first, second], jiraTaskLinks: links, view: { ...drafts, ...filter } });
     const card = screen.getByRole("article", { name: first.title });
     expect(rowOf(second)).toBeInTheDocument();
     expect(rowOf(first)).toHaveAttribute("draggable", "false");
@@ -1096,13 +1097,12 @@ test("the search box promises only what search matches", () => {
 });
 
 test("moves open tasks with keyboard-accessible ordering controls", () => {
-  // Ready work is in queue order, the order that reorders.
-  const ready = { ...task, state: "ready" as const };
+  // Drafts in queue order. Ready work has its own order (ADR 0262), below.
+  const ready = { ...task, state: "draft" as const };
   const second = { ...ready, id: "task-2", title: "Second task", position: 1 };
   const onReorder = vi.fn().mockResolvedValue(undefined);
-  renderBoard({ tasks: [second, ready], onReorder });
+  renderBoard({ tasks: [second, ready], onReorder, view: { ...DEFAULT_TASK_VIEW, tab: "draft", sort: "queue", open: ready.id } });
 
-  openCard(ready);
   fireEvent.contextMenu(screen.getByRole("article", { name: ready.title }));
   expect(screen.getByRole("menu", { name: `${ready.title} actions` })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("menuitem", { name: "Move later" }));
@@ -1119,6 +1119,59 @@ test("moves open tasks with keyboard-accessible ordering controls", () => {
   expect(onReorder).toHaveBeenCalledWith([second.id, ready.id]);
 });
 
+/** A Ready task the server ranked: its place on the board and in its queue. */
+const ranked = (id: string, title: string, place: number, queuePlace: number, overrides: Partial<Task> = {}): Task => ({
+  ...task, id, title, state: "ready", assigned_worker_id: worker.id, position: 90 - place,
+  ready_order: { place, queue_place: queuePlace, tier: "normal", frees: 0, placed_by: null, reason: "normal priority" },
+  ...overrides,
+});
+
+test("Ready work is listed by its place, and moves only within its own queue (ADR 0262)", () => {
+  const first = ranked("first", "First", 1, 1);
+  const other = ranked("other", "Another queue", 2, 1, { assigned_worker_id: null });
+  const second = ranked("second", "Second", 3, 2);
+  // Waits on something, so it has no place and cannot be moved.
+  const held = ranked("held", "Held", 4, 3, { ready_order: null, position: 0 });
+  const onPlace = vi.fn().mockResolvedValue(undefined);
+  const onReorder = vi.fn().mockResolvedValue(undefined);
+  // A move names the task it goes above, so a filter does not stop it.
+  renderBoard({ tasks: [held, second, other, first], onPlace, onReorder, view: { ...DEFAULT_TASK_VIEW, priority: task.priority } });
+  expect(rowTitles()).toEqual(["First", "Another queue", "Second", "Held"]);
+  expect(rowOf(held)).toHaveAttribute("draggable", "false");
+
+  const dataTransfer = { effectAllowed: "none", setData: vi.fn() };
+  fireEvent.dragStart(rowOf(second), { dataTransfer });
+  fireEvent.dragOver(rowOf(other), { dataTransfer });
+  expect(rowOf(other)).not.toHaveClass("drop-target");
+  fireEvent.drop(rowOf(other), { dataTransfer });
+  expect(onPlace).not.toHaveBeenCalled();
+  fireEvent.dragOver(rowOf(first), { dataTransfer });
+  expect(rowOf(first)).toHaveClass("drop-target");
+  fireEvent.drop(rowOf(first), { dataTransfer });
+  expect(onPlace).toHaveBeenCalledExactlyOnceWith("second", "first");
+  expect(onReorder).not.toHaveBeenCalled();
+});
+
+test("a Ready card moves by one, goes first, and gives its place back to the ranking", () => {
+  const first = ranked("first", "First", 1, 1);
+  const second = ranked("second", "Second", 2, 2, { ready_order: { place: 2, queue_place: 2, tier: "placed", frees: 0, placed_by: "queen", reason: "placed by Queen" } });
+  const onPlace = vi.fn().mockResolvedValue(undefined);
+  const onClearPlace = vi.fn().mockResolvedValue(undefined);
+  renderBoard({ tasks: [first, second], onPlace, onClearPlace, view: { ...DEFAULT_TASK_VIEW, open: "second" } });
+  const choose = (name: string) => {
+    fireEvent.contextMenu(screen.getByRole("article", { name: "Second" }));
+    fireEvent.click(screen.getByRole("menuitem", { name }));
+  };
+  choose("Move earlier");
+  expect(onPlace).toHaveBeenLastCalledWith("second", "first");
+  choose("Put first in its queue");
+  expect(onPlace).toHaveBeenLastCalledWith("second");
+  choose("Let Swarm decide its place");
+  expect(onClearPlace).toHaveBeenCalledExactlyOnceWith("second");
+  fireEvent.contextMenu(screen.getByRole("article", { name: "Second" }));
+  expect(screen.getByRole("menuitem", { name: "Move later" })).toBeDisabled();
+});
+
 test("a tab whose own order is not the queue's does not reorder until queue order is chosen", () => {
   // Drafts read newest first, so a move among them has no meaning there.
   const second = { ...task, id: "task-2", title: "Second task", position: 1, created_at: 2 };
@@ -1132,15 +1185,16 @@ test("a tab whose own order is not the queue's does not reorder until queue orde
 });
 
 test("blocked work has a Blocked tab and a Scheduled tab, and a move in Ready keeps their places (ADR 0210, 0211)", () => {
-  const first = { ...task, id: "first", title: "First", state: "ready" as const, position: 0 };
+  const first = ranked("first", "First", 1, 1);
   const waits = { ...task, id: "waits", title: "Needs the operator", state: "blocked" as const, lane: "blocked" as const, next_move_owner: "operator" as const, position: 1,
     wait: { kind: "operator_action" as const, needs: "sign in to the portal", party: null, resume_at: null, done_at: null, cleared: false } };
   const review = { ...task, id: "review", title: "Store review", state: "blocked" as const, lane: "scheduled" as const, next_move_owner: "blocked" as const, position: 2,
     wait: { kind: "outside" as const, needs: "the build approved", party: "App Review", resume_at: 1_800_000_000, done_at: null, cleared: false } };
-  const last = { ...task, id: "last", title: "Last", state: "ready" as const, position: 3 };
+  const last = ranked("last", "Last", 2, 2);
   const onReorder = vi.fn().mockResolvedValue(undefined);
+  const onPlace = vi.fn().mockResolvedValue(undefined);
   const onOpenNeedsYou = vi.fn();
-  renderBoard({ tasks: [first, waits, review, last], onReorder, onOpenNeedsYou });
+  renderBoard({ tasks: [first, waits, review, last], onReorder, onPlace, onOpenNeedsYou });
   const tab = (name: string) => screen.getByRole("tab", { name });
 
   expect(tab("Ready 2 tasks")).toHaveAttribute("aria-selected", "true");
@@ -1148,10 +1202,12 @@ test("blocked work has a Blocked tab and a Scheduled tab, and a move in Ready ke
   expect(tab("Scheduled 1 task")).toBeInTheDocument();
   expect(rowTitles()).toEqual(["First", "Last"]);
 
-  // Ready reorders among itself; blocked work keeps its queue places.
+  // Ready moves among itself; blocked work keeps its queue places.
   fireEvent.contextMenu(screen.getByRole("article", { name: "First" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Move later" }));
-  expect(onReorder).toHaveBeenCalledWith(["last", "waits", "review", "first"]);
+  // Later is the next one going above it.
+  expect(onPlace).toHaveBeenCalledExactlyOnceWith("last", "first");
+  expect(onReorder).not.toHaveBeenCalled();
 
   // A wait on the operator says so on its row, and opens Needs you.
   fireEvent.click(tab("Blocked 1 task"));

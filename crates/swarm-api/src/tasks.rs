@@ -276,6 +276,68 @@ pub(super) async fn reorder_tasks(
     Ok(Json(tasks).into_response())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlaceTaskRequest {
+    /// The task it goes just above. Left out, it goes first.
+    #[serde(default)]
+    before: Option<TaskId>,
+}
+
+/// The operator's own move in the order Ready work is handed out (ADR 0262).
+pub(super) async fn place_task(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(request): Json<PlaceTaskRequest>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let task_id = parse_task_id(&task_id)?;
+    let store = task_store(&state)?;
+    let now = crate::unix_timestamp();
+    match request.before {
+        Some(before) => store.place_task_before(task_id, before, now),
+        None => store.place_task_first(
+            task_id,
+            swarm_domain::ReadyPlacedBy::Operator,
+            &swarm_domain::TaskActivityActor::operator(),
+            "the operator put it first on the board",
+            now,
+        ),
+    }
+    .map_err(|error| task_store_error(&error))?;
+    answer_with_tasks(&state, store)
+}
+
+/// Lets the ranking decide a placed task's place again.
+pub(super) async fn clear_task_place(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let store = task_store(&state)?;
+    store
+        .clear_task_placing(
+            parse_task_id(&task_id)?,
+            &swarm_domain::TaskActivityActor::operator(),
+            crate::unix_timestamp(),
+        )
+        .map_err(|error| task_store_error(&error))?;
+    answer_with_tasks(&state, store)
+}
+
+fn answer_with_tasks(
+    state: &AppState,
+    store: &swarm_persistence::TaskStore,
+) -> Result<Response, ApiError> {
+    let tasks = store
+        .list_tasks()
+        .map_err(|error| task_store_error(&error))?;
+    state.control_room_notify.notify_waiters();
+    Ok(Json(tasks).into_response())
+}
+
 pub(super) async fn update_task(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

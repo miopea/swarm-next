@@ -4,6 +4,7 @@ use rusqlite::{OptionalExtension, params};
 use swarm_domain::{TaskDispatchState, TaskId, TaskPriority, WorkerId, WorkerSessionId};
 
 use super::{TaskStore, TaskStoreError, insert_control_room_event};
+use crate::ready_order::ready_place;
 use swarm_domain::ControlRoomEventKind;
 
 const MAX_DISPATCH_CLAIMS: i64 = 16;
@@ -290,7 +291,8 @@ impl TaskStore {
             return Ok(0);
         }
         Ok(transaction.execute(
-            "INSERT INTO task_dispatches (assignment_id, task_id, worker_id, state)
+            concat!(
+                "INSERT INTO task_dispatches (assignment_id, task_id, worker_id, state)
              SELECT assignment.id, assignment.task_id, session.worker_id, 'queued'
              FROM task_assignments assignment
              JOIN tasks t ON t.id = assignment.task_id
@@ -303,8 +305,11 @@ impl TaskStore {
                    SELECT 1 FROM task_dispatches dispatch
                    WHERE dispatch.assignment_id = assignment.id
                )
-             ORDER BY t.position, t.id
-             LIMIT ?1",
+             ORDER BY ",
+                ready_place!("t"),
+                ", t.id
+             LIMIT ?1"
+            ),
             [MAX_PENDING_DISPATCHES - queued],
         )?)
     }
@@ -333,7 +338,7 @@ impl TaskStore {
         let night_watch = super::presence::operator_presence_from_connection(&connection, now)?
             .mode
             == swarm_domain::PresenceMode::NightWatch;
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(concat!(
             "SELECT td.task_id, t.title, td.worker_id, w.name, td.queue_entered_at,
                     EXISTS(SELECT 1 FROM worker_engagements e
                            WHERE e.worker_id = td.worker_id AND e.expires_at > ?1) AS engaged,
@@ -366,17 +371,17 @@ impl TaskStore {
                  SELECT prior.id FROM tasks prior
                  WHERE prior.assigned_worker_id = td.worker_id
                    AND prior.state = 'ready' AND prior.removed_at IS NULL
-                   AND (prior.position < t.position OR (prior.position = t.position AND prior.id < t.id))
+                   AND (", ready_place!("prior"), ", prior.id) < (", ready_place!("t"), ", t.id)
                    AND NOT EXISTS (
                        SELECT 1 FROM task_dispatches earlier_brief
                        WHERE earlier_brief.task_id = prior.id
                          AND earlier_brief.state IN ('delivered','uncertain')
                          AND earlier_brief.updated_at + ?2 <= ?1)
-                 ORDER BY prior.position, prior.id LIMIT 1)
+                 ORDER BY ", ready_place!("prior"), ", prior.id LIMIT 1)
              WHERE td.state = 'queued' AND t.removed_at IS NULL
                AND t.state IN ('ready', 'active')
              ORDER BY td.queue_entered_at, td.assignment_id",
-        )?;
+        ))?;
         let rows = statement.query_map(params![now, ABANDONED_BRIEF_SECONDS], |row| {
             let engaged: bool = row.get(5)?;
             let active_title: Option<String> = row.get(6)?;
@@ -431,6 +436,7 @@ impl TaskStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let repointed = repoint_assignments_left_on_a_dead_session(&transaction)?;
+        crate::ready_order::refresh_and_announce(&transaction, now)?;
         let rebriefed = Self::rebrief_ready_work_without_a_briefing(&transaction)?;
         // A briefing is TYPED INTO A LIVE TERMINAL. Arriving mid-turn it does
         // not queue, it interrupts -- and a worker that follows it abandons what
@@ -700,7 +706,7 @@ fn deliverable_briefings(
         == swarm_domain::PresenceMode::NightWatch;
     let approved =
         swarm_domain::ProviderKind::NIGHT_WATCH_APPROVED.map(|provider| provider.to_string());
-    let mut statement = transaction.prepare(
+    let mut statement = transaction.prepare(concat!(
         "SELECT td.assignment_id, td.task_id, td.worker_id, a.worker_session_id,
                     t.title, t.description, t.priority, t.workspace,
                     t.operator_instruction,
@@ -757,8 +763,7 @@ fn deliverable_briefings(
                    SELECT 1 FROM tasks earlier
                    WHERE earlier.assigned_worker_id = td.worker_id
                      AND earlier.state = 'ready' AND earlier.removed_at IS NULL
-                     AND (earlier.position < t.position
-                          OR (earlier.position = t.position AND earlier.id < t.id))
+                     AND ", ready_place!("earlier"), " < ", ready_place!("t"), "
                      AND NOT EXISTS (
                          SELECT 1 FROM task_dispatches earlier_brief
                          WHERE earlier_brief.task_id = earlier.id
@@ -766,9 +771,9 @@ fn deliverable_briefings(
                            AND earlier_brief.updated_at + ?3 <= ?1
                      )
                ))
-             ORDER BY t.position, td.updated_at, td.assignment_id
+             ORDER BY t.state = 'ready', ", ready_place!("t"), ", td.updated_at, td.assignment_id
              LIMIT ?2",
-    )?;
+    ))?;
     let mut briefings = statement
         .query_map(
             params![
@@ -1000,6 +1005,7 @@ mod tests {
     fn repeated_briefing_holds_are_quiet_but_completion_and_recovery_publish() {
         for recover in [false, true] {
             let (store, _, _) = assigned_task();
+            crate::ready_order::rank_now(&store, 99);
             let cursor = store.list_control_room_events(0).unwrap().next_cursor;
             for now in 100..110 {
                 let dispatch = store
@@ -1047,6 +1053,7 @@ mod tests {
             .unwrap()
             .execute("DELETE FROM task_dispatches", [])
             .unwrap();
+        crate::ready_order::rank_now(&store, 99);
         let cursor = store.list_control_room_events(0).unwrap().next_cursor;
         assert!(
             store

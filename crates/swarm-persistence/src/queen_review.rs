@@ -1050,6 +1050,9 @@ pub(super) fn task_review_evidence(
     // blocked_work, which went from covered_for_current_run to evidence_changed
     // the moment the column was added.
     task.park = None;
+    // Nor where it stands in the order (ADR 0262). Other tasks arriving and
+    // leaving move it, and none of that is news about this one.
+    task.ready_order = None;
     if task.state == swarm_domain::TaskState::Blocked {
         // A retained worker's new PTY is not new evidence about its blocker.
         // Keep durable ownership, every task fact and all decision/message/
