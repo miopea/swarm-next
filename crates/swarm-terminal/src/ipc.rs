@@ -3,7 +3,7 @@ use std::path::Path;
 use std::{env, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
-use swarm_domain::{
+use swarm_engine_types::{
     FederationStewardTakeoverLeaseId, PresenceDeviceId, ProviderKind, TerminalControlIdentity,
     WorkerSessionId,
 };
@@ -345,25 +345,25 @@ pub enum HostRequest {
     ProviderResumeEnd {
         session_id: WorkerSessionId,
         capability: ProviderLifecycleCapability,
-        previous: swarm_domain::ProviderConversationId,
+        previous: swarm_engine_types::ProviderConversationId,
     },
     FenceProviderSelection {
         session_id: WorkerSessionId,
     },
     RecoverContinuation {
         session_id: WorkerSessionId,
-        attempt: swarm_domain::ConversationRecoveryAttempt,
+        attempt: swarm_engine_types::ConversationRecoveryAttempt,
     },
     ProviderInterview {
         session_id: WorkerSessionId,
         capability: ProviderLifecycleCapability,
         payload: NativeInterviewPayload,
         #[serde(default)]
-        ticket: Option<swarm_domain::OperatorSubmissionId>,
+        ticket: Option<swarm_engine_types::OperatorSubmissionId>,
     },
     ReadNativeInterviews,
     AcknowledgeNativeInterview {
-        id: swarm_domain::OperatorSubmissionId,
+        id: swarm_engine_types::OperatorSubmissionId,
     },
     PrepareNativeInterview {
         session_id: WorkerSessionId,
@@ -439,13 +439,13 @@ pub struct HostSessionSummary {
     pub last_output_at: Option<i64>,
     /// Startup attempt only. Missing on older hosts; never implies restoration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery_attempt: Option<swarm_domain::ConversationRecoveryAttempt>,
+    pub recovery_attempt: Option<swarm_engine_types::ConversationRecoveryAttempt>,
     /// Accepted process-scoped startup evidence. Consumers must still validate
     /// the current worker binding and recovery attempt before durable updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_start: Option<crate::ProviderSessionStartObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_selection: Option<swarm_domain::ProviderConversationSelection>,
+    pub provider_selection: Option<swarm_engine_types::ProviderConversationSelection>,
     /// Exact interactive Continue failure for this attempt; not an authorization
     /// to change the worker binding. Older engines supply no positive evidence.
     #[serde(default)]
@@ -517,7 +517,7 @@ pub enum HostResponse {
         outcome: crate::MaintenanceOutcome,
     },
     NativeInterviewPrepared {
-        ticket: swarm_domain::OperatorSubmissionId,
+        ticket: swarm_engine_types::OperatorSubmissionId,
     },
     NativeInterviews {
         entries: Vec<crate::NativeInterviewEvidence>,
@@ -537,7 +537,7 @@ pub enum HostResponse {
         codex: bool,
         /// Older hosts omit this field: unknown is not executable absence.
         #[serde(default)]
-        experimental: Option<swarm_domain::ExperimentalProviderAvailability>,
+        experimental: Option<swarm_engine_types::ExperimentalProviderAvailability>,
         /// What each provider executable resolves to right now.
         ///
         /// Defaulted so an older host, which reports availability only, stays
@@ -874,8 +874,8 @@ mod tests {
             session_id: WorkerSessionId::new(),
             capability: ProviderLifecycleCapability([173; 32]),
             observation: crate::ProviderSessionStartObservation {
-                conversation: swarm_domain::ProviderConversationId::new(),
-                kind: swarm_domain::ProviderSessionStartKind::Resumed,
+                conversation: swarm_engine_types::ProviderConversationId::new(),
+                kind: swarm_engine_types::ProviderSessionStartKind::Resumed,
             },
         };
         let debug = format!("{request:?}");
@@ -894,7 +894,7 @@ mod tests {
         assert_eq!(capability.0, [173; 32]);
         assert_eq!(
             observation.kind,
-            swarm_domain::ProviderSessionStartKind::Resumed
+            swarm_engine_types::ProviderSessionStartKind::Resumed
         );
     }
 
@@ -903,7 +903,7 @@ mod tests {
         let request = HostRequest::ProviderResumeEnd {
             session_id: WorkerSessionId::new(),
             capability: ProviderLifecycleCapability([173; 32]),
-            previous: swarm_domain::ProviderConversationId::new(),
+            previous: swarm_engine_types::ProviderConversationId::new(),
         };
         assert!(!format!("{request:?}").contains("[173,"));
         let wire = serde_json::to_value(&request).unwrap();
@@ -1122,14 +1122,15 @@ mod tests {
                 .get("recovery_attempt")
                 .is_none()
         );
-        let recovery = swarm_domain::ConversationRecovery::new(None, true);
-        let swarm_domain::ConversationRecoveryState::Attempt { attempt } = recovery.state() else {
+        let recovery = swarm_engine_types::ConversationRecovery::new(None, true);
+        let swarm_engine_types::ConversationRecoveryState::Attempt { attempt } = recovery.state()
+        else {
             panic!("expected continuation attempt");
         };
         summary.recovery_attempt = Some(attempt);
         summary.provider_start = Some(crate::ProviderSessionStartObservation {
-            conversation: swarm_domain::ProviderConversationId::new(),
-            kind: swarm_domain::ProviderSessionStartKind::Resumed,
+            conversation: swarm_engine_types::ProviderConversationId::new(),
+            kind: swarm_engine_types::ProviderSessionStartKind::Resumed,
         });
         assert_eq!(
             serde_json::from_value::<HostSessionSummary>(serde_json::to_value(&summary).unwrap())

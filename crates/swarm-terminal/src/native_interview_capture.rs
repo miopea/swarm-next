@@ -1,7 +1,7 @@
 //! Engine-owned ordering of native invocations and generation-checked input.
 use std::collections::{HashMap, VecDeque};
 
-use swarm_domain::{OperatorSubmissionId, PresenceDeviceId, WorkerSessionId};
+use swarm_engine_types::{OperatorSubmissionId, PresenceDeviceId, WorkerSessionId};
 
 use crate::{
     NativeInterviewObservation, NativeInterviewPhase, TerminalInputKind, TerminalWriteActor,
@@ -9,10 +9,10 @@ use crate::{
 };
 
 const MAX_PENDING: usize = 32;
-const MAX_READY: usize = swarm_domain::MAX_NATIVE_INTERVIEW_BATCH;
+const MAX_READY: usize = swarm_engine_types::MAX_NATIVE_INTERVIEW_BATCH;
 const MAX_DEVICES: usize = 4;
 
-pub use swarm_domain::NativeInterviewEvidence;
+pub use swarm_engine_types::NativeInterviewEvidence;
 
 struct Pending {
     admission_ticket: Option<OperatorSubmissionId>,
@@ -332,7 +332,7 @@ impl NativeInterviewCapture {
         let confirmed =
             source.selection_revision == revision && observation.matches_final_batch(payload);
         if confirmed {
-            source.final_result = Some(swarm_domain::NativeInterviewFinalResult::ExactBatch);
+            source.final_result = Some(swarm_engine_types::NativeInterviewFinalResult::ExactBatch);
         }
         self.ready.push_back(source);
         confirmed
@@ -365,7 +365,7 @@ impl NativeInterviewCapture {
             return;
         }
         self.ready.push_back(NativeInterviewEvidence {
-            final_result: Some(swarm_domain::NativeInterviewFinalResult::NeverCompleted),
+            final_result: Some(swarm_engine_types::NativeInterviewFinalResult::NeverCompleted),
             id: OperatorSubmissionId::new(),
             session_id: session,
             conversation: pending.observation.conversation,
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(retained.len(), 1, "the operator must be told");
         assert_eq!(
             retained[0].final_result,
-            Some(swarm_domain::NativeInterviewFinalResult::NeverCompleted)
+            Some(swarm_engine_types::NativeInterviewFinalResult::NeverCompleted)
         );
         assert!(retained[0].answers.is_empty(), "no answer was captured");
         // Compared, never printed: NativeInterviewQuestion withholds Debug on
@@ -631,7 +631,7 @@ mod tests {
             assert_eq!(retained.len(), 1, "mode {mode}");
             assert_eq!(
                 retained[0].final_result,
-                (mode == 0).then_some(swarm_domain::NativeInterviewFinalResult::ExactBatch),
+                (mode == 0).then_some(swarm_engine_types::NativeInterviewFinalResult::ExactBatch),
                 "mode {mode}"
             );
             assert_eq!(retained[0].answers["Which fictional jar?"], "Amber");
@@ -678,7 +678,7 @@ mod tests {
             assert_eq!(retained.len(), 1, "mode {mode}");
             assert_eq!(
                 retained[0].final_result,
-                Some(swarm_domain::NativeInterviewFinalResult::NeverCompleted)
+                Some(swarm_engine_types::NativeInterviewFinalResult::NeverCompleted)
             );
             assert!(retained[0].answers.is_empty());
             assert!(retained[0].is_valid(), "mode {mode}: intake must admit it");

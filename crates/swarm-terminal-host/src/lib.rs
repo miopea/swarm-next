@@ -8,7 +8,7 @@ use std::{
 };
 
 use nix::unistd::Uid;
-use swarm_domain::{
+use swarm_engine_types::{
     ConversationRecovery, ConversationRecoveryAttempt, ConversationRecoveryEvidence,
     ConversationRecoveryState, ConversationRecoveryStep, ProviderConversationId, ProviderKind,
     WorkerSessionId,
@@ -81,7 +81,7 @@ fn workspace_conversations(workspace: &Path) -> Vec<ProviderConversationId> {
     let Some(workspace) = workspace.to_str() else {
         return Vec::new();
     };
-    swarm_domain::claude_conversations_newest_first(&projects, workspace)
+    swarm_engine_types::claude_conversations_newest_first(&projects, workspace)
         .into_iter()
         .filter_map(|id| id.parse::<ProviderConversationId>().ok())
         .collect()
@@ -613,7 +613,7 @@ fn provider_interview(
     session_id: WorkerSessionId,
     capability: &swarm_terminal::ProviderLifecycleCapability,
     payload: &swarm_terminal::NativeInterviewPayload,
-    ticket: Option<swarm_domain::OperatorSubmissionId>,
+    ticket: Option<swarm_engine_types::OperatorSubmissionId>,
 ) -> Result<HostResponse, String> {
     (if let Some(ticket) = ticket {
         registry.begin_native_interview(session_id, &capability.0, ticket, payload.0.as_bytes())
@@ -749,7 +749,7 @@ fn dispatch_blocking(
             Ok(HostResponse::ProviderCapabilities {
                 claude_code: executable_in_path("claude"),
                 codex: executable_in_path("codex"),
-                experimental: Some(swarm_domain::ExperimentalProviderAvailability {
+                experimental: Some(swarm_engine_types::ExperimentalProviderAvailability {
                     gemini: executable_in_path("gemini"),
                     grok: executable_in_path("grok"),
                     opencode: executable_in_path("opencode"),
@@ -1192,7 +1192,7 @@ mod tests {
         assert!(
             matches!(
                 selection.recovery_attempt.map(|attempt| attempt.step),
-                Some(swarm_domain::ConversationRecoveryStep::Continue)
+                Some(swarm_engine_types::ConversationRecoveryStep::Continue)
             ),
             "with nothing openable it must fall through as it did before"
         );
@@ -1260,9 +1260,9 @@ mod tests {
                 TerminalSize::default(),
             )
             .unwrap();
-        let identity = swarm_domain::TerminalControlIdentity {
-            device: swarm_domain::PresenceDeviceId::new(),
-            view: swarm_domain::TerminalViewId::new(),
+        let identity = swarm_engine_types::TerminalControlIdentity {
+            device: swarm_engine_types::PresenceDeviceId::new(),
+            view: swarm_engine_types::TerminalViewId::new(),
         };
         let grant = session
             .claim_control(identity, None, TerminalSize::default())
@@ -1313,7 +1313,7 @@ mod tests {
             payload: swarm_terminal::NativeInterviewPayload(payload.to_string()),
             ticket: None,
         };
-        let conversation = swarm_domain::ProviderConversationId::new().to_string();
+        let conversation = swarm_engine_types::ProviderConversationId::new().to_string();
         let message = |response: HostResponse| match response {
             HostResponse::Error { message, .. } => message,
             other => panic!("a shell has no provider gate, so this must refuse: {other:?}"),
@@ -2378,7 +2378,7 @@ mod conversation_oracle_tests {
     }
 
     use super::*;
-    use swarm_domain::ProviderConversationId;
+    use swarm_engine_types::ProviderConversationId;
 
     fn pinned() -> ProviderConversationId {
         ProviderConversationId::new()
@@ -2533,7 +2533,7 @@ mod conversation_oracle_tests {
                 session,
                 session,
                 attempt,
-                swarm_domain::ProviderSessionStartKind::Resumed,
+                swarm_engine_types::ProviderSessionStartKind::Resumed,
                 conversation,
             ));
             assert_eq!(

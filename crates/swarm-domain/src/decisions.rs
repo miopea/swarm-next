@@ -1,3 +1,8 @@
+use crate::{
+    MAX_DECISION_OPTION_DESCRIPTION_BYTES, MAX_DECISION_QUESTION_HEADER_BYTES,
+    MAX_DECISION_QUESTION_OPTION_BYTES, MAX_DECISION_QUESTION_OPTIONS,
+    MAX_DECISION_QUESTION_TEXT_BYTES, MAX_DECISION_QUESTIONS, MIN_DECISION_QUESTION_OPTIONS,
+};
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 use uuid::Uuid;
@@ -210,19 +215,6 @@ pub struct DecisionQuestion {
     pub multi_select: bool,
 }
 
-/// The most questions one interview may carry.
-///
-/// Mirrors `AskUserQuestion`, which the operator was interviewed with when this
-/// was specified. An unbounded interview is a worse instrument than a button.
-pub const MAX_DECISION_QUESTIONS: usize = 4;
-/// The fewest and most options a question may offer, also mirroring
-/// `AskUserQuestion`. One option is not a question; too many is a list.
-pub const MIN_DECISION_QUESTION_OPTIONS: usize = 2;
-pub const MAX_DECISION_QUESTION_OPTIONS: usize = 4;
-pub const MAX_DECISION_QUESTION_HEADER_BYTES: usize = 40;
-pub const MAX_DECISION_QUESTION_TEXT_BYTES: usize = 600;
-pub const MAX_DECISION_QUESTION_OPTION_BYTES: usize = 200;
-pub const MAX_DECISION_OPTION_DESCRIPTION_BYTES: usize = 4096;
 /// The most a decision's summary may run to.
 ///
 /// Short enough that it has to be the decision rather than the argument for it:

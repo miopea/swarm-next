@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use swarm_domain::{ProviderConversationId, ProviderKind};
+use swarm_engine_types::{ProviderConversationId, ProviderKind};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

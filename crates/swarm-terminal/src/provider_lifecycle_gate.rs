@@ -1,5 +1,5 @@
 //! One engine-owned startup capability. No worker-level identity is sufficient.
-use swarm_domain::{ProviderSessionStartKind, WorkerSessionId};
+use swarm_engine_types::{ProviderSessionStartKind, WorkerSessionId};
 
 use crate::ProviderSessionStartObservation;
 
@@ -10,9 +10,9 @@ pub struct ProviderLifecycleGate {
     capability: [u8; 32],
     revoked: bool,
     observation: Option<ProviderSessionStartObservation>,
-    selection: Option<swarm_domain::ConversationSelection>,
+    selection: Option<swarm_engine_types::ConversationSelection>,
     /// The conversation this process was launched to fork into (ADR 0160).
-    expected_fork: Option<swarm_domain::ProviderConversationId>,
+    expected_fork: Option<swarm_engine_types::ProviderConversationId>,
 }
 
 impl std::fmt::Debug for ProviderLifecycleGate {
@@ -57,7 +57,7 @@ impl ProviderLifecycleGate {
     #[must_use]
     pub const fn expecting_fork(
         mut self,
-        conversation: swarm_domain::ProviderConversationId,
+        conversation: swarm_engine_types::ProviderConversationId,
     ) -> Self {
         self.expected_fork = Some(conversation);
         self
@@ -175,7 +175,7 @@ impl ProviderLifecycleGate {
         observation: ProviderSessionStartObservation,
     ) -> ProviderLifecycleAcceptance {
         self.observation = Some(observation);
-        self.selection = Some(swarm_domain::ConversationSelection::new(
+        self.selection = Some(swarm_engine_types::ConversationSelection::new(
             observation.conversation,
         ));
         ProviderLifecycleAcceptance::Accepted
@@ -187,7 +187,7 @@ impl ProviderLifecycleGate {
         &mut self,
         session: WorkerSessionId,
         capability: &[u8; 32],
-        previous: swarm_domain::ProviderConversationId,
+        previous: swarm_engine_types::ProviderConversationId,
     ) -> bool {
         if self.revoked
             || session != self.session
@@ -201,10 +201,10 @@ impl ProviderLifecycleGate {
     }
 
     #[must_use]
-    pub fn selection(&self) -> Option<swarm_domain::ProviderConversationSelection> {
+    pub fn selection(&self) -> Option<swarm_engine_types::ProviderConversationSelection> {
         self.selection
             .as_ref()
-            .map(swarm_domain::ConversationSelection::current)
+            .map(swarm_engine_types::ConversationSelection::current)
     }
 
     /// The trusted engine owner orders an explicit operator default choice.
@@ -215,7 +215,7 @@ impl ProviderLifecycleGate {
         }
         self.selection
             .as_mut()
-            .map_or(Some(0), swarm_domain::ConversationSelection::fence)
+            .map_or(Some(0), swarm_engine_types::ConversationSelection::fence)
     }
 
     pub fn revoke(&mut self) {
@@ -232,7 +232,7 @@ impl ProviderLifecycleGate {
     #[must_use]
     pub fn is_current_conversation(
         &self,
-        conversation: swarm_domain::ProviderConversationId,
+        conversation: swarm_engine_types::ProviderConversationId,
     ) -> bool {
         !self.revoked
             && self.selection.as_ref().is_some_and(|selection| {
@@ -259,7 +259,7 @@ fn matches_capability(expected: &[u8; 32], supplied: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swarm_domain::ProviderConversationId;
+    use swarm_engine_types::ProviderConversationId;
 
     fn forked(conversation: ProviderConversationId) -> ProviderSessionStartObservation {
         ProviderSessionStartObservation {

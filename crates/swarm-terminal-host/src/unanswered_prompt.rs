@@ -13,7 +13,9 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use swarm_domain::{PROMPT_WAITS_FOR_A_PERSON_SECONDS, PromptAnswerId, prompt_is_answered_no};
+use swarm_engine_types::{
+    PROMPT_WAITS_FOR_A_PERSON_SECONDS, PromptAnswerId, prompt_is_answered_no,
+};
 use swarm_terminal::permission_prompt_tool;
 
 use crate::{provider_grant::post, provider_session_start::read_input};

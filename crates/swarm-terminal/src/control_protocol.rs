@@ -1,6 +1,6 @@
 //! Typed local-protocol adapter. Authority and effects stay in the engine gate.
 
-use swarm_domain::{TerminalControlError, WorkerSessionId};
+use swarm_engine_types::{TerminalControlError, WorkerSessionId};
 
 use crate::{HostResponse, SessionRegistry, SessionRegistryError, TerminalControlCommand};
 
@@ -88,7 +88,7 @@ mod tests {
         MAX_CONTROL_INPUT_BYTES, TerminalControlStatus, TerminalSize,
         process::control_tests::fixture,
     };
-    use swarm_domain::{PresenceDeviceId, TerminalControlIdentity, TerminalViewId};
+    use swarm_engine_types::{PresenceDeviceId, TerminalControlIdentity, TerminalViewId};
 
     fn identity() -> TerminalControlIdentity {
         TerminalControlIdentity {

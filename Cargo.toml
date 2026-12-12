@@ -4,6 +4,7 @@ members = [
   "crates/swarm-api",
   "crates/swarm-application",
   "crates/swarm-domain",
+  "crates/swarm-engine-types",
   "crates/swarm-persistence",
   "crates/swarm-support",
   "crates/swarm-release-tool",

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use swarm_domain::ProviderKind;
+use swarm_engine_types::ProviderKind;
 
 use crate::TerminalSnapshot;
 
