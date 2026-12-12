@@ -964,7 +964,10 @@ struct AgentMcp {
 /// older schema cannot file an order Swarm holds itself to.
 /// 60: `swarm_list_ticket_replies` and `swarm_post_ticket_update`, for Queen
 /// (ADR 0258). A session holding the older list cannot post a drafted reply.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 60;
+/// 61: `swarm_set_task_importance`, for Queen, and `swarm_promote_task` requires
+/// `reason` (ADR 0262). A session holding the older schema is refused when it
+/// puts a task first.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 61;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -974,7 +977,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 60;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 56. Update this and the revision together.
+/// The served surface as of revision 61. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -983,7 +986,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 60;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "4d1f1e111cd2cf40843481accb88cac634a230da26be7fa899817981f0a84722";
+    "6ddecb3eab6f7c1949bf00be81ce7d21984ba6ed92a9b661c263fccf1a03d030";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
