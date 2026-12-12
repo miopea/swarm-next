@@ -150,15 +150,28 @@ export function queueOf(task: Task): string | null {
   return task.shared?.repository ?? task.assigned_worker_id;
 }
 
+/**
+ * Whether `task` is work `worker`'s repository shares: no worker holds it, and
+ * once it is Ready, Swarm hands it to the first of that repository's workers
+ * to rest (ADR 0198). So each of them has it in view, asleep or not.
+ */
+export function sharedWith(task: Task, worker: Pick<Worker, "shared_repository"> | undefined): boolean {
+  return Boolean(task.shared) && task.shared?.repository === worker?.shared_repository?.repository;
+}
+
 function ordinal(value: number): string {
   const teens = value % 100 >= 11 && value % 100 <= 13;
   return `${value}${teens ? "th" : ["th", "st", "nd", "rd"][value % 10] ?? "th"}`;
 }
 
-/** A Ready task's place in its queue and why, for its row (ADR 0262). Null for any other task. */
+/**
+ * A Ready task's place in its queue and why, for its row (ADR 0262). Null for
+ * any other task. A worker's list holds two queues, its own and the one its
+ * repository shares, so shared work names which it is in.
+ */
 export function readyOrderLine(task: Task): string | null {
   if (task.state !== "ready") return null;
-  if (task.ready_order) return `${ordinal(task.ready_order.queue_place)} in its queue · ${task.ready_order.reason}`;
+  if (task.ready_order) return `${ordinal(task.ready_order.queue_place)} in ${task.shared ? "the shared" : "its"} queue · ${task.ready_order.reason}`;
   const waits = (task.prerequisites ?? []).filter(prerequisiteOutstanding).length;
   return waits === 0 ? null : `Cannot start yet · waits on ${waits} unfinished task${waits === 1 ? "" : "s"}`;
 }
@@ -208,6 +221,7 @@ export function buildTaskBoardView(
   const jiraByTask = new Map(jiraTaskLinks.map((link) => [link.task_id, link]));
   const jiraProjects = new Map(jiraTaskLinks.map((link) => [link.task_id, link.project_name]));
   const workerNames = new Map(workers.map((worker) => [worker.id, worker.name]));
+  const chosenWorker = workers.find((worker) => worker.id === query.worker);
   const normalizedText = query.text.trim().toLocaleLowerCase();
   const createdSince = Math.floor(now / 1000) - DAY_SECONDS;
 
@@ -224,7 +238,7 @@ export function buildTaskBoardView(
     if (query.source !== "all" && source !== query.source) return false;
     if (query.project !== "all" && jiraLink?.project_key !== query.project) return false;
     if (query.worker === "unassigned" && task.assigned_worker_id) return false;
-    if (query.worker !== "all" && query.worker !== "unassigned" && task.assigned_worker_id !== query.worker) return false;
+    if (query.worker !== "all" && query.worker !== "unassigned" && task.assigned_worker_id !== query.worker && !sharedWith(task, chosenWorker)) return false;
     if (query.repository !== "all" && repositoryOf(task).key !== query.repository) return false;
     if (query.priority !== "all" && task.priority !== query.priority) return false;
     if (query.recent && task.created_at < createdSince) return false;

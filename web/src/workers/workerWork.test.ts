@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
-import type { Task } from "../api";
-import { workerWork } from "./workerWork";
+import type { Task, Worker } from "../api";
+import { sharedReady, workerWork } from "./workerWork";
 
 function task(id: string, state: Task["state"], position: number): Task {
   return {
@@ -153,4 +153,30 @@ test("work waiting on a date reads as scheduled and on a person as waiting on (A
 
   expect(work.summary).toBe("1 active · 1 blocked · 2 scheduled · 1 waiting on · 1 ready");
   expect(work.openCount).toBe(6);
+});
+
+/**
+ * The operator, 2026-12-12, with one of three workers of a repository reading
+ * "2 ready" while 70 tasks waited for any of them: "ALL shared workers should
+ * share the ready number."
+ */
+test("every worker of a repository has the repository's shared Ready number, asleep or not", () => {
+  const shop = { repository: "/projects/shop/.git", label: "shop" };
+  const worker = (id: string, patch: Partial<Worker> = {}): Worker => ({
+    id, hive_id: "hive", name: id, role: "worker", provider: "claude_code", workspace: "/projects/shop", shared_repository: shop,
+    autostart: false, board_read: false, system_access: "none", position: 1, active_session_id: null,
+    running: false, attention_state: "sleeping", created_at: 1, updated_at: 1, ...patch,
+  });
+  const shared = (id: string, state: Task["state"] = "ready", repository = shop.repository): Task => ({
+    ...task(id, state, 1), assigned_worker_id: null, shared: { repository, label: "shop", workers: [] },
+  });
+  const tasks = [shared("one"), shared("two"), shared("blocked", "blocked"), shared("barn", "ready", "/projects/barn/.git"), { ...task("started", "ready", 1), assigned_worker_id: "awake" }];
+
+  const awake = worker("awake", { running: true, attention_state: "resting" });
+  expect(sharedReady(awake, tasks)).toEqual({ count: 2, repository: "shop" });
+  expect(sharedReady(worker("asleep"), tasks)).toEqual({ count: 2, repository: "shop" });
+  // The task a worker started is in its own count alone.
+  expect(workerWork(tasks.filter((candidate) => candidate.assigned_worker_id === "awake")).summary).toBe("1 ready");
+  expect(sharedReady(worker("alone", { shared_repository: undefined }), tasks)).toBeUndefined();
+  expect(sharedReady(awake, [])).toBeUndefined();
 });

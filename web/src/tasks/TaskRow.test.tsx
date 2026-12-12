@@ -155,3 +155,9 @@ test("a row says its due date once: in its facts, or in its place in the queue (
   renderRow({ importance: { proposed: { due_on: "2027-01-20", reason: "The plan", by: "Daisy", at: 1 } } });
   expect(screen.queryByText(/^Due /)).not.toBeInTheDocument();
 });
+
+test("a worker's own task is marked as its own in a list of shared work", () => {
+  expect(renderRow({ state: "ready" }, { own: true }).row.getByText("Daisy’s own")).toBeInTheDocument();
+  cleanup();
+  expect(renderRow({ state: "ready" }, { own: true, workers: [{ ...worker, name: "Member Services" }] }).row.getByText("Member Services’ own")).toBeInTheDocument();
+});

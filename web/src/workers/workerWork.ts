@@ -1,5 +1,5 @@
-import type { Task } from "../api";
-import { compareInQueue } from "../tasks/taskBoardModel";
+import type { Task, Worker } from "../api";
+import { compareInQueue, sharedWith } from "../tasks/taskBoardModel";
 import { laneOf } from "../tasks/taskWait";
 
 /**
@@ -105,4 +105,24 @@ export function workerWork(tasks: Task[]): WorkerWork {
     .join(" · ");
 
   return { current, summary, openCount: open.length };
+}
+
+/** The Ready work a worker shares with the other workers of its repository. */
+export type SharedReady = {
+  count: number;
+  /** The repository's folder name. */
+  repository: string;
+};
+
+/**
+ * How much Ready work waits for `worker` and the others of its repository.
+ *
+ * It is the repository's number, so each of them shows the same one, asleep
+ * or not. Work a worker holds is in that worker's own summary instead, so no
+ * task is counted twice on one line. Undefined when there is none.
+ */
+export function sharedReady(worker: Worker, tasks: readonly Task[]): SharedReady | undefined {
+  if (!worker.shared_repository) return undefined;
+  const count = tasks.filter((task) => task.state === "ready" && sharedWith(task, worker)).length;
+  return count ? { count, repository: worker.shared_repository.label } : undefined;
 }

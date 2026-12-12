@@ -1,5 +1,5 @@
 import { demoDecision, demoTasks, demoWorkers } from "./productFixtures";
-import { largeBoardTasks } from "./largeBoardFixture";
+import { LARGE_BOARD_SHARED, LARGE_BOARD_SHARERS, largeBoardTasks } from "./largeBoardFixture";
 import type { TaskActivityPage } from "../api";
 import type { CoordinationPassSummary } from "../api/coordinationPasses";
 import { fixtureSettingsRestart } from "./SettingsRestartFixture";
@@ -330,6 +330,10 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
         return demoWorkers.map((worker) => worker.id === WORKER_LINES_RESTING ? { ...worker, running: true, attention_state: "resting" as const }
           : worker.id === WORKER_LINES_BUSY ? { ...worker, running: true, attention_state: "buzzing" as const, turn_failure: undefined }
           : worker);
+      }
+      // Two workers of one repository, which show its shared Ready number.
+      if (new URLSearchParams(window.location.search).get("board") === "large") {
+        return demoWorkers.map((worker) => LARGE_BOARD_SHARERS.includes(worker.id) ? { ...worker, shared_repository: LARGE_BOARD_SHARED } : worker);
       }
       return demoWorkers;
     // Transcribed from the real measurement that prompted this panel

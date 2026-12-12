@@ -509,6 +509,8 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .worker-button:disabled { opacity: 1; }
 .worker-copy small { color: var(--muted); font-size: .68rem; }
 .worker-copy small.worker-untracked { color: var(--warn-strong); font-weight: 700; }
+/* Never cut short: the number is the point of the line. */
+.worker-shared-ready { color: var(--good); font-size: .68rem; font-weight: 800; line-height: 1.25; }
 .worker-work-summary { overflow: hidden; color: var(--good); font-size: .61rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .worker-notice { overflow: hidden; color: var(--warn); font-size: .61rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .worker-menu-trigger { min-height: 30px; padding: 0; border-color: transparent; color: var(--quiet); background: transparent; letter-spacing: 1px; }
@@ -1371,6 +1373,7 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
 .task-row-title { grid-area: title; min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: .9rem; font-weight: 650; line-height: 1.35; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .task-row-title:hover { text-decoration: underline; }
 .task-row-holder { grid-area: holder; color: var(--muted); font-size: .74rem; white-space: nowrap; }
+.task-row-holder.own { justify-self: start; padding: 2px 8px; border: 1px solid var(--accent-strong); border-radius: 999px; color: var(--text); background: var(--accent-soft); font-weight: 700; }
 .task-row-priority { grid-area: priority; justify-self: end; }
 .task-row-facts { grid-area: facts; display: flex; gap: 2px 12px; color: var(--quiet); font-size: .72rem; white-space: nowrap; }
 .task-row-repository { color: var(--muted); font-weight: 650; }

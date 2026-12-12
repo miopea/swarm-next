@@ -14,6 +14,11 @@ type Props = {
   /** The id of the card the row opens, for aria-controls. */
   cardId: string;
   now: number;
+  /**
+   * The row's worker holds it, in a list that also has the work its repository
+   * shares, so the row says whose it is.
+   */
+  own?: boolean;
   onToggle: () => void;
   onOpenNeedsYou?: () => void;
   /** Drag to reorder, when the tab is in queue order with nothing filtered. */
@@ -43,7 +48,7 @@ function updatedAgo(at: number, now: number) {
  * way for if it had started (ADR 0270).
  * Its title opens the full card under it.
  */
-export default function TaskRow({ task, workers, open, cardId, now, onToggle, onOpenNeedsYou, draggable, dropTarget, onDragStart, onDragEnd, onDragTarget, onDragLeave, onDropBefore }: Props) {
+export default function TaskRow({ task, workers, open, cardId, now, own = false, onToggle, onOpenNeedsYou, draggable, dropTarget, onDragStart, onDragEnd, onDragTarget, onDragLeave, onDropBefore }: Props) {
   const tab = tabOf(task);
   const stateName = TASK_TABS.find((candidate) => candidate.id === tab)?.label ?? task.state;
   const holder = task.shared
@@ -73,7 +78,7 @@ export default function TaskRow({ task, workers, open, cardId, now, onToggle, on
       <button type="button" className="task-row-title" aria-expanded={open} aria-controls={cardId} onClick={onToggle}>
         {task.title}
       </button>
-      <span className="task-row-holder">{holder}</span>
+      <span className={`task-row-holder${own ? " own" : ""}`}>{own ? `${holder}${holder.endsWith("s") ? "’" : "’s"} own` : holder}</span>
       <span className={`task-row-priority task-priority priority-${task.priority}`}>{priorityLabels[task.priority]}</span>
       <span className="task-row-facts">
         <span className="task-row-repository" title={task.repository?.repository ?? task.workspace}>{repositoryOf(task).label}</span>
