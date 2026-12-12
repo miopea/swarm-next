@@ -1224,11 +1224,35 @@ fn hash_rows(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use swarm_domain::{QueenAutomationOutcome, TaskActivityActor, TaskState, WorkerSessionId};
 
-    fn start_review(store: &TaskStore, now: i64) -> String {
+    /// Records that the task waits on something outside, read by Queen in this
+    /// run. Whether it covers the wait is the store's to say.
+    pub(crate) fn hold(
+        store: &TaskStore,
+        task_id: TaskId,
+        run_id: &str,
+    ) -> Result<RecordedQueenReviewAssessment, TaskStoreError> {
+        store.record_queen_review_disposition(
+            &QueenReviewDispositionInput {
+                task_id,
+                run_id: run_id.to_owned(),
+                expected_revision: store.queen_task_review_evidence(task_id)?.evidence_revision,
+                kind: QueenReviewDispositionKind::ExternalCondition,
+                condition: "The production step is booked for later".into(),
+                evidence: "Read the fictional release plan".into(),
+                source: "Fictional release plan".into(),
+                operator_activity_sequence: None,
+                operator_decision_id: None,
+            },
+            &TaskActivityActor::operator(),
+            101,
+        )
+    }
+
+    pub(crate) fn start_review(store: &TaskStore, now: i64) -> String {
         let queen = store.ensure_queen("/workspace/queen").unwrap();
         if queen.active_session_id.is_none() {
             store
