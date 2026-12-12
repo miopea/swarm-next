@@ -10,6 +10,9 @@
     - "Its gh CLI login (Recommended)" for how a Hive reads CI.
 - Builds on: ADR 0113. Check strictness is a setting a Keeper can require only
   once a member enforces it, and this is what enforces it.
+- Amended by: ADR 0285. A check is judged by its newest run, a cancelled run by
+  the same check on the later commits of its branch, and only the checks the
+  branch requires count where any of them ran.
 - Task 01a1376b. The design note is on that task (note 20189).
 
 ## Context

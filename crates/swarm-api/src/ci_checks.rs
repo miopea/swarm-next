@@ -7,14 +7,14 @@
 //! api` and stores nothing it was given.
 //!
 //! What counts as passing, and what the gate does with it, are domain rules
-//! (`swarm_domain::classify_checks`, `gate_verdict`). This only finds the commits
+//! (`swarm_domain::classify_on_branch`, `gate_verdict`). This only finds the commits
 //! CI ran on and reads what it said.
 
 use std::path::Path;
 
 use swarm_domain::{
-    CheckRunReading, CiObservation, CiOutcome, StatusReading, classify_checks, combine_outcomes,
-    commits_digest, no_checks_outcome,
+    CheckRunReading, CiObservation, CiOutcome, StatusReading, classify_on_branch, combine_outcomes,
+    commits_digest, no_checks_outcome, unanswered_cancellations,
 };
 
 use crate::AppState;
@@ -38,6 +38,11 @@ pub(crate) trait CheckReader {
         repository: &str,
         sha: &str,
     ) -> Result<(Vec<CheckRunReading>, Vec<StatusReading>), String>;
+
+    /// The checks `branch` requires, by rule set or branch protection. Empty
+    /// when it requires none, and when that cannot be read, so every check
+    /// counts then (ADR 0285).
+    fn required(&self, repository: &str, branch: &str) -> Vec<String>;
 }
 
 /// Reads through `gh api`, as the machine's logged-in GitHub user.
@@ -57,13 +62,33 @@ impl CheckReader for GhCli {
     ) -> Result<(Vec<CheckRunReading>, Vec<StatusReading>), String> {
         let runs = Self::api(
             &format!("repos/{repository}/commits/{sha}/check-runs?per_page=100"),
-            "[.check_runs[] | {name, status, conclusion}]",
+            "[.check_runs[] | {id, name, status, conclusion}]",
         )?;
         let statuses = Self::api(
             &format!("repos/{repository}/commits/{sha}/status"),
             "[.statuses[] | {context, state}]",
         )?;
         Ok((runs, statuses))
+    }
+
+    fn required(&self, repository: &str, branch: &str) -> Vec<String> {
+        // ⚠️ A FAILED READ IS NO REQUIREMENT, not a pass: every check counts.
+        // Branch protection answers only an administrator, and 404 alike for
+        // "none" and "not yours to see".
+        let ruled: Vec<String> = Self::api(
+            &format!("repos/{repository}/rules/branches/{branch}"),
+            "[.[] | select(.type == \"required_status_checks\") | .parameters.required_status_checks[].context]",
+        )
+        .unwrap_or_default();
+        let protected: Vec<String> = Self::api(
+            &format!("repos/{repository}/branches/{branch}/protection/required_status_checks"),
+            "[.contexts[]?, .checks[]?.context]",
+        )
+        .unwrap_or_default();
+        let mut required = [ruled, protected].concat();
+        required.sort();
+        required.dedup();
+        required
     }
 }
 
@@ -171,21 +196,34 @@ fn judge_tip(
         ],
     )
     .unwrap_or_default();
-    let candidates = std::iter::once(tip.to_owned())
-        .chain(after.lines().map(str::to_owned).take(DESCENDANTS_TRIED));
+    let candidates: Vec<String> = std::iter::once(tip.to_owned())
+        .chain(after.lines().map(str::to_owned).take(DESCENDANTS_TRIED))
+        .collect();
     let mut looked_at: usize = 0;
-    for candidate in candidates {
-        match reader.read(repository, &candidate) {
+    for (place, candidate) in candidates.iter().enumerate() {
+        match reader.read(repository, candidate) {
             Err(why) => {
-                judged.push(candidate);
+                judged.push(candidate.clone());
                 return CiOutcome::Unreadable { why };
             }
-            Ok((runs, statuses)) => {
-                if let Some(outcome) = classify_checks(&runs, &statuses) {
-                    judged.push(candidate);
+            Ok((runs, statuses)) if !runs.is_empty() || !statuses.is_empty() => {
+                judged.push(candidate.clone());
+                let later = answers_to_cancellations(
+                    repository,
+                    &runs,
+                    &candidates[place + 1..],
+                    reader,
+                    judged,
+                );
+                let required = reader.required(
+                    repository,
+                    branch.strip_prefix("origin/").unwrap_or(&branch),
+                );
+                if let Some(outcome) = classify_on_branch(&runs, &statuses, &later, &required) {
                     return outcome;
                 }
             }
+            Ok(_) => {}
         }
         looked_at += 1;
     }
@@ -194,6 +232,32 @@ fn judge_tip(
         .and_then(|seconds| seconds.parse::<i64>().ok())
         .unwrap_or(0);
     no_checks_outcome(now - made_at, looked_at.saturating_sub(1))
+}
+
+/// The runs of the commits after a judged one, read while any of its cancelled
+/// runs is unanswered, and no further (ADR 0285). A commit that cannot be read
+/// ends the search: what stays unanswered holds, and the next pass reads again.
+fn answers_to_cancellations(
+    repository: &str,
+    runs: &[CheckRunReading],
+    after: &[String],
+    reader: &dyn CheckReader,
+    judged: &mut Vec<String>,
+) -> Vec<Vec<CheckRunReading>> {
+    let mut later = Vec::new();
+    for commit in after {
+        if unanswered_cancellations(runs, &later).is_empty() {
+            break;
+        }
+        let Ok((next, _)) = reader.read(repository, commit) else {
+            break;
+        };
+        if !next.is_empty() {
+            judged.push(commit.clone());
+        }
+        later.push(next);
+    }
+    later
 }
 
 /// The remote-tracking branch carrying `sha`, preferring origin's default.
@@ -315,6 +379,7 @@ mod tests {
     #[derive(Default)]
     struct FakeGitHub {
         checks: HashMap<String, Vec<CheckRunReading>>,
+        required: Vec<String>,
         failure: Option<String>,
         asked: RefCell<Vec<(String, String)>>,
     }
@@ -336,13 +401,23 @@ mod tests {
                 Vec::new(),
             ))
         }
+
+        fn required(&self, _repository: &str, branch: &str) -> Vec<String> {
+            assert_eq!(branch, "main", "asked by the branch's own name");
+            self.required.clone()
+        }
     }
 
     fn passed(name: &str) -> CheckRunReading {
+        finished(name, "success")
+    }
+
+    fn finished(name: &str, conclusion: &str) -> CheckRunReading {
         CheckRunReading {
+            id: 0,
             name: name.to_owned(),
             status: "completed".to_owned(),
-            conclusion: Some("success".to_owned()),
+            conclusion: Some(conclusion.to_owned()),
         }
     }
 
@@ -359,9 +434,15 @@ mod tests {
             )
             .expect("this machine's gh login reads swarm-next");
         assert_eq!(
-            classify_checks(&runs, &[]),
+            swarm_domain::classify_checks(&runs, &[]),
             Some(CiOutcome::Passed),
             "release 1.17.2's manifest commit passed all four checks: {runs:?}"
+        );
+        assert!(runs.iter().all(|run| run.id > 0), "{runs:?}");
+        let required = GhCli.required("miopea/swarm-next", "main");
+        assert!(
+            required.contains(&"rust".to_owned()) && required.contains(&"web".to_owned()),
+            "main's branch protection requires rust and web: {required:?}"
         );
         assert_eq!(
             GhCli
@@ -430,6 +511,95 @@ mod tests {
                 ("acme/petal".to_owned(), later)
             ],
             "only the tip and what came after it, never the commit beneath the tip"
+        );
+    }
+
+    /// ⚠️ A RUN A NEWER PUSH CANCELLED IS JUDGED BY THAT PUSH (ADR 0285). Our
+    /// repositories cancel a run on main when a newer push lands, and nobody
+    /// runs it again, so it would have held its task for good. A cancelled run
+    /// that no later commit ran still holds.
+    #[test]
+    fn a_run_a_newer_push_cancelled_is_judged_by_that_push() {
+        let repository = Repository::new();
+        let task_tip = repository.commit("the task's tip");
+        let _skipped = repository.commit("a push CI skipped");
+        let newer = repository.commit("the push that replaced it");
+        let github = |newer_runs: Vec<CheckRunReading>| FakeGitHub {
+            checks: HashMap::from([
+                (
+                    task_tip.clone(),
+                    vec![finished("rust", "cancelled"), passed("web")],
+                ),
+                (newer.clone(), newer_runs),
+            ]),
+            ..FakeGitHub::default()
+        };
+        let read = |github: &FakeGitHub| {
+            observe_ci(
+                &repository.checkout,
+                std::slice::from_ref(&task_tip),
+                github,
+                2_000_000_000,
+            )
+        };
+
+        repository.pushed_to(&task_tip);
+        assert_eq!(
+            read(&github(Vec::new())).outcome,
+            CiOutcome::Failed {
+                failing: vec!["rust".to_owned()]
+            },
+            "nothing replaced it"
+        );
+
+        repository.pushed_to(&newer);
+        let answered = github(vec![passed("rust")]);
+        let observed = read(&answered);
+        assert_eq!(observed.outcome, CiOutcome::Passed);
+        assert_eq!(observed.judged, vec![task_tip.clone(), newer.clone()]);
+        assert_eq!(
+            answered.asked.borrow().len(),
+            3,
+            "the tip, the push CI skipped and the one that answered"
+        );
+        assert_eq!(
+            read(&github(vec![finished("rust", "failure")])).outcome,
+            CiOutcome::Failed {
+                failing: vec!["rust".to_owned()]
+            }
+        );
+    }
+
+    /// A check the branch does not require holds nothing where it requires
+    /// others that ran (ADR 0285).
+    #[test]
+    fn a_check_the_branch_does_not_require_holds_nothing() {
+        let repository = Repository::new();
+        let tip = repository.commit("the task's tip");
+        repository.pushed_to(&tip);
+        let github = |required: &[&str]| FakeGitHub {
+            checks: HashMap::from([(
+                tip.clone(),
+                vec![passed("rust"), finished("UI strings drift", "failure")],
+            )]),
+            required: required.iter().map(|name| (*name).to_owned()).collect(),
+            ..FakeGitHub::default()
+        };
+        let read = |github: &FakeGitHub| {
+            observe_ci(
+                &repository.checkout,
+                std::slice::from_ref(&tip),
+                github,
+                2_000_000_000,
+            )
+            .outcome
+        };
+        assert_eq!(read(&github(&["rust"])), CiOutcome::Passed);
+        assert_eq!(
+            read(&github(&[])),
+            CiOutcome::Failed {
+                failing: vec!["UI strings drift".to_owned()]
+            }
         );
     }
 
