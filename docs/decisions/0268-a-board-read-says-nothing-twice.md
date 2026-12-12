@@ -84,6 +84,51 @@ approvals depend on reading them whole.
   replies still name what they leave out.
 - `swarm_list_decisions`, a twelfth of the week's text, is unchanged.
 
+## Extended to the answers of writes (2026-12-12)
+
+An agent that moves, assigns or files a task has just read its brief or written
+it, and the answer sent the whole task back. Measured over one day, 2026-12-11
+10:00Z to 2026-12-12 10:50Z:
+
+| Answer | Calls | Characters, before | After |
+| --- | --- | --- | --- |
+| Queen: finishing a run | 767 | 7,481 | 3,316 |
+| Queen: moving a task | 422 | 3,605 | 635 |
+| Queen: the worker list | 45 | 30,327 | 23,855 |
+| Queen: assigning a task | 75 | 3,608 | 963 |
+| One worker: moving a task | 101 | 3,265 | 1,758 |
+| One worker: recording commits | 73 | 4,075 | 890 |
+
+"After" applies these rules to the same answers. It is 19% of the text Swarm gave
+Queen that day and 20% of that worker's, and an estimate until it is read back.
+
+8. **The answer to a write leaves out the task's description and blocker note.**
+   This covers moving, assigning and filing a task, its prerequisites and
+   decision links, and correcting a block. What the write changed, what happens
+   next and how Swarm read a wait all stay. Each tool's description says what is
+   left out. One answer keeps the description: a worker moving its own task to
+   Active. In 195 of one worker's 738 such moves its conversation no longer held
+   the brief, mostly after a compaction, and that is when it needs it.
+9. **Recording commits answers about the commits named in that call**, with up to
+   12 paths of each, and counts the rest.
+10. **A finish says the way out of each state once**, in `uncovered.next`, not on
+    every item in that state.
+11. **A finish names only what the run left uncovered.** It also listed up to 16
+    tasks whose next move is Queen's, and told her to reconcile them. Those not
+    uncovered are under holds she recorded, and a hold counts (ADR 0267). In that
+    day, right after a finish, she made 231 calls about uncovered tasks and 4
+    about the others. The count stays. When Swarm could not read coverage in full, the
+    answer sends her to the board.
+12. **The worker list leaves out what decides nothing about routing**: the Hive, the
+    order on screen, the last edit and the bee. A worker with no session is not
+    running.
+
+`swarm_read_review_evidence` keeps the description. It is the largest repeat left,
+but in two of three calls it was the first time Queen saw that task.
+
+Outside tools that file work (ADR 0126) still get the whole task back: nothing was
+measured there, and what they do with it is not known.
+
 ## Alternatives considered
 
 - **Only what is new since the last read.** Rejected above.

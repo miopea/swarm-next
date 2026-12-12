@@ -12,7 +12,7 @@
 //! earlier one said, so the first read after a compaction is as full as any.
 
 use serde_json::{Map, Value, json};
-use swarm_domain::Task;
+use swarm_domain::{QueenRunUncovered, Task, TaskCommit, TaskCommitReport, WorkerProfile};
 use swarm_persistence::{SharedTaskMark, TaskMessage};
 
 /// The most events one history read returns.
@@ -70,6 +70,90 @@ pub(crate) fn full_task(task: Value) -> Value {
         }
     }
     task
+}
+
+/// A task as the answer to a write shows it, to the agent that made the write.
+///
+/// ⚠️ AN ANSWER TO A WRITE SENT BACK WHAT ITS WRITER HAD JUST READ OR WRITTEN.
+/// In one day Queen moved 494 tasks and each answer carried the task's whole
+/// brief, two thirds of its text. The brief and the blocker note are left out,
+/// with the date it was filed and its place in the board's list; the tools that
+/// answer this way say so.
+pub(crate) fn written_task(task: &Task) -> Value {
+    let mut task = full_task(json!(task));
+    if let Some(fields) = task.as_object_mut() {
+        for known in ["description", "blocked_note", "created_at", "position"] {
+            fields.remove(known);
+        }
+    }
+    task
+}
+
+/// The commits this call named, as Swarm found them, and how many the task has
+/// recorded in all. The answer used to repeat every one with every path: 17,388
+/// characters for one commit added to a long task.
+pub(crate) fn recorded_commits(report: &TaskCommitReport, named: &[TaskCommit]) -> Value {
+    let commits = report
+        .commits
+        .iter()
+        .filter(|commit| named.iter().any(|named| named.sha == commit.sha))
+        .map(|commit| {
+            let mut entry = json!(commit);
+            let more = commit.changed_paths.len().saturating_sub(PATHS_SHOWN);
+            if more > 0 {
+                entry["changed_paths"] = json!(commit.changed_paths[..PATHS_SHOWN]);
+                entry["more_paths"] = json!(more);
+            }
+            entry
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "task_id": report.task_id,
+        "workspace": report.workspace,
+        "repository_state": report.repository_state,
+        "reported_at": report.reported_at,
+        "commits": commits,
+        "recorded_in_all": report.commits.len(),
+    })
+}
+
+/// How many of a commit's paths the answer shows. All of them are stored.
+const PATHS_SHOWN: usize = 12;
+
+/// What a finished run left, with the way out of each state said once.
+///
+/// It depends on the state alone, and sat on every item: 1.1 million
+/// characters of Queen's context in one day.
+pub(crate) fn uncovered_work(uncovered: &QueenRunUncovered) -> Value {
+    let mut next = Map::new();
+    let mut value = json!(uncovered);
+    for item in value["work"].as_array_mut().into_iter().flatten() {
+        if let (Some(moves), Some(state)) = (
+            item.as_object_mut().and_then(|item| item.remove("next")),
+            item["state"].as_str(),
+        ) {
+            next.insert(state.to_owned(), moves);
+        }
+    }
+    if !next.is_empty() {
+        value["next"] = Value::Object(next);
+    }
+    value
+}
+
+/// A worker as Queen's roster lists it. Its Hive, its place in the list, when
+/// it was last edited and the bee it wears decide nothing about where work goes.
+pub(crate) fn roster_entry(worker: &WorkerProfile) -> Value {
+    let mut worker = without_empty_fields(json!(worker));
+    if let Some(fields) = worker.as_object_mut() {
+        for known in ["hive_id", "position", "updated_at", "mark"] {
+            fields.remove(known);
+        }
+        for mark in ["autostart", "ephemeral", "board_read"] {
+            remove_when(fields, mark, &Value::Bool(false));
+        }
+    }
+    worker
 }
 
 /// A task's events as its history lists them, under a task that is named once.
@@ -243,6 +327,76 @@ mod tests {
             })),
             json!({ "no": false, "zero": 0, "list": [null, { "kept": 1 }] }),
         );
+    }
+
+    #[test]
+    fn recording_a_commit_answers_about_that_commit_and_counts_the_rest() {
+        let commit = |sha: &str, paths: usize| -> TaskCommit {
+            serde_json::from_value(json!({
+                "sha": sha, "verdict": "present", "subject": format!("change {sha}"),
+                "changed_paths": (0..paths).map(|n| format!("src/{n}.rs")).collect::<Vec<_>>(),
+            }))
+            .expect("a commit fixture")
+        };
+        let report = TaskCommitReport {
+            task_id: swarm_domain::TaskId::new(),
+            workspace: "/workspace/petal".into(),
+            repository_state: swarm_domain::CommitRepositoryState::Read,
+            reported_at: 5,
+            commits: vec![commit("old", 40), commit("new", 15), commit("small", 2)],
+        };
+        let answer = recorded_commits(&report, &[commit("new", 15), commit("small", 2)]);
+        assert_eq!(answer["recorded_in_all"], 3);
+        let commits = answer["commits"].as_array().unwrap();
+        assert_eq!(commits.len(), 2, "{answer}");
+        assert_eq!(commits[0]["sha"], "new");
+        assert_eq!(commits[0]["changed_paths"].as_array().unwrap().len(), 12);
+        assert_eq!(commits[0]["more_paths"], 3);
+        assert_eq!(commits[1]["changed_paths"].as_array().unwrap().len(), 2);
+        assert!(commits[1].get("more_paths").is_none(), "{answer}");
+
+        let nothing = recorded_commits(&report, &[]);
+        assert_eq!(
+            nothing["commits"],
+            json!([]),
+            "an empty report is an answer"
+        );
+    }
+
+    #[test]
+    fn what_a_run_left_says_the_way_out_of_each_state_once() {
+        use swarm_domain::{QueenReviewCoverage, TaskId, TaskState, UncoveredObligation};
+        let left = |states: &[TaskState]| {
+            let tasks = states.iter().map(|_| TaskId::new()).collect::<Vec<_>>();
+            let mut states = states.iter().copied();
+            uncovered_work(&QueenRunUncovered::from_coverage(
+                [(
+                    Some(QueenReviewCoverage::Missing { task_ids: tasks }),
+                    UncoveredObligation::Review,
+                )],
+                |_| states.next().map(|state| (state, "Sale page".to_owned())),
+            ))
+        };
+        let answer = left(&[
+            TaskState::Review,
+            TaskState::Ready,
+            TaskState::Review,
+            TaskState::Completed,
+        ]);
+        assert_eq!(answer["total"], 4);
+        assert_eq!(answer["work"].as_array().unwrap().len(), 4);
+        assert!(!answer["work"].to_string().contains("It stays yours"));
+        let next = answer["next"].as_object().unwrap();
+        assert_eq!(next.keys().collect::<Vec<_>>(), ["ready", "review"]);
+        assert!(
+            next["review"]
+                .as_str()
+                .unwrap()
+                .contains("awaiting_release")
+        );
+
+        let closed = left(&[TaskState::Completed]);
+        assert!(closed.get("next").is_none(), "{closed}");
     }
 
     /// ⚠️ ONLY A DELIVERED MESSAGE MAY BE LEFT OUT. An older one still waiting,
