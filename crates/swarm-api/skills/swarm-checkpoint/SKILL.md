@@ -15,10 +15,12 @@ allowed-tools:
 
 ## 1. Validate
 
-Run `/verify` if the project has it, otherwise the format, lint and test
-commands its `CLAUDE.md`, `AGENTS.md` or manifest names, with zero warnings.
-If it names none, stop and report `no project validation defined`: a
-checkpoint that validated nothing reads as verified.
+Run `/verify` if the project has it. Otherwise run the format and lint
+commands its `CLAUDE.md`, `AGENTS.md` or manifest names, with zero warnings,
+and the tests for the files you changed. Leave the whole suite to GitHub
+where its checks run it. If the project names no command, stop and report
+`no project validation defined`: a checkpoint that validated nothing reads
+as verified.
 
 ## 2a. Green
 

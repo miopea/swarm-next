@@ -167,7 +167,7 @@ fn read_deploy(words: &[&str]) -> Result<(), TaskStoreError> {
 /// what it may run and that it runs once.
 fn allowance_sentence(command: &str) -> String {
     format!(
-        "SWARM ALLOWS THIS COMMAND ONCE IN THIS SESSION, with no command card (ADR 0203): {command}\nRun exactly that text when the task is ready for it. Any other text, or a second run, goes through your permission checks as usual."
+        "SWARM ALLOWS THIS COMMAND ONCE IN THIS SESSION, with no command card: {command}\nRun exactly that text when the task is ready for it. Any other text, or a second run, goes through your permission checks as usual."
     )
 }
 
