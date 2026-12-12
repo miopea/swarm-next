@@ -2,8 +2,11 @@
 
 ## Validate
 
-Everything passes, with zero warnings. Do not commit blind: a checkpoint that
+What you run passes, with zero warnings. Do not commit blind: a checkpoint that
 validated nothing reads as verified, which is worse than no checkpoint.
+
+The whole test suite runs on GitHub, not at each checkpoint: there it runs once
+on the code that merges, and here it would hold the worker up every time.
 
 ## Green
 
@@ -11,6 +14,8 @@ validated nothing reads as verified, which is worse than no checkpoint.
   output and another worker's files get committed. The commit holds only what
   you changed for this work.
 - **Never push.** This skill only commits.
+- **Attribution.** Checkpoint commits follow Claude Code's attribution rule
+  like any other commit.
 - **No board write.** Nothing about the task's state changed, and a state
   write that means "still working" teaches everyone to ignore state writes.
   A routine save is not a Jira milestone.
@@ -27,11 +32,3 @@ validated nothing reads as verified, which is worse than no checkpoint.
 ## Without a task
 
 Never describe a board update that did not happen.
-
-## Changed in December 2026
-
-`/check` and `/commit` were retired across the fleet, so validation is
-`/verify` and the commit follows the project's own conventions. The line "no
-co-author lines unless the project's /commit adds them" was dropped on the
-operator's word: checkpoint commits follow Claude Code's attribution rule like
-any other commit.

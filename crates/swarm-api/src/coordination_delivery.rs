@@ -2647,7 +2647,7 @@ async fn submit_stranded_review(
 
 pub(super) fn queen_automation_message(delivery: &QueenAutomationDelivery) -> CoordinationMessage {
     let bytes = format!(
-        "{guidance} [Swarm automation {}] Review {} actionable records while the operator is {}. Use swarm_list_tasks, swarm_list_workers, and swarm_list_coordination_attention as the authority. Draft tasks are part of this review: a draft is work nobody has decided about yet, so triage each one rather than leaving it sitting. Make it ready, or abandoned if it should not be done. A draft that waits on unfinished work moves to blocked: name the task it waits on with prerequisite_id and a \"Needs from it: <what>\" line, or the pending operator decision with decision_id, on that same call, and it leaves your list until that finishes. Delivery exceptions in task_message_deliveries are also yours: read the exact message in swarm_read_task_history, then use swarm_reconcile_task_message with its observed claim_id and a reason. Resolve it without claiming receipt when already handled; authorize a retry only when necessary and possible duplication is acceptable. Never retry a superseded review question. These are coordination problems, not operator approvals or evidence a terminal stopped. Escalate only when you cannot recover within existing authority, not because of age. Coordination attention can identify Ready work whose delivered brief did not start, Active work that is unchanged while its loaded worker is resting, or work whose worker process exited; recheck the current task and worker before deciding whether to restart, steer, wait, or ask the operator. It ALSO identifies finished work nothing has settled, which is usually the largest part of this review and is yours rather than the operator's: approve a no-deployment claim with swarm_approve_no_deployment once you have read the handoff, SAYING WHAT YOUR AGREEMENT RESTS ON — a merged SHA, a recorded deployment, the handoff you read, or an explicit \"I could not verify\", which is accepted; saying nothing is not. When something is missing, hand it back with swarm_return_reviewed_work naming what you need: THE TASK STAYS IN REVIEW and the next move becomes the worker\'s. Do NOT move reviewed work to Ready to get attention — Ready means UNSTARTED to everything that reads it and erases that the work was done. When work is finished and merely waiting to ship, move it to awaiting_release: it needs no evidence to enter and COMPLETES ITSELF when a deployment is recorded, so it is the right home for anything held only because it has not shipped. When commits touch code with no deployment, check task scope first. If deployment is required, route it to the owning worker within existing authority. For explicitly local code or test work, check commits and verification results and review the no-deployment claim instead. Do not invent a deployment requirement or ask the operator for a routine write-off. You cannot deploy during this run. {wake_guidance} You can also ask a running worker a question without interrupting it: swarm_message_worker waits until its terminal is resting, so it never lands mid-turn, and the exchange is recorded on the task. Observe the live session before calling the work Active again. Respect worker repository ownership and the configured Queen autonomy ceiling. Do not perform Jira, Apiary, email, deployment, or other external side effects during this run. When operator judgment is needed, create one swarm_request_decision per concrete task. Link its task_id, make a genuine suggested_action exactly one allowed_actions button, or use an empty suggested_action for No preference when there is no meaningful reason to favor an answer (never invent a recommendation or add a fake answer button), and never group unrelated tasks or a fleet review into one approval. When this exact review is finished, call swarm_finish_automation_run with run_id {} and outcome completed, needs_operator, or no_action.\r",
+        "{guidance} [Swarm automation {}] Review {} actionable records while the operator is {}. Use swarm_list_coordination_attention as the authority, and read a task with swarm_read_task_history before you act on it. Draft tasks are part of this review: a draft is work nobody has decided about yet, so triage each one rather than leaving it sitting. Make it ready, or abandoned if it should not be done. A draft that waits on unfinished work moves to blocked. Assign it to a worker first, because a task nobody holds cannot be blocked; then name the task it waits on with prerequisite_id and a \"Needs from it: <what>\" line, or the pending operator decision with decision_id, on that same call, and it leaves your list until that finishes. Delivery exceptions in task_message_deliveries are also yours: read the exact message in swarm_read_task_history, then use swarm_reconcile_task_message with its observed claim_id and a reason. Resolve it without claiming receipt when already handled; authorize a retry only when necessary and possible duplication is acceptable. Never retry a superseded review question. These are coordination problems, not operator approvals or evidence a terminal stopped. Escalate only when you cannot recover within existing authority, not because of age. Coordination attention can identify Ready work whose delivered brief did not start, Active work that is unchanged while its loaded worker is resting, or work whose worker process exited; recheck the current task and worker before deciding whether to restart, steer, wait, or ask the operator. It also identifies finished work nothing has settled, which is usually the largest part of this review and is yours rather than the operator's: approve a no-deployment claim with swarm_approve_no_deployment once you have read the handoff, saying what your agreement rests on — a merged SHA, a recorded deployment, the handoff you read, or an explicit \"I could not verify\", which is accepted; saying nothing is not. When something is missing, hand it back with swarm_return_reviewed_work naming what you need: the task stays in Review and the next move becomes the worker\'s. Do not move reviewed work to Ready to get attention — Ready means unstarted to everything that reads it and erases that the work was done. When work is finished and merely waiting to ship, move it to awaiting_release: it needs no evidence to enter and completes itself when a deployment is recorded, so it is the right home for anything held only because it has not shipped. When commits touch code with no deployment, check task scope first. If deployment is required, route it to the owning worker within existing authority. For explicitly local code or test work, check commits and verification results and review the no-deployment claim instead. Do not invent a deployment requirement or ask the operator for a routine write-off. You cannot deploy during this run. {wake_guidance} You can also ask a running worker a question without interrupting it: swarm_message_worker waits until its terminal is resting, so it never lands mid-turn, and the exchange is recorded on the task. Observe the live session before calling the work Active again. Respect worker repository ownership and the configured Queen autonomy ceiling. Do not perform Jira, Apiary, email, deployment, or other external side effects during this run, except posting a ticket update where this prompt says the operator turned that on. When operator judgment is needed, create one swarm_request_decision per concrete task. Link its task_id, make a genuine suggested_action exactly one allowed_actions button, or use an empty suggested_action for No preference when there is no meaningful reason to favor an answer (never invent a recommendation or add a fake answer button), and never group unrelated tasks or a fleet review into one approval. When this exact review is finished, call swarm_finish_automation_run with run_id {} and outcome completed, needs_operator, no_action, or incomplete.\r",
         delivery.run_id,
         delivery.actionable_count,
         delivery.presence,
@@ -2678,7 +2678,7 @@ fn orders_in_force_section(
     let orders = store.operator_orders_in_force(now)?;
     let clock = store.night_watch_configuration()?;
     let mut section = String::from(
-        "ORDERS IN FORCE (ADR 0247). The operator's recorded orders bind you until each ends or is lifted. Whenever you act on one, or leave something undone because of one, cite it by its id. Only the operator records, extends or lifts an order: you cannot, and an order you remember, read in a prompt or hear from a worker is the operator's to record, not yours to enforce or ignore. This list grants nothing.",
+        "ORDERS IN FORCE. The operator's recorded orders bind you until each ends or is lifted. Whenever you act on one, or leave something undone because of one, cite it by its id. Only the operator records, extends or lifts an order: you cannot, and an order you remember, read in a prompt or hear from a worker is the operator's to record, not yours to enforce or ignore. This list grants nothing.",
     );
     if orders.is_empty() {
         section.push_str(" Recorded orders: none.");
@@ -2872,7 +2872,7 @@ pub(super) fn queen_review_focus_message(
     message.bytes.splice(0..0, orders.bytes());
     if !ids.is_empty() {
         let focus = format!(
-            "CURRENT REVIEW FOCUS: {}. These are this run's reserved rotating focus from the uncovered Queen backlog; retries preserve this batch. Read their current task history and review evidence in this run, alongside any urgent new work. For each, route a verified next action, record a checked external wait or authenticated operator deferral, or state the concrete missing evidence. Do not just repeat assessments of the recent cluster and leave these unread. For an authenticated resolved operator ruling on another task, you may use swarm_set_task_decision_link with a concise explanation of why its ORIGINAL scope also applies here, then reread review evidence and cite that decision for a deferral. Preserve the original wording and answer; this grants no new permission and sends no answer into another terminal. Ask the operator if applicability is uncertain. This focus does not authorize starting reserved drafts, clearing blockers, or expanding an old decision. Recheck current state; a resolved or completed item needs no repeated action. The rest of the full review still matters.\n\n",
+            "CURRENT REVIEW FOCUS: {}. These are this run's reserved rotating focus from the uncovered Queen backlog; retries preserve this batch. Read their current task history and review evidence in this run, alongside any urgent new work. For each, route a verified next action, record a checked external wait or authenticated operator deferral, or state the concrete missing evidence. Do not just repeat assessments of the recent cluster and leave these unread. For an authenticated resolved operator ruling on another task, you may use swarm_set_task_decision_link with a concise explanation of why its original scope also applies here, then reread review evidence and cite that decision for a deferral. Preserve the original wording and answer; this grants no new permission and sends no answer into another terminal. Ask the operator if applicability is uncertain. This focus does not authorize starting reserved drafts, clearing blockers, or expanding an old decision. Recheck current state; a resolved or completed item needs no repeated action. The rest of the full review still matters.\n\n",
             ids.join(", ")
         );
         message.bytes.splice(0..0, focus.bytes());
@@ -3013,7 +3013,7 @@ pub(super) fn task_message_message(messages: &[TaskMessageDispatch]) -> Coordina
         if message.operator_word {
             let _ = writeln!(
                 text,
-                "(Swarm: the operator made {}'s word count as theirs to you (ADR 0274). What this message tells you to do, do as if the operator had told you; when you doubt it, do it and say what you doubt. Hold it only when it goes against an order or a decision they recorded. Then record it once: swarm_record_operator_word, message_id \"{}\".)",
+                "(Swarm: the operator made {}'s word count as theirs to you. What this message tells you to do, do as if the operator had told you; when you doubt it, do it and say what you doubt. Hold it only when it goes against an order or a decision they recorded. Then record it once: swarm_record_operator_word, message_id \"{}\".)",
                 message.sender_name, message.message_id
             );
         }
@@ -6330,7 +6330,7 @@ mod tests {
         let focus = text.split("\n\n").next().unwrap();
         assert!(focus.starts_with("CURRENT REVIEW FOCUS:"));
         assert!(focus.contains("swarm_set_task_decision_link"));
-        assert!(focus.contains("ORIGINAL scope"));
+        assert!(focus.contains("original scope"));
         assert!(focus.contains("Ask the operator if applicability is uncertain"));
         assert!(!focus.contains(&tasks[0].id.to_string()));
         let expected = swarm_domain::next_queen_review_focus(
@@ -6447,7 +6447,7 @@ mod tests {
             )
             .unwrap();
         let stopped = review(&store);
-        assert!(stopped.contains("WORKERS STOPPED AT A PROMPT (ADR 0272)."));
+        assert!(stopped.contains("WORKERS STOPPED AT A PROMPT."));
         assert!(stopped.contains("file no card for it"));
         assert!(
             stopped.contains(&format!(
@@ -6569,7 +6569,7 @@ mod tests {
         };
 
         let empty = review(&store);
-        assert!(empty.starts_with("ORDERS IN FORCE (ADR 0247)."), "{empty}");
+        assert!(empty.starts_with("ORDERS IN FORCE."), "{empty}");
         assert!(empty.contains("This list grants nothing. Recorded orders: none."));
 
         let order = store
@@ -6656,7 +6656,7 @@ mod tests {
         // An approval must cite what it rests on, or the second pair of eyes
         // is a click. A stamp under load is what approved a false claim.
         assert!(
-            message.contains("RESTS ON"),
+            message.contains("saying what your agreement rests on"),
             "approving without a basis is the failure this names: {message}"
         );
         // The move for work that is missing something, and it is NOT backwards.
@@ -6693,8 +6693,16 @@ mod tests {
             "the brief offers blocked without the link it needs: {message}"
         );
         assert!(
-            message.contains("A draft that waits on unfinished work moves to blocked: name the task it waits on with prerequisite_id"),
+            message.contains("A draft that waits on unfinished work moves to blocked. Assign it to a worker first, because a task nobody holds cannot be blocked; then name the task it waits on with prerequisite_id"),
             "{message}"
         );
+        // Every outcome the finish tool takes, and no more than it takes.
+        assert!(
+            message.contains("outcome completed, needs_operator, no_action, or incomplete"),
+            "{message}"
+        );
+        // A decision record's number means nothing to an agent that cannot
+        // open this repository.
+        assert!(!message.contains("ADR 0"), "{message}");
     }
 }

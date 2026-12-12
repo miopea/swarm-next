@@ -22,14 +22,20 @@ end of every change — so do not reach for this unless the word was used.
 version disagrees with `Cargo.toml`. That is a deliberate gate. It forces
 verify → bump → tag → build, and you cannot shortcut it.
 
-## 1. Verify — with CI's exact line
+## 1. Verify — GitHub runs the checks, you read them
+
+Format, clippy and the whole test suite run on GitHub for every pull request
+and every push to main. **Do not run them here**, and not through a script that
+copies them (operator, 2026-12-11). What a release needs from you is the result
+on the commit you are releasing, which the next section reads.
+
+If you change code while releasing, run the tests that change reaches once,
+before you push it:
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo fmt --all --check
-CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --all-features --color never -- -D warnings
-echo "clippy exit=$?"     # the ONLY thing that decides
-CARGO_INCREMENTAL=0 cargo test --workspace --color never
+CARGO_INCREMENTAL=0 cargo test -p <crate> <test name> --color never
+echo "test exit=$?"     # the ONLY thing that decides
 ```
 
 **Read the exit code. Never grep the output.** On 2026-08-26 the check was
@@ -37,19 +43,10 @@ CARGO_INCREMENTAL=0 cargo test --workspace --color never
 an ANSI escape, so the pattern matched nothing and reported success for hours.
 Ten real findings shipped in 0.8.13, 0.8.14 and 0.8.15 behind it.
 
-**Use CI's flags, not an approximation.** Local runs used `--all-targets` and
-CI uses `--all-targets --all-features`. Different flags measure different code.
-
-**Re-run after the last edit.** A clean run followed by one more commit is not a
-clean release; that put a `too_many_lines` error on main.
-
 `CARGO_INCREMENTAL=0` is required in this workspace — six rustc ICEs came from
 the incremental cache, each masking real errors.
 
-### And check CI — on the commit you are releasing, not on whatever main is
-
-Local green and CI red means the two are measuring different things, and that
-gap is exactly what shipped ten findings across three releases.
+### Read CI on the commit you are releasing, not on whatever main is
 
 **CI CANNOT HAVE RUN ON WORK YOU HAVE NOT PUSHED.** 0.8.18 was cut with 33
 commits unpushed: `origin/main` was 32 behind, its four checks were green, and
@@ -78,8 +75,8 @@ which commit it belongs to.
 
 **Do not tag while `rust` is failing.** A pending run is not a failure — wait
 for it, as the loop above does, or note plainly that you released without
-waiting and why. A red one means your local check missed something; find out
-what before adding a tag, because a tag is awkward to walk back.
+waiting and why. Find out what a red one means before adding a tag, because a
+tag is awkward to walk back.
 
 ## 2. Write the notes — this is the step that gets skipped
 

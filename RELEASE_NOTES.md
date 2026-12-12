@@ -146,6 +146,9 @@ stored changes.
 
 ### Fixes
 
+- Queen's review prompt no longer sends her into a refused step when a draft
+  waits on other work, and Swarm's check and checkpoint texts follow GitHub's
+  test run instead of asking for the whole suite again.
 - Queen no longer gets a waiting queue that she may not act on. While your order
   or the plan's weekly usage keeps a repository's sleeping workers asleep, its
   queue stays with the worker that is awake. Before, the first task of that queue
