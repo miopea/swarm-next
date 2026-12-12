@@ -393,7 +393,7 @@ fn checker_prompt(
          1. Does the change do what the task asks? Name anything the task asks for that is missing.\n\
          2. Does it change anything the task did not ask for?\n\
          3. Were any tests removed, skipped or weakened: deleted cases, loosened assertions, wider mocks?\n\
-         4. Run the repository's own checks, such as its test or verify script, and give each command's exit code. If you cannot run them, say why.\n\
+         4. Run the tests for the files this change touches, and give each command's exit code. Do not run the whole suite: GitHub runs it on the pull request. Run it only if the repository's GitHub checks do not run its tests. If you cannot run any, say why.\n\
          \n\
          ANSWER WITH\n\
          - verdict: pass, partial or fail\n\

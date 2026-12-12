@@ -22,8 +22,9 @@ is narrower than the Hive. The axes are separate: naming one is not enough.
    are scoped to its own tasks and requests. Read which scope a reply says it
    searched before taking an empty answer as none.
 2. **Launch.** Swarm starts Claude with `--strict-mcp-config`: only Swarm's
-   server and those a loaded plugin brings load, never the repository's or
-   the account's. Swarm's skills reach only sessions Swarm started.
+   server, those a loaded plugin brings and, where it is on, Claude in Chrome
+   load, never the repository's or the account's. Swarm's skills reach only
+   sessions Swarm started.
 3. **Time.** Your brief and skills are the ones your session started with. A
    newer build may serve tools your list does not have yet.
 
