@@ -15,6 +15,8 @@
   and is due when its deployment is recorded.
 - Amended by: ADR 0235. A fail is handed in once the Check has started, and
   a pass before its time cites the operator's answer on a card on the Check.
+- Amended by: ADR 0261. A Check whose task closes with no deployment that
+  starts it counts from the closing, or closes with an abandoned task.
 
 ## Context
 

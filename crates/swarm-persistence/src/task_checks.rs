@@ -13,6 +13,9 @@
 //! its After that way. A fail is handed in once the check has started, and a
 //! pass before its time cites the operator's answer on a card on the Check
 //! (ADR 0235).
+//!
+//! A check whose task closes with no deployment that starts it counts from the
+//! closing (ADR 0261), so none waits on a task that will never be deployed.
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use swarm_domain::{
@@ -570,12 +573,16 @@ fn describe(title: &str, checked: TaskId, request: &CheckRequest) -> String {
     let (after, comes_back) = if request.after_seconds == CHECK_AT_ONCE_SECONDS {
         (
             "at once".to_owned(),
-            format!("as soon as that task's {environment} deployment is recorded"),
+            format!(
+                "as soon as that task's {environment} deployment is recorded, or as that task \
+                 closes without one"
+            ),
         )
     } else {
         let after = duration_words(request.after_seconds);
         let comes_back = format!(
-            "{after} after that task's {environment} deployment went live, as recorded on it"
+            "{after} after that task's {environment} deployment went live, as recorded on it, or \
+             after that task closes without one"
         );
         (after, comes_back)
     };
@@ -664,6 +671,76 @@ pub(crate) fn start_clocks(
                 .map_err(|_| TaskStoreError::IntegrityFailure("check task id".into()))?;
             start(transaction, check, after_seconds, &what, deployed_at)?;
         }
+    }
+    Ok(())
+}
+
+/// Settles the checks on `checked` that no deployment has started, as it
+/// closes (ADR 0261). Nothing else would: its deployment was what they waited
+/// for, and a closed task has none coming.
+///
+/// Completed, each counts from `at`. The work may have shipped without a
+/// deployment record, as a write to production data does, and the check is what
+/// reads whether it did. A deployment recorded later with an earlier go-live
+/// moves the clock back (ADR 0232). Abandoned, nothing shipped, so each one
+/// still waiting closes with it.
+///
+/// ⚠️ NOT A REFUSAL AT THE HANDOFF, which cannot tell. In all 26 cases measured
+/// the worker reported that its task had no commits after handing it off.
+pub(crate) fn settle_closed(
+    transaction: &Transaction<'_>,
+    checked: TaskId,
+    closed_as: swarm_domain::TaskState,
+    at: i64,
+) -> Result<(), TaskStoreError> {
+    use swarm_domain::TaskState;
+    let unstarted: Vec<(String, String, i64, String, String)> = transaction
+        .prepare(
+            "SELECT c.task_id, c.environment, c.after_seconds, c.what, t.state
+             FROM task_checks c JOIN tasks t ON t.id = c.task_id
+             WHERE c.checks_task_id = ?1 AND c.result IS NULL AND c.started_at IS NULL
+               AND t.removed_at IS NULL AND t.state NOT IN ('completed', 'abandoned')",
+        )?
+        .query_map([checked.to_string()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (check, environment, after_seconds, what, state) in unstarted {
+        let check: TaskId = check
+            .parse()
+            .map_err(|_| TaskStoreError::IntegrityFailure("check task id".into()))?;
+        if closed_as == TaskState::Abandoned {
+            if state == TaskState::Blocked.to_string() {
+                record_state(
+                    transaction,
+                    check,
+                    &state,
+                    "abandoned",
+                    &format!(
+                        "Task {checked} was abandoned before any {environment} deployment, so \
+                         there is nothing to check (ADR 0261)."
+                    ),
+                )?;
+            }
+            continue;
+        }
+        start(transaction, check, after_seconds, &what, at)?;
+        note_on(
+            transaction,
+            check,
+            &format!(
+                "Task {checked} closed with no {environment} deployment recorded on it, so this \
+                 check counts from {} (ADR 0261). If the change went live earlier, record that \
+                 deployment on the task with its deployed_at, and the clock moves back to it.",
+                utc_minute(at),
+            ),
+        )?;
     }
     Ok(())
 }
@@ -961,6 +1038,145 @@ mod tests {
             .unwrap()
             .query_row("SELECT unixepoch()", [], |row| row.get(0))
             .unwrap()
+    }
+
+    fn count_bar(environment: &str) -> String {
+        format!(
+            "Wrote the corrected strings.\n\
+             Check: the 22 live strings\n\
+             After: at once from the {environment} deployment\n\
+             Pass when: 22 of 22 match"
+        )
+    }
+
+    /// ADR 0261, in the order it happens: a write to production data is handed
+    /// off with its Check, reported as no commits, and settled by the sweep.
+    /// The Check is due, and its worker hands it in.
+    #[test]
+    fn a_check_on_work_that_built_nothing_is_due_once_the_sweep_closes_it() {
+        let (store, _worker, task) = working("Correct 22 strings");
+        store
+            .transition_task_with_note(task, TaskState::Review, &count_bar("production"))
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        store
+            .record_task_commits(
+                task,
+                "/workspace",
+                swarm_domain::CommitRepositoryState::Read,
+                &[],
+                now(&store),
+            )
+            .unwrap();
+        assert_eq!(store.get_task(check).unwrap().check.unwrap().due_at, None);
+
+        let before = now(&store);
+        let swept = store
+            .settle_reviewed_work_without_deployment_page(before, None)
+            .unwrap();
+        assert_eq!(swept.closed, [task]);
+        let due = store.get_task(check).unwrap().check.unwrap().due_at;
+        assert!(
+            due.is_some_and(|due| (before..=now(&store)).contains(&due)),
+            "due as its task closes: {due:?}"
+        );
+        assert!(handed_in_saying(
+            &store,
+            check,
+            &["closed with no production deployment recorded"]
+        ));
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap().resumed,
+            [check],
+            "handed back to its worker, with nobody recording anything"
+        );
+        store.transition_task(check, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(
+                check,
+                TaskState::Review,
+                "Read: 22 of 22 match\nPass when: 22 of 22 match\nResult: pass",
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_task(check).unwrap().check.unwrap().result,
+            Some(swarm_domain::CheckResult::Pass)
+        );
+    }
+
+    /// The write's own go-live still counts when somebody records it after the
+    /// task closed (ADR 0232).
+    #[test]
+    fn a_deployment_recorded_after_the_closing_moves_its_check_back() {
+        let (store, _worker, task) = working("Correct 22 strings");
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("production"))
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        store
+            .transition_task_with_note(task, TaskState::Completed, "Read the rows back.")
+            .unwrap();
+        let due = store
+            .get_task(check)
+            .unwrap()
+            .check
+            .unwrap()
+            .due_at
+            .unwrap();
+        let live = now(&store) - 3 * 3600;
+        store
+            .record_task_deployment(task, "production", "data write", live)
+            .unwrap();
+        let moved = store
+            .get_task(check)
+            .unwrap()
+            .check
+            .unwrap()
+            .due_at
+            .unwrap();
+        assert_eq!(moved, live + 24 * 3600);
+        assert!(moved < due);
+    }
+
+    /// A release closes its task with the production checks already started,
+    /// and one on development that nobody recorded counts from the release.
+    #[test]
+    fn a_release_starts_the_check_its_environment_never_reached() {
+        let (store, _worker, task) = working("Stop the refusal storm");
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("development"))
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        store
+            .transition_task(task, TaskState::AwaitingRelease)
+            .unwrap();
+        let live = now(&store) - 600;
+        store
+            .record_task_deployment(task, "production", "v1.2.3", live)
+            .unwrap();
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Completed);
+        assert_eq!(
+            store.get_task(check).unwrap().check.unwrap().due_at,
+            Some(live + 24 * 3600)
+        );
+    }
+
+    /// Abandoned work shipped nothing: a check still waiting for it closes with
+    /// it, and one already counting a real deployment runs on.
+    #[test]
+    fn abandoned_work_takes_only_its_unstarted_checks_with_it() {
+        let (store, _worker, task) = working("Stop the refusal storm");
+        store
+            .transition_task_with_note(task, TaskState::Review, &handoff("production"))
+            .unwrap();
+        let check = checks_on(&store, task)[0];
+        store.transition_task(task, TaskState::Abandoned).unwrap();
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Abandoned);
+        assert!(handed_in_saying(&store, check, &["nothing to check"]));
+
+        let (store, _worker, task, running) = started_check(3600);
+        store.transition_task(task, TaskState::Abandoned).unwrap();
+        assert_eq!(store.get_task(running).unwrap().state, TaskState::Blocked);
     }
 
     /// A store with a running worker holding one Active task.

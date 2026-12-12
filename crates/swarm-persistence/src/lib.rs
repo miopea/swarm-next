@@ -3895,6 +3895,9 @@ impl TaskStore {
         if let Some(request) = &checks.line {
             task_checks::file(&transaction, id, request)?;
         }
+        if matches!(target, TaskState::Completed | TaskState::Abandoned) {
+            task_checks::settle_closed(&transaction, id, target, now)?;
+        }
         if let Some(result) = checks.result {
             task_checks::record_result(&transaction, id, result, note, checks.early.as_ref())?;
         }
