@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use swarm_application::{
     AgentPrincipal, ApiaryService, ApplicationError, DecisionRequestInput, IntakeRequest,
-    NotAskedBecause, RefusalOutcome, TaskService,
+    NotAskedBecause, RefusalOutcome, TaskRequest, TaskService,
 };
 use swarm_domain::{
     ApiaryTaskId, DecisionRequestId, DecisionRequestKind, DecisionRequestState, DecisionUrgency,
@@ -967,7 +967,11 @@ struct AgentMcp {
 /// 61: `swarm_set_task_importance`, for Queen, and `swarm_promote_task` requires
 /// `reason` (ADR 0262). A session holding the older schema is refused when it
 /// puts a task first.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 61;
+/// 62: `swarm_propose_task_importance`, for workers, `importance` on
+/// `swarm_create_task`, and the due date and impact on
+/// `swarm_set_task_importance` (ADR 0263). A session holding the older list
+/// cannot say when a task is due.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 62;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -977,7 +981,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 61;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 61. Update this and the revision together.
+/// The served surface as of revision 62. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -986,7 +990,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 61;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "6ddecb3eab6f7c1949bf00be81ce7d21984ba6ed92a9b661c263fccf1a03d030";
+    "b3508cd370f9ec2d3ee70ed98517429577ab8e6ad0c9d2d4c279b342f37bb5ec";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1093,7 +1097,7 @@ pub(super) const QUEEN_UNDO_GUIDANCE: &str = "UNDO FIRST. When something you gra
 
 /// What decides which Ready task goes first, and the one way to change it
 /// (ADR 0262). Queen once forgot the tool and had work Blocked to steer it.
-pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed (ADR 0262): its priority, the priority of whatever waits on it, how much it frees, and how long it has waited. `ready_order` on a Ready task says its place and why. So when you make a task Ready, check that its priority is true and that its real prerequisites are linked; those move it. Correct a wrong priority with swarm_set_task_importance and what shows it: urgent is broken for people now or a security hole, high has a date near or holds up work that does, normal is an improvement, low is tidying up. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason its priority and links cannot say, put it first with swarm_promote_task and the reason.";
+pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed (ADR 0262): what is broken for people now, the day it is due, its priority, the same three on whatever waits on it, how much it frees, and how long it has waited. `ready_order` on a Ready task says its place and why. `importance` says when a task is due and who it affects, and `importance.proposed` what a worker proposed (ADR 0263). Moving a draft on confirms its proposal, so read it first: check that its date is one somebody set, that its impact and priority are true, and that its real prerequisites are linked. On work past Draft a proposal decides nothing until you answer it: proposed_importance in the attention list names them, and swarm_set_task_importance with confirm_proposed takes one as it stands. Set your own value there when it is wrong, with what shows it. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason none of these can say, put it first with swarm_promote_task and the reason.";
 
 pub(super) const QUEEN_WAKE_GUIDANCE: &str = "WORKER LIFECYCLE. Use swarm_start_worker with a specific reason to start a stopped worker that needs to continue its assigned work. Preserve the task's actual state: do not cycle Active, Blocked or Review through Ready merely to wake its worker. Assigning READY work may queue a guarded automatic wake; recheck the worker and delivery before repeating an assignment. A current session and task ownership are different facts. Use swarm_sleep_worker for a deliberate stand-down. Starts remain subject to machine capacity and provider eligibility; experimental providers cannot be started by Queen during Night Watch. A hold is not permission to change provider, bypass policy or interrupt a running worker. Observe the live session and current task before deciding the next move.";
 
@@ -1349,6 +1353,10 @@ impl ServerHandler for AgentMcp {
         if self.may_reload_this_hive() {
             tools.push(reload_app_tool());
         }
+        // An outside tool proposes as it files, and Queen sets.
+        if self.principal.role == WorkerRole::Worker && !intake {
+            tools.push(propose_task_importance_tool());
+        }
         if self.principal.role == WorkerRole::Queen {
             tools.extend([
                 list_workers_tool(),
@@ -1508,6 +1516,7 @@ impl AgentMcp {
             "swarm_hold_reviewed_work" => self.hold_reviewed_work(arguments),
             "swarm_promote_task" => self.promote_task(arguments),
             "swarm_set_task_importance" => self.set_task_importance(arguments),
+            "swarm_propose_task_importance" => self.propose_task_importance(arguments),
             "swarm_correct_task_workspace" => self.correct_task_workspace(arguments),
             "swarm_sleep_worker" => self.sleep_worker(arguments).await,
             "swarm_start_worker" => self.start_worker(arguments).await,
@@ -1723,6 +1732,10 @@ impl AgentMcp {
                                     crate::unix_timestamp(),
                                     crate::UNROUTED_READY_ATTENTION_SECONDS,
                                 )?,
+                                // A due date or an impact somebody proposed on
+                                // work already past Draft. It decides nothing
+                                // until she answers, and nothing else asks her.
+                                "proposed_importance": self.tasks.store().unanswered_importance()?,
                                 // ⚠️ WORK THAT STOPPED AND NOBODY RAISED IT.
                                 //
                                 // NextMoveOwner derives Operator ONLY when a
@@ -1773,11 +1786,14 @@ impl AgentMcp {
                 self.tasks
                     .file_task(
                         self.principal,
-                        &input.title,
-                        &input.description,
-                        input.priority,
-                        &input.workspace,
-                        &input.must_not_touch,
+                        &TaskRequest {
+                            title: &input.title,
+                            description: &input.description,
+                            priority: input.priority,
+                            workspace: &input.workspace,
+                            must_not_touch: &input.must_not_touch,
+                            importance: input.importance.as_ref(),
+                        },
                     )
                     .and_then(|task| {
                         // The filing succeeded either way. A reference nobody
@@ -2665,18 +2681,59 @@ impl AgentMcp {
         let input = parse::<SetTaskImportanceInput>(arguments)?;
         let task_id = TaskId::from_str(&input.task_id)
             .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
-        let task = self.tasks.set_task_priority(
+        let now = crate::unix_timestamp();
+        let change = swarm_domain::ImportanceChange {
+            priority: input.priority,
+            due_on: input.due_on,
+            impact: input.impact,
+        };
+        let task = if input.confirm_proposed {
+            if !change.is_empty() {
+                return Err(ApplicationError::Refused(
+                    "confirm_proposed takes the proposal as it stands. To change any of it, leave confirm_proposed out and set your own values with your reason.".to_owned(),
+                ));
+            }
+            self.tasks
+                .confirm_task_importance(self.principal, task_id, now)?
+        } else {
+            self.tasks
+                .set_task_importance(self.principal, task_id, change, &input.reason, now)?
+        };
+        structured(json!({
+            "task_id": input.task_id,
+            "priority": task.priority,
+            "importance": task.importance,
+            "state": task.state,
+            "ready_order": task.ready_order,
+        }))
+    }
+
+    /// A worker says when a task is due or who it affects (ADR 0263).
+    fn propose_task_importance(
+        &self,
+        arguments: Value,
+    ) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<ProposeTaskImportanceInput>(arguments)?;
+        let task_id = TaskId::from_str(&input.task_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
+        let proposed = self.tasks.propose_task_importance(
             self.principal,
             task_id,
-            input.priority,
-            &input.reason,
+            &swarm_domain::ProposedImportance {
+                due_on: input.due_on,
+                impact: input.impact,
+                reason: input.reason,
+            },
             crate::unix_timestamp(),
         )?;
         structured(json!({
             "task_id": input.task_id,
-            "priority": task.priority,
-            "state": task.state,
-            "ready_order": task.ready_order,
+            "proposed": proposed,
+            "next": if proposed {
+                "It waits for Queen or the operator to confirm. It decides nothing until then."
+            } else {
+                "The task already says this, so nothing was added."
+            },
         }))
     }
 
@@ -4482,6 +4539,7 @@ impl AgentMcp {
                 source_link: source.link.as_deref(),
                 source_jira_key: source.jira_key.as_deref(),
                 requested_by: source.requested_by.as_deref(),
+                importance: input.importance.as_ref(),
             },
         )?;
         let notice = self.ambiguous_references(&format!("{} {}", input.title, input.description));
@@ -4996,10 +5054,7 @@ swarm_read_task_history before acting on it."
             task_id,
             &swarm_domain::TaskDetailsUpdate {
                 title: Some(input.title),
-                description: None,
-                priority: None,
-                workspace: None,
-                operator_instruction: None,
+                ..swarm_domain::TaskDetailsUpdate::default()
             },
             &swarm_domain::TaskActivityActor::worker(self.principal.worker_id),
         )?;
@@ -5569,6 +5624,9 @@ fn brief_board_entry(task: &swarm_domain::Task, amendments: usize, jira_changed:
     if let Some(wait) = &task.wait {
         entry.insert("wait".into(), json!(wait));
     }
+    if let Some(importance) = &task.importance {
+        entry.insert("importance".into(), json!(importance));
+    }
     if let Some(order) = &task.ready_order {
         entry.insert(
             "ready_order".into(),
@@ -5745,6 +5803,8 @@ struct IntakeCreateTaskInput {
     recommended_worker: Option<String>,
     #[serde(default)]
     source: Option<IntakeSourceInput>,
+    #[serde(default)]
+    importance: Option<swarm_domain::ProposedImportance>,
 }
 
 #[derive(Default, Deserialize)]
@@ -5774,6 +5834,8 @@ struct CreateTaskInput {
     workspace: String,
     #[serde(default)]
     must_not_touch: Vec<String>,
+    #[serde(default)]
+    importance: Option<swarm_domain::ProposedImportance>,
 }
 
 #[derive(Deserialize)]
@@ -5919,7 +5981,28 @@ struct PromoteTaskInput {
 #[serde(deny_unknown_fields)]
 struct SetTaskImportanceInput {
     task_id: String,
-    priority: TaskPriority,
+    #[serde(default)]
+    priority: Option<TaskPriority>,
+    #[serde(default)]
+    due_on: swarm_domain::FactChange<swarm_domain::TaskDueDate>,
+    #[serde(default)]
+    impact: swarm_domain::FactChange<swarm_domain::TaskImpact>,
+    #[serde(default)]
+    confirm_proposed: bool,
+    /// Needed unless the proposal is taken as it stands, whose own reason is
+    /// kept. The store refuses an empty one.
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposeTaskImportanceInput {
+    task_id: String,
+    #[serde(default)]
+    due_on: Option<swarm_domain::TaskDueDate>,
+    #[serde(default)]
+    impact: Option<swarm_domain::TaskImpact>,
     reason: String,
 }
 
@@ -6561,22 +6644,50 @@ fn promote_task_tool() -> Tool {
 }
 
 fn set_task_importance_tool() -> Tool {
+    let mut due_on = due_on_schema();
+    due_on["type"] = json!(["string", "null"]);
+    let mut impact = impact_schema();
+    impact["type"] = json!(["string", "null"]);
+    if let Some(names) = impact["enum"].as_array_mut() {
+        names.push(Value::Null);
+    }
     tool(
         "swarm_set_task_importance",
-        "Queen only: correct an open task's priority, with the reason. Priority decides its place among Ready work (ADR 0262), and a task it waits on takes the same place, so correct the task that matters and not each one behind it. urgent: something is broken for people now, or a security hole. high: it has a date near, or work with a date waits on it. normal: an improvement. low: tidying up. Use this when the filer's priority is wrong; use swarm_promote_task only for what a priority cannot say. The reason goes on the task's history. It changes no state.",
+        "Queen only: set what decides an open task's place among Ready work (ADR 0262, ADR 0263): its priority, the day it is due, and who it affects. A task that others wait on takes the best of theirs, so set the task that matters and not each one behind it. TO ACCEPT A PROPOSAL as it stands, pass confirm_proposed: true and nothing else. To change one or turn it down, set your own value, or null for none, and it is answered. impact broken_now or security goes with urgent work whatever the priority says. A task due within 7 days goes before high priority work, nearest date first. priority: urgent for what cannot wait, high for what matters more than most, normal for an improvement, low for tidying up. Use swarm_promote_task only for what none of these can say. The reason goes on the task's history. It changes no state.",
         &json!({
             "type": "object",
             "properties": {
                 "task_id": { "type": "string", "format": "uuid" },
+                "confirm_proposed": { "type": "boolean", "description": "Take what was proposed, with the proposer's own reason." },
                 "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+                "due_on": due_on,
+                "impact": impact,
                 "reason": {
                     "type": "string",
-                    "minLength": 1,
                     "maxLength": 500,
-                    "description": "What shows that this is its true priority."
+                    "description": "What shows it. Needed unless confirm_proposed."
                 }
             },
-            "required": ["task_id", "priority", "reason"],
+            "required": ["task_id"],
+            "additionalProperties": false
+        }),
+        false,
+    )
+}
+
+fn propose_task_importance_tool() -> Tool {
+    tool(
+        "swarm_propose_task_importance",
+        "Say when an open task is due, or who it affects, when you learn it and the task does not say so (ADR 0263). Any open task, not only your own. It is a proposal and decides nothing until Queen or the operator confirms it; then work due soon, or broken for people, is handed out first, with everything it waits on. Give only a date somebody set, and say in reason where it comes from. A newer proposal replaces one nobody has answered.",
+        &json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "format": "uuid" },
+                "due_on": due_on_schema(),
+                "impact": impact_schema(),
+                "reason": { "type": "string", "minLength": 1, "maxLength": 500, "description": "What shows it: the words that name the date and where they are, or where people see the problem." }
+            },
+            "required": ["task_id", "reason"],
             "additionalProperties": false
         }),
         false,
@@ -6836,6 +6947,33 @@ fn finish_automation_run_tool() -> Tool {
     )
 }
 
+/// A due date and who is affected, as a filer proposes them (ADR 0263).
+fn proposed_importance_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Give this when the source names a date, or says who is affected. It is a proposal: Queen or the operator confirms it, and then it decides who goes first.",
+        "properties": {
+            "due_on": due_on_schema(),
+            "impact": impact_schema(),
+            "reason": { "type": "string", "minLength": 1, "maxLength": 500, "description": "What shows it: the words that name the date, or where people see the problem." }
+        },
+        "required": ["reason"],
+        "additionalProperties": false
+    })
+}
+
+fn due_on_schema() -> Value {
+    json!({ "type": "string", "format": "date", "description": "The day it must be live, as YYYY-MM-DD in the operator's time zone. Only a date somebody set, never your own estimate." })
+}
+
+fn impact_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": swarm_domain::TaskImpact::ALL.map(swarm_domain::TaskImpact::name),
+        "description": "Who it matters to. broken_now: people meet something broken or wrong today. security: a security risk. dated_launch: a launch with a date needs it. improvement: something gets better. tidy_up: nobody outside the work would notice."
+    })
+}
+
 fn create_task_tool() -> Tool {
     tool(
         "swarm_create_task",
@@ -6852,7 +6990,8 @@ fn create_task_tool() -> Tool {
                     "maxItems": 32,
                     "items": { "type": "string", "minLength": 1, "maxLength": 256 },
                     "description": "Optional. Paths the work must leave alone, relative to that repository, such as crates/swarm-terminal/** or web/node_modules/**. * matches within one folder name, ** across folders, and a pattern covers everything under a folder it matches, as in .gitignore. Queen sees any commit that touched one at Review. Only Queen changes them after filing."
-                }
+                },
+                "importance": proposed_importance_schema()
             },
             "required": ["title", "workspace"],
             "additionalProperties": false
@@ -6882,7 +7021,8 @@ fn intake_create_task_tool() -> Tool {
                         "requested_by": { "type": "string", "maxLength": 200, "description": "Who asked for it." }
                     },
                     "additionalProperties": false
-                }
+                },
+                "importance": proposed_importance_schema()
             },
             "required": ["title"],
             "additionalProperties": false
@@ -14337,7 +14477,9 @@ mod tests {
                 "swarm_supersede_decision",
                 "swarm_read_clarifications",
                 "swarm_reply_clarification",
-                "swarm_message_queen"
+                "swarm_message_queen",
+                // A worker often learns the date first. Queen confirms it (ADR 0263).
+                "swarm_propose_task_importance"
             ]
         );
 
@@ -19774,7 +19916,7 @@ mod tests {
         let refused = response_json(handle(bridge.clone(), plain_state(), old_session).await).await;
         assert_eq!(refused["result"]["isError"], true, "{refused}");
         let text = refused["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("why this task goes where"), "{text}");
+        assert!(text.contains("why in 1 to 500"), "{text}");
 
         let promoted = response_json(handle(bridge, plain_state(), promote(ready.id)).await).await;
         assert_eq!(promoted["result"]["isError"], false, "{promoted}");
@@ -19814,6 +19956,84 @@ mod tests {
         store.transition_task(first, TaskState::Abandoned).unwrap();
         let refused = set(first).await;
         assert_eq!(refused["result"]["isError"], true, "{refused}");
+    }
+
+    /// A worker says what it learned, and it decides nothing until Queen takes
+    /// it (ADR 0263).
+    #[tokio::test]
+    async fn a_worker_proposes_a_due_date_and_queen_confirms_it() {
+        let (bridge, store, queen_id, worker_id, _) = setup();
+        let worker_token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let call = async |token: &str, name: &str, arguments: Value| {
+            call_review_test_tool(bridge.clone(), token, name, arguments).await
+        };
+        let filed = call(
+            &worker_token,
+            "swarm_create_task",
+            json!({
+                "title": "Pin the launch post", "workspace": "/workspace/petal",
+                "importance": { "due_on": "2026-12-15", "reason": "The plan says Tuesday" }
+            }),
+        )
+        .await;
+        assert_eq!(filed["result"]["isError"], false, "{filed}");
+        let filed = &filed["result"]["structuredContent"];
+        assert_eq!(filed["importance"]["proposed"]["due_on"], "2026-12-15");
+        assert_eq!(filed["importance"]["due_on"], Value::Null);
+
+        // Somebody else's open task, past Draft.
+        let task = store
+            .create_task("Fix the menu", "/workspace/petal")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        let proposed = call(
+            &worker_token,
+            "swarm_propose_task_importance",
+            json!({ "task_id": task.id, "impact": "broken_now", "reason": "It opens empty" }),
+        )
+        .await;
+        assert_eq!(proposed["result"]["structuredContent"]["proposed"], true);
+        for (token, name, arguments) in [
+            (
+                &worker_token,
+                "swarm_set_task_importance",
+                json!({ "task_id": task.id, "confirm_proposed": true }),
+            ),
+            (
+                &worker_token,
+                "swarm_propose_task_importance",
+                json!({ "task_id": task.id, "reason": "It matters" }),
+            ),
+            (
+                &worker_token,
+                "swarm_propose_task_importance",
+                json!({ "task_id": task.id, "due_on": "Friday", "reason": "The plan" }),
+            ),
+            (
+                &queen_token,
+                "swarm_set_task_importance",
+                json!({ "task_id": task.id, "confirm_proposed": true, "impact": null }),
+            ),
+            (
+                &queen_token,
+                "swarm_set_task_importance",
+                json!({ "task_id": task.id, "reason": "It matters" }),
+            ),
+        ] {
+            let refused = call(token, name, arguments.clone()).await;
+            assert_eq!(refused["result"]["isError"], true, "{arguments} {refused}");
+        }
+        let confirmed = call(
+            &queen_token,
+            "swarm_set_task_importance",
+            json!({ "task_id": task.id, "confirm_proposed": true }),
+        )
+        .await;
+        assert_eq!(confirmed["result"]["isError"], false, "{confirmed}");
+        let content = &confirmed["result"]["structuredContent"];
+        assert_eq!(content["importance"], json!({ "impact": "broken_now" }));
+        assert_eq!(content["ready_order"]["reason"], "broken for people now");
     }
 
     #[test]

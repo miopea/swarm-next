@@ -1956,11 +1956,8 @@ pub(crate) mod tests {
             .update_task_details(
                 task.id,
                 &TaskDetailsUpdate {
-                    title: None,
-                    description: None,
                     priority: Some(TaskPriority::Urgent),
-                    workspace: None,
-                    operator_instruction: None,
+                    ..TaskDetailsUpdate::default()
                 },
             )
             .unwrap();

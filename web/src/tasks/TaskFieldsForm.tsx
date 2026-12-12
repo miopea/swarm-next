@@ -1,19 +1,23 @@
 import { useId, useState, type FormEvent } from "react";
 
 import type { Task, TaskPriority, TaskUpdateInput } from "../api";
+import TaskImportanceFields from "./TaskImportanceFields";
+import { importanceChange, importanceOf, type ImportanceFields } from "./taskImportance";
 import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
 
-type Fields = Required<Pick<TaskUpdateInput, "title" | "description" | "priority" | "operator_instruction">>;
+type Fields = Required<Pick<TaskUpdateInput, "title" | "description" | "priority" | "operator_instruction">> & ImportanceFields;
 
 function fieldsOf(task: Task): Fields {
-  return { title: task.title, description: task.description, priority: task.priority, operator_instruction: task.operator_instruction ?? "" };
+  return { title: task.title, description: task.description, priority: task.priority, operator_instruction: task.operator_instruction ?? "", ...importanceOf(task) };
 }
 
 function sameFields(left: Fields, right: Fields): boolean {
   return left.title === right.title
     && left.description === right.description
     && left.priority === right.priority
-    && left.operator_instruction === right.operator_instruction;
+    && left.operator_instruction === right.operator_instruction
+    && left.due_on === right.due_on
+    && left.impact === right.impact;
 }
 
 /**
@@ -46,7 +50,8 @@ export default function TaskFieldsForm({ task, busy, onSave }: {
     if (!dirty || !values.title.trim() || titleTooLong) return;
     setSaveFailed(false);
     try {
-      await onSave(values);
+      const { title, description, priority, operator_instruction } = values;
+      await onSave({ title, description, priority, operator_instruction, ...importanceChange(task, values) });
       setDraft(null);
     } catch {
       setSaveFailed(true);
@@ -80,6 +85,14 @@ export default function TaskFieldsForm({ task, busy, onSave }: {
         <select id={`${id}-priority`} value={values.priority} onChange={(event) => edit("priority", event.target.value as TaskPriority)}>
           <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option>
         </select>
+        <TaskImportanceFields
+          id={id}
+          task={task}
+          values={values}
+          busy={busy}
+          onChange={(importance) => setDraft((current) => ({ ...(current ?? saved), ...importance }))}
+          onAnswer={onSave}
+        />
       </div>
       {saveFailed && <p className="task-detail-save-error" role="alert">Changes were not saved. Your edits are still here—try again when the connection is ready.</p>}
       {dirty && (

@@ -119,9 +119,10 @@ export function largeBoardTasks(now: number): Task[] {
 }
 
 /**
- * The places the server would give the Ready work (ADR 0262): one placed by
- * hand, one that waited too long, the rest by priority, and one that waits on
- * another task and so has none.
+ * The places the server would give the Ready work (ADR 0262, ADR 0263): one
+ * placed by hand, one broken for people, one due soon, one that waited too
+ * long, the rest by priority, and one that waits on another task and so has
+ * none. One has a proposal nobody has answered.
  */
 function rankReady(tasks: Task[]) {
   const [held, ...ready] = tasks.filter((task) => task.state === "ready");
@@ -131,8 +132,15 @@ function rankReady(tasks: Task[]) {
   const placed = ready[9];
   const waited = ready[ready.length - 1];
   waited.state_entered_at = waited.created_at = Math.floor(Date.now() / 1000) - 8 * DAY;
-  const rest = ready.filter((task) => task !== placed && task !== waited);
-  const order = [placed, ...rest.filter((task) => task.priority === "urgent"), waited, ...rest.filter((task) => task.priority !== "urgent")];
+  const broken = ready[12];
+  const due = ready[14];
+  const soon = new Date(Date.now() + 3 * DAY * 1000);
+  const dueOn = `${soon.getFullYear()}-${String(soon.getMonth() + 1).padStart(2, "0")}-${String(soon.getDate()).padStart(2, "0")}`;
+  broken.importance = { impact: "broken_now" };
+  due.importance = { due_on: dueOn };
+  placed.importance = { proposed: { due_on: dueOn, impact: "dated_launch", reason: "The launch plan names this page for the first week.", by: "Orchard Web", at: placed.created_at } };
+  const rest = ready.filter((task) => ![placed, broken, due, waited].includes(task));
+  const order = [placed, broken, ...rest.filter((task) => task.priority === "urgent"), due, waited, ...rest.filter((task) => task.priority !== "urgent")];
   const queues = new Map<string | null, number>();
   order.forEach((task, index) => {
     const queue = task.shared?.repository ?? task.assigned_worker_id;
@@ -142,9 +150,9 @@ function rankReady(tasks: Task[]) {
     const waiting = frees === 0 ? "" : frees === 1 ? ", 1 task waits on it" : `, ${frees} tasks wait on it`;
     task.ready_order = {
       place: index + 1, queue_place, frees,
-      tier: task === placed ? "placed" : task === waited ? "waited_too_long" : task.priority,
+      tier: task === placed ? "placed" : task === broken ? "urgent" : task === due ? "due_soon" : task === waited ? "waited_too_long" : task.priority,
       placed_by: task === placed ? "operator" : null,
-      reason: task === placed ? "placed by the operator" : `${task.priority} priority${task === waited ? ", Ready 8 days" : ""}${waiting}`,
+      reason: task === placed ? "placed by the operator" : task === broken ? `broken for people now${waiting}` : task === due ? `due ${soon.toLocaleDateString("en-US", { month: "short", day: "numeric" })}${waiting}` : `${task.priority} priority${task === waited ? ", Ready 8 days" : ""}${waiting}`,
     };
   });
 }

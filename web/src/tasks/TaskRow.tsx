@@ -4,6 +4,7 @@ import type { Task, Worker } from "../api";
 import { TASK_TABS, enteredStateAt, readyOrderLine, repositoryOf, tabOf } from "./taskBoardModel";
 import { priorityLabels } from "./TaskMetadata";
 import { taskAge } from "./taskAge";
+import { dueDay } from "./taskImportance";
 import { waitLine, waitingBehindLine } from "./taskWait";
 
 type Props = {
@@ -37,7 +38,7 @@ function updatedAgo(at: number, now: number) {
 
 /**
  * One task on one line: title, repository, how long it has been in its state,
- * worker and priority, with a blocked task's wait in a few words (ADR 0211)
+ * worker and priority, its due date (ADR 0263), with a blocked task's wait in a few words (ADR 0211)
  * or a Ready task's place in its queue and why (ADR 0262).
  * Its title opens the full card under it.
  */
@@ -50,6 +51,9 @@ export default function TaskRow({ task, workers, open, cardId, now, onToggle, on
       ? workers.find((worker) => worker.id === task.assigned_worker_id)?.name ?? "Assigned"
       : "Unassigned";
   const wait = waitLine(task) ?? waitingBehindLine(task, workers) ?? readyOrderLine(task);
+  // A Ready task's own line may already say the date.
+  const dueOn = task.importance?.due_on;
+  const saysDue = task.ready_order?.tier === "due_soon" && wait === readyOrderLine(task);
   const waitingOnYou = task.next_move_owner === "operator";
   const entered = enteredStateAt(task);
   return (
@@ -71,6 +75,7 @@ export default function TaskRow({ task, workers, open, cardId, now, onToggle, on
       <span className={`task-row-priority task-priority priority-${task.priority}`}>{priorityLabels[task.priority]}</span>
       <span className="task-row-facts">
         <span className="task-row-repository" title={task.repository?.repository ?? task.workspace}>{repositoryOf(task).label}</span>
+        {dueOn && !saysDue && <span className="task-row-due">Due {dueDay(dueOn)}</span>}
         <span title={new Date(entered * 1000).toLocaleString()}>In {stateName} for {forHowLong(entered, now)}</span>
         <span title={new Date(task.updated_at * 1000).toLocaleString()}>{updatedAgo(task.updated_at, now)}</span>
       </span>

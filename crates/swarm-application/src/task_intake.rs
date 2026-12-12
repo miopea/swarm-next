@@ -7,9 +7,9 @@
 //! title, and sees which workers exist. It still cannot assign or approve.
 
 use swarm_domain::{
-    IntakeSource, MAX_TASK_SEARCH_HITS, RoutingCandidate, Task, TaskActivityActor, TaskPriority,
-    TaskSearchHit, WorkerId, WorkerProfile, WorkerRole, closest_worker_names, task_search_score,
-    task_search_words,
+    IntakeSource, MAX_TASK_SEARCH_HITS, ProposedImportance, RoutingCandidate, Task,
+    TaskActivityActor, TaskPriority, TaskSearchHit, WorkerId, WorkerProfile, WorkerRole,
+    closest_worker_names, task_search_score, task_search_words,
 };
 use swarm_persistence::IntakeFiling;
 
@@ -26,6 +26,8 @@ pub struct IntakeRequest<'a> {
     pub source_link: Option<&'a str>,
     pub source_jira_key: Option<&'a str>,
     pub requested_by: Option<&'a str>,
+    /// When it is due or who it affects, with what shows it (ADR 0263).
+    pub importance: Option<&'a ProposedImportance>,
 }
 
 impl TaskService {
@@ -59,6 +61,9 @@ impl TaskService {
             request.requested_by,
         )
         .map_err(ApplicationError::Refused)?;
+        if let Some(proposal) = request.importance {
+            crate::task_importance::ensure_usable(proposal)?;
+        }
         let recommended_worker = request
             .recommended_worker
             .map(str::trim)
@@ -73,6 +78,7 @@ impl TaskService {
                 workspace: request.workspace,
                 recommended_worker,
                 source: &source,
+                importance: request.importance,
             },
             &TaskActivityActor::worker(principal.worker_id),
         )?)
@@ -227,6 +233,7 @@ mod tests {
             source_link: None,
             source_jira_key: None,
             requested_by: None,
+            importance: None,
         }
     }
 

@@ -114,7 +114,7 @@ fn never(_: &Value) -> bool {
 /// Every section of the full answer, in its order. A test holds this list to
 /// the keys the full answer actually has, so a new section cannot be left out
 /// of the compact answer unnoticed.
-const SECTIONS: [Section; 16] = [
+const SECTIONS: [Section; 17] = [
     Section {
         key: "unfinished_delivered_review",
         items: "/unfinished_delivered_review",
@@ -282,6 +282,21 @@ const SECTIONS: [Section; 16] = [
         title: Some("title"),
         age: Age::Seconds("waiting_seconds"),
         why: |_| "Ready with no worker".into(),
+        truncated: never,
+    },
+    Section {
+        key: "proposed_importance",
+        items: "/proposed_importance",
+        reference: &[],
+        title: Some("title"),
+        age: Age::Since("proposed_at"),
+        why: |item| {
+            format!(
+                "Proposed: {}. {}",
+                text(item, "proposed"),
+                text(item, "reason")
+            )
+        },
         truncated: never,
     },
     Section {

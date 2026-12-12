@@ -21,10 +21,13 @@ Dropping it fails, and so does abandoning the current work to chase it.
    code to change.** Routing reads it, and it is often neither the one you are
    in nor the one the ask keeps naming. The task lands as an unassigned draft
    and Queen assigns it, so never report it as assigned.
-4. **Say it in one line, then resume** where you were:
+4. **Give `importance` when the source says** a date it is needed by, or that
+   it is broken for people now or a security risk, with where it says so. It is
+   a proposal, and Queen confirms it. Never guess a date.
+5. **Say it in one line, then resume** where you were:
    `Filed <id> (<what it is>). Back to <what you were doing>.` Do not
    summarise, re-plan, or ask whether to continue.
-5. **Filing authorizes nothing.** Production work is filed, not done, however
+6. **Filing authorizes nothing.** Production work is filed, not done, however
    urgent it sounded.
 
 If filing fails, say so and hand the item back in one line. Never answer as

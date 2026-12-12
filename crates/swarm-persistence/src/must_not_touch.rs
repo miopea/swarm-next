@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension as _, params};
 use swarm_domain::{
-    ControlRoomEventKind, MustNotTouchPatterns, Task, TaskActivityActor, TaskId, TaskPriority,
+    ControlRoomEventKind, MustNotTouchPatterns, ProposedImportance, Task, TaskActivityActor,
+    TaskId, TaskPriority,
 };
 
 use crate::{TaskStore, TaskStoreError, insert_control_room_event};
@@ -167,41 +168,52 @@ fn decode(encoded: &str) -> Result<MustNotTouchPatterns, TaskStoreError> {
     Ok(MustNotTouchPatterns::stored(raw))
 }
 
+/// One task as its filer gave it.
+pub struct TaskFiling<'a> {
+    pub title: &'a str,
+    pub description: &'a str,
+    pub priority: TaskPriority,
+    pub workspace: &'a str,
+    pub must_not_touch: &'a MustNotTouchPatterns,
+    /// What the filer proposes about its due date and who it affects.
+    pub importance: Option<&'a ProposedImportance>,
+}
+
 impl TaskStore {
-    /// Files a draft that carries must-not-touch patterns from the start. The
-    /// task and its patterns are written together, so a filed task never
-    /// exists without the limits its filer gave it. They are dated with the
-    /// task's own creation time.
+    /// Files a draft with the limits its filer gave it and what they said about
+    /// its importance (ADR 0263). It is written together, so a filed task never
+    /// exists without them, and both are dated with its own creation time.
     ///
     /// # Errors
-    /// Returns an error for invalid task content or unavailable persistence.
-    pub fn create_task_with_must_not_touch_as(
+    /// Returns an error for invalid task content, a proposal with no reason, or
+    /// unavailable persistence.
+    pub fn file_task_as(
         &self,
-        title: &str,
-        description: &str,
-        priority: TaskPriority,
-        workspace: &str,
+        filing: &TaskFiling<'_>,
         actor: &TaskActivityActor,
-        patterns: &MustNotTouchPatterns,
     ) -> Result<Task, TaskStoreError> {
+        let patterns = filing.must_not_touch;
         let hive_id = self.local_hive_identity()?.hive.id;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let id = crate::insert_draft(
             &transaction,
             hive_id,
-            title,
-            description,
-            priority,
-            workspace,
+            filing.title,
+            filing.description,
+            filing.priority,
+            filing.workspace,
             actor,
         )?;
+        let created_at: i64 = transaction.query_row(
+            "SELECT created_at FROM tasks WHERE id = ?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )?;
+        if let Some(proposal) = filing.importance {
+            crate::task_importance::propose(&transaction, id, proposal, actor, created_at)?;
+        }
         if !patterns.is_empty() {
-            let created_at: i64 = transaction.query_row(
-                "SELECT created_at FROM tasks WHERE id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )?;
             write_patterns(&transaction, id, patterns, actor, created_at)?;
             note(
                 &transaction,
@@ -347,7 +359,7 @@ mod tests {
         TaskId, TaskPriority, TaskState, WorkerId, validate_must_not_touch,
     };
 
-    use super::MustNotTouchChange;
+    use super::{MustNotTouchChange, TaskFiling};
     use crate::{CompletionEvidence, TaskStore, TaskStoreError};
 
     fn patterns(raw: &[&str]) -> MustNotTouchPatterns {
@@ -370,17 +382,24 @@ mod tests {
             .unwrap()
     }
 
+    fn filing<'a>(title: &'a str, limits: &'a MustNotTouchPatterns) -> TaskFiling<'a> {
+        TaskFiling {
+            title,
+            description: "",
+            priority: TaskPriority::Normal,
+            workspace: "/work/petal",
+            must_not_touch: limits,
+            importance: None,
+        }
+    }
+
     /// Review work filed with these limits whose one recorded commit changed
     /// these paths.
     fn reviewed_with(store: &TaskStore, limits: &[&str], paths: &[&str]) -> TaskId {
         let task = store
-            .create_task_with_must_not_touch_as(
-                "Scoped work",
-                "",
-                TaskPriority::Normal,
-                "/work/petal",
+            .file_task_as(
+                &filing("Scoped work", &patterns(limits)),
                 &TaskActivityActor::operator(),
-                &patterns(limits),
             )
             .unwrap()
             .id;
@@ -472,13 +491,9 @@ mod tests {
     fn shipped_work_with_patterns_and_no_recorded_commits_waits() {
         let store = TaskStore::in_memory().unwrap();
         let task = store
-            .create_task_with_must_not_touch_as(
-                "Shipped first",
-                "",
-                TaskPriority::Normal,
-                "/work/petal",
+            .file_task_as(
+                &filing("Shipped first", &patterns(&["migrations/**"])),
                 &TaskActivityActor::operator(),
-                &patterns(&["migrations/**"]),
             )
             .unwrap()
             .id;
@@ -610,13 +625,9 @@ mod tests {
                 .unwrap()
         };
         let file = |title: &str| {
-            store.create_task_with_must_not_touch_as(
-                title,
-                "",
-                TaskPriority::Normal,
-                "/work/petal",
+            store.file_task_as(
+                &filing(title, &patterns(&["migrations/**"])),
                 &TaskActivityActor::operator(),
-                &patterns(&["migrations/**"]),
             )
         };
         store
@@ -671,13 +682,12 @@ mod tests {
         let filer = TaskActivityActor::worker(WorkerId::new());
 
         let task = store
-            .create_task_with_must_not_touch_as(
-                "Tidy the board",
-                "",
-                TaskPriority::Normal,
-                "/work/petal",
+            .file_task_as(
+                &filing(
+                    "Tidy the board",
+                    &patterns(&["crates/swarm-terminal/**", "web/node_modules/**"]),
+                ),
                 &filer,
-                &patterns(&["crates/swarm-terminal/**", "web/node_modules/**"]),
             )
             .unwrap();
 
@@ -700,13 +710,9 @@ mod tests {
         let store = TaskStore::in_memory().unwrap();
         let plain = store.create_task("Plain", "/work/petal").unwrap();
         let filed = store
-            .create_task_with_must_not_touch_as(
-                "Filed without limits",
-                "",
-                TaskPriority::Normal,
-                "/work/petal",
+            .file_task_as(
+                &filing("Filed without limits", &MustNotTouchPatterns::default()),
                 &TaskActivityActor::operator(),
-                &MustNotTouchPatterns::default(),
             )
             .unwrap();
 

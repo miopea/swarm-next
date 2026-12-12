@@ -18,6 +18,8 @@ import ModalPortal from "../shared/ModalPortal";
 import UnsavedChangesPrompt from "../shared/UnsavedChangesPrompt";
 import ImageViewer from "../shared/ImageViewer";
 import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
+import TaskImportanceFields from "./TaskImportanceFields";
+import { importanceChange, importanceOf } from "./taskImportance";
 import { priorityLabels, taskStateLabel } from "./TaskMetadata";
 import { moverName, waitLabel } from "./taskWait";
 import TaskStatusEditor from "./TaskStatusEditor";
@@ -65,6 +67,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
   const [instruction, setInstruction] = useState(task.operator_instruction ?? "");
   const [sourceDescription, setSourceDescription] = useState("");
   const [priority, setPriority] = useState(task.priority);
+  const [importance, setImportance] = useState(() => importanceOf(task));
   const [attachments, setAttachments] = useState<JiraTaskAttachment[]>([]);
   const [images, setImages] = useState<LoadedImage[]>([]);
   const [imageLoadFailures, setImageLoadFailures] = useState(0);
@@ -91,7 +94,8 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
   const dirty = title !== task.title
     || description !== task.description
     || instruction !== (task.operator_instruction ?? "")
-    || priority !== task.priority;
+    || priority !== task.priority
+    || Object.keys(importanceChange(task, importance)).length > 0;
   function requestClose() {
     if (statusOpen) return setStatusOpen(false);
     if (removeConfirm) return setRemoveConfirm(false);
@@ -166,7 +170,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
     if (!title.trim()) return;
     setSaveFailed(false);
     try {
-      await onSave({ title, description, priority, operator_instruction: instruction });
+      await onSave({ title, description, priority, operator_instruction: instruction, ...importanceChange(task, importance) });
       onClose();
     } catch {
       setSaveFailed(true);
@@ -241,6 +245,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
             <select id={`detail-priority-${task.id}`} value={priority} onChange={(event) => setPriority(event.target.value as TaskPriority)}>
               <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option>
             </select>
+            <TaskImportanceFields id={`detail-${task.id}`} task={task} values={importance} busy={busy} onChange={setImportance} onAnswer={onSave} />
           </section>
           {sourceDescription && sourceDescription !== description && <section><h3>Source description</h3><p className="task-detail-description">{sourceDescription}</p></section>}
           {loading && <p className="task-detail-loading">Loading task details and images…</p>}

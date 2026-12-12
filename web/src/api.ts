@@ -195,6 +195,8 @@ export type {
   TaskPriority,
   TaskState,
   TaskUpdateInput,
+  TaskImpact,
+  TaskImportance,
   TaskWait,
   WaitMover,
 } from "./api/tasks";

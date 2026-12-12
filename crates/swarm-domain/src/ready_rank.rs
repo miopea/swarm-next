@@ -1,19 +1,26 @@
-//! Which Ready task goes first (ADR 0262).
+//! Which Ready task goes first (ADR 0262, ADR 0263).
 //!
 //! One ranking, read by every hand-out and by the board. A task stands by the
 //! best of its own standing and that of every open task waiting on it, so a
-//! low task that holds up high work goes as high work. Waiting raises it: each
-//! two days in Ready is one step up, and the step above high is taken oldest
-//! first, so no steady arrival of important work can hold a task back for good.
+//! low task that holds up high work goes as high work, and one that holds up
+//! work due on Friday is due on Friday. Waiting raises it: each two days in
+//! Ready is one step up, and the step above high is taken oldest first, so no
+//! steady arrival of important work can hold a task back for good.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{TaskId, TaskPriority};
+use crate::{TaskDueDate, TaskId, TaskImpact, TaskPriority};
 
 /// How long in Ready raises a task one step.
 pub const READY_STEP_SECONDS: i64 = 2 * 24 * 60 * 60;
+
+/// How many days before its due date a task counts as due soon.
+pub const DUE_SOON_DAYS: u32 = 7;
 
 /// The steps of the ranking, first to last.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -21,7 +28,10 @@ pub const READY_STEP_SECONDS: i64 = 2 * 24 * 60 * 60;
 pub enum ReadyTier {
     /// Somebody put it first.
     Placed,
+    /// Urgent, broken for people now, or a security risk.
     Urgent,
+    /// Due within [`DUE_SOON_DAYS`], or overdue. The nearest date goes first.
+    DueSoon,
     /// Raised past high by waiting alone. Taken oldest first.
     WaitedTooLong,
     High,
@@ -39,7 +49,8 @@ impl ReadyTier {
         }
     }
 
-    /// One step up for waiting, which never outranks urgent or placed work.
+    /// One step up for waiting, which never outranks due, urgent or placed
+    /// work.
     const fn raised(self) -> Self {
         match self {
             Self::Low => Self::Normal,
@@ -79,6 +90,8 @@ pub struct ReadyPlacing {
 pub struct RankedWork {
     pub id: TaskId,
     pub priority: TaskPriority,
+    pub due_on: Option<TaskDueDate>,
+    pub impact: Option<TaskImpact>,
     pub placing: Option<ReadyPlacing>,
     /// Set while the task is Ready and could start now. Only those get a
     /// place: the others still lend their standing to what they wait on.
@@ -91,6 +104,15 @@ pub struct ReadyEntry {
     /// The queue it is handed out from: a repository's shared work, or one
     /// worker's own. `None` while nobody can be handed it.
     pub queue: Option<String>,
+}
+
+/// When the ranking is made. The days are the operator's own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RankedAt {
+    pub now: i64,
+    pub today: TaskDueDate,
+    /// The last day that counts as soon: [`DUE_SOON_DAYS`] after today.
+    pub soon: TaskDueDate,
 }
 
 /// Where a Ready task stands, and why.
@@ -117,7 +139,7 @@ pub struct ReadyPlace {
 pub fn rank_ready_work(
     open: &[RankedWork],
     waits: &[(TaskId, TaskId)],
-    now: i64,
+    at: RankedAt,
 ) -> Vec<(TaskId, ReadyPlace)> {
     let by_id: HashMap<TaskId, &RankedWork> = open.iter().map(|work| (work.id, work)).collect();
     let mut waiting_on: HashMap<TaskId, Vec<TaskId>> = HashMap::new();
@@ -129,7 +151,7 @@ pub fn rank_ready_work(
         .filter_map(|work| {
             let entry = work.ready.as_ref()?;
             let waiting = everyone_waiting(work.id, &waiting_on, &by_id);
-            Some(Standing::of(work, entry, &waiting, now))
+            Some(Standing::of(work, entry, &waiting, at))
         })
         .collect();
     standings.sort_by_key(Standing::key);
@@ -151,7 +173,7 @@ pub fn rank_ready_work(
                     tier: standing.tier,
                     frees: standing.frees,
                     placed_by: standing.work.placing.map(|placing| placing.by),
-                    reason: standing.reason(),
+                    reason: standing.reason(at.today),
                 },
             )
         })
@@ -188,13 +210,22 @@ struct Standing<'a> {
     placing: Option<ReadyPlacing>,
     /// The best priority among the task and everything waiting on it.
     priority: TaskPriority,
+    /// An urgent impact among them, its own before another's.
+    urgent_impact: Option<TaskImpact>,
+    /// The nearest due date among them.
+    due_on: Option<TaskDueDate>,
     tier: ReadyTier,
     frees: u32,
     days: i64,
 }
 
 impl<'a> Standing<'a> {
-    fn of(work: &'a RankedWork, entry: &'a ReadyEntry, waiting: &[&RankedWork], now: i64) -> Self {
+    fn of(
+        work: &'a RankedWork,
+        entry: &'a ReadyEntry,
+        waiting: &[&RankedWork],
+        at: RankedAt,
+    ) -> Self {
         let standing = || waiting.iter().copied().chain([work]);
         let placing = standing()
             .filter_map(|work| work.placing)
@@ -203,9 +234,19 @@ impl<'a> Standing<'a> {
             .map(|work| work.priority)
             .min_by_key(|priority| ReadyTier::of(*priority))
             .unwrap_or(work.priority);
-        let waited = now.saturating_sub(entry.since).max(0);
+        let urgent_impact = [work]
+            .into_iter()
+            .chain(waiting.iter().copied())
+            .filter_map(|work| work.impact)
+            .find(|impact| impact.is_urgent());
+        let due_on = standing().filter_map(|work| work.due_on).min();
+        let waited = at.now.saturating_sub(entry.since).max(0);
         let tier = if placing.is_some() {
             ReadyTier::Placed
+        } else if urgent_impact.is_some() || priority == TaskPriority::Urgent {
+            ReadyTier::Urgent
+        } else if due_on.is_some_and(|due| due <= at.soon) {
+            ReadyTier::DueSoon
         } else {
             (0..(waited / READY_STEP_SECONDS).min(3))
                 .fold(ReadyTier::of(priority), |tier, _| tier.raised())
@@ -215,6 +256,8 @@ impl<'a> Standing<'a> {
             entry,
             placing,
             priority,
+            urgent_impact,
+            due_on,
             tier,
             frees: u32::try_from(waiting.len()).unwrap_or(u32::MAX),
             days: waited / (24 * 60 * 60),
@@ -222,43 +265,65 @@ impl<'a> Standing<'a> {
     }
 
     /// Tier first. Among placed work the operator's goes first, then the
-    /// latest placing. Work that waited too long goes oldest first, whatever
-    /// it frees, or newer work that frees more could pass it for good.
-    /// Anything else goes by what it frees, then by how long it has waited.
-    fn key(&self) -> (ReadyTier, Option<ReadyPlacedBy>, i64, u32, i64, String) {
+    /// latest placing. Work due soon goes by its date. Work that waited too
+    /// long goes oldest first, whatever it frees, or newer work that frees more
+    /// could pass it for good. Anything else goes by what it frees, then by the
+    /// nearest due date, then by how long it has waited.
+    #[allow(
+        clippy::type_complexity,
+        reason = "A sort key is read once, in order, and each part is named above"
+    )]
+    fn key(
+        &self,
+    ) -> (
+        ReadyTier,
+        Option<ReadyPlacedBy>,
+        i64,
+        Option<TaskDueDate>,
+        u32,
+        (bool, Option<TaskDueDate>),
+        i64,
+        String,
+    ) {
         let sequence = self.placing.map_or(0, |placing| -placing.sequence);
         let frees = if self.tier == ReadyTier::WaitedTooLong {
             0
         } else {
             u32::MAX - self.frees
         };
+        // Set on every task due soon. Elsewhere a date only breaks a tie, and
+        // a task without one goes after those with.
+        let soon = self.due_on.filter(|_| self.tier == ReadyTier::DueSoon);
+        let due = if self.tier == ReadyTier::WaitedTooLong {
+            (false, None)
+        } else {
+            (self.due_on.is_none(), self.due_on)
+        };
         (
             self.tier,
             self.placing.map(|placing| placing.by),
             sequence,
+            soon,
             frees,
+            due,
             self.entry.since,
             self.work.id.to_string(),
         )
     }
 
     /// Why it stands there, in the words the board and the hand-over show.
-    fn reason(&self) -> String {
-        let own = self.work.priority;
-        let standing = match (self.placing, self.work.placing) {
-            (Some(placing), Some(own)) if placing == own => {
-                format!("placed by {}", placing.by.name())
-            }
-            (Some(placing), _) => {
-                format!("needed by work {} placed", placing.by.name())
-            }
-            (None, _) if self.priority != own => {
-                format!("{own} priority, needed by {} work", self.priority)
-            }
-            (None, _) => format!("{own} priority"),
+    fn reason(&self, today: TaskDueDate) -> String {
+        let standing = match self.tier {
+            ReadyTier::Placed => self.placed_in_words(),
+            ReadyTier::Urgent => self.urgent_in_words(),
+            ReadyTier::DueSoon => self.due_in_words(today),
+            _ => self.priority_in_words(),
         };
-        let raised = self.tier != ReadyTier::Placed && self.tier != ReadyTier::of(self.priority);
-        let waited = if raised {
+        let by_priority = !matches!(
+            self.tier,
+            ReadyTier::Placed | ReadyTier::Urgent | ReadyTier::DueSoon
+        );
+        let waited = if by_priority && self.tier != ReadyTier::of(self.priority) {
             format!(", Ready {} days", self.days)
         } else {
             String::new()
@@ -269,6 +334,54 @@ impl<'a> Standing<'a> {
             count => format!(", {count} tasks wait on it"),
         };
         format!("{standing}{waited}{frees}")
+    }
+
+    fn placed_in_words(&self) -> String {
+        let Some(placing) = self.placing else {
+            return self.priority_in_words();
+        };
+        let name = placing.by.name();
+        if self.work.placing == Some(placing) {
+            format!("placed by {name}")
+        } else {
+            format!("needed by work {name} placed")
+        }
+    }
+
+    fn urgent_in_words(&self) -> String {
+        match self.urgent_impact {
+            Some(impact) if self.work.impact == Some(impact) => impact.label().to_owned(),
+            // Its own priority says it as plainly as another task's impact.
+            Some(impact) if self.work.priority != TaskPriority::Urgent => {
+                format!("needed by work that is {}", impact.label())
+            }
+            _ => self.priority_in_words(),
+        }
+    }
+
+    fn due_in_words(&self, today: TaskDueDate) -> String {
+        let Some(due) = self.due_on else {
+            return self.priority_in_words();
+        };
+        let when = match due.cmp(&today) {
+            Ordering::Less => format!("overdue since {}", due.label(today)),
+            Ordering::Equal => "due today".to_owned(),
+            Ordering::Greater => format!("due {}", due.label(today)),
+        };
+        if self.work.due_on == Some(due) {
+            when
+        } else {
+            format!("needed by work {when}")
+        }
+    }
+
+    fn priority_in_words(&self) -> String {
+        let own = self.work.priority;
+        if self.priority == own {
+            format!("{own} priority")
+        } else {
+            format!("{own} priority, needed by {} work", self.priority)
+        }
     }
 }
 
@@ -283,6 +396,8 @@ mod tests {
         RankedWork {
             id: TaskId::new(),
             priority,
+            due_on: None,
+            impact: None,
             placing: None,
             ready: Some(ReadyEntry {
                 since: NOW - days * DAY,
@@ -311,7 +426,27 @@ mod tests {
             .iter()
             .map(|(waiting, needed)| (waiting.id, needed.id))
             .collect();
-        rank_ready_work(&open, &waits, NOW)
+        rank_ready_work(&open, &waits, at(NOW))
+    }
+
+    /// Today is Dec 12, so work due through Dec 19 is due soon.
+    fn at(now: i64) -> RankedAt {
+        RankedAt {
+            now,
+            today: day("2026-12-12"),
+            soon: day("2026-12-19"),
+        }
+    }
+
+    fn day(value: &str) -> TaskDueDate {
+        value.parse().unwrap()
+    }
+
+    fn due(work: RankedWork, on: &str) -> RankedWork {
+        RankedWork {
+            due_on: Some(day(on)),
+            ..work
+        }
     }
 
     #[test]
@@ -430,7 +565,7 @@ mod tests {
                 waits.push((held.id, high.id));
                 queue.push(high);
             }
-            let (taken, _) = rank_ready_work(&queue, &waits, now)[0];
+            let (taken, _) = rank_ready_work(&queue, &waits, at(now))[0];
             if taken == low.id {
                 assert!(hour <= 8 * 24, "taken after {hour} hours");
                 return;
@@ -478,6 +613,103 @@ mod tests {
             "needed by work the operator placed, 1 task waits on it"
         );
         assert_eq!(ranked[0].1.placed_by, None, "nobody placed this one itself");
+    }
+
+    /// The wrong-language page: its priority did not say that people see it.
+    #[test]
+    fn work_broken_for_people_goes_as_urgent_whatever_its_priority() {
+        let high = due(ready(TaskPriority::High, 0), "2026-12-13");
+        let broken = RankedWork {
+            impact: Some(TaskImpact::BrokenNow),
+            ..ready(TaskPriority::Normal, 0)
+        };
+        let needed = ready(TaskPriority::Low, 0);
+        let hole = RankedWork {
+            impact: Some(TaskImpact::Security),
+            ..blocked(TaskPriority::Normal)
+        };
+        let launch = RankedWork {
+            impact: Some(TaskImpact::DatedLaunch),
+            ..ready(TaskPriority::Normal, 0)
+        };
+        let ranked = places(
+            &[&high, &launch, &broken, &needed, &hole],
+            &[(&hole, &needed)],
+        );
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|(id, place)| (*id, place.reason.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    needed.id,
+                    "needed by work that is a security risk, 1 task waits on it"
+                ),
+                (broken.id, "broken for people now"),
+                (high.id, "due Dec 13"),
+                (launch.id, "normal priority"),
+            ]
+        );
+    }
+
+    #[test]
+    fn work_due_soon_goes_before_high_work_and_by_its_date() {
+        let high = ready(TaskPriority::High, 1);
+        let old = ready(TaskPriority::Low, 30);
+        let later = due(ready(TaskPriority::High, 0), "2026-12-20");
+        let last_soon = due(ready(TaskPriority::Low, 0), "2026-12-19");
+        let today = due(ready(TaskPriority::Low, 0), "2026-12-12");
+        let missed = due(ready(TaskPriority::Normal, 0), "2026-12-10");
+        let ranked = places(&[&high, &old, &later, &last_soon, &today, &missed], &[]);
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|(id, place)| (*id, place.reason.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (missed.id, "overdue since Dec 10"),
+                (today.id, "due today"),
+                (last_soon.id, "due Dec 19"),
+                (old.id, "low priority, Ready 30 days"),
+                // Not due soon yet, so its date only breaks the tie.
+                (later.id, "high priority"),
+                (high.id, "high priority"),
+            ]
+        );
+    }
+
+    /// The pinned posts case: the date is two links away.
+    #[test]
+    fn a_due_date_reaches_what_it_waits_on_and_moves_with_it() {
+        let first = due(ready(TaskPriority::Low, 0), "2026-12-16");
+        let needed = ready(TaskPriority::Low, 0);
+        let middle = blocked(TaskPriority::Low);
+        let launch = due(blocked(TaskPriority::Normal), "2026-12-15");
+        let waits = [(&middle, &needed), (&launch, &middle)];
+        let ranked = places(&[&first, &needed, &middle, &launch], &waits);
+        assert_eq!(ranked[0].0, needed.id);
+        assert_eq!(
+            ranked[0].1.reason,
+            "needed by work due Dec 15, 2 tasks wait on it"
+        );
+        let moved = due(launch.clone(), "2026-12-18");
+        let waits = [(&middle, &needed), (&moved, &middle)];
+        assert_eq!(
+            order(&[&first, &needed, &middle, &moved], &waits),
+            [first.id, needed.id]
+        );
+        let cleared = RankedWork {
+            due_on: None,
+            ..launch
+        };
+        let waits = [(&middle, &needed), (&cleared, &middle)];
+        assert_eq!(
+            places(&[&first, &needed, &middle, &cleared], &waits)[1]
+                .1
+                .tier,
+            ReadyTier::Normal
+        );
     }
 
     #[test]

@@ -44,7 +44,7 @@ use swarm_domain::{
 };
 use swarm_persistence::{
     FollowedApproval, NewDecisionRequest, RefusalWording, RefusedCommand, RefusedCommandFiling,
-    TaskStore, TaskStoreError,
+    TaskFiling, TaskStore, TaskStoreError,
 };
 use thiserror::Error;
 
@@ -72,6 +72,7 @@ pub use released_tasks::{
 mod support;
 mod support_submission;
 mod task_block;
+mod task_importance;
 mod task_intake;
 pub use ops_tickets::{OpsTicketError, OpsTicketProgress, OpsTicketService};
 pub use queue_snapshot::{
@@ -3200,6 +3201,17 @@ fn apiary_join_checks(
     }
 }
 
+/// One task as a worker files it.
+pub struct TaskRequest<'a> {
+    pub title: &'a str,
+    pub description: &'a str,
+    pub priority: TaskPriority,
+    pub workspace: &'a str,
+    pub must_not_touch: &'a [String],
+    /// When it is due or who it affects, with what shows it (ADR 0263).
+    pub importance: Option<&'a swarm_domain::ProposedImportance>,
+}
+
 impl TaskService {
     #[must_use]
     pub const fn new(store: TaskStore) -> Self {
@@ -3604,39 +3616,6 @@ impl TaskService {
             Err(
                 error @ (TaskStoreError::NotWaitingToStart | TaskStoreError::InvalidPlacingReason),
             ) => Err(ApplicationError::Refused(error.to_string())),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Corrects how important a task is, which decides its place in the order
-    /// (ADR 0262).
-    ///
-    /// # Errors
-    /// Denies a non-Queen caller, and refuses a closed task or a missing reason.
-    pub fn set_task_priority(
-        &self,
-        principal: AgentPrincipal,
-        task_id: TaskId,
-        priority: swarm_domain::TaskPriority,
-        reason: &str,
-        now: i64,
-    ) -> Result<Task, ApplicationError> {
-        require_queen(principal)?;
-        let state = self.store.get_task(task_id)?.state;
-        if matches!(state, TaskState::Completed | TaskState::Abandoned) {
-            return Err(ApplicationError::Refused(format!(
-                "this task is {state}, so its priority decides nothing"
-            )));
-        }
-        let actor = TaskActivityActor::worker(principal.worker_id);
-        match self
-            .store
-            .set_task_priority(task_id, priority, &actor, reason, now)
-        {
-            Ok(()) => self.store.get_task(task_id).map_err(Into::into),
-            Err(error @ TaskStoreError::InvalidPlacingReason) => {
-                Err(ApplicationError::Refused(error.to_string()))
-            }
             Err(error) => Err(error.into()),
         }
     }
@@ -4338,34 +4317,47 @@ impl TaskService {
         priority: TaskPriority,
         workspace: &str,
     ) -> Result<Task, ApplicationError> {
-        self.file_task(principal, title, description, priority, workspace, &[])
+        self.file_task(
+            principal,
+            &TaskRequest {
+                title,
+                description,
+                priority,
+                workspace,
+                must_not_touch: &[],
+                importance: None,
+            },
+        )
     }
 
     /// Files a draft as [`TaskService::create_task`] does, carrying the paths
-    /// its work must not touch (ADR 0172). The filer is the one caller other
-    /// than Queen who sets them, and only here, at filing.
+    /// its work must not touch (ADR 0172) and what the filer proposes about its
+    /// due date and who it affects (ADR 0263). The filer is the one caller
+    /// other than Queen who sets the paths, and only here, at filing.
     ///
     /// # Errors
-    /// Refuses unusable patterns before anything is written, and propagates
-    /// validation or persistence failures.
+    /// Refuses unusable patterns and an unusable proposal before anything is
+    /// written, and propagates validation or persistence failures.
     pub fn file_task(
         &self,
         principal: AgentPrincipal,
-        title: &str,
-        description: &str,
-        priority: TaskPriority,
-        workspace: &str,
-        must_not_touch: &[String],
+        request: &TaskRequest<'_>,
     ) -> Result<Task, ApplicationError> {
         let patterns =
-            validate_must_not_touch(must_not_touch).map_err(ApplicationError::Refused)?;
-        let task = self.store.create_task_with_must_not_touch_as(
-            title,
-            description,
-            priority,
-            workspace,
+            validate_must_not_touch(request.must_not_touch).map_err(ApplicationError::Refused)?;
+        if let Some(proposal) = request.importance {
+            task_importance::ensure_usable(proposal)?;
+        }
+        let task = self.store.file_task_as(
+            &TaskFiling {
+                title: request.title,
+                description: request.description,
+                priority: request.priority,
+                workspace: request.workspace,
+                must_not_touch: &patterns,
+                importance: request.importance,
+            },
             &TaskActivityActor::worker(principal.worker_id),
-            &patterns,
         )?;
         // Filing is the whole of what a worker can do here, so it has to reach
         // the one who routes. Queen already sees drafts; nothing told her one
@@ -6732,6 +6724,7 @@ mod tests {
                 source_link: None,
                 source_jira_key: None,
                 requested_by: None,
+                importance: None,
             };
             let filed = service.file_intake_task(tool, &request).unwrap().id;
             GateTasks {
