@@ -23,8 +23,9 @@ This release has database updates: it adds the tables that hold the
 operator's recorded orders (schema 254), an order's kind and the spare
 worker limits (schema 255), which daily notices were written (schema 256),
 the ticket replies Queen posted (schema 257), what was undone (schema 258),
-the order Ready work goes in (schema 259), and due dates and who a task
-affects (schema 260). Nothing already stored changes.
+the order Ready work goes in (schema 259), due dates and who a task affects
+(schema 260), and what each repository finishes in a day (schema 261).
+Nothing already stored changes.
 
 ### New features
 
@@ -101,6 +102,13 @@ affects (schema 260). Nothing already stored changes.
   work waits on is due with it. Workers propose both with what shows it, and a
   proposal counts only when you or Queen confirm it: open the task and press
   Use it or Turn it down, or set the two fields yourself.
+- Swarm tells you when due work will not all fit. It compares what is due in a
+  repository with what that repository has been finishing per day. When more is
+  due than fits, Queen sees it at once and corrects what is wrong. After an
+  hour you get one card that says how many tasks are over and names the ones
+  that come last. Take their date off, have Queen wake another worker, keep
+  every date, or answer with a new day. Nothing changes until you answer, and
+  the card goes by itself when the work fits again.
 
 ### Fixes
 

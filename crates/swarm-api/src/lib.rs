@@ -2557,6 +2557,7 @@ impl AppState {
         self.observe_evidenced_work_not_closed(store);
         self.observe_unattended_blocks(store);
         self.observe_merged_work_waiting(store);
+        self.observe_due_work(store);
         self.observe_workers_that_cannot_start(store);
         self.observe_workers_owed_a_delivery(store).await;
         self.observe_stale_owned_work(store).await;
@@ -3199,6 +3200,29 @@ impl AppState {
                 Err(error) => {
                     tracing::warn!(message = %error, "merged-work attention could not be recorded");
                 }
+            }
+        }
+    }
+
+    /// Compares each repository's due work with what it finishes, and asks the
+    /// operator about a repository that stays short for an hour (ADR 0264).
+    fn observe_due_work(&self, store: &TaskStore) {
+        match store.settle_due_work(unix_timestamp()) {
+            Ok(pass) => {
+                if !pass.filed.is_empty() || pass.taken_down > 0 {
+                    tracing::info!(
+                        filed = pass.filed.len(),
+                        taken_down = pass.taken_down,
+                        "cards about due work that will not fit"
+                    );
+                    self.control_room_notify.notify_waiters();
+                }
+                if pass.inbox_full {
+                    tracing::warn!("a card about due work waits: the decision inbox is full");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(message = %error, "due work could not be compared with what fits");
             }
         }
     }
@@ -12189,6 +12213,12 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::ReleaseCardIsSwarms => ApiError::new(
             StatusCode::CONFLICT,
             "release_card_is_swarms",
+            error.to_string(),
+        ),
+        // The same for the card about due work that will not fit (ADR 0264).
+        TaskStoreError::DueCardIsSwarms => ApiError::new(
+            StatusCode::CONFLICT,
+            "due_card_is_swarms",
             error.to_string(),
         ),
         TaskStoreError::QueenGrantRefused(_) => ApiError::new(

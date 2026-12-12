@@ -49,7 +49,9 @@ mod check_gate;
 pub use check_gate::{CheckGateSetting, CiCandidate};
 mod conversation_rotations;
 pub use conversation_rotations::{ConversationRotation, RotationHold};
+mod due_fit;
 mod reported_conversations;
+pub use due_fit::{DueTaskOver, DueWorkOver, DueWorkPass};
 mod task_importance;
 pub use task_importance::UnansweredImportance;
 mod task_intake;
@@ -648,7 +650,10 @@ const QUEEN_UNDOS_SCHEMA_MARKER: i64 = 258;
 const READY_ORDER_SCHEMA_MARKER: i64 = 259;
 /// When a task is due and who it affects (ADR 0263).
 const TASK_IMPORTANCE_SCHEMA_MARKER: i64 = 260;
-const CURRENT_SCHEMA_VERSION: i64 = TASK_IMPORTANCE_SCHEMA_MARKER;
+/// Work due that will not fit (ADR 0264): each repository's closed days, the
+/// repositories that are short now, and the cards filed about them.
+const DUE_FIT_SCHEMA_MARKER: i64 = 261;
+const CURRENT_SCHEMA_VERSION: i64 = DUE_FIT_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -918,6 +923,12 @@ pub enum TaskStoreError {
         "Swarm filed this release card for the operator, and only Swarm takes it down: it goes when its work leaves Awaiting release (ADR 0205)"
     )]
     ReleaseCardIsSwarms,
+    /// A worker or Queen tried to take down the card Swarm filed about due
+    /// work that will not fit (ADR 0264).
+    #[error(
+        "Swarm filed this card about due work for the operator, and only Swarm takes it down: it goes when the work fits again (ADR 0264)"
+    )]
+    DueCardIsSwarms,
     /// Queen asked to grant, or hand on, a command card that is not hers
     /// (ADR 0158). The text names what would make it hers.
     #[error("{0}")]
@@ -5583,6 +5594,10 @@ fn migrate_daily_notice_schema_steps(
             transaction,
             TASK_IMPORTANCE_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < DUE_FIT_SCHEMA_MARKER {
+        // Empty: the first pass counts the last week's days from the history.
+        crate::due_fit::migrate_due_fit(transaction, DUE_FIT_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12480,6 +12495,15 @@ mod tests {
             undo_sql: "DROP TABLE task_importance;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'task_importance')",
+        },
+        // Due work that will not fit, and what shows it (ADR 0264).
+        SchemaStep {
+            table: "due_shortages",
+            artifact: "",
+            undo_sql: "DROP TABLE due_shortage_cards; DROP TABLE due_shortages;
+                DROP TABLE repository_days;",
+            probe_sql: "SELECT COUNT(*) = 3 FROM sqlite_master WHERE type = 'table'
+                AND name IN ('repository_days', 'due_shortages', 'due_shortage_cards')",
         },
     ];
 

@@ -19,6 +19,7 @@ mod decision_clarification;
 mod decisions;
 mod deployment_completion;
 mod dogfood_evidence;
+mod due_fit;
 mod federation_events;
 mod fleet_version;
 mod github_asks;
@@ -84,6 +85,9 @@ pub use decision_clarification::*;
 pub use decisions::*;
 pub use deployment_completion::*;
 pub use dogfood_evidence::*;
+pub use due_fit::{
+    DueShortage, DueWork, FINISH_RATE_DAYS, FinishRate, due_shortages, due_work, worst_shortage,
+};
 pub use federation_events::*;
 pub use fleet_version::*;
 pub use github_asks::*;

@@ -971,7 +971,9 @@ struct AgentMcp {
 /// `swarm_create_task`, and the due date and impact on
 /// `swarm_set_task_importance` (ADR 0263). A session holding the older list
 /// cannot say when a task is due.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 62;
+/// 63: `due_work_over` is a section of `swarm_list_coordination_attention` (ADR
+/// 0264). A session holding the older schema cannot ask for it alone.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 63;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -981,7 +983,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 62;
 /// as current, which is how "the code is live" and "you can call it" silently
 /// became the same claim.
 #[cfg(test)]
-/// The served surface as of revision 62. Update this and the revision together.
+/// The served surface as of revision 63. Update this and the revision together.
 ///
 /// ⚠️ IT MOVED AT REVISION 25 AND NOT AGAIN UNTIL 36, and the gap is not
 /// neglect. This covers tool NAMES and ARGUMENT SCHEMAS; descriptions are
@@ -990,7 +992,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 62;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "b3508cd370f9ec2d3ee70ed98517429577ab8e6ad0c9d2d4c279b342f37bb5ec";
+    "9ad7a0c7a7d02d7881509eab2761a38631ff380ef77242ed68465090a97857b1";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1097,7 +1099,7 @@ pub(super) const QUEEN_UNDO_GUIDANCE: &str = "UNDO FIRST. When something you gra
 
 /// What decides which Ready task goes first, and the one way to change it
 /// (ADR 0262). Queen once forgot the tool and had work Blocked to steer it.
-pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed (ADR 0262): what is broken for people now, the day it is due, its priority, the same three on whatever waits on it, how much it frees, and how long it has waited. `ready_order` on a Ready task says its place and why. `importance` says when a task is due and who it affects, and `importance.proposed` what a worker proposed (ADR 0263). Moving a draft on confirms its proposal, so read it first: check that its date is one somebody set, that its impact and priority are true, and that its real prerequisites are linked. On work past Draft a proposal decides nothing until you answer it: proposed_importance in the attention list names them, and swarm_set_task_importance with confirm_proposed takes one as it stands. Set your own value there when it is wrong, with what shows it. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason none of these can say, put it first with swarm_promote_task and the reason.";
+pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed (ADR 0262): what is broken for people now, the day it is due, its priority, the same three on whatever waits on it, how much it frees, and how long it has waited. `ready_order` on a Ready task says its place and why. `importance` says when a task is due and who it affects, and `importance.proposed` what a worker proposed (ADR 0263). Moving a draft on confirms its proposal, so read it first: check that its date is one somebody set, that its impact and priority are true, and that its real prerequisites are linked. On work past Draft a proposal decides nothing until you answer it: proposed_importance in the attention list names them, and swarm_set_task_importance with confirm_proposed takes one as it stands. Set your own value there when it is wrong, with what shows it. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason none of these can say, put it first with swarm_promote_task and the reason. No order makes more work fit: due_work_over in the attention list names a repository with more due by a day than it has been finishing, and the tasks that come last (ADR 0264). Correct what is wrong first: a date nobody set, a link it does not need, work already done. After an hour Swarm asks the operator what gives way, and their answer comes to you to carry out. Start no worker and move no date because of the row alone.";
 
 pub(super) const QUEEN_WAKE_GUIDANCE: &str = "WORKER LIFECYCLE. Use swarm_start_worker with a specific reason to start a stopped worker that needs to continue its assigned work. Preserve the task's actual state: do not cycle Active, Blocked or Review through Ready merely to wake its worker. Assigning READY work may queue a guarded automatic wake; recheck the worker and delivery before repeating an assignment. A current session and task ownership are different facts. Use swarm_sleep_worker for a deliberate stand-down. Starts remain subject to machine capacity and provider eligibility; experimental providers cannot be started by Queen during Night Watch. A hold is not permission to change provider, bypass policy or interrupt a running worker. Observe the live session and current task before deciding the next move.";
 
@@ -1736,6 +1738,10 @@ impl AgentMcp {
                                 // work already past Draft. It decides nothing
                                 // until she answers, and nothing else asks her.
                                 "proposed_importance": self.tasks.store().unanswered_importance()?,
+                                // A repository with more work due than it
+                                // finishes. No order can fix that, so it is
+                                // not on any task's own row.
+                                "due_work_over": self.tasks.store().due_work_over()?,
                                 // ⚠️ WORK THAT STOPPED AND NOBODY RAISED IT.
                                 //
                                 // NextMoveOwner derives Operator ONLY when a
@@ -9205,12 +9211,6 @@ mod tests {
         );
     }
 
-    /// ⚠️ AND IT MUST NOT PICK ONE. Measured on this Hive: the fragment
-    /// `01a015f8` fronts THIRTEEN different tasks, and `019ffd5b` another
-    /// thirteen. `UUIDv7` puts the timestamp first, so every record created
-    /// inside the same ~65-second window agrees for eight characters -- which
-    /// is exactly why a prefix is refused as identity everywhere else. An
-    /// answer that looked certain here would be worse than no answer.
     /// The first eight characters of two tasks' ids. A pair made as the window
     /// turns over differs, and a second pair right after it cannot.
     fn shared_fragment(store: &TaskStore) -> String {
@@ -9226,6 +9226,12 @@ mod tests {
         panic!("two pairs of tasks in a row were filed 65 seconds apart");
     }
 
+    /// ⚠️ AND IT MUST NOT PICK ONE. Measured on this Hive: the fragment
+    /// `01a015f8` fronts THIRTEEN different tasks, and `019ffd5b` another
+    /// thirteen. `UUIDv7` puts the timestamp first, so every record created
+    /// inside the same ~65-second window agrees for eight characters -- which
+    /// is exactly why a prefix is refused as identity everywhere else. An
+    /// answer that looked certain here would be worse than no answer.
     #[tokio::test]
     async fn a_fragment_matching_two_records_reports_both_as_ambiguous() {
         let (bridge, store, queen_id, _, _) = setup();
