@@ -270,7 +270,7 @@ const TURN_HOOKS: &[(&str, Option<&str>)] = &[
     ),
     ("PermissionDenied", None),
     // The dialog's tool, by name only (ADR 0206). Prints nothing, so it never
-    // answers the dialog.
+    // answers the dialog. `add_prompt_answer` installs the one that does.
     ("PermissionRequest", None),
 ];
 
@@ -292,6 +292,34 @@ fn add_turn_hooks(hooks: &mut Value, executable: &str) -> Result<(), String> {
             slot.push(entry);
         }
     }
+    Ok(())
+}
+
+/// Longer than the prompt's own wait, with room to tell Swarm before
+/// answering. Claude cancels a hook past its timeout, and the prompt would then
+/// wait for a person again.
+const PROMPT_ANSWER_TIMEOUT_SECONDS: u32 = swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS + 60;
+
+/// The hook that answers no to a prompt nobody answered (ADR 0275).
+fn add_prompt_answer(
+    document: &mut Value,
+    mcp_config: &Path,
+    executable: &Path,
+) -> Result<(), String> {
+    let quoted = |path: &Path| {
+        path.to_str()
+            .map(|path| format!("'{}'", path.replace('\'', "'\\''")))
+            .ok_or("helper path is not UTF-8")
+    };
+    let entry = json!({"hooks": [{
+        "type": "command",
+        "command": format!("{} provider-unanswered {}", quoted(executable)?, quoted(mcp_config)?),
+        "timeout": PROMPT_ANSWER_TIMEOUT_SECONDS,
+    }]});
+    document["hooks"]["PermissionRequest"]
+        .as_array_mut()
+        .ok_or("hook event is not an array")?
+        .push(entry);
     Ok(())
 }
 
@@ -340,6 +368,7 @@ pub(super) fn startup_settings(
         json!({})
     };
     add_hook(&mut document, executable)?;
+    add_prompt_answer(&mut document, mcp_config, executable)?;
     add_status_line(&mut document, executable)?;
     // The operator's Remote Control choice for workers (ADR 0122), written
     // explicitly either way. Left to Claude's own default, a worker connects to
@@ -860,6 +889,49 @@ console.log(JSON.stringify(results))
         assert_eq!(
             document["hooks"]["Stop"][0]["hooks"][0]["command"],
             "say done"
+        );
+    }
+
+    /// ADR 0275: one hook answers a prompt nobody answered, beside the one that
+    /// reports it, and Claude lets it run longer than the prompt waits.
+    #[test]
+    fn a_prompt_has_one_hook_that_reports_it_and_one_that_answers_it_no() {
+        let root = tempfile::tempdir().unwrap();
+        let mcp = root.path().join("bee's worker.json");
+        let base = root.path().join("base.json");
+        fs::write(
+            &base,
+            r#"{"hooks":{"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"say asked"}]}]}}"#,
+        )
+        .unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let target = startup_settings(
+            Some(&base),
+            &mcp,
+            &executable,
+            None,
+            OperatorAuthority::default(),
+        )
+        .unwrap();
+        let document = read_settings(&target).unwrap();
+        let hooks = document["hooks"]["PermissionRequest"].as_array().unwrap();
+        let command = |at: usize| hooks[at]["hooks"][0]["command"].as_str().unwrap();
+        assert_eq!(hooks.len(), 3);
+        assert_eq!(command(0), "say asked", "the operator's own hook is kept");
+        assert!(command(1).ends_with("' provider-turn"), "{}", command(1));
+        assert_eq!(
+            command(2),
+            format!(
+                "'{}' provider-unanswered '{}/bee'\\''s worker.json'",
+                executable.display(),
+                root.path().display()
+            )
+        );
+        assert!(hooks[2].get("matcher").is_none(), "every tool's prompt");
+        assert!(
+            hooks[2]["hooks"][0]["timeout"].as_u64().unwrap()
+                > u64::from(swarm_domain::PROMPT_WAITS_FOR_A_PERSON_SECONDS) + 30,
+            "room for every try to tell Swarm"
         );
     }
 

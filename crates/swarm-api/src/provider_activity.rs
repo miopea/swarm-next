@@ -371,6 +371,8 @@ pub(super) struct ProviderSignals {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PermissionPromptSeen {
     pub(super) tool: Option<String>,
+    /// When Swarm answers it no, if nobody has by then (ADR 0275).
+    pub(super) no_at: Option<i64>,
 }
 
 impl ProviderSignals {
@@ -502,6 +504,7 @@ fn combined_signals(
             && turn.waiting == Some(ProviderTurnWait::Permission))
         .then(|| PermissionPromptSeen {
             tool: turn.permission_tool.clone(),
+            no_at: turn.permission_no_at,
         }),
     }
 }
@@ -899,7 +902,7 @@ fn permission_prompt_rows(
     live: &HashSet<WorkerSessionId>,
     observed: &HashMap<WorkerSessionId, ProviderSignals>,
 ) -> (
-    Vec<(swarm_domain::WorkerId, Option<String>)>,
+    Vec<swarm_persistence::SeenPrompt>,
     Vec<swarm_domain::WorkerId>,
 ) {
     let mut waiting = Vec::new();
@@ -913,7 +916,11 @@ fn permission_prompt_rows(
             Some(session) => match observed.get(&session) {
                 None => {}
                 Some(signals) => match &signals.permission_prompt {
-                    Some(prompt) => waiting.push((profile.id, prompt.tool.clone())),
+                    Some(prompt) => waiting.push(swarm_persistence::SeenPrompt {
+                        worker_id: profile.id,
+                        tool: prompt.tool.clone(),
+                        no_at: prompt.no_at,
+                    }),
                     None => cleared.push(profile.id),
                 },
             },
@@ -1230,13 +1237,15 @@ mod tests {
         let mut asking = turn(ProviderTurnPhase::Working);
         asking.waiting = Some(ProviderTurnWait::Permission);
         asking.permission_tool = Some("Artifact".into());
+        asking.permission_no_at = Some(1_797_001_800);
         let unknown = snapshot("something this build cannot read\r\n");
         let seen = read(&unknown, Some(&asking), 1);
         assert_eq!(seen.activity, ProviderActivity::AwaitingOperator);
         assert_eq!(
             seen.permission_prompt,
             Some(PermissionPromptSeen {
-                tool: Some("Artifact".into())
+                tool: Some("Artifact".into()),
+                no_at: Some(1_797_001_800),
             })
         );
         let busy = snapshot("✻ Brewing… (12s · esc to interrupt)\r\n");
@@ -1250,9 +1259,13 @@ mod tests {
         );
         asking.waiting = Some(ProviderTurnWait::Permission);
         asking.permission_tool = None;
+        asking.permission_no_at = None;
         assert_eq!(
             read(&unknown, Some(&asking), 1).permission_prompt,
-            Some(PermissionPromptSeen { tool: None }),
+            Some(PermissionPromptSeen {
+                tool: None,
+                no_at: None,
+            }),
             "an engine that predates the hook still reports the wait"
         );
     }
@@ -1294,13 +1307,21 @@ mod tests {
         asking.activity = ProviderActivity::AwaitingOperator;
         asking.permission_prompt = Some(PermissionPromptSeen {
             tool: Some("Bash".into()),
+            no_at: Some(1_797_001_800),
         });
         let observed = HashMap::from([(session(&waiting), asking), (session(&settled), quiet)]);
         let profiles = [waiting.clone(), settled.clone(), unread, gone.clone()];
 
         let (rows, cleared) = permission_prompt_rows(&profiles, &live, &observed);
 
-        assert_eq!(rows, vec![(waiting.id, Some("Bash".to_owned()))]);
+        assert_eq!(
+            rows,
+            vec![swarm_persistence::SeenPrompt {
+                worker_id: waiting.id,
+                tool: Some("Bash".to_owned()),
+                no_at: Some(1_797_001_800),
+            }]
+        );
         assert_eq!(cleared, vec![settled.id, gone.id]);
     }
 

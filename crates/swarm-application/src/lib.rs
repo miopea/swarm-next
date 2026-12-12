@@ -44,7 +44,7 @@ use swarm_domain::{
 };
 use swarm_persistence::{
     FollowedApproval, NewDecisionRequest, RefusalWording, RefusedCommand, RefusedCommandFiling,
-    TaskFiling, TaskStore, TaskStoreError,
+    TaskFiling, TaskStore, TaskStoreError, UnansweredPrompt,
 };
 use thiserror::Error;
 
@@ -5045,6 +5045,34 @@ impl TaskService {
             }
             Err(error) => return Err(error.into()),
         })
+    }
+
+    /// Records that Swarm answers no to a permission prompt nobody answered,
+    /// and returns the task it is written on (ADR 0275).
+    ///
+    /// # Errors
+    /// Refuses a worker with no live session, which has no prompt open, and
+    /// anything that is not a prompt Swarm answers. Returns database failures.
+    pub fn record_unanswered_prompt(
+        &self,
+        principal: AgentPrincipal,
+        id: swarm_domain::PromptAnswerId,
+        tool: &str,
+        asked_at: i64,
+        now: i64,
+    ) -> Result<Option<TaskId>, ApplicationError> {
+        if principal.active_session_id.is_none() {
+            return Err(ApplicationError::WorkerNotRunning);
+        }
+        Ok(self.store.record_unanswered_prompt(
+            &UnansweredPrompt {
+                id,
+                worker_id: principal.worker_id,
+                tool,
+                asked_at,
+            },
+            now,
+        )?)
     }
 
     /// Creates a typed request for operator judgment using the authenticated agent identity.

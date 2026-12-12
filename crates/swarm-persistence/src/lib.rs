@@ -78,8 +78,10 @@ mod queen_sources;
 mod queen_ticket_updates;
 mod queen_undos;
 mod ready_order;
+mod unanswered_prompts;
 mod worker_word;
-pub use permission_prompts::{PermissionPrompt, StoppedWorker};
+pub use permission_prompts::{PermissionPrompt, SeenPrompt, StoppedWorker};
+pub use unanswered_prompts::UnansweredPrompt;
 pub use worker_word::{
     MAX_WORD_CHANGE_CHARS, MAX_WORD_CHANGES, MAX_WORD_DOUBT_CHARS, NamedWorker, OpenWord,
     RecordedWord, WordChange, WordOutcome,
@@ -669,7 +671,9 @@ const HELD_SPARE_WORKERS_SCHEMA_MARKER: i64 = 263;
 /// The workers whose word counts as the operator's, and what Queen did on it
 /// (ADR 0274).
 const WORKER_WORD_SCHEMA_MARKER: i64 = 264;
-const CURRENT_SCHEMA_VERSION: i64 = WORKER_WORD_SCHEMA_MARKER;
+/// The prompts Swarm answered no, and when it answers an open one (ADR 0275).
+const UNANSWERED_PROMPTS_SCHEMA_MARKER: i64 = 265;
+const CURRENT_SCHEMA_VERSION: i64 = UNANSWERED_PROMPTS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -899,6 +903,10 @@ pub enum TaskStoreError {
         "a request to run a command names its task_id and carries the exact command (at most 4000 bytes, with no control or invisible characters besides newlines and tabs), and offers no buttons or questions of its own: Swarm adds the one button that grants the command, and only that button lets it run. Leave allowed_actions, operator_actions and questions empty, and set suggested_action to an empty string or \"Allow the command shown in this request\". Ask anything else in a separate request"
     )]
     InvalidCommandDecision,
+    /// Swarm answers no only to a permission prompt, never to a question (ADR
+    /// 0275).
+    #[error("that is not a permission prompt Swarm answers")]
+    InvalidUnansweredPrompt,
     /// A grant dies with its task (ADR 0129), so a card asking to run a
     /// command on closed work could only ever be pressed for nothing.
     #[error(
@@ -5655,6 +5663,12 @@ fn migrate_daily_notice_schema_steps(
     }
     if schema_version < WORKER_WORD_SCHEMA_MARKER {
         crate::worker_word::migrate_worker_word(transaction, WORKER_WORD_SCHEMA_MARKER)?;
+    }
+    if schema_version < UNANSWERED_PROMPTS_SCHEMA_MARKER {
+        crate::unanswered_prompts::migrate_unanswered_prompts(
+            transaction,
+            UNANSWERED_PROMPTS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -12595,6 +12609,15 @@ mod tests {
                 DROP TABLE operator_word_records; DROP TABLE worker_word_changes;",
             probe_sql: "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table'
                 AND name IN ('worker_word_changes', 'operator_word_records')",
+        },
+        // The prompts Swarm answered no (ADR 0275).
+        SchemaStep {
+            table: "unanswered_prompts",
+            artifact: "",
+            undo_sql: "ALTER TABLE permission_prompts DROP COLUMN no_at;
+                DROP TABLE unanswered_prompts;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'unanswered_prompts')",
         },
     ];
 

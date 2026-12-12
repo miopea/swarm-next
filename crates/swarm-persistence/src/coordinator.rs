@@ -5362,7 +5362,15 @@ mod tests {
             )
             .unwrap();
         store
-            .sync_permission_prompts(&[(worker.id, None)], &[], 401)
+            .sync_permission_prompts(
+                &[crate::SeenPrompt {
+                    worker_id: worker.id,
+                    tool: None,
+                    no_at: None,
+                }],
+                &[],
+                401,
+            )
             .unwrap();
         assert!(
             store
@@ -5455,7 +5463,15 @@ mod tests {
 
         // Nor while it stands at a prompt, which the operator answers.
         store
-            .sync_permission_prompts(&[(worker, None)], &[], 1_000)
+            .sync_permission_prompts(
+                &[crate::SeenPrompt {
+                    worker_id: worker,
+                    tool: None,
+                    no_at: None,
+                }],
+                &[],
+                1_000,
+            )
             .unwrap();
         assert!(
             store

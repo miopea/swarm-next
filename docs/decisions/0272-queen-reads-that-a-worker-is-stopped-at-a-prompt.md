@@ -10,6 +10,8 @@
   ADR 0244 (whose a shared queue is), ADR 0255 (one ask reaches the operator
   once).
 - Amends: ADR 0185, which lists the sections of Queen's attention list.
+- Amended by: ADR 0275. A prompt that Swarm answers no after 30 minutes says when,
+  in each of these places.
 
 ## Context
 

@@ -2318,7 +2318,15 @@ mod tests {
 
         let tool = Some("Artifact (read)".to_owned());
         store
-            .sync_permission_prompts(&[(family.first.id, tool.clone())], &[], 100)
+            .sync_permission_prompts(
+                &[crate::SeenPrompt {
+                    worker_id: family.first.id,
+                    tool: tool.clone(),
+                    no_at: None,
+                }],
+                &[],
+                100,
+            )
             .unwrap();
         let stopped = store.stopped_workers().unwrap();
         assert_eq!(stopped.len(), 1);
@@ -2341,7 +2349,18 @@ mod tests {
         // Both at a prompt: the queue waits on both, the longest wait first.
         store
             .sync_permission_prompts(
-                &[(family.first.id, tool), (family.second.id, None)],
+                &[
+                    crate::SeenPrompt {
+                        worker_id: family.first.id,
+                        tool,
+                        no_at: None,
+                    },
+                    crate::SeenPrompt {
+                        worker_id: family.second.id,
+                        tool: None,
+                        no_at: None,
+                    },
+                ],
                 &[],
                 160,
             )

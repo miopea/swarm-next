@@ -26,8 +26,9 @@ the ticket replies Queen posted (schema 257), what was undone (schema 258),
 the order Ready work goes in (schema 259), due dates and who a task affects
 (schema 260), what each repository finishes in a day (schema 261), which of
 Queen's messages need an answer (schema 262), which spare workers Swarm
-would not wake now (schema 263), and which workers speak for you to Queen
-(schema 264). Nothing already stored changes.
+would not wake now (schema 263), which workers speak for you to Queen
+(schema 264), and the prompts Swarm answered no (schema 265). Nothing already
+stored changes.
 
 ### New features
 
@@ -133,6 +134,15 @@ would not wake now (schema 263), and which workers speak for you to Queen
   history, and your daily notice lists them. It is off until you turn it on, and
   cards that ask for your press stay yours. It is faster, but something the
   worker misread could reach people before you see it.
+- A worker stopped at a permission prompt no longer waits for you all night.
+  After 30 minutes without an answer Swarm answers no, at any hour. The worker
+  goes on without that page or command and says on its task what it could not
+  read or run. If it cannot finish without it, it asks you on the board and takes
+  its next task. Needs you shows the prompt at once as before, now with the time
+  Swarm answers it, and your own answer wins. Swarm never answers yes to one, and
+  never answers a question a worker asks you. Each no is noted on the task and
+  listed in your morning notice. It works for workers that run Claude, each from
+  its next start. (after the worker engine update)
 
 ### Fixes
 

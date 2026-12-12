@@ -970,7 +970,15 @@ mod tests {
         assert_eq!(woken_for(), 1);
 
         store
-            .sync_permission_prompts(&[(worker, Some("Artifact (read)".into()))], &[], NOW)
+            .sync_permission_prompts(
+                &[crate::SeenPrompt {
+                    worker_id: worker,
+                    tool: Some("Artifact (read)".into()),
+                    no_at: None,
+                }],
+                &[],
+                NOW,
+            )
             .unwrap();
         assert_eq!(
             covered(),

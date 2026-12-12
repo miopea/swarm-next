@@ -3392,7 +3392,15 @@ mod tests {
         // Not while its worker stands at a prompt (ADR 0272).
         let woken_for = || store.queen_automation_status(402).unwrap().actionable_count;
         store
-            .sync_permission_prompts(&[(worker.id, None)], &[], 402)
+            .sync_permission_prompts(
+                &[crate::SeenPrompt {
+                    worker_id: worker.id,
+                    tool: None,
+                    no_at: None,
+                }],
+                &[],
+                402,
+            )
             .unwrap();
         assert_eq!(woken_for(), 0);
         store

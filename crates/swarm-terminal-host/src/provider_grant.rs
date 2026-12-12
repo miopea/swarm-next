@@ -121,7 +121,7 @@ pub(crate) fn command_input(
 }
 
 /// Posts to one of Swarm's worker endpoints with the worker's own credential.
-async fn post(config: &Path, suffix: &str, body: &Value) -> Result<Value, String> {
+pub(crate) async fn post(config: &Path, suffix: &str, body: &Value) -> Result<Value, String> {
     let mut config_bytes = Vec::new();
     tokio::fs::File::open(config)
         .await
@@ -180,7 +180,7 @@ fn endpoint(config: &[u8], suffix: &str) -> Result<(String, String), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -219,7 +219,7 @@ mod tests {
     }
 
     /// Serves one canned HTTP answer and hands back the request it read.
-    async fn one_answer(
+    pub(crate) async fn one_answer(
         status: &'static str,
         body: &'static str,
     ) -> (String, tokio::task::JoinHandle<String>) {
@@ -255,7 +255,7 @@ mod tests {
         (url, served)
     }
 
-    fn config_for(directory: &tempfile::TempDir, url: &str) -> std::path::PathBuf {
+    pub(crate) fn config_for(directory: &tempfile::TempDir, url: &str) -> std::path::PathBuf {
         let path = directory.path().join("worker.json");
         std::fs::write(
             &path,

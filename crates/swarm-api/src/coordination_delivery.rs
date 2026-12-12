@@ -2722,16 +2722,22 @@ fn stopped_workers_section(
     }
     let mut section = crate::agent::STOPPED_WORKERS_GUIDANCE.to_owned();
     for worker in stopped.iter().take(STOPPED_WORKERS_NAMED) {
-        let since = chrono::DateTime::<chrono::Utc>::from_timestamp(worker.since, 0).map_or_else(
-            || worker.since.to_string(),
-            |at| at.format("%Y-%m-%d %H:%MZ").to_string(),
-        );
+        let clock = |at: i64| {
+            chrono::DateTime::<chrono::Utc>::from_timestamp(at, 0).map_or_else(
+                || at.to_string(),
+                |at| at.format("%Y-%m-%d %H:%MZ").to_string(),
+            )
+        };
         let _ = write!(
             section,
-            "\n- {}: {}, since {since}.",
+            "\n- {}: {}, since {}.",
             terminal_safe_text(&worker.worker_name),
-            terminal_safe_text(worker.asks())
+            terminal_safe_text(worker.asks()),
+            clock(worker.since)
         );
+        if let Some(no_at) = worker.no_at {
+            let _ = write!(section, " Swarm answers no at {}.", clock(no_at));
+        }
         if let (Some(id), Some(title)) = (&worker.task_id, &worker.task_title) {
             let _ = write!(
                 section,
@@ -6386,7 +6392,11 @@ mod tests {
 
         store
             .sync_permission_prompts(
-                &[(worker.id, Some("Artifact (read)".to_owned()))],
+                &[swarm_persistence::SeenPrompt {
+                    worker_id: worker.id,
+                    tool: Some("Artifact (read)".to_owned()),
+                    no_at: None,
+                }],
                 &[],
                 1_797_055_447,
             )
@@ -6403,6 +6413,24 @@ mod tests {
             "{stopped}"
         );
         assert_eq!(stopped.matches('\r').count(), 1, "one submit, at the end");
+        assert!(!stopped.contains("Swarm answers no at"), "{stopped}");
+
+        store
+            .sync_permission_prompts(
+                &[swarm_persistence::SeenPrompt {
+                    worker_id: worker.id,
+                    tool: Some("Artifact (read)".to_owned()),
+                    no_at: Some(1_797_057_240),
+                }],
+                &[],
+                1_797_055_447,
+            )
+            .unwrap();
+        let ends = review(&store);
+        assert!(
+            ends.contains("since 2026-12-12 06:04Z. Swarm answers no at 2026-12-12 06:34Z. It"),
+            "{ends}"
+        );
 
         store
             .sync_permission_prompts(&[], &[worker.id], 1_797_055_500)
