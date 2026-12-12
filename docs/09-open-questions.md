@@ -1,5 +1,36 @@
 # Open product questions
 
+## When a change Swarm makes to itself is accepted — December 12, 2026
+
+Swarm has nothing that changes its own rules, prompts or playbooks, and
+`docs/10-m0-evidence-review.md` keeps it that way. Two rows of the capability
+inventory stay open: standing improvement loops and playbook synthesis.
+
+Open: should either be built? If one is, these conditions hold from its first
+version. The operator asked for the first five, and the last two come from the
+same source:
+
+1. **The pass rate on known-good cases never goes down.** A change that lowers it
+   is rejected, however much faster or cheaper it is.
+2. **Noise is measured first.** The same cases run with no change at all, and a
+   gain counts only when it is larger than what varies by itself.
+3. **Old and new run several times each, in turn,** so that a slow hour does not
+   count against one of them. Two runs each are too few.
+4. **Nothing from the test is written into the change,** such as the case's own
+   item, address or answer.
+5. **It also passes similar cases it never saw.**
+6. **It cannot edit the cases or what grades them.** A bad case is reported, not
+   changed.
+7. **A person approves the merge.**
+
+They come from Ramp, which has agents improve the scripts that drive a browser:
+["Browser Automation as a Code Optimization
+Problem"](https://builders.ramp.com/post/browser-automation-as-a-code-optimization-problem),
+December 7, 2026. There, one unchanged script took 110 seconds on one run and 198
+on the next, and a change that was 46% faster was dropped because one function
+failed once in the last check. Those are Ramp's numbers. Swarm has not measured
+its own.
+
 ## Whether the operator's own Start holds a spare worker — December 11, 2026
 
 **Answered by the operator on 2026-12-11: their Start goes through.** On the
