@@ -154,7 +154,11 @@ set out below. A case that cannot be told apart makes the session refuse.
      engine by itself … while every worker was resting. It stopped Ledger and
      Pantry and brought them back."
    - Needs you shows a waiting update when an automatic try stopped partway,
-     naming who is not back, or once it has waited 24 hours.
+     naming who is not back, or once it has waited 24 hours. (2026-12-12) The
+     wait is counted from the first build that was not applied. A newer build
+     in its place used to start it again: on one Hive seven builds replaced
+     each other in ten hours, and the count read minutes. An update that lands
+     ends the wait, and one that fails does not.
    - Nothing is forced. The card stays the manual route.
 
 9. **The kill switch is an operator setting, on by default.** The worker engine
@@ -186,8 +190,8 @@ installed 18.
 
 Schema 221 adds two tables:
 
-- `worker_engine_auto_update` holds the switch and since when the current
-  update has waited, so an API restart does not reset the wait.
+- `worker_engine_auto_update` holds the switch and since when an update has
+  waited, so an API restart does not reset the wait.
 - `worker_engine_update_workers` holds who each update stopped. It is kept only
   while its attempt row is.
 

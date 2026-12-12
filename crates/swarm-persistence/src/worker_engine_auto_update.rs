@@ -46,8 +46,9 @@ pub(crate) fn migrate(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerEngineAutoUpdate {
     pub enabled: bool,
-    /// The engine build waiting to be applied and when Swarm first saw it
-    /// waiting. `None` while nothing waits.
+    /// The engine build waiting to be applied, and since when an update has
+    /// waited: from the first build that was not applied, which a newer one
+    /// may have replaced. `None` while nothing waits.
     pub waiting: Option<(String, i64)>,
 }
 
@@ -77,6 +78,16 @@ fn read(connection: &Connection) -> Result<WorkerEngineAutoUpdate, TaskStoreErro
             waiting: engine.zip(since),
         },
     ))
+}
+
+/// Whether an engine update landed after `since`.
+fn landed_after(connection: &Connection, since: i64) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_engine_update_attempts
+                        WHERE outcome = 'succeeded' AND finished_at > ?1)",
+        [since],
+        |row| row.get(0),
+    )
 }
 
 impl TaskStore {
@@ -118,8 +129,12 @@ impl TaskStore {
     }
 
     /// Records which engine build is waiting, or that none is, and returns
-    /// since when the current one has waited. Writes only when that changes,
-    /// so the supervisor can call it on every pass.
+    /// since when an update has waited. Writes only when that changes, so the
+    /// supervisor can call it on every pass.
+    ///
+    /// A newer build in place of the one waiting keeps the start: the fixes of
+    /// the first still wait. Only an update that landed after it begins a new
+    /// wait.
     ///
     /// # Errors
     /// Returns persistence failures.
@@ -131,8 +146,14 @@ impl TaskStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let current = read(&transaction)?;
+        let started = match &current.waiting {
+            Some((_, since)) if !landed_after(&transaction, *since)? => *since,
+            _ => now,
+        };
         let since = match (engine, current.waiting) {
-            (Some(engine), Some((waiting, since))) if waiting == engine => Some(since),
+            (Some(engine), Some((waiting, since))) if waiting == engine && since == started => {
+                Some(since)
+            }
             (None, None) => None,
             (engine, _) => {
                 transaction.execute(
@@ -142,9 +163,9 @@ impl TaskStore {
                      ON CONFLICT(singleton) DO UPDATE SET
                          waiting_engine = excluded.waiting_engine,
                          waiting_since = excluded.waiting_since",
-                    params![current.enabled, now, engine, engine.map(|_| now)],
+                    params![current.enabled, now, engine, engine.map(|_| started)],
                 )?;
-                engine.map(|_| now)
+                engine.map(|_| started)
             }
         };
         transaction.commit()?;
@@ -222,7 +243,7 @@ fn bounded(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use crate::{TaskStore, WorkerEngineUpdateInitiator};
+    use crate::{TaskStore, WorkerEngineUpdateInitiator, WorkerEngineUpdateOutcome};
     use swarm_domain::WorkerId;
 
     #[test]
@@ -241,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_keeps_its_start_until_the_engine_changes_or_arrives() {
+    fn a_wait_keeps_its_start_until_an_update_arrives() {
         let store = TaskStore::in_memory().unwrap();
         assert_eq!(store.note_worker_engine_waiting(None, 5).unwrap(), None);
         assert_eq!(
@@ -258,11 +279,57 @@ mod tests {
         );
         assert_eq!(
             store.note_worker_engine_waiting(Some("c"), 120).unwrap(),
-            Some(120),
-            "a newer engine starts its own wait"
+            Some(10),
+            "a newer engine in its place does not start the wait again"
+        );
+        assert_eq!(
+            store.worker_engine_auto_update().unwrap().waiting,
+            Some(("c".to_owned(), 10))
         );
         assert_eq!(store.note_worker_engine_waiting(None, 130).unwrap(), None);
         assert_eq!(store.worker_engine_auto_update().unwrap().waiting, None);
+        assert_eq!(
+            store.note_worker_engine_waiting(Some("d"), 140).unwrap(),
+            Some(140)
+        );
+    }
+
+    /// The update that waited can land and a newer build be installed between
+    /// two passes, so no pass sees that nothing waits.
+    #[test]
+    fn an_update_that_landed_ends_the_wait_even_where_another_waits_at_once() {
+        let store = TaskStore::in_memory().unwrap();
+        let attempt = |outcome, at: i64| {
+            let id = store
+                .begin_worker_engine_update(
+                    "1.0.0",
+                    "1.0.1",
+                    None,
+                    Some(1),
+                    WorkerEngineUpdateInitiator::Operator,
+                    at,
+                )
+                .unwrap();
+            store
+                .finish_worker_engine_update(&id, outcome, "", at + 5)
+                .unwrap();
+        };
+        store.note_worker_engine_waiting(Some("b"), 10).unwrap();
+        attempt(WorkerEngineUpdateOutcome::Failed, 40);
+        assert_eq!(
+            store.note_worker_engine_waiting(Some("c"), 60).unwrap(),
+            Some(10),
+            "an attempt that failed applied nothing"
+        );
+        attempt(WorkerEngineUpdateOutcome::Succeeded, 80);
+        assert_eq!(
+            store.note_worker_engine_waiting(Some("d"), 100).unwrap(),
+            Some(100)
+        );
+        assert_eq!(
+            store.note_worker_engine_waiting(Some("d"), 900).unwrap(),
+            Some(100)
+        );
     }
 
     #[test]
