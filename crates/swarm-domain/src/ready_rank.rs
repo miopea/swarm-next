@@ -1,4 +1,4 @@
-//! Which Ready task goes first (ADR 0262, ADR 0263).
+//! Which Ready task goes first (ADR 0262, ADR 0263, ADR 0283).
 //!
 //! One ranking, read by every hand-out and by the board. A task stands by the
 //! best of its own standing and that of every open task waiting on it, so a
@@ -6,7 +6,8 @@
 //! work due on Friday is due on Friday. A release that waits for a task lends
 //! it every merged task it would carry (ADR 0280). Waiting raises it: each two
 //! days in Ready is one step up, and the step above high is taken oldest first,
-//! so no steady arrival of important work can hold a task back for good.
+//! so no steady arrival of important work can hold a task back for good. What
+//! finished work has waited on a task counts the same way, added up.
 
 use std::{
     cmp::Ordering,
@@ -97,9 +98,18 @@ pub struct RankedWork {
     /// Set while the task is Ready and could start now. Only those get a
     /// place: the others still lend their standing to what they wait on.
     pub ready: Option<ReadyEntry>,
-    /// Whether it is finished and in a release that waits (ADR 0280). Nothing
-    /// is left to do on it, so it only lends its standing.
-    pub awaiting_release: bool,
+    /// Set on work that is finished and not closed.
+    pub finished: Option<FinishedWork>,
+}
+
+/// Finished work that waits for another task to close. Nothing is left to do
+/// on it, so it has no place and only lends its standing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FinishedWork {
+    /// Handed in for review (ADR 0283), and since when it waits there.
+    InReview { since: i64 },
+    /// Merged, in a release that waits (ADR 0280).
+    InHeldRelease,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -222,7 +232,36 @@ struct Standing<'a> {
     frees: u32,
     /// How many of those are in a release that waits.
     releases: u32,
-    days: i64,
+    /// How many of those are finished and in Review.
+    in_review: u32,
+    waited: Waited,
+}
+
+/// The wait that raises a task: its own in Ready, or what finished work has
+/// waited on it, added up, when that is longer. The larger and not the sum of
+/// both: they pass together, and a single finished task behind this one would
+/// make it climb twice as fast.
+#[derive(Clone, Copy)]
+struct Waited {
+    seconds: i64,
+    by_finished_work: bool,
+}
+
+impl Waited {
+    fn of(entry: &ReadyEntry, waiting: &[&RankedWork], now: i64) -> Self {
+        let since = |since: i64| now.saturating_sub(since).max(0);
+        let own = since(entry.since);
+        let finished = waiting.iter().fold(0_i64, |total, work| {
+            total.saturating_add(match work.finished {
+                Some(FinishedWork::InReview { since: handed_in }) => since(handed_in),
+                Some(FinishedWork::InHeldRelease) | None => 0,
+            })
+        });
+        Self {
+            seconds: own.max(finished),
+            by_finished_work: finished > own,
+        }
+    }
 }
 
 impl<'a> Standing<'a> {
@@ -246,7 +285,11 @@ impl<'a> Standing<'a> {
             .filter_map(|work| work.impact)
             .find(|impact| impact.is_urgent());
         let due_on = standing().filter_map(|work| work.due_on).min();
-        let waited = at.now.saturating_sub(entry.since).max(0);
+        let waited = Waited::of(entry, waiting, at.now);
+        let count = |is: fn(&FinishedWork) -> bool| {
+            let count = waiting.iter().filter_map(|work| work.finished.as_ref());
+            u32::try_from(count.filter(|work| is(work)).count()).unwrap_or(u32::MAX)
+        };
         let tier = if placing.is_some() {
             ReadyTier::Placed
         } else if urgent_impact.is_some() || priority == TaskPriority::Urgent {
@@ -254,7 +297,7 @@ impl<'a> Standing<'a> {
         } else if due_on.is_some_and(|due| due <= at.soon) {
             ReadyTier::DueSoon
         } else {
-            (0..(waited / READY_STEP_SECONDS).min(3))
+            (0..(waited.seconds / READY_STEP_SECONDS).min(3))
                 .fold(ReadyTier::of(priority), |tier, _| tier.raised())
         };
         Self {
@@ -266,9 +309,9 @@ impl<'a> Standing<'a> {
             due_on,
             tier,
             frees: u32::try_from(waiting.len()).unwrap_or(u32::MAX),
-            releases: u32::try_from(waiting.iter().filter(|work| work.awaiting_release).count())
-                .unwrap_or(u32::MAX),
-            days: waited / (24 * 60 * 60),
+            releases: count(|work| matches!(work, FinishedWork::InHeldRelease)),
+            in_review: count(|work| matches!(work, FinishedWork::InReview { .. })),
+            waited,
         }
     }
 
@@ -332,16 +375,21 @@ impl<'a> Standing<'a> {
             ReadyTier::Placed | ReadyTier::Urgent | ReadyTier::DueSoon
         );
         let waited = if by_priority && self.tier != ReadyTier::of(self.priority) {
-            format!(", Ready {} days", self.days)
+            self.waited_in_words()
         } else {
             String::new()
         };
         // Merged work is counted as the release that carries it, or one held
         // release would read as a dozen tasks nobody can start.
-        let frees = match self.frees - self.releases {
-            0 => String::new(),
-            1 => ", 1 task waits on it".to_owned(),
-            count => format!(", {count} tasks wait on it"),
+        let frees = match (self.frees - self.releases, self.in_review) {
+            (0, _) => String::new(),
+            (1, 0) => ", 1 task waits on it".to_owned(),
+            (1, _) => ", 1 finished task waits on it".to_owned(),
+            (count, 0) => format!(", {count} tasks wait on it"),
+            (count, finished) if finished == count => {
+                format!(", {count} finished tasks wait on it")
+            }
+            (count, finished) => format!(", {count} tasks wait on it, {finished} of them finished"),
         };
         let releases = match self.releases {
             0 => String::new(),
@@ -349,6 +397,18 @@ impl<'a> Standing<'a> {
             count => format!(", holds up the release of {count} tasks"),
         };
         format!("{standing}{waited}{frees}{releases}")
+    }
+
+    /// What raised it, beside the priority that did not.
+    fn waited_in_words(&self) -> String {
+        let days = self.waited.seconds / (24 * 60 * 60);
+        if !self.waited.by_finished_work {
+            format!(", Ready {days} days")
+        } else if self.in_review == 1 {
+            format!(", finished work has waited {days} days")
+        } else {
+            format!(", finished work has waited {days} days in all")
+        }
     }
 
     fn placed_in_words(&self) -> String {
@@ -418,13 +478,23 @@ mod tests {
                 since: NOW - days * DAY,
                 queue: Some("platform".to_owned()),
             }),
-            awaiting_release: false,
+            finished: None,
         }
     }
 
     fn merged(priority: TaskPriority) -> RankedWork {
         RankedWork {
-            awaiting_release: true,
+            finished: Some(FinishedWork::InHeldRelease),
+            ..blocked(priority)
+        }
+    }
+
+    /// Handed in, and waiting for another task for this many hours.
+    fn in_review(priority: TaskPriority, hours: i64) -> RankedWork {
+        RankedWork {
+            finished: Some(FinishedWork::InReview {
+                since: NOW - hours * 60 * 60,
+            }),
             ..blocked(priority)
         }
     }
@@ -504,6 +574,126 @@ mod tests {
             place.reason,
             "low priority, needed by normal work, 1 task waits on it, holds up the release of 1 task"
         );
+    }
+
+    /// Finished work counts for what it waits on, and the reason says how much
+    /// of it is finished. Through another finished task it counts too.
+    #[test]
+    fn finished_work_counts_for_what_it_waits_on() {
+        let write = ready(TaskPriority::Low, 0);
+        let older = ready(TaskPriority::Normal, 1);
+        let [first, second] = [(); 2].map(|()| in_review(TaskPriority::Normal, 1));
+        let stopped = blocked(TaskPriority::Low);
+        let open = [&write, &older, &first, &second, &stopped];
+        let reason = |waits: &[(&RankedWork, &RankedWork)]| {
+            let ranked = places(&open, waits);
+            assert_eq!(ranked.len(), 2, "finished work gets no place of its own");
+            assert_eq!(ranked[0].0, write.id);
+            assert_eq!(ranked[0].1.tier, ReadyTier::Normal);
+            ranked[0].1.reason.clone()
+        };
+        let lent = "low priority, needed by normal work";
+        assert_eq!(
+            reason(&[(&first, &write)]),
+            format!("{lent}, 1 finished task waits on it")
+        );
+        assert_eq!(
+            reason(&[(&first, &write), (&second, &first)]),
+            format!("{lent}, 2 finished tasks wait on it")
+        );
+        assert_eq!(
+            reason(&[(&first, &write), (&second, &write), (&stopped, &first)]),
+            format!("{lent}, 3 tasks wait on it, 2 of them finished")
+        );
+    }
+
+    /// Each two days that finished work has waited on a task, added up, is a
+    /// step for it. Fifteen at once get there in hours, and one does not get
+    /// there before the task's own wait would.
+    #[test]
+    fn finished_work_that_waits_raises_what_it_waits_on() {
+        let write = ready(TaskPriority::Normal, 0);
+        let high = ready(TaskPriority::High, 1);
+        let due_soon = due(ready(TaskPriority::Low, 0), "2026-12-15");
+        let urgent = ready(TaskPriority::Urgent, 0);
+        let standing = |count: usize, hours: i64| {
+            let finished = vec![in_review(TaskPriority::Low, hours); count]
+                .into_iter()
+                .map(|work| RankedWork {
+                    id: TaskId::new(),
+                    ..work
+                })
+                .collect::<Vec<_>>();
+            let open = [&write, &high, &due_soon, &urgent];
+            let open: Vec<&RankedWork> = open.into_iter().chain(&finished).collect();
+            let waits: Vec<_> = finished.iter().map(|work| (work, &write)).collect();
+            let ranked = places(&open, &waits);
+            assert_eq!(
+                ranked.iter().take(2).map(|(id, _)| *id).collect::<Vec<_>>(),
+                [urgent.id, due_soon.id],
+                "it passes neither urgent work nor work due soon"
+            );
+            let (_, place) = ranked.into_iter().find(|(id, _)| *id == write.id).unwrap();
+            (place.place, place.tier, place.reason)
+        };
+        let said = |place, tier, words: &str| (place, tier, format!("normal priority{words}"));
+        assert_eq!(
+            standing(15, 3),
+            said(4, ReadyTier::Normal, ", 15 finished tasks wait on it")
+        );
+        assert_eq!(
+            standing(15, 4),
+            said(
+                3,
+                ReadyTier::High,
+                ", finished work has waited 2 days in all, 15 finished tasks wait on it"
+            )
+        );
+        assert_eq!(
+            standing(15, 24 * 30),
+            said(
+                3,
+                ReadyTier::WaitedTooLong,
+                ", finished work has waited 450 days in all, 15 finished tasks wait on it"
+            )
+        );
+        assert_eq!(
+            standing(1, 47),
+            said(4, ReadyTier::Normal, ", 1 finished task waits on it")
+        );
+        assert_eq!(
+            standing(1, 48),
+            said(
+                3,
+                ReadyTier::High,
+                ", finished work has waited 2 days, 1 finished task waits on it"
+            )
+        );
+    }
+
+    /// The two waits are one wait. Added together, every task with one
+    /// finished task behind it would climb twice as fast as the rest.
+    #[test]
+    fn its_own_wait_and_the_finished_works_are_not_added() {
+        let write = ready(TaskPriority::Low, 3);
+        let finished = in_review(TaskPriority::Low, 3 * 24);
+        let ranked = places(&[&write, &finished], &[(&finished, &write)]);
+        assert_eq!(ranked[0].1.tier, ReadyTier::Normal);
+        assert_eq!(
+            ranked[0].1.reason,
+            "low priority, Ready 3 days, 1 finished task waits on it"
+        );
+    }
+
+    /// Merged work waits for a release, and that wait raises nothing: it would
+    /// wait for the next release with or without the task.
+    #[test]
+    fn a_held_release_lends_its_standing_and_not_its_wait() {
+        let fix = ready(TaskPriority::Normal, 0);
+        let merged: Vec<RankedWork> = (0..30).map(|_| merged(TaskPriority::Low)).collect();
+        let open: Vec<&RankedWork> = [&fix].into_iter().chain(&merged).collect();
+        let waits: Vec<_> = merged.iter().map(|work| (work, &fix)).collect();
+        assert_eq!(places(&open, &waits)[0].1.tier, ReadyTier::Normal);
     }
 
     #[test]
