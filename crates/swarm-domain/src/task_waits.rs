@@ -566,7 +566,7 @@ impl std::fmt::Display for TaskWaitError {
 
 impl std::error::Error for TaskWaitError {}
 
-fn marker<'a>(note: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn marker<'a>(note: &'a str, key: &str) -> Option<&'a str> {
     note.lines()
         .find_map(|line| line.trim().strip_prefix(key))
         .map(str::trim)

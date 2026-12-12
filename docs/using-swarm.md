@@ -98,8 +98,8 @@ about**.
 When two or more workers work in the same git repository (a checkout and its
 worktrees, or a second model in the same folder), they share its untouched
 work. A task routed there shows **Shared** on its card: no worker holds it yet,
-and Swarm hands it to the first of them to rest with no work of its own. Work a
-worker has started stays with that worker.
+and Swarm hands it to the first of them to rest with no better-placed work of
+its own. Work a worker has started stays with that worker.
 
 To give a task to one of them only, choose that worker in the assign menu
 rather than **Shared**. The card then says it is pinned and why. Swarm never

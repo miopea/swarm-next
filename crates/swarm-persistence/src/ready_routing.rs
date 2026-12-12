@@ -43,7 +43,7 @@ pub(crate) use home_repository;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReadyRouting {
     /// Two or more workers work in its repository, so it is Shared and the
-    /// first of them to rest with no work of its own takes it.
+    /// first of them to rest with no better-placed work of its own takes it.
     Shared(SharedTaskMark),
     /// One worker works in its repository, so it is assigned to that worker.
     Assigned { worker_id: WorkerId, worker: String },

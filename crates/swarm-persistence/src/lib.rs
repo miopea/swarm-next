@@ -1173,7 +1173,7 @@ pub enum TaskStoreError {
     /// A Shared task has no holder, and only a holder can start, review or
     /// release work (ADR 0198).
     #[error(
-        "this task is shared by its repository's workers and has no holder, so it cannot move to {to}. Swarm hands it to the first of them that rests with no work of its own, in board order. To hold it back until other work is done, block it with prerequisite_id: it comes back Ready and still shared"
+        "this task is shared by its repository's workers and has no holder, so it cannot move to {to}. Swarm hands out such work by what matters, to the first of them that rests with no better-placed work of its own. If it cannot start without another task, block it with prerequisite_id: it comes back Ready and still shared"
     )]
     SharedTaskHasNoHolder { to: TaskState },
     #[error("a pin reason must contain 1 to {MAX_PIN_REASON_CHARS} characters")]
