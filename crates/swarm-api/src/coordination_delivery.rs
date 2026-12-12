@@ -2707,6 +2707,57 @@ fn orders_in_force_section(
     Ok(section)
 }
 
+/// The most stopped workers one review names. The attention list has them all.
+const STOPPED_WORKERS_NAMED: usize = 8;
+
+/// The workers stopped at a prompt, as every review states them (ADR 0272).
+/// Empty when none is, so a review says nothing about it.
+fn stopped_workers_section(
+    store: &TaskStore,
+) -> Result<String, swarm_application::ApplicationError> {
+    use std::fmt::Write as _;
+    let stopped = store.stopped_workers()?;
+    if stopped.is_empty() {
+        return Ok(String::new());
+    }
+    let mut section = crate::agent::STOPPED_WORKERS_GUIDANCE.to_owned();
+    for worker in stopped.iter().take(STOPPED_WORKERS_NAMED) {
+        let since = chrono::DateTime::<chrono::Utc>::from_timestamp(worker.since, 0).map_or_else(
+            || worker.since.to_string(),
+            |at| at.format("%Y-%m-%d %H:%MZ").to_string(),
+        );
+        let _ = write!(
+            section,
+            "\n- {}: {}, since {since}.",
+            terminal_safe_text(&worker.worker_name),
+            terminal_safe_text(worker.asks())
+        );
+        if let (Some(id), Some(title)) = (&worker.task_id, &worker.task_title) {
+            let _ = write!(
+                section,
+                " It stopped on task {id} \"{}\".",
+                terminal_safe_text(title)
+            );
+        }
+        if worker.ready_behind_it > 0 {
+            let _ = write!(
+                section,
+                " Ready tasks nobody else can take meanwhile: {}.",
+                worker.ready_behind_it
+            );
+        }
+    }
+    if stopped.len() > STOPPED_WORKERS_NAMED {
+        let _ = write!(
+            section,
+            "\n- And {} more: swarm_list_coordination_attention, section workers_at_a_prompt.",
+            stopped.len() - STOPPED_WORKERS_NAMED
+        );
+    }
+    section.push_str("\n\n");
+    Ok(section)
+}
+
 /// Put a small current work selection in the prompt itself. The full board
 /// remains authoritative; this selection is not permission to clear a gate.
 pub(super) fn queen_review_focus_message(
@@ -2753,6 +2804,10 @@ pub(super) fn queen_review_focus_message(
         );
         message.bytes.splice(0..0, updates.bytes());
     }
+    // ADR 0272: who is stopped where only the operator can help, so a hold
+    // names the real wait.
+    let stopped = stopped_workers_section(store)?;
+    message.bytes.splice(0..0, stopped.bytes());
     // ADR 0247: the operator's recorded orders, read fresh for every review,
     // because one can be recorded, end or be lifted between two of them.
     let orders = orders_in_force_section(store, unix_timestamp())?;
@@ -6185,6 +6240,71 @@ mod tests {
             ..delivery
         };
         assert!(queen_review_focus_message(&store, &missing).is_err());
+    }
+
+    /// ADR 0272: a review names each worker stopped at a prompt, what it
+    /// stopped on and what waits behind it, and says nothing when none is.
+    #[test]
+    fn a_review_names_the_workers_stopped_at_a_prompt_and_is_silent_without_one() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker(
+                "Petal",
+                ProviderKind::ClaudeCode,
+                "/workspace/petal",
+                false,
+                1,
+            )
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let [active, _waiting] = ["Fix the sale page", "Then the footer"].map(|title| {
+            let task = store.create_task(title, "/workspace/petal").unwrap();
+            store
+                .transition_task(task.id, swarm_domain::TaskState::Ready)
+                .unwrap();
+            store.assign_task_to_worker(task.id, worker.id).unwrap();
+            task
+        });
+        store
+            .transition_task(active.id, swarm_domain::TaskState::Active)
+            .unwrap();
+        store.request_queen_automation_run(100).unwrap();
+        let delivery = store.claim_queen_automation(100).unwrap().unwrap();
+        let review = |store: &TaskStore| {
+            String::from_utf8(queen_review_focus_message(store, &delivery).unwrap().bytes).unwrap()
+        };
+        assert!(!review(&store).contains("WORKERS STOPPED AT A PROMPT"));
+
+        store
+            .sync_permission_prompts(
+                &[(worker.id, Some("Artifact (read)".to_owned()))],
+                &[],
+                1_797_055_447,
+            )
+            .unwrap();
+        let stopped = review(&store);
+        assert!(stopped.contains("WORKERS STOPPED AT A PROMPT (ADR 0272)."));
+        assert!(stopped.contains("file no card for it"));
+        assert!(
+            stopped.contains(&format!(
+                "\n- Petal: Artifact (read), since 2026-12-12 06:04Z. It stopped on task {} \
+                 \"Fix the sale page\". Ready tasks nobody else can take meanwhile: 1.",
+                active.id
+            )),
+            "{stopped}"
+        );
+        assert_eq!(stopped.matches('\r').count(), 1, "one submit, at the end");
+
+        store
+            .sync_permission_prompts(&[], &[worker.id], 1_797_055_500)
+            .unwrap();
+        assert!(!review(&store).contains("WORKERS STOPPED AT A PROMPT"));
     }
 
     /// ADR 0247: every review states the orders in force, read fresh, and an

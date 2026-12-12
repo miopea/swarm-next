@@ -203,6 +203,10 @@ pub struct HeldTaskDispatch {
     /// Latest uncleared prompt observation for this exact assignment,
     /// generation and live session. Historical evidence, not a fresh safety check.
     pub last_delivery_check: Option<String>,
+    /// The prompt its worker stands at, which only the operator can answer.
+    /// "Already working" is what such a worker reads as otherwise (ADR 0272).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_prompt: Option<crate::PermissionPrompt>,
 }
 
 impl TaskStore {
@@ -359,10 +363,12 @@ impl TaskStore {
                        AND refusal.worker_id = td.worker_id AND session.worker_id = td.worker_id
                        AND refusal.session_id = session.session_id AND session.ended_at IS NULL
                        AND assignment.released_at IS NULL AND refusal.cleared_at IS NULL
-                     ORDER BY refusal.last_observed_at DESC, refusal.kind LIMIT 1)
+                     ORDER BY refusal.last_observed_at DESC, refusal.kind LIMIT 1),
+                    prompt.opened_at, prompt.tool
              FROM task_dispatches td
              JOIN tasks t ON t.id = td.task_id
              JOIN worker_profiles w ON w.id = td.worker_id
+             LEFT JOIN permission_prompts prompt ON prompt.worker_id = td.worker_id
              LEFT JOIN tasks active ON active.id = (
                  SELECT other.id FROM tasks other
                  WHERE other.assigned_worker_id = td.worker_id
@@ -410,7 +416,10 @@ impl TaskStore {
                 DispatchHold::WaitingItsTurn => (row.get(7)?, row.get(11)?),
                 _ => (None, None),
             };
+            let since: Option<i64> = row.get(15)?;
+            let tool = row.get(16)?;
             Ok(HeldTaskDispatch {
+                at_prompt: since.map(|since| crate::PermissionPrompt { tool, since }),
                 task_id: row.get::<_, String>(0)?,
                 title: row.get(1)?,
                 worker_id: row.get::<_, String>(2)?,
@@ -2147,6 +2156,22 @@ mod tests {
         assert_eq!(waiting.reason, DispatchHold::WorkerAlreadyWorking);
         assert_eq!(waiting.blocked_by.as_deref(), Some("Under way"));
         assert_eq!(waiting.blocking_task_id, Some(busy.id.to_string()));
+        assert_eq!(waiting.at_prompt, None);
+
+        // A worker stopped at a prompt reads as working. It is not (ADR 0272).
+        let tool = Some("Artifact (read)".to_owned());
+        store
+            .sync_permission_prompts(&[(worker.id, tool.clone())], &[], 900)
+            .unwrap();
+        let stopped = store.held_task_dispatches(1_000).unwrap();
+        assert_eq!(stopped.len(), held.len());
+        assert_eq!(
+            stopped[0].at_prompt,
+            Some(crate::PermissionPrompt { tool, since: 900 })
+        );
+        store
+            .sync_permission_prompts(&[], &[worker.id], 950)
+            .unwrap();
 
         // Engagement takes precedence; do not attribute that hold to a task.
         store

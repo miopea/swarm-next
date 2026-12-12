@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-22
+- Amended by: ADR 0272, which adds the section `workers_at_a_prompt`.
 - Decided by: the operator (2026-11-22), answering "Revised scopes": compact
   rows by default, filterable by state, owner, age and workspace, with full
   detail on request, and each filtered answer counting what the filter left

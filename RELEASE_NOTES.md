@@ -194,6 +194,9 @@ changes.
 - A message a worker or Queen has already read on its task is no longer typed
   to them again when they next rest. On one Hive, about one in eight of the
   messages typed to Queen in a week were ones she had already read.
+- Queen now sees when a worker is stopped at a prompt only you can answer, and
+  which work waits behind it. She used to see that worker as busy. The prompt
+  itself is in Needs you, as before.
 
 ## 1.33.0
 

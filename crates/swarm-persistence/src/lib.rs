@@ -78,7 +78,7 @@ mod queen_sources;
 mod queen_ticket_updates;
 mod queen_undos;
 mod ready_order;
-pub use permission_prompts::PermissionPrompt;
+pub use permission_prompts::{PermissionPrompt, StoppedWorker};
 mod release_cards;
 pub use release_cards::{
     RELEASE_CARD_ACTION, RELEASE_CARD_GRACE_SECONDS, RELEASE_CARD_SERVED_WITHDRAWAL,

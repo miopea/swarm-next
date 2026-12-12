@@ -6,6 +6,8 @@
   prompts can be counted afterwards.
 - Amended by: ADR 0236. A subagent's dialog names its tool, and a tool's
   action is named with it when its input gives one as a single word.
+- Amended by: ADR 0272. Queen reads it as well, wherever she reads about that
+  worker or the work behind it.
 - Decided by: the operator, on 2026-12-06, on a card "When a worker stops on
   a permission prompt, should Swarm put it in Needs you, naming the tool?":
   they chose "Yes, at once".

@@ -107,6 +107,11 @@ fn flag(section: &Value, field: &str) -> bool {
     section[field].as_bool().unwrap_or(false)
 }
 
+/// The tool a prompt asks about, or that nobody could name it.
+fn prompt_tool(prompt: &Value) -> &str {
+    prompt["tool"].as_str().unwrap_or("tool not named")
+}
+
 fn never(_: &Value) -> bool {
     false
 }
@@ -114,7 +119,7 @@ fn never(_: &Value) -> bool {
 /// Every section of the full answer, in its order. A test holds this list to
 /// the keys the full answer actually has, so a new section cannot be left out
 /// of the compact answer unnoticed.
-const SECTIONS: [Section; 18] = [
+const SECTIONS: [Section; 19] = [
     Section {
         key: "unfinished_delivered_review",
         items: "/unfinished_delivered_review",
@@ -125,6 +130,22 @@ const SECTIONS: [Section; 18] = [
             "Your automation review run is unfinished: finish it under this run_id with \
              swarm_finish_automation_run."
                 .into()
+        },
+        truncated: never,
+    },
+    Section {
+        key: "workers_at_a_prompt",
+        items: "/workers_at_a_prompt",
+        reference: &["worker_id"],
+        title: Some("task_title"),
+        age: Age::Since("since"),
+        why: |item| {
+            format!(
+                "{} is stopped at a prompt ({}) only the operator can answer; {} Ready behind it",
+                text(item, "worker_name"),
+                prompt_tool(item),
+                text(item, "ready_behind_it")
+            )
         },
         truncated: never,
     },
@@ -332,11 +353,16 @@ const SECTIONS: [Section; 18] = [
         title: Some("title"),
         age: Age::Since("queued_at"),
         why: |item| {
-            format!(
-                "Briefing to {} held: {}",
-                text(item, "worker_name"),
+            let prompt = &item["at_prompt"];
+            let reason = if prompt.is_null() {
                 text(item, "reason")
-            )
+            } else {
+                format!(
+                    "stopped at a prompt ({}) only the operator can answer",
+                    prompt_tool(prompt)
+                )
+            };
+            format!("Briefing to {} held: {reason}", text(item, "worker_name"))
         },
         truncated: never,
     },
