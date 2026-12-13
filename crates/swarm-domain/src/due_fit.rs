@@ -164,6 +164,7 @@ mod tests {
             id: TaskId::new(),
             priority: TaskPriority::Normal,
             due_on: due.map(day),
+            check_due_on: None,
             impact: None,
             placing: None,
             ready: ready_since.map(|since| ReadyEntry { since, queue: None }),

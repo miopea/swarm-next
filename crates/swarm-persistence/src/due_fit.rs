@@ -149,7 +149,7 @@ impl TaskStore {
     pub fn settle_due_work(&self, now: i64) -> Result<DueWorkPass, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let due = due_work(&open_work(&transaction)?, &open_waits(&transaction)?);
+        let due = due_work(&open_work(&transaction, now)?, &open_waits(&transaction)?);
         let short = shortages(&transaction, &due, now)?;
         store_shortages(&transaction, &short, now)?;
         let mut pass = DueWorkPass {

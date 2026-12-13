@@ -7,7 +7,9 @@
 //! it every merged task it would carry (ADR 0280). Waiting raises it: each two
 //! days in Ready is one step up, and the step above high is taken oldest first,
 //! so no steady arrival of important work can hold a task back for good. What
-//! finished work has waited on a task counts the same way, added up.
+//! finished work has waited on a task counts the same way, added up. A Check
+//! whose time has come is due that day (ADR 0291), so live work is proved
+//! before ordinary work starts.
 
 use std::{
     cmp::Ordering,
@@ -93,6 +95,9 @@ pub struct RankedWork {
     pub id: TaskId,
     pub priority: TaskPriority,
     pub due_on: Option<TaskDueDate>,
+    /// Set on a Check whose time has come, to the day it came due (ADR 0291).
+    /// The ranking reads it as a due date, and nothing else does.
+    pub check_due_on: Option<TaskDueDate>,
     pub impact: Option<TaskImpact>,
     pub placing: Option<ReadyPlacing>,
     /// Set while the task is Ready and could start now. Only those get a
@@ -100,6 +105,14 @@ pub struct RankedWork {
     pub ready: Option<ReadyEntry>,
     /// Set on work that is finished and not closed.
     pub finished: Option<FinishedWork>,
+}
+
+impl RankedWork {
+    /// The day the ranking holds it to: its own due date, or the day its
+    /// Check came due when that is sooner.
+    fn ranked_due_on(&self) -> Option<TaskDueDate> {
+        self.due_on.into_iter().chain(self.check_due_on).min()
+    }
 }
 
 /// Finished work that waits for another task to close. Nothing is left to do
@@ -284,7 +297,7 @@ impl<'a> Standing<'a> {
             .chain(waiting.iter().copied())
             .filter_map(|work| work.impact)
             .find(|impact| impact.is_urgent());
-        let due_on = standing().filter_map(|work| work.due_on).min();
+        let due_on = standing().filter_map(RankedWork::ranked_due_on).min();
         let waited = Waited::of(entry, waiting, at.now);
         let count = |is: fn(&FinishedWork) -> bool| {
             let count = waiting.iter().filter_map(|work| work.finished.as_ref());
@@ -445,6 +458,12 @@ impl<'a> Standing<'a> {
         };
         if self.work.due_on == Some(due) {
             when
+        } else if self.work.check_due_on == Some(due) {
+            match due.cmp(&today) {
+                Ordering::Less => format!("a Check due since {}", due.label(today)),
+                Ordering::Equal => "a Check due today".to_owned(),
+                Ordering::Greater => format!("a Check due {}", due.label(today)),
+            }
         } else {
             format!("needed by work {when}")
         }
@@ -472,6 +491,7 @@ mod tests {
             id: TaskId::new(),
             priority,
             due_on: None,
+            check_due_on: None,
             impact: None,
             placing: None,
             ready: Some(ReadyEntry {
@@ -540,6 +560,49 @@ mod tests {
             due_on: Some(day(on)),
             ..work
         }
+    }
+
+    /// A Check whose time has come is due that day: it goes ahead of older
+    /// ordinary work, high work included, and behind urgent work and work due
+    /// sooner. Its reason says it is a Check. One not yet due is ordinary.
+    #[test]
+    fn a_due_check_goes_ahead_of_older_ordinary_work() {
+        let check = |on: &str| RankedWork {
+            check_due_on: Some(day(on)),
+            ..ready(TaskPriority::Normal, 0)
+        };
+        let today = check("2026-12-12");
+        let older_normal = ready(TaskPriority::Normal, 1);
+        let waited_low = ready(TaskPriority::Low, 3);
+        let high = ready(TaskPriority::High, 1);
+        let urgent = ready(TaskPriority::Urgent, 0);
+        let overdue = due(ready(TaskPriority::Normal, 0), "2026-12-10");
+        let ranked = places(
+            &[&older_normal, &waited_low, &high, &today, &urgent, &overdue],
+            &[],
+        );
+        assert_eq!(
+            ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [
+                urgent.id,
+                overdue.id,
+                today.id,
+                high.id,
+                waited_low.id,
+                older_normal.id
+            ]
+        );
+        assert_eq!(ranked[2].1.tier, ReadyTier::DueSoon);
+        assert_eq!(ranked[2].1.reason, "a Check due today");
+        // One due since an earlier day says so, and goes ahead of work due
+        // later than that day.
+        let late = check("2026-12-11");
+        let ranked = places(&[&overdue, &today, &late], &[]);
+        assert_eq!(ranked[1].0, late.id);
+        assert_eq!(ranked[1].1.reason, "a Check due since Dec 11");
+        // A due date of its own that is sooner speaks for itself.
+        let dated = due(check("2026-12-12"), "2026-12-11");
+        assert_eq!(places(&[&dated], &[])[0].1.reason, "overdue since Dec 11");
     }
 
     /// A task a release waits for stands by every task that release carries,
