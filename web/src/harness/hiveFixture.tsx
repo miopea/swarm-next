@@ -23,9 +23,10 @@ import { nextMinor } from "./workspaceVersion";
  * because it IS the real shell.
  */
 const now = Math.floor(Date.now() / 1000);
-/** `?workerLines=all`: Orchard API rests with a dated task, Hedgerow is busy with none Active. */
+/** `?workerLines=all`: Orchard API rests with a dated task, Hedgerow is busy with none Active, and Meadow is busy finishing a Review task. */
 const WORKER_LINES_RESTING = "0199aaaa-0000-7000-8000-000000000003";
 const WORKER_LINES_BUSY = "0199aaaa-0000-7000-8000-000000000006";
+const WORKER_LINES_FINISHING = "0199aaaa-0000-7000-8000-000000000005";
 
 /**
  * The release this checkout is, read from Cargo.toml by vite.harness.config.ts,
@@ -325,10 +326,11 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
         return demoWorkers.map((worker) => ({ ...worker, unconfirmed_delivery: true }));
       }
       // Every line under a worker's name (ADR 0220): one resting with a task
-      // that comes back by itself, and one busy with no task Active.
+      // that comes back by itself, one busy with no task Active, and one busy
+      // finishing Review work that waits on it.
       if (new URLSearchParams(window.location.search).get("workerLines") === "all") {
         return demoWorkers.map((worker) => worker.id === WORKER_LINES_RESTING ? { ...worker, running: true, attention_state: "resting" as const }
-          : worker.id === WORKER_LINES_BUSY ? { ...worker, running: true, attention_state: "buzzing" as const, turn_failure: undefined }
+          : worker.id === WORKER_LINES_BUSY || worker.id === WORKER_LINES_FINISHING ? { ...worker, running: true, attention_state: "buzzing" as const, turn_failure: undefined, permission_prompt: undefined }
           : worker);
       }
       // Two workers of one repository, which show its shared Ready number.
@@ -382,6 +384,10 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
         ...demoTasks[0], id: "0199bbbb-0000-7000-8000-0000000000f1", title: "Read the export timings after the pacing change",
         state: "blocked" as const, lane: "scheduled" as const, blocked_until: now + 2 * 86_400, wait: null,
         assigned_worker_id: WORKER_LINES_RESTING, assigned_session_id: null, position: 900,
+      }, {
+        ...demoTasks[0], id: "0199bbbb-0000-7000-8000-0000000000f2", title: "Merge the export pacing change on Queen's GO",
+        state: "review" as const, lane: undefined, blocked_until: null, wait: null, next_move_owner: "worker" as const,
+        assigned_worker_id: WORKER_LINES_FINISHING, assigned_session_id: null, position: 901, updated_at: now,
       }];
       return new URLSearchParams(window.location.search).get("dependencies") === "linked"
         ? demoTasks.map((task, index) => index === 3 ? { ...task, prerequisites: [{

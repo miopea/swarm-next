@@ -39,6 +39,10 @@ else the release carries.
   slow copy failed the backup with "Daily backup needs attention". It now reads
   through a connection of its own. A refused download is tried up to three
   times, a minute apart, and a failed export is logged with its reason.
+- A worker busy finishing its own work in Review, such as merging on Queen's
+  go-ahead or answering a review she sent back, now shows "Finishing: <the
+  task>" under its name instead of the "Working with no task Active" warning.
+  The warning is left for work the board cannot name.
 
 ## 1.34.0
 
