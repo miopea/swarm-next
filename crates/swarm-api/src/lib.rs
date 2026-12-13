@@ -13225,7 +13225,7 @@ mod tests {
             set_aside: None,
             handed_over,
         };
-        let line = "Swarm moves it to Active as this reaches you, so do not move it yourself.";
+        let line = "Swarm moves it to Active as this reaches you; if it still reads Ready, move it yourself.";
 
         let handed =
             String::from_utf8_lossy(&task_dispatch_message(&dispatch(true)).bytes).into_owned();

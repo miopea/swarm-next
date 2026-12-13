@@ -45,7 +45,8 @@ worker.
   not yet reached, or an open prerequisite refuses it. A refused move leaves
   the task Ready, as before, and the API logs why.
 - **The brief says so.** It tells the worker that Swarm moves the task to
-  Active, so the worker should not.
+  Active, and to move it itself only if it still reads Ready, which is what a
+  refused move leaves.
 - **Repeating the move is not a fault.** A worker that moves the task to
   Active again is told that Swarm already started it, that nothing is wrong,
   and how to leave a note on picking it up. It is not told "task cannot move
