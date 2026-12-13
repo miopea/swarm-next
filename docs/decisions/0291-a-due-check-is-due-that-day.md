@@ -2,10 +2,10 @@
 
 - Status: Accepted
 - Date: 2026-12-13
-- Decided by: the operator's ruling behind ADR 0262, that Ready work is
-  ranked by what matters and not by the line it was filed in. On 2026-12-13
-  the operator had three due Checks put first by hand. This ADR stops that
-  being needed.
+- Decided by: Swarm Next, as a fix reviewed by Queen. The operator made no
+  ruling on this rule. On 2026-12-13 they had three due Checks put first by
+  hand, and this rule is our fix for that. It applies the ranking the operator
+  ordered in ADR 0262, by what matters and not by the line work was filed in.
 - Amends: ADR 0262 and ADR 0263, where the ranking reads a due date.
 
 ## Context
