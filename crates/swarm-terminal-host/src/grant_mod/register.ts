@@ -18,6 +18,39 @@ const PROMPT_WAIT_SECONDS: number = __SWARM_PROMPT_WAIT_SECONDS__
 const MAX_NOTES = 16
 const notes = new Map<string, string>()
 
+// The command card each granted call started, by that call, until it comes
+// back (ADR 0294). One that never does goes with the oldest.
+const MAX_RUNS = 16
+const runs = new Map<string, string>()
+
+// Tells Swarm a card's run is over once its call came back with the command
+// ended: a result that names no background task, or an error. A command
+// moved to the background goes on after its call returns, and one whose
+// result this cannot read may too, so Swarm sees those over when the worker
+// rests (ADR 0289).
+async function runOver(
+  $: Parameters<Hook<'tool.call'>>[0],
+  id: string,
+  out: { result?: unknown; isError?: boolean },
+): Promise<void> {
+  const run = runs.get(id)
+  if (run === undefined) return
+  runs.delete(id)
+  const result = out.result
+  const ended =
+    out.isError === true ||
+    (typeof result === 'object' &&
+      result !== null &&
+      (result as { backgroundTaskId?: unknown }).backgroundTaskId === undefined)
+  if (!ended) return
+  await $.process
+    .run([HOST, 'provider-run-over', CONFIG], {
+      stdin: JSON.stringify({ decision_id: run }),
+      timeoutMs: 5_000,
+    })
+    .catch(() => undefined)
+}
+
 // A command that may merge a pull request (ADR 0179). It only picks which
 // commands Swarm reads closely; Swarm decides which of them merge, and this
 // may name more than it needs to, never fewer. Each word is looked for as
@@ -413,9 +446,17 @@ export const register: Register = on => {
       stdin: JSON.stringify({ command, cwd }),
       timeoutMs: 10_000,
     })
-    return asked.exitCode === 0 && asked.stdout.trim() === 'granted'
-      ? { decision: 'allow', reason: 'The operator granted this exact command in Swarm.' }
-      : verdict
+    // A card's grant names the card on the next line, so its end can be told.
+    const [word = '', run = ''] = asked.exitCode === 0 ? asked.stdout.split('\n') : []
+    if (word.trim() !== 'granted') return verdict
+    if (run.trim() && e.tool_use_id !== undefined) {
+      runs.set(e.tool_use_id, run.trim())
+      for (const id of runs.keys()) {
+        if (runs.size <= MAX_RUNS) break
+        runs.delete(id)
+      }
+    }
+    return { decision: 'allow', reason: 'The operator granted this exact command in Swarm.' }
   }).catch(($, e, next) =>
     // A grant that fails leaves the worker's own checks to decide. A merge
     // check that fails refuses: its doubt is never a pass.
@@ -447,9 +488,11 @@ export const register: Register = on => {
     return result
   }).catch(($, e, next) => next(e))
 
-  // The refusal the worker reads carries Swarm's words after Claude's own.
+  // The refusal the worker reads carries Swarm's words after Claude's own,
+  // and a card's call that came back tells Swarm its run is over.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const out = await next(e)
+    if (e.tool_use_id !== undefined) await runOver($, e.tool_use_id, out)
     const note = e.tool_use_id === undefined ? undefined : notes.get(e.tool_use_id)
     if (e.tool_use_id === undefined || note === undefined) return out
     notes.delete(e.tool_use_id)

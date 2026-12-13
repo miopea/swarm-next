@@ -27,6 +27,10 @@ pub const COMMAND_GRANT_PATH_SUFFIX: &str = "/command-grant";
 /// when Claude's auto mode has refused a command (ADR 0130).
 pub const COMMAND_REFUSED_PATH_SUFFIX: &str = "/command-refused";
 /// Appended to a worker's MCP URL to reach the endpoint its grant mod tells
+/// when a command card's call came back in the foreground, so its run is
+/// over (ADR 0294).
+pub const COMMAND_RUN_OVER_PATH_SUFFIX: &str = "/command-run-over";
+/// Appended to a worker's MCP URL to reach the endpoint its grant mod tells
 /// when nobody answered a permission prompt (ADR 0275).
 pub const UNANSWERED_PROMPT_PATH_SUFFIX: &str = "/unanswered-prompt";
 /// Appended to a worker's MCP URL to reach the endpoint its grant mod asks
