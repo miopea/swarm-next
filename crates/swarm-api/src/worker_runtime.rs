@@ -166,9 +166,9 @@ pub(super) async fn start_queen_worker_process(
 }
 
 /// Wakes the worker a card's answer is for, unless it is a spare worker Swarm
-/// holds (ADR 0252). Returns why the wake was held; `None` when the worker was
-/// started or was already running. A held answer stays queued for the
-/// worker's next run.
+/// holds (ADR 0252) or one Queen or the operator put to sleep (ADR 0295).
+/// Returns why the wake was held; `None` when the worker was started or was
+/// already running. A held answer stays queued for the worker's next run.
 pub(super) async fn wake_for_answer(
     state: &AppState,
     worker_id: WorkerId,
@@ -248,6 +248,20 @@ pub(super) async fn revive_worker_process(
     let profile = store
         .get_worker_profile(worker_id)
         .map_err(|error| task_store_error(&error))?;
+    // Read under the lifecycle lock that a stand-down takes: an intent
+    // recorded in the moment before Queen or the operator put the worker to
+    // sleep does not bring it back (ADR 0295).
+    if profile.active_session_id.is_none()
+        && store
+            .worker_sleep(worker_id)
+            .map_err(|error| task_store_error(&error))?
+            .is_some()
+    {
+        store
+            .clear_worker_revival_intent(worker_id)
+            .map_err(|error| task_store_error(&error))?;
+        return Ok(None);
+    }
     if !automation_admitted(state, profile.provider) {
         return Ok(None);
     }

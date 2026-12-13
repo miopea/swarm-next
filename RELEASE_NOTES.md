@@ -19,6 +19,23 @@ else the release carries.
 
 ## Next release
 
+It has a database update, and the backup before the update is automatic. It
+adds the table of workers Queen or the operator put to sleep (schema 270).
+
+### Fixes
+
+- A worker Queen or you put to sleep stays asleep until one of you wakes it.
+  Before, a message that had waited ten minutes for it, or the answer to one
+  of its cards, started it again, once in the same second it was stopped.
+  Queen's start, your Start button, or Queen assigning it work wakes it. A
+  worker with autostart on is still started again by Swarm, as before.
+
+- Queen can stand down a worker that is still busy. From that moment it gets
+  no more shared work, and Swarm stops it once its task is handed in, no
+  command card of its is waiting or running, and its terminal is resting.
+  Before, she was refused until it was idle, and Swarm handed it shared work
+  each time it rested, so it never was.
+
 ## 1.35.0
 
 Workers that share a repository see each other's command card runs, so they

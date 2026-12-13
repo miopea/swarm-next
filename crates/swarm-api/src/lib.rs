@@ -114,6 +114,7 @@ mod worker_description_ai;
 mod worker_model_routes;
 mod worker_runtime;
 mod worker_skills;
+mod worker_sleeps;
 mod workers;
 
 #[cfg(test)]
@@ -1974,7 +1975,7 @@ impl AppState {
             // carries the newest usage reading.
             spare_workers::record_held(self, store, unix_timestamp()).await;
         }
-        spare_workers::stand_down_above_limit(self).await;
+        self.stand_down_due_workers().await;
         if let Err(error) = worker_runtime::recover_worker_returns_if_idle(self) {
             tracing::warn!(message = %error.message, "interrupted worker returns could not be recovered");
             return;
@@ -2252,6 +2253,15 @@ impl AppState {
     /// What the operator is told when the circuit opens.
     const CIRCUIT_OPEN: &'static str =
         "Worker exited again before recovery was stable. Retry when ready.";
+
+    /// Stands down the workers due to stop this pass: resting spare workers
+    /// above the usage limit (ADR 0250), and workers Queen put to sleep once
+    /// nothing they started is open (ADR 0295). It runs before any delivery,
+    /// so neither is handed a brief in the pass that ends its session.
+    async fn stand_down_due_workers(&self) {
+        spare_workers::stand_down_above_limit(self).await;
+        worker_sleeps::stand_down_due(self).await;
+    }
 
     async fn try_autostart_recovery(
         &self,

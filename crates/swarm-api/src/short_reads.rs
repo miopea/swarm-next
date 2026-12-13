@@ -13,7 +13,7 @@
 
 use serde_json::{Map, Value, json};
 use swarm_domain::{QueenRunUncovered, Task, TaskCommit, TaskCommitReport, WorkerProfile};
-use swarm_persistence::{PermissionPrompt, SharedTaskMark, TaskMessage};
+use swarm_persistence::{PermissionPrompt, SharedTaskMark, TaskMessage, WorkerSleep};
 
 /// The most events one history read returns.
 pub(crate) const MOST_EVENTS: usize = 200;
@@ -155,11 +155,32 @@ pub(crate) fn uncovered_work(uncovered: &QueenRunUncovered) -> Value {
 /// it was last edited and the bee it wears decide nothing about where work goes.
 /// A prompt it stands at does: it takes no work until the operator answers
 /// (ADR 0272).
-pub(crate) fn roster_entry(worker: &WorkerProfile, prompt: Option<&PermissionPrompt>) -> Value {
+pub(crate) fn roster_entry(
+    worker: &WorkerProfile,
+    prompt: Option<&PermissionPrompt>,
+    sleep: Option<&WorkerSleep>,
+) -> Value {
     let mut worker = without_empty_fields(json!(worker));
     if let Some(fields) = worker.as_object_mut() {
         if let Some(prompt) = prompt {
             fields.insert("permission_prompt".to_owned(), json!(prompt));
+        }
+        // Who put it to sleep and why, and what waits for it (ADR 0295).
+        if let Some(sleep) = sleep {
+            let mut asleep = json!({
+                "by": sleep.by,
+                "since": sleep.since,
+                "waiting_messages": sleep.waiting_messages,
+            });
+            if let Some(entry) = asleep.as_object_mut() {
+                if let Some(reason) = &sleep.reason {
+                    entry.insert("reason".to_owned(), json!(reason));
+                }
+                if sleep.standing_down {
+                    entry.insert("standing_down".to_owned(), Value::Bool(true));
+                }
+            }
+            fields.insert("asleep".to_owned(), asleep);
         }
         for known in ["hive_id", "position", "updated_at", "mark"] {
             fields.remove(known);

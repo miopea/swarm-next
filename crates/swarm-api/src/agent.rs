@@ -1823,10 +1823,19 @@ impl AgentMcp {
                 .and_then(|workers| {
                     let scout = self.tasks.scout_routing_facts(self.principal, now_seconds())?;
                     let prompts = self.tasks.store().permission_prompts()?;
+                    let sleeps = self
+                        .tasks
+                        .store()
+                        .worker_sleeps()?
+                        .into_iter()
+                        .map(|sleep| (sleep.worker_id, sleep))
+                        .collect::<std::collections::HashMap<_, _>>();
                     structured(json!({
                         "workers": workers
                             .iter()
-                            .map(|worker| roster_entry(worker, prompts.get(&worker.id)))
+                            .map(|worker| {
+                                roster_entry(worker, prompts.get(&worker.id), sleeps.get(&worker.id))
+                            })
                             .collect::<Vec<_>>(),
                         "scout_routing": {
                             "durable_facts": scout,
@@ -2824,13 +2833,18 @@ impl AgentMcp {
         structured(json!({ "task_id": input.task_id, "retired": true }))
     }
 
-    /// Stands a worker down, refusing while it holds Active work.
+    /// Stands a worker down, or, while it holds Active work, records that it
+    /// is being stood down and lets Swarm end its session once nothing it
+    /// started is open (ADR 0295).
     ///
     /// The guard mirrors the wake exactly, and that symmetry is the point: a
     /// wake only fires for READY work, so a sleep only fires when nothing is
     /// Active. Both are state queries on the board rather than judgements about
     /// what a worker might be doing, so neither depends on Queen being right
-    /// about the moment — which is what makes granting her this safe.
+    /// about the moment — which is what makes granting her this safe. Waiting
+    /// for that moment is Swarm's: refused outright, Queen had to catch it, and
+    /// shared work handed to the worker each time it rested meant she never
+    /// could.
     async fn sleep_worker(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
         let input = parse::<SleepWorkerInput>(arguments)?;
         if self.principal.role != WorkerRole::Queen {
@@ -2848,18 +2862,46 @@ impl AgentMcp {
         let profile = store
             .get_worker_profile(worker_id)
             .map_err(ApplicationError::Store)?;
-        let holds_active = store
+        let active = store
             .list_unfinished_tasks_assigned_to(worker_id)
             .map_err(ApplicationError::Store)?
             .into_iter()
-            .any(|task| {
+            .find(|task| {
                 task.assigned_worker_id == Some(worker_id) && task.state == TaskState::Active
             });
-        if holds_active {
-            return Err(ApplicationError::Refused(format!(
-                "{} still holds Active work, so it is mid-sentence. Move that task out of flight first.",
-                profile.name
-            )));
+        // Recorded before the session ends, so no wake read in that moment
+        // starts it again, and so a worker still busy takes no shared work
+        // from here on (ADR 0295).
+        let recorded = store
+            .put_worker_to_sleep(
+                worker_id,
+                swarm_persistence::SleepBy::Queen,
+                Some(reason),
+                crate::unix_timestamp(),
+            )
+            .map_err(ApplicationError::Store)?;
+        let stays_asleep = if recorded {
+            "It stays asleep until you wake it with swarm_start_worker or by assigning it Ready work, or the operator presses Start. No message that waits for it, no card's answer and no shared work starts it."
+        } else {
+            "It has autostart on, so Swarm starts it again by itself. Only the operator turns autostart off."
+        };
+        if let Some(active) = active {
+            if !recorded {
+                return Err(ApplicationError::Refused(format!(
+                    "{} still holds Active work, so it is mid-sentence, and it has autostart on, so Swarm cannot hold it asleep afterwards. Move that task out of flight first.",
+                    profile.name
+                )));
+            }
+            self.changed.notify_waiters();
+            return structured(json!({
+                "worker_id": input.worker_id,
+                "asleep": false,
+                "standing_down": true,
+                "note": format!(
+                    "{} still holds Active work, \"{}\" ({}), so it is not stopped mid-sentence. Swarm hands it no shared work from now on, and ends its session once that task leaves Active, no command card it filed is waiting or running, and its terminal is resting. {stays_asleep} swarm_list_workers shows it as standing_down until then.",
+                    profile.name, active.title, active.id
+                ),
+            }));
         }
         // The reason travels with the session that ends, which is where a
         // reader looking at a resting worker will go. Not the refusal ledger:
@@ -2871,7 +2913,7 @@ impl AgentMcp {
         structured(json!({
             "worker_id": input.worker_id,
             "asleep": true,
-            "note": "Its Ready work stays assigned and is wakeable by assigning it again.",
+            "note": format!("Its Ready work stays assigned. {stays_asleep}"),
         }))
     }
 
@@ -2924,6 +2966,11 @@ impl AgentMcp {
         }
 
         let already_running = profile.active_session_id.is_some();
+        // Queen starting a worker wakes one she or the operator put to sleep,
+        // and calls off a stand-down still waiting (ADR 0295).
+        let slept = store
+            .end_worker_sleep(worker_id)
+            .map_err(ApplicationError::Store)?;
         // The default geometry, as the operator's Start button uses when the
         // browser has not measured one yet. The first attached viewport
         // re-fits it, so this decides nothing lasting.
@@ -2941,10 +2988,10 @@ impl AgentMcp {
             // Already running is success, and saying which it was stops a
             // caller reading "running: true" as proof it caused something.
             "already_running": already_running,
-            "note": if already_running {
-                "That worker already had a session; nothing was started. Assign its Ready work as usual."
-            } else {
-                "Started. Assign its Ready work now — the briefing has somewhere to land."
+            "note": match (already_running, slept) {
+                (true, true) => "That worker already had a session, so nothing was started, and it is no longer being stood down. It takes shared work again. Assign its Ready work as usual.",
+                (true, false) => "That worker already had a session; nothing was started. Assign its Ready work as usual.",
+                (false, _) => "Started. Assign its Ready work now — the briefing has somewhere to land.",
             },
         }))
     }
@@ -3435,16 +3482,27 @@ impl AgentMcp {
         // So the response says what it actually knows — that the message is
         // queued — and names the one place the answer is live.
         let reachable = self.tasks.store().recipient_has_open_session(recipient)?;
-        let next = match (&message.held_behind, reachable) {
-            (_, false) => "Recorded, and NOTHING CAN DELIVER IT. That worker has no open session, so it is excluded from delivery outright rather than waiting in a queue — it will not arrive late, it will not arrive at all until a session starts. Start that worker, or reach them another way.".to_owned(),
+        // A worker put to sleep is not woken for this, so say what does wake
+        // it, where Queen is looking when she sends (ADR 0295).
+        let asleep = if reachable {
+            None
+        } else {
+            self.tasks.store().worker_sleep(worker_id)?
+        };
+        let next = match (&message.held_behind, reachable, &asleep) {
+            (_, false, Some(sleep)) => format!(
+                "Recorded, and it waits. {}. It arrives once it is woken.",
+                sleep.held_because()
+            ),
+            (_, false, None) => "Recorded, and NOTHING CAN DELIVER IT. That worker has no open session, so it is excluded from delivery outright rather than waiting in a queue — it will not arrive late, it will not arrive at all until a session starts. Start that worker, or reach them another way.".to_owned(),
             // ⚠️ SAID AT SEND TIME, because a day of silence is what this
             // replaced: four messages waited behind another Active task and
             // nothing anywhere named it (ADR 0067).
-            (Some(holder), true) => format!(
+            (Some(holder), true, _) => format!(
                 "Queued and HELD: that worker is Active on another task, \"{}\" ({}), and gets messages about its other tasks only between tasks. It arrives once that task leaves Active. Nothing failed, and resending will not speed it up. If it cannot wait, ask on that Active task instead, or ask the operator.",
                 holder.title, holder.task_id
             ),
-            (None, true) => "Queued, NOT delivered — this returns before delivery, so it is never delivered at this point. It reaches that worker when its terminal is next resting, rather than interrupting a turn. To find out whether it landed, read swarm_read_task_history: the message carries a delivered_at once it arrives, and that is the only live answer.".to_owned(),
+            (None, true, _) => "Queued, NOT delivered — this returns before delivery, so it is never delivered at this point. It reaches that worker when its terminal is next resting, rather than interrupting a turn. To find out whether it landed, read swarm_read_task_history: the message carries a delivered_at once it arrives, and that is the only live answer.".to_owned(),
         };
         // ⚠️ NEWS HANDS NOTHING BACK (ADR 0135). Queen answered a worker's
         // reply to a returned review with "it stays with you" in a message, and
@@ -7434,7 +7492,7 @@ fn reload_app_tool() -> Tool {
 fn start_worker_tool() -> Tool {
     tool(
         "swarm_start_worker",
-        "Queen only: explicitly start a stopped worker with a reason, preserving its assigned task state and provider. Do not move Active, Blocked or Review work to Ready just to wake its worker. Ready assignment may independently queue a guarded wake; inspect current state before repeating it. Running workers are not restarted by this tool. Startup requires current machine capacity and provider eligibility; experimental providers are refused during Night Watch. A policy hold is not permission to change provider or bypass the hold. Use swarm_sleep_worker for a deliberate stand-down. A spare worker, any worker of a repository after its oldest, starts only when its repository's queue head has waited Ready two hours, no order in force says no spare workers, and the plan's weekly usage is under the operator's limit; otherwise the start is refused with the reason. A repository's oldest worker is its main worker and is never held this way.",
+        "Queen only: explicitly start a stopped worker with a reason, preserving its assigned task state and provider. Do not move Active, Blocked or Review work to Ready just to wake its worker. Ready assignment may independently queue a guarded wake; inspect current state before repeating it. Running workers are not restarted by this tool. It wakes a worker you or the operator put to sleep, and calls off a stand-down still waiting on a running one. Startup requires current machine capacity and provider eligibility; experimental providers are refused during Night Watch. A policy hold is not permission to change provider or bypass the hold. Use swarm_sleep_worker for a deliberate stand-down. A spare worker, any worker of a repository after its oldest, starts only when its repository's queue head has waited Ready two hours, no order in force says no spare workers, and the plan's weekly usage is under the operator's limit; otherwise the start is refused with the reason. A repository's oldest worker is its main worker and is never held this way.",
         &json!({
             "type": "object",
             "properties": {
@@ -7456,7 +7514,7 @@ fn start_worker_tool() -> Tool {
 fn sleep_worker_tool() -> Tool {
     tool(
         "swarm_sleep_worker",
-        "Queen only: stand a worker down when it has nothing to do. The counterpart to waking, which has no tool of its own — assigning Ready work to a sleeping worker queues a guarded wake, and this is how one goes back. Refused while the worker holds Active work: that is a state query on the board, not a judgement about the moment, so it does not depend on you being right about what the worker is doing. Its Ready work stays assigned to it and remains wakeable by assignment; only the live session ends. Say why in the reason — it is recorded, and a worker that is simply gone with no explanation is the failure this fleet keeps rediscovering.",
+        "Queen only: stand a worker down when it has nothing to do. The counterpart to waking: assigning Ready work to a sleeping worker queues a guarded wake, and so does swarm_start_worker. It stays asleep until you wake it one of those ways or the operator presses Start: no message that waits for it, no card's answer and no shared work starts it again. While it holds Active work it is not stopped mid-sentence: the answer says standing_down, Swarm hands it no shared work from then, and Swarm ends its session once that task leaves Active, no command card it filed is waiting or running, and its terminal is resting. That is a state query on the board, not a judgement about the moment, so it does not depend on you being right about what the worker is doing. Its Ready work stays assigned to it; only the live session ends. A worker with autostart on is started again by Swarm, so it is not held asleep, and while it holds Active work this is refused. Say why in the reason — it is recorded, and a worker that is simply gone with no explanation is the failure this fleet keeps rediscovering.",
         &json!({
             "type": "object",
             "properties": {
@@ -7821,7 +7879,7 @@ fn record_operator_word_tool() -> Tool {
 fn list_workers_tool() -> Tool {
     tool(
         "swarm_list_workers",
-        "Queen only: list stable worker profiles, operator-reviewed routing descriptions, repository workspaces, and active session bindings before assigning work. `permission_prompt` names the prompt a worker stands at, and since when: it does nothing until the operator answers, or until Swarm answers no at `swarm_answers_no_at`. `operator_word` marks a worker whose word the operator made count as theirs to you. A field that is not there is empty or false; a worker with no active_session_id is not running.",
+        "Queen only: list stable worker profiles, operator-reviewed routing descriptions, repository workspaces, and active session bindings before assigning work. `asleep` marks a worker you or the operator put to sleep: who, why, since when, `standing_down` while it still runs, and `waiting_messages`, the messages to it that reach it only once it is woken. `permission_prompt` names the prompt a worker stands at, and since when: it does nothing until the operator answers, or until Swarm answers no at `swarm_answers_no_at`. `operator_word` marks a worker whose word the operator made count as theirs to you. A field that is not there is empty or false; a worker with no active_session_id is not running.",
         &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         true,
     )
@@ -9381,11 +9439,13 @@ mod tests {
         );
     }
 
-    /// Queen cannot stand down a worker that holds Active work, and Active
-    /// is the only state that stops her. The check reads only that worker's
-    /// unfinished tasks (ADR 0137), so both directions are pinned here.
+    /// Queen cannot stop a worker that holds Active work mid-sentence, and
+    /// Active is the only state that stops her. The check reads only that
+    /// worker's unfinished tasks (ADR 0137), so both directions are pinned
+    /// here. Asked while it is Active, the stand-down is recorded instead and
+    /// waits for Swarm to end the session (ADR 0295).
     #[tokio::test]
-    async fn sleeping_a_worker_is_refused_only_while_it_holds_active_work() {
+    async fn sleeping_a_busy_worker_records_its_stand_down_and_stops_only_a_free_one() {
         let (bridge, store, queen_id, worker_id, _directory) = setup();
         let session = swarm_domain::WorkerSessionId::new();
         store.bind_worker_session(worker_id, session).unwrap();
@@ -9405,18 +9465,32 @@ mod tests {
             )
         };
 
-        let refused = sleep().await;
-        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let recorded = sleep().await;
+        assert_eq!(recorded["result"]["isError"], false, "{recorded}");
+        let answer = &recorded["result"]["structuredContent"];
+        assert_eq!(answer["asleep"], false, "{recorded}");
+        assert_eq!(answer["standing_down"], true, "{recorded}");
         assert!(
-            refused.to_string().contains("still holds Active work"),
-            "{refused}"
+            answer["note"].as_str().unwrap().contains("Mid-sentence"),
+            "names the task it waits for: {recorded}"
         );
+        assert_eq!(
+            store
+                .get_worker_profile(worker_id)
+                .unwrap()
+                .active_session_id,
+            Some(session),
+            "not stopped mid-sentence"
+        );
+        let sleep_record = store.worker_sleep(worker_id).unwrap().unwrap();
+        assert!(sleep_record.standing_down);
+        assert_eq!(sleep_record.reason.as_deref(), Some("Nothing left to do."));
 
         store.transition_task(task.id, TaskState::Review).unwrap();
         let after = sleep().await;
         assert!(
-            !after.to_string().contains("still holds Active work"),
-            "{after}"
+            !after.to_string().contains("standing_down"),
+            "with nothing Active it is stopped at once: {after}"
         );
     }
 

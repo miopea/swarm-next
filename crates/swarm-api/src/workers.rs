@@ -2010,6 +2010,11 @@ pub(super) async fn start_worker(
     authorize(&state, &headers)?;
     require_valid_size(request.rows, request.columns)?;
     let worker_id = parse_worker_id(&worker_id)?;
+    // The operator pressing Start wakes a worker Queen or they put to sleep
+    // (ADR 0295).
+    task_store(&state)?
+        .end_worker_sleep(worker_id)
+        .map_err(|error| task_store_error(&error))?;
     crate::worker_runtime::forget_worker_failure(&state, worker_id).await;
     state
         .worker_recovery_attempts
@@ -2064,6 +2069,17 @@ pub(super) async fn stop_worker(
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers)?;
     let worker_id = parse_worker_id(&worker_id)?;
+    // It stays asleep until Queen or the operator wakes it: no message that
+    // waits for it and no card's answer starts it again (ADR 0295). Recorded
+    // first, so a wake read in the same moment as the stop sees it.
+    task_store(&state)?
+        .put_worker_to_sleep(
+            worker_id,
+            swarm_persistence::SleepBy::Operator,
+            None,
+            unix_timestamp(),
+        )
+        .map_err(|error| task_store_error(&error))?;
     // The operator pressing Stop records no reason, and that is honest: an
     // absent reason means "not recorded" rather than a guess.
     let view = stand_worker_down(&state, worker_id, None).await?;

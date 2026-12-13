@@ -727,6 +727,9 @@ pub(crate) fn enqueue_queen_worker_wake(
         ],
     )? == 1;
     if changed {
+        // Queen assigning Ready work to a sleeping worker is her waking it, so
+        // a sleep she or the operator put it in ends here (ADR 0295).
+        crate::worker_sleeps::end_sleep_within(transaction, worker_id)?;
         insert_control_room_event(transaction, ControlRoomEventKind::WorkersChanged)?;
     }
     Ok(changed)

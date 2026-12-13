@@ -41,7 +41,9 @@ fn hold(
 }
 
 /// Why Swarm will not start `worker` now, or `None` when nothing holds it:
-/// it is a main worker, or a spare one every condition allows.
+/// nobody put it to sleep (ADR 0295), and it is a main worker or a spare one
+/// every condition allows. Queen's start and the operator's Start end a sleep
+/// before they ask.
 ///
 /// # Errors
 /// Returns the store's failure.
@@ -59,6 +61,12 @@ async fn start_refusal_at(
     worker: WorkerId,
     now: i64,
 ) -> Result<Option<String>, ApiError> {
+    if let Some(sleep) = store
+        .worker_sleep(worker)
+        .map_err(|error| task_store_error(&error))?
+    {
+        return Ok(Some(format!("{}.", sleep.held_because())));
+    }
     let Some(spare) = store
         .spare_worker(worker, now)
         .map_err(|error| task_store_error(&error))?
@@ -72,9 +80,10 @@ async fn start_refusal_at(
         .map(|reason| format!("{} is a spare worker: {reason}.", spare.name)))
 }
 
-/// The spare workers whose wakes this pass holds. Each held wake is recorded
-/// where Queen and the operator see it, saying why and who has the work
-/// instead; a wake no longer held is cleared.
+/// The workers whose wakes this pass holds: the spare workers Swarm holds,
+/// and the workers Queen or the operator put to sleep (ADR 0295). Each held
+/// wake is recorded where Queen and the operator see it, saying why; a wake
+/// no longer held is cleared.
 ///
 /// # Errors
 /// Returns the store's failure. The caller then wakes nobody this pass.
@@ -83,19 +92,30 @@ pub(crate) async fn held_this_pass(
     store: &TaskStore,
     now: i64,
 ) -> Result<Vec<WorkerId>, ApiError> {
-    let held = holds(state, store, now)
-        .await?
+    let mut held = store
+        .worker_sleeps()
+        .map_err(|error| task_store_error(&error))?
         .into_iter()
-        .map(|(spare, reason)| {
+        .filter(|sleep| !sleep.standing_down)
+        .map(|sleep| {
             (
-                spare.worker_id,
-                format!(
-                    "{} is a spare worker, so it is not woken for this work: {reason}. The work waits for it; assigning it to {} has it done sooner.",
-                    spare.name, spare.facts.main_worker
-                ),
+                sleep.worker_id,
+                format!("{}. The work waits for it.", sleep.held_because()),
             )
         })
         .collect::<Vec<_>>();
+    for (spare, reason) in holds(state, store, now).await? {
+        if held.iter().any(|(worker, _)| *worker == spare.worker_id) {
+            continue;
+        }
+        held.push((
+            spare.worker_id,
+            format!(
+                "{} is a spare worker, so it is not woken for this work: {reason}. The work waits for it; assigning it to {} has it done sooner.",
+                spare.name, spare.facts.main_worker
+            ),
+        ));
+    }
     store
         .reconcile_held_spare_wakes(&held, now)
         .map_err(|error| task_store_error(&error))?;
@@ -795,6 +815,69 @@ mod tests {
         assert!(
             !petal.store.worker_revival_pending(petal.spare).unwrap(),
             "held: the message waits for its next run"
+        );
+    }
+
+    /// ADR 0295: a worker Queen put to sleep is not started by Swarm's own
+    /// wakes, though it is the main worker Swarm would otherwise always wake.
+    /// A revival recorded in the moment before the sleep, as happened when
+    /// one was recorded in the same second, does not bring it back; Queen's
+    /// start ending the sleep frees it again.
+    #[tokio::test]
+    async fn a_worker_put_to_sleep_is_held_until_queen_wakes_it() {
+        let petal = petal();
+        petal
+            .store
+            .record_worker_revival_intents(&[petal.main], unix_timestamp())
+            .unwrap();
+        assert!(
+            petal
+                .store
+                .put_worker_to_sleep(
+                    petal.main,
+                    swarm_persistence::SleepBy::Queen,
+                    Some("Under 15 shared tasks."),
+                    unix_timestamp(),
+                )
+                .unwrap()
+        );
+
+        let revived = crate::worker_runtime::revive_worker_process(
+            &petal.state,
+            petal.main,
+            swarm_terminal::TerminalSize::default(),
+        )
+        .await
+        .unwrap();
+        assert!(revived.is_none());
+        assert!(
+            !petal.store.worker_revival_pending(petal.main).unwrap(),
+            "the intent is cleared, not left to fire later"
+        );
+        let refusal = start_refusal(&petal.state, &petal.store, petal.main)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            refusal.contains("Petal is asleep. Queen put it to sleep at ")
+                && refusal.contains("Under 15 shared tasks."),
+            "{refusal}"
+        );
+        assert!(
+            held_this_pass(&petal.state, &petal.store, unix_timestamp())
+                .await
+                .unwrap()
+                .contains(&petal.main),
+            "a wake queued for its work before the sleep waits too"
+        );
+
+        assert!(petal.store.end_worker_sleep(petal.main).unwrap());
+        assert_eq!(
+            start_refusal(&petal.state, &petal.store, petal.main)
+                .await
+                .unwrap(),
+            None,
+            "a main worker nobody put to sleep is never held"
         );
     }
 }

@@ -342,7 +342,9 @@ impl TaskStore {
         waited_seconds: i64,
     ) -> Result<Vec<WorkerId>, TaskStoreError> {
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
+        // A worker Queen or the operator put to sleep is not woken for a
+        // message: it waits for them to wake it (ADR 0295).
+        let mut statement = connection.prepare(concat!(
             "SELECT DISTINCT w.id FROM worker_profiles w
              JOIN task_messages m ON m.recipient_worker_id = w.id
              JOIN task_message_deliveries d ON d.message_id = m.id
@@ -352,8 +354,10 @@ impl TaskStore {
                AND d.superseded = 0
                AND m.created_at + ?2 <= ?1
                AND NOT EXISTS(SELECT 1 FROM worker_sessions s
-                   WHERE s.worker_id = w.id AND s.ended_at IS NULL)",
-        )?;
+                   WHERE s.worker_id = w.id AND s.ended_at IS NULL)
+               AND ",
+            crate::worker_sleeps::not_put_to_sleep!("w.id"),
+        ))?;
         let rows =
             statement.query_map(params![now, waited_seconds], |row| row.get::<_, String>(0))?;
         let mut owed = Vec::new();
