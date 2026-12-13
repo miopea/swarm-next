@@ -331,7 +331,8 @@ pub use fleet_version::{FleetVersionReport, HiveVersionStanding};
 pub use hive_capability::{StoredHiveCapability, verify_hive_capability_update};
 pub use queen_recovery::{RepeatedRecovery, StandingRecoveryCheck};
 pub use queen_review::{
-    MAX_UNASKED_STILL_SECONDS, RepeatedReview, UnaskedStalledWork, UnroutedReadyWork,
+    MAX_UNASKED_STILL_SECONDS, RepeatedReview, StandingQueenHold, UnaskedStalledWork,
+    UnroutedReadyWork,
 };
 pub use worker_recovery::WorkerRecoveryCircuit;
 use workers::CONNECTION_WORKSPACE;
