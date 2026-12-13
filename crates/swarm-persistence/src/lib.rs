@@ -148,6 +148,7 @@ mod task_prerequisites;
 mod task_read_links;
 mod task_splits;
 mod task_waits;
+mod worker_sleeps;
 pub use board_facts::TaskBoardFacts;
 pub use coordinator::{
     AUTOMATIC_WAKE_BATCH_LIMIT, AssignedReadyWorkNotStartedCandidate, BackgroundWorkReading,
@@ -263,6 +264,7 @@ pub use operator_statements::{OperatorStatementError, VerifiedOperatorStatement}
 pub use operator_submissions::{AuthoredOperatorSubmission, OperatorSubmissionIndexEntry};
 pub use review_answers::ReturnedReviewRequest;
 pub use spare_workers::{REFUSAL_SPARE_WAKE_HELD, SpareWorker};
+pub use worker_sleeps::{DueStandDown, SleepBy, WorkerSleep};
 mod night_watch;
 pub use dogfood_evidence::{EvidenceError, EvidenceWrite};
 mod passkeys;
@@ -694,7 +696,9 @@ const RELEASE_HOLDS_SCHEMA_MARKER: i64 = 267;
 const COMMAND_RUNS_SCHEMA_MARKER: i64 = 268;
 /// The date a parked task's release waits for (ADR 0293).
 const RELEASE_DATES_SCHEMA_MARKER: i64 = 269;
-const CURRENT_SCHEMA_VERSION: i64 = RELEASE_DATES_SCHEMA_MARKER;
+/// The workers Queen or the operator put to sleep (ADR 0295).
+const WORKER_SLEEPS_SCHEMA_MARKER: i64 = 270;
+const CURRENT_SCHEMA_VERSION: i64 = WORKER_SLEEPS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5768,6 +5772,10 @@ fn migrate_daily_notice_schema_steps(
     if schema_version < RELEASE_DATES_SCHEMA_MARKER {
         // Empty: a date a release waited for was only in words before this step.
         crate::release_holds::migrate_release_dates(transaction, RELEASE_DATES_SCHEMA_MARKER)?;
+    }
+    if schema_version < WORKER_SLEEPS_SCHEMA_MARKER {
+        // Empty: a sleep was only a session's ended reason before this step.
+        crate::worker_sleeps::migrate_worker_sleeps(transaction, WORKER_SLEEPS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12830,6 +12838,14 @@ mod tests {
             undo_sql: "DROP TABLE release_dates;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'release_dates')",
+        },
+        // The workers Queen or the operator put to sleep (ADR 0295).
+        SchemaStep {
+            table: "worker_sleeps",
+            artifact: "",
+            undo_sql: "DROP TABLE worker_sleeps;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'worker_sleeps')",
         },
     ];
 

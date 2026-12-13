@@ -1166,8 +1166,9 @@ impl FreeWorker {
     }
 }
 
-/// The resting workers of each shared repository that hold no Active task and
-/// have been briefed on none they have yet to start.
+/// The resting workers of each shared repository that hold no Active task,
+/// have been briefed on none they have yet to start, and are not being stood
+/// down.
 ///
 /// ⚠️ A BRIEFED TASK IS TAKEN, though it still reads Ready. Handing its worker
 /// a second one would brief it twice before it started either.
@@ -1189,6 +1190,9 @@ fn free_workers(
          JOIN worker_sessions live ON live.worker_id = profile.id AND live.ended_at IS NULL
          WHERE ",
         sharer!("profile"),
+        // A worker being stood down takes no new work (ADR 0295).
+        " AND ",
+        crate::worker_sleeps::not_put_to_sleep!("profile.id"),
         " AND (NOT ?2 OR profile.provider IN (?3, ?4))
            AND NOT EXISTS (SELECT 1 FROM worker_engagements engagement
                WHERE engagement.worker_id = profile.id AND engagement.expires_at > ?1)

@@ -193,8 +193,9 @@ pub(super) async fn resolve_decision(
     // so the durable reply does not sit indefinitely behind a sleeping process.
     // A failed wake remains visible on the worker and the queued reply stays
     // durable for a later retry; the recorded operator decision is never lost.
-    // A spare worker Swarm holds is not woken for it: the answer waits for its
-    // next run (ADR 0252).
+    // A spare worker Swarm holds, or one Queen or the operator put to sleep,
+    // is not woken for it: the answer waits for its next run (ADR 0252,
+    // ADR 0295).
     match worker_runtime::wake_for_answer(
         &state,
         resolved.requesting_worker_id,
@@ -207,7 +208,7 @@ pub(super) async fn resolve_decision(
             decision_id = %decision_id,
             worker_id = %resolved.requesting_worker_id,
             reason,
-            "a card's answer waits for a spare worker Swarm does not wake"
+            "a card's answer waits for a worker Swarm does not wake"
         ),
         Err(error) => {
             state
