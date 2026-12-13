@@ -159,8 +159,8 @@ pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind
 pub use ready_routing::ReadyRouting;
 pub use set_aside::ComesBack;
 pub use shared_tasks::{
-    MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker, SharedWorkPass,
-    TaskPin, TaskRouteMarks, TaskRouting, repository_label,
+    HandOverStart, MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker,
+    SharedWorkPass, TaskPin, TaskRouteMarks, TaskRouting, repository_label,
 };
 pub use task_dispatches::{DispatchHold, HeldTaskDispatch};
 pub use task_outcomes::{
@@ -1235,6 +1235,13 @@ pub enum TaskStoreError {
         "this task was already completed {seconds_ago}s ago by {closed_by}, so this note was not attached to it. The work is closed rather than blocked, and nothing is wrong. Evidence can still be recorded against a closed task with swarm_record_deployment; a handoff note cannot, so anything you still hold needs a durable home of its own."
     )]
     TaskAlreadyCompleted { seconds_ago: i64, closed_by: String },
+    /// A worker moving to Active work Swarm started for it when its brief
+    /// landed (ADR 0287). "task cannot move from active to active" would read
+    /// as a fault to a worker that was only doing what its routing asks.
+    #[error(
+        "Swarm moved this task to Active {seconds_ago}s ago, when its brief reached you, so it is already yours and in progress. Nothing is wrong. To leave a note on picking it up, use swarm_record_task_note."
+    )]
+    StartedOnDelivery { seconds_ago: i64 },
     #[error("completed tasks cannot be assigned")]
     CompletedTask,
     #[error("work in progress must be stopped or completed before it can be removed")]
@@ -3761,6 +3768,12 @@ impl TaskStore {
                     closed_by,
                 });
             }
+            if current == TaskState::Active
+                && target == TaskState::Active
+                && let Some(seconds_ago) = started_on_delivery(&transaction, id)?
+            {
+                return Err(TaskStoreError::StartedOnDelivery { seconds_ago });
+            }
             return Err(TaskStoreError::InvalidTransition {
                 from: current,
                 to: target,
@@ -4126,6 +4139,31 @@ fn completion_provenance(
                 let actor: Option<String> = row.get(2)?;
                 Ok((seconds, describe_actor(&kind, actor.as_deref())))
             },
+        )
+        .optional()?)
+}
+
+/// How long ago Swarm started this handed-over task on delivery, when that is
+/// how its current Active spell began (ADR 0287).
+fn started_on_delivery(
+    transaction: &rusqlite::Transaction<'_>,
+    id: TaskId,
+) -> Result<Option<i64>, TaskStoreError> {
+    Ok(transaction
+        .query_row(
+            "SELECT MAX(0, unixepoch() - started.occurred_at)
+             FROM task_activity started
+             JOIN tasks t ON t.id = started.task_id
+             WHERE started.task_id = ?1 AND started.kind = 'state_changed'
+               AND started.to_state = 'active' AND started.actor_kind = 'system'
+               AND started.sequence = (SELECT max(latest.sequence) FROM task_activity latest
+                   WHERE latest.task_id = ?1 AND latest.kind = 'state_changed')
+               AND EXISTS (SELECT 1 FROM task_routes route
+                   WHERE route.task_id = ?1 AND route.route = 'handed_over'
+                     AND route.worker_id = t.assigned_worker_id
+                     AND route.activity_sequence < started.sequence)",
+            [id.to_string()],
+            |row| row.get(0),
         )
         .optional()?)
 }

@@ -28,6 +28,11 @@ else the release carries.
   holds, such as "Shared: 63 ready · 7 waiting", so a worker's own "ready" no
   longer reads like a second copy of the shared one. Hovering over a worker's
   own Ready work says why it is kept for that worker.
+- A task Swarm hands a worker from its repository's shared work is set Active
+  the moment its brief reaches that worker. Before, the worker had to move it
+  itself, and one that started without doing so showed "Working with no task
+  Active", with its task free to go to a second worker. A brief that fails to
+  arrive leaves the task Ready, so nothing is Active with nobody on it.
 
 ## 1.34.0
 

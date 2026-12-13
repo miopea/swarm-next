@@ -223,3 +223,8 @@ Why: the untouched backlog includes a sequenced chain of tasks whose order and
 context sit with one worker. Sharing it at ship time would hand those tasks to
 whoever is free. After this ships, Queen re-shares the ones she chooses by
 assigning them again without a pin, so the drain is under her hand.
+
+## Amended 2026-12-13
+
+A hand-over is no longer Ready work its worker starts. When its brief is
+confirmed delivered, Swarm moves it to Active itself (ADR 0287).

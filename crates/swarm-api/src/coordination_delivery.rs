@@ -2408,12 +2408,20 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
              one answers the same question; verify at source with swarm_list_decisions."
         )
     };
+    // Swarm starts shared work it handed over as this brief lands (ADR 0287).
+    // A worker told to go Active on pickup would otherwise try a move already
+    // made, and read the refusal as something wrong.
+    let started = if delivery.handed_over {
+        " Swarm moves it to Active as this reaches you, so do not move it yourself."
+    } else {
+        ""
+    };
     CoordinationMessage {
         cadence: if delivery.generation == 0 { Cadence::Immediate } else { Cadence::Cooled },
         busy: BusyPolicy::Wait,
         bytes: format!(
-            "[Swarm task {} assigned] {}.{}{}{}{}{}{} Call swarm_list_tasks now and work from its authoritative task details and linked evidence. If this task is on none of the listing's pages, stop; its assignment changed.\r",
-            delivery.task_id, title, instruction, set_aside, answer, ruling, requester, jira,
+            "[Swarm task {} assigned] {}.{}{}{}{}{}{}{} Call swarm_list_tasks now and work from its authoritative task details and linked evidence. If this task is on none of the listing's pages, stop; its assignment changed.\r",
+            delivery.task_id, title, started, instruction, set_aside, answer, ruling, requester, jira,
         )
         .into_bytes(),
         marker: delivery_marker(delivery.task_id),
@@ -5883,6 +5891,7 @@ mod tests {
                     jira_issue_key: None,
                     operator_wait_answer: None,
                     set_aside: None,
+                    handed_over: false,
                 };
                 let initial_cadence = task_dispatch_message(&dispatch).cadence;
                 for generation in [1, 2, i64::MAX] {
@@ -6008,6 +6017,7 @@ mod tests {
                     jira_issue_key: None,
                     operator_wait_answer: None,
                     set_aside: None,
+                    handed_over: false,
                 }),
             ),
             (
