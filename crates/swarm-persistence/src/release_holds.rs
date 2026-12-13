@@ -163,8 +163,9 @@ macro_rules! release_waits_for_a_task {
 }
 pub(crate) use release_waits_for_a_task;
 
-/// Whether the release of the task aliased `$task` waits for a date that has
-/// not come yet (ADR 0293). The pass that ends dates says when one has.
+/// Whether the release of the task aliased `$task` waits for a date the pass
+/// has not ended (ADR 0293): one still to come, or one that came while a task
+/// still held the same release.
 macro_rules! release_date_stands {
     ($task:literal) => {
         concat!(
@@ -175,6 +176,21 @@ macro_rules! release_date_stands {
     };
 }
 pub(crate) use release_date_stands;
+
+/// Whether the date in a `release_dates` row ends in the pass at `?1`: it has
+/// come, and no task still holds the same release. A date that comes first
+/// ends with that task's hold, so one notice names both (ADR 0293).
+macro_rules! date_ends {
+    () => {
+        concat!(
+            "release_dates.ended_at IS NULL AND release_dates.held_until <= ?1
+             AND NOT EXISTS(SELECT 1 FROM tasks parked
+                 WHERE parked.id = release_dates.task_id AND ",
+            release_waits_for_a_task!("parked"),
+            ")"
+        )
+    };
+}
 
 /// Whether the release of the task aliased `$task`, in Awaiting release, waits
 /// for work Queen named or for a date she gave (ADR 0280, ADR 0293). She has
@@ -429,10 +445,15 @@ impl TaskStore {
             [],
         )?;
         // The dates that have come end first, so what they held is told
-        // below, once, with any task it waited for too (ADR 0293).
+        // below, once, with any task it waited for too (ADR 0293). One that
+        // came while a task still holds the same release waits for that
+        // task's hold to end, and is told with it.
         let due = due_dates(&transaction, now)?;
         transaction.execute(
-            "UPDATE release_dates SET ended_at = ?1 WHERE ended_at IS NULL AND held_until <= ?1",
+            concat!(
+                "UPDATE release_dates SET ended_at = ?1 WHERE ",
+                date_ends!()
+            ),
             [now],
         )?;
         let mut all_ended = ended_holds(&transaction)?;
@@ -710,11 +731,13 @@ fn released_with(connection: &Connection, task: TaskId) -> Result<Vec<TaskId>, T
         .collect()
 }
 
-/// What the releases in the folder `workspace` wait for, as the operator's
-/// card says it: one line for each task, with its state and who has it.
+/// What the releases in the folder `workspace` wait for at `now`, as the
+/// operator's card says it: one line for each task, with its state and who
+/// has it, and each date still to come.
 pub(crate) fn what_releases_wait_for(
     connection: &Connection,
     workspace: &str,
+    now: i64,
 ) -> Result<Vec<String>, TaskStoreError> {
     Ok(connection
         .prepare(concat!(
@@ -746,11 +769,12 @@ pub(crate) fn what_releases_wait_for(
                     "SELECT DISTINCT release_date.held_until, release_date.reason
                      FROM tasks parked JOIN release_dates release_date
                        ON release_date.task_id = parked.id AND release_date.ended_at IS NULL
+                         AND release_date.held_until > ?2
                      WHERE parked.workspace = ?1 AND parked.state = 'awaiting_release'
                        AND parked.removed_at IS NULL
                      ORDER BY release_date.held_until",
                 )?
-                .query_map([workspace], |row| {
+                .query_map(params![workspace, now], |row| {
                     let (until, reason): (i64, String) = (row.get(0)?, row.get(1)?);
                     Ok(format!(
                         "the date {} ({})",
@@ -813,14 +837,14 @@ macro_rules! releaser_of_parked {
     };
 }
 
-/// The dates that have come and were not yet counted as ended, with who set
-/// each.
+/// The dates that end in this pass, with who set each.
 fn due_dates(connection: &Connection, now: i64) -> Result<Vec<(TaskId, HeldDate)>, TaskStoreError> {
     connection
-        .prepare(
-            "SELECT task_id, held_until, reason FROM release_dates
-             WHERE ended_at IS NULL AND held_until <= ?1 ORDER BY task_id",
-        )?
+        .prepare(concat!(
+            "SELECT task_id, held_until, reason FROM release_dates WHERE ",
+            date_ends!(),
+            " ORDER BY task_id"
+        ))?
         .query_map([now], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1452,6 +1476,63 @@ mod tests {
                 .body
                 .contains(") is completed. Nothing recorded holds it now.")
         );
+    }
+
+    /// A date that comes while a task still holds the same release is told
+    /// with that task's end, in its one notice. Until then nobody is told,
+    /// and the operator's card no longer lists the date as a wait.
+    #[test]
+    fn a_date_that_comes_while_a_task_holds_the_release_is_told_with_that_task() {
+        let hive = hive();
+        let (_, fern) = another_worker(&hive, "Fern", FERN);
+        let upgrade = needed(&hive, "Upgrade the database");
+        let swap = park(&hive, "The swap", PARKED);
+        hold(&hive, swap, upgrade, false).unwrap();
+        let until = LATE + 24 * 60 * 60;
+        hive.store
+            .hold_release_until(swap, Some(until), "go-live", &operator(), LATE)
+            .unwrap();
+        let workspace = hive.store.get_task(swap).unwrap().workspace;
+        let card_lists_the_date = |now| {
+            what_releases_wait_for(&hive.store.connection().unwrap(), &workspace, now)
+                .unwrap()
+                .iter()
+                .any(|line| line.starts_with("the date "))
+        };
+        assert!(card_lists_the_date(LATE), "a date still to come is a wait");
+
+        assert_eq!(
+            hive.store.end_release_holds(until).unwrap().ended,
+            0,
+            "the task still holds it"
+        );
+        assert!(swarm_messages(&hive, swap).is_empty());
+        assert!(!card_lists_the_date(until + 60), "the date has come");
+
+        finish(&hive, upgrade, fern);
+        assert_eq!(
+            hive.store.end_release_holds(until + 3_600).unwrap().ended,
+            1
+        );
+        let told = swarm_messages(&hive, swap);
+        assert_eq!(told.len(), 1);
+        assert!(
+            told[0]
+                .body
+                .contains("has come (go-live). \"Upgrade the database\" ("),
+            "{}",
+            told[0].body
+        );
+        assert!(
+            told[0]
+                .body
+                .contains(") is completed. Nothing recorded holds it now.")
+        );
+        assert_eq!(
+            hive.store.end_release_holds(until + 7_200).unwrap().ended,
+            0
+        );
+        assert_eq!(swarm_messages(&hive, swap).len(), 1, "told once");
     }
 
     /// Only parked work waits for a date, only Queen or the operator gives

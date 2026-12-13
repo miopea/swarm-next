@@ -53,8 +53,9 @@ or sent to Blocked. The numbers say no to both:
    no card for the operator (ADR 0281).
 4. **It ends on the day.** Swarm tells whoever releases the work once, as
    Swarm, naming the date and its source. When a task held the same release,
-   one notice says both, once both are over. The notice authorises nothing
-   (ADR 0180).
+   one notice says both, once both are over: a date that comes while that task
+   still holds the release ends with the task's hold, not before. The notice
+   authorises nothing (ADR 0180).
 5. **The wait for a release starts again then** (ADR 0280, decision 7).
 6. **A date lends nothing to the ranking.** A task the release waits for is
    ranked by all the release carries (ADR 0280, decision 4). A date has no
@@ -80,8 +81,8 @@ or sent to Blocked. The numbers say no to both:
 - Schema 269 adds one table. A date is dropped 30 days after its work shipped.
 - The two go-live parks of 2026-12-13 have no date until Queen gives them one
   with the new tool, once this is reloaded.
-- The operator's release card lists a standing date among what the releases
-  of its repository wait for.
+- The operator's release card lists a date still to come among what the
+  releases of its repository wait for.
 - Not done: the park answer still reads only task ids, and only 13 characters
   or more, so a note that names a card for the task it waits on is not asked
   about. An eight-character id cannot be told from a commit.
@@ -93,6 +94,9 @@ or sent to Blocked. The numbers say no to both:
   row, reminder or notice before the date, one notice on the day naming it,
   and the wait starting there.
 - `a_release_waiting_for_a_task_and_a_date_is_told_once_when_both_are_over`.
+- `a_date_that_comes_while_a_task_holds_the_release_is_told_with_that_task`:
+  nothing told on the day while the task holds it, the card no longer listing
+  the date, and one notice naming both when the task is done.
 - `only_queen_or_the_operator_gives_parked_work_a_date_within_range`.
 - `a_park_names_its_date_on_a_line_or_parks_nothing`: the line recorded with
   the move, a bad one refusing it, and the date kept across a second stay

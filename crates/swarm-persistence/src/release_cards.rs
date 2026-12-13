@@ -334,7 +334,11 @@ impl TaskStore {
                 slow_tail_measured: measured,
                 waiting,
                 held_for_operator: held_for_operator.remove(&workspace).unwrap_or_default(),
-                waits_for: crate::release_holds::what_releases_wait_for(&connection, &workspace)?,
+                waits_for: crate::release_holds::what_releases_wait_for(
+                    &connection,
+                    &workspace,
+                    now,
+                )?,
                 workspace,
             });
         }
