@@ -19,6 +19,16 @@ else the release carries.
 
 ## Next release
 
+### Fixes
+
+- A worker's card reads in one pass. Its own work says "23 waiting" instead of
+  blocked, scheduled and waiting on side by side, and hovering shows what each
+  task waits on: another task, a date or a person. The line below starts
+  "Shared:" and uses the same words for its repository's work that no worker
+  holds, such as "Shared: 63 ready · 7 waiting", so a worker's own "ready" no
+  longer reads like a second copy of the shared one. Hovering over a worker's
+  own Ready work says why it is kept for that worker.
+
 ## 1.34.0
 
 Ready work now goes out by what matters: urgent and broken work first, then

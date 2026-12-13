@@ -66,11 +66,58 @@ function rank(order: Task["state"][], state: Task["state"]): number {
 export type WorkerWork = {
   current?: Task;
   summary?: string;
+  /**
+   * The summary with what it folds, for its hover: why each waiting task
+   * waits, and, where the worker shares its repository, why its Ready work
+   * is its own.
+   */
+  detail?: string;
   /** Every open task this worker owns, including `current`. */
   openCount: number;
 };
 
-export function workerWork(tasks: Task[]): WorkerWork {
+/**
+ * Why a task that cannot start yet waits, in the words the card's hover uses.
+ * Blocked work says what its lane says (ADR 0240); work nobody has routed says
+ * so; anything else that cannot start names its state.
+ */
+function waitReason(task: Task): string {
+  switch (laneOf(task)) {
+    case "blocked": return "on another task";
+    case "scheduled": return "on a date";
+    case "waiting_on_others": return "on a person";
+    default: break;
+  }
+  if (task.state === "draft" || task.state === "ready") return "not yet routed";
+  return task.state === "awaiting_release" ? "awaiting release" : task.state === "review" ? "in review" : task.state;
+}
+
+const WAIT_ORDER = ["on another task", "on a date", "on a person", "not yet routed", "in review", "awaiting release"];
+
+/** "8 on another task · 8 on a date · 7 on a person": every task counted once. */
+function waitBreakdown(tasks: readonly Task[]): string {
+  const counts = new Map<string, number>();
+  tasks.forEach((task) => {
+    const reason = waitReason(task);
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  });
+  // A reason not in the order (a state added later) sorts last, never first.
+  const place = (reason: string) => {
+    const index = WAIT_ORDER.indexOf(reason);
+    return index === -1 ? WAIT_ORDER.length : index;
+  };
+  return [...counts]
+    .sort(([left], [right]) => place(left) - place(right))
+    .map(([reason, count]) => `${count} ${reason}`)
+    .join(" · ");
+}
+
+/**
+ * `sharesRepository`: the worker's Ready work is then only what stays with
+ * it (a task it started and set aside, one the operator gave it, or a Check
+ * only it can do), and its hover says so.
+ */
+export function workerWork(tasks: Task[], sharesRepository = false): WorkerWork {
   const open = tasks
     // Abandoned work is closed, exactly as completed work is. Counting it as
     // open inflates the badge with work nobody will ever do again.
@@ -87,25 +134,33 @@ export function workerWork(tasks: Task[]): WorkerWork {
     return stateOrder || compareInQueue(left, right) || left.created_at - right.created_at;
   })[0];
 
-  // Blocked counts the Blocked lane only; work waiting on a date reads as
-  // scheduled and work waiting on a person as waiting on, right after it
-  // (ADR 0210, ADR 0240).
-  const counts = new Map<string, number>();
-  open.forEach((task) => {
-    const key = laneOf(task) ?? task.state;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  });
+  // Every blocked task is one "waiting" count, whatever its lane; its hover
+  // says what each waits on (ADR 0240, amended 2026-12-13). Three lane words
+  // side by side read as three kinds of work, and "waiting on" beside the
+  // repository's "waiting" read as a fourth.
+  const counts = new Map<Task["state"], number>();
+  open.forEach((task) => counts.set(task.state, (counts.get(task.state) ?? 0) + 1));
+  const label = (state: Task["state"]) =>
+    state === "awaiting_release" ? "awaiting release" : state === "blocked" ? "waiting" : state;
   const summary = WORK_ORDER
-    .flatMap((state): string[] => (state === "blocked" ? ["blocked", "scheduled", "waiting_on_others"] : [state]))
-    .map((key) => {
-      const count = counts.get(key) ?? 0;
-      const label = key === "awaiting_release" ? "awaiting release" : key === "waiting_on_others" ? "waiting on" : key;
-      return count ? `${count} ${label}` : undefined;
+    .map((state) => {
+      const count = counts.get(state) ?? 0;
+      return count ? `${count} ${label(state)}` : undefined;
     })
     .filter(Boolean)
     .join(" · ");
 
-  return { current, summary, openCount: open.length };
+  const blocked = open.filter((task) => task.state === "blocked");
+  const ready = counts.get("ready") ?? 0;
+  const detail = [
+    `Open work: ${summary}.`,
+    blocked.length ? `${blocked.length} waiting: ${waitBreakdown(blocked)}.` : undefined,
+    sharesRepository && ready
+      ? `${ready} ready kept for this worker: started and set aside, given to it by you, or a Check only it can do. The rest of its repository's Ready work is on the Shared line.`
+      : undefined,
+  ].filter(Boolean).join(" ");
+
+  return { current, summary, detail, openCount: open.length };
 }
 
 /** The work of a worker's repository that no worker holds. */
@@ -114,6 +169,8 @@ export type SharedWork = {
   ready: number;
   /** Everything else with no worker: shared work that waits, and work Queen has not routed. */
   waiting: number;
+  /** What `waiting` waits on, in the words the worker's own hover uses. */
+  waitingDetail: string;
   /** The repository's folder name. */
   repository: string;
 };
@@ -135,6 +192,12 @@ export function sharedWork(worker: Worker, tasks: readonly Task[]): SharedWork |
   const unheld = tasks.filter((task) => isOpenTaskState(task.state) && !task.assigned_worker_id
     && (shared ? (task.shared?.repository ?? repositoryOf(task).key) === shared.repository : !task.shared && task.workspace === worker.workspace));
   if (unheld.length === 0) return undefined;
-  const ready = unheld.filter((task) => task.state === "ready" && task.shared).length;
-  return { ready, waiting: unheld.length - ready, repository: shared?.label ?? repositoryOf(unheld[0]).label };
+  const startable = (task: Task) => task.state === "ready" && Boolean(task.shared);
+  const waiting = unheld.filter((task) => !startable(task));
+  return {
+    ready: unheld.length - waiting.length,
+    waiting: waiting.length,
+    waitingDetail: waitBreakdown(waiting),
+    repository: shared?.label ?? repositoryOf(unheld[0]).label,
+  };
 }

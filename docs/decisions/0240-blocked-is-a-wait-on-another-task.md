@@ -76,3 +76,27 @@ tab that could not say what it waited on.
 - A member on an older release still counts Queen, operator and decision waits
   as Blocked in its pulse, until it takes this release.
 - `LaneWalker` and its 256-step limit are gone with the walk.
+
+## Amended 2026-12-13: the worker card counts every wait as one
+
+The board's tabs keep the three lanes. A worker's card in the worker list does
+not. It used to read "1 active · 1 review · 8 blocked · 8 scheduled · 7 waiting
+on · 1 ready" over "63 shared ready · 7 waiting, no worker". The operator found
+that "not clear, duplicate information". Three lane words side by side read as
+three kinds of work. "Waiting on" beside the repository's "waiting" read as a
+fourth. A worker's own "ready" read as a copy of the shared one.
+
+- The card counts every Blocked task as one "N waiting". Its hover gives the
+  lanes in words: "8 on another task · 8 on a date · 7 on a person". The
+  summary's other states are unchanged.
+- The repository's line starts "Shared:" and uses the same words: "Shared: 63
+  ready · 7 waiting". Its waiting hover is built the same way, and adds work
+  Queen has not routed. "No worker" goes from the card.
+- Where a worker shares its repository, the hover on its own Ready work says
+  why that work stays with it: it was started and set aside, the operator gave
+  it to that worker, or a Check needs what only that worker has.
+
+The operator chose a line on each card over a header above a repository's
+workers. They also chose one waiting count with its details on hover. The
+pulse and the board's counts are unchanged, and so is section 2's wording
+there.
