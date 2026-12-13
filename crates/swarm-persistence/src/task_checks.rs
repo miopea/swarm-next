@@ -1523,6 +1523,71 @@ mod tests {
         );
     }
 
+    /// Ordinary normal work, Ready since `days` ago.
+    fn older_work(store: &TaskStore, days: i64) -> TaskId {
+        let task = store
+            .create_task("Tidy the logs", "/projects/petal-1")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        let since = now(store) - days * 24 * 3600;
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = ?2 WHERE task_id = ?1 AND to_state = 'ready'",
+                rusqlite::params![task.id.to_string(), since],
+            )
+            .unwrap();
+        task.id
+    }
+
+    /// Each Ready task's place and reason, as the board shows them.
+    fn ready_order(store: &TaskStore) -> Vec<(TaskId, String)> {
+        crate::ready_order::rank_now(store, now(store));
+        store
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .filter(|task| task.state == TaskState::Ready)
+            .map(|task| (task.id, task.ready_order.unwrap().reason))
+            .collect()
+    }
+
+    /// ADR 0291: a Check whose time has come is due that day. It is handed out
+    /// ahead of ordinary work that has waited longer, and says it is a Check.
+    /// Moved to Ready before then, it is ordinary work.
+    #[test]
+    fn a_due_check_is_handed_out_ahead_of_older_ordinary_work() {
+        let (store, _, _, check) = started_check(25 * 3600);
+        store.resume_cleared_waits(now(&store)).unwrap();
+        let older = older_work(&store, 1);
+        let ranked = ready_order(&store);
+        assert_eq!(
+            ranked.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [check, older]
+        );
+        // Due an hour ago: today, or yesterday just after midnight.
+        let reason = &ranked[0].1;
+        assert!(
+            reason == "a Check due today" || reason.starts_with("a Check due since "),
+            "{reason}"
+        );
+        assert_eq!(ranked[1].1, "normal priority");
+
+        let (store, _, _, check) = started_check(3600);
+        store.transition_task(check, TaskState::Ready).unwrap();
+        let older = older_work(&store, 1);
+        let ranked = ready_order(&store);
+        assert_eq!(
+            ranked,
+            [
+                (older, "normal priority".to_owned()),
+                (check, "normal priority".to_owned())
+            ],
+            "a Check not yet due waits like any work"
+        );
+    }
+
     #[test]
     fn a_check_task_hands_in_its_result_only_when_due_and_against_its_bar() {
         let (store, _, _, check) = started_check(3600);

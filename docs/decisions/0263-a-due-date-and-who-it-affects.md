@@ -7,6 +7,8 @@
   put tasks in a line".
 - Amended by: ADR 0280. Merged work that waits for a task lends it its date too.
 - Amended by: ADR 0283. So does finished work in Review.
+- Amended by: ADR 0291. A Check whose time has come is due on the day it came
+  due, in the ranking alone.
 - Amends: ADR 0262, decisions 1, 3 and 4. It adds a step for due work and puts
   broken and security work in the urgent one.
 

@@ -31,6 +31,12 @@ else the release carries.
 
 ### Fixes
 
+- A Check that has come due now goes ahead of ordinary work in its
+  worker's line, so live fixes get proved the day they come due. Before,
+  a due Check ranked like any normal task, and in a busy repository it could
+  wait most of a day behind older work. Its place on the board reads "a
+  Check due today". Urgent work and work you put first still go before it.
+
 - A card's answer, such as Queen's grant of a command, no longer waits in a
   worker's prompt for you to press Enter when you open that worker's terminal
   just as Swarm types it. Swarm finds its own text still unsent there and
