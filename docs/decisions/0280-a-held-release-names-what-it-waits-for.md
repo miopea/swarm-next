@@ -1,7 +1,8 @@
 # 0280 — A held release names what it waits for
 
 - Status: Accepted; amended by ADR 0281 (held work raises no card to the
-  operator while its hold stands)
+  operator while its hold stands) and ADR 0293 (a held release can wait for a
+  date)
 - Date: 2026-12-12
 - Decided by: the builder, on a task Queen filed after one such wait was missed.
   The operator's standing words are "we are still seeing friction at the

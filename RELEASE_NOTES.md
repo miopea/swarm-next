@@ -21,6 +21,11 @@ else the release carries.
 
 ### New features
 
+- Queen can say that finished work ships only after a date someone set,
+  such as a launch. Until that date Swarm does not chase anyone about it, and
+  on the day it tells whoever releases the work. Before, the date was only in
+  her note, and nobody was told when it came.
+
 - Workers that share a repository no longer have to ask each other before a
   production write. A worker reading its own command card now also sees the
   card runs of its repository's other workers from the last day: each worker,

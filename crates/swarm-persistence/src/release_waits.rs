@@ -298,6 +298,19 @@ macro_rules! wait_restarted_during_stay {
             $wait,
             ".left_at)
               UNION ALL
+              -- The date it was held until, once it came (ADR 0293).
+              SELECT ended_date.ended_at FROM release_dates ended_date
+              WHERE ended_date.task_id = ",
+            $wait,
+            ".task_id AND ended_date.ended_at >= ",
+            $wait,
+            ".parked_at
+                AND (",
+            $wait,
+            ".left_at IS NULL OR ended_date.ended_at <= ",
+            $wait,
+            ".left_at)
+              UNION ALL
               SELECT COALESCE(answered.resolved_at, answered.withdrawn_at)
               FROM decision_requests answered
               WHERE (answered.id IN (SELECT decision_id FROM task_decision_membership

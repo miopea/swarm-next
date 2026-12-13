@@ -692,7 +692,9 @@ const PROMPT_PASSES_SCHEMA_MARKER: i64 = 266;
 const RELEASE_HOLDS_SCHEMA_MARKER: i64 = 267;
 /// When Swarm saw each command card's run over (ADR 0289).
 const COMMAND_RUNS_SCHEMA_MARKER: i64 = 268;
-const CURRENT_SCHEMA_VERSION: i64 = COMMAND_RUNS_SCHEMA_MARKER;
+/// The date a parked task's release waits for (ADR 0293).
+const RELEASE_DATES_SCHEMA_MARKER: i64 = 269;
+const CURRENT_SCHEMA_VERSION: i64 = RELEASE_DATES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -3781,6 +3783,14 @@ impl TaskStore {
         if current == TaskState::Ready && target == TaskState::Active {
             date_sources::ensure_start_date_reached(&transaction, id, actor, now)?;
         }
+        // A park's "Held until:" line is read before anything is written, so
+        // one written wrongly refuses the whole move (ADR 0293).
+        let release_date = if target == TaskState::AwaitingRelease {
+            swarm_domain::parse_release_date(note, now)
+                .map_err(|refused| TaskStoreError::InvalidTaskWait(refused.to_string()))?
+        } else {
+            None
+        };
         // A worker's date hold says who set the date (ADR 0223).
         if target == TaskState::Blocked {
             date_sources::ensure_date_source(
@@ -3972,6 +3982,18 @@ impl TaskStore {
         }
         if let Some(hold) = &parking.ships_after {
             release_holds::hold_in(&transaction, id, hold, actor, now)?;
+        }
+        if let Some(date) = &release_date {
+            release_holds::hold_until(
+                &transaction,
+                id,
+                date.until,
+                date.source
+                    .as_deref()
+                    .unwrap_or(release_holds::DATE_NAMED_AT_PARK),
+                actor,
+                now,
+            )?;
         }
         if target == TaskState::Blocked {
             task_waits::record_note_wait(
@@ -5739,6 +5761,10 @@ fn migrate_daily_notice_schema_steps(
     }
     if schema_version < COMMAND_RUNS_SCHEMA_MARKER {
         crate::command_runs::migrate_command_runs(transaction, COMMAND_RUNS_SCHEMA_MARKER)?;
+    }
+    if schema_version < RELEASE_DATES_SCHEMA_MARKER {
+        // Empty: a date a release waited for was only in words before this step.
+        crate::release_holds::migrate_release_dates(transaction, RELEASE_DATES_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12793,6 +12819,14 @@ mod tests {
                        ALTER TABLE decision_command_grants DROP COLUMN run_settled_at;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM pragma_table_info('decision_command_grants')
                 WHERE name = 'run_settled_at')",
+        },
+        // The date a parked task's release waits for (ADR 0293).
+        SchemaStep {
+            table: "release_dates",
+            artifact: "",
+            undo_sql: "DROP TABLE release_dates;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'release_dates')",
         },
     ];
 

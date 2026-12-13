@@ -11,10 +11,13 @@
 //!
 //! A hold ends by itself, when every task it names has shipped, has joined the
 //! same release, or will never finish. Whoever releases the work is told once.
+//!
+//! A release can also wait for a date, such as a launch (ADR 0293). That date
+//! holds it the same way, and ends on the day.
 
 use std::fmt::Write as _;
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use swarm_domain::{
     ControlRoomEventKind, NamedTask, TaskActivityActor, TaskId, TaskPrerequisiteError, TaskState,
     WorkerId, task_references, validate_task_prerequisite,
@@ -49,6 +52,27 @@ pub(crate) fn migrate_release_holds(
              ended_at INTEGER,
              PRIMARY KEY (task_id, needed_id),
              CHECK (task_id <> needed_id)
+         ) WITHOUT ROWID;",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
+pub(crate) fn migrate_release_dates(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS release_dates (
+             task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+             -- The release waits until this moment, in unix seconds.
+             held_until INTEGER NOT NULL,
+             -- Who set the date, or why it waits for it.
+             reason TEXT NOT NULL CHECK (length(CAST(reason AS BLOB)) BETWEEN 1 AND 2048),
+             actor_kind TEXT NOT NULL CHECK (actor_kind IN ('operator', 'worker')),
+             actor_id TEXT,
+             created_at INTEGER NOT NULL,
+             -- When the date came and Swarm stopped counting it as a hold.
+             ended_at INTEGER
          ) WITHOUT ROWID;",
     )?;
     transaction.pragma_update(None, "user_version", version)
@@ -121,9 +145,8 @@ macro_rules! release_hold_covers {
 pub(crate) use release_hold_covers;
 
 /// Whether the release of the task aliased `$task`, in Awaiting release, waits
-/// for work Queen named. She has said what it waits for, so nobody is asked
-/// why it has not shipped, and the named task's own limits chase it.
-macro_rules! release_is_held {
+/// for work Queen named. Its standing goes to that work (ADR 0280).
+macro_rules! release_waits_for_a_task {
     ($task:literal) => {
         concat!(
             "EXISTS(SELECT 1 FROM release_holds release_hold WHERE ",
@@ -138,20 +161,53 @@ macro_rules! release_is_held {
         )
     };
 }
+pub(crate) use release_waits_for_a_task;
+
+/// Whether the release of the task aliased `$task` waits for a date that has
+/// not come yet (ADR 0293). The pass that ends dates says when one has.
+macro_rules! release_date_stands {
+    ($task:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM release_dates release_date WHERE release_date.task_id = ",
+            $task,
+            ".id AND release_date.ended_at IS NULL)"
+        )
+    };
+}
+pub(crate) use release_date_stands;
+
+/// Whether the release of the task aliased `$task`, in Awaiting release, waits
+/// for work Queen named or for a date she gave (ADR 0280, ADR 0293). She has
+/// said what it waits for, so nobody is asked why it has not shipped, and the
+/// named task's own limits chase it.
+macro_rules! release_is_held {
+    ($task:literal) => {
+        concat!(
+            "(",
+            $crate::release_holds::release_waits_for_a_task!($task),
+            " OR ",
+            $crate::release_holds::release_date_stands!($task),
+            ")"
+        )
+    };
+}
 pub(crate) use release_is_held;
 
-/// When the last hold on the release of the task aliased `$task` ended, or
-/// NULL. Its wait for a release starts there.
+/// When the last hold on the release of the task aliased `$task` ended, a
+/// task or a date, or NULL. Its wait for a release starts there.
 macro_rules! release_hold_ended {
     ($task:literal) => {
         concat!(
-            "(SELECT max(ended_hold.ended_at) FROM release_holds ended_hold WHERE ",
+            "NULLIF(max(COALESCE((SELECT max(ended_hold.ended_at) FROM release_holds ended_hold WHERE ",
             $crate::release_holds::release_hold_covers!(
                 "ended_hold",
                 concat!($task, ".id"),
                 concat!($task, ".workspace")
             ),
-            ")"
+            "), 0), COALESCE((SELECT ended_date.ended_at FROM release_dates ended_date
+                 WHERE ended_date.task_id = ",
+            $task,
+            ".id), 0)), 0)"
         )
     };
 }
@@ -175,6 +231,9 @@ pub struct Parking<'a> {
     /// The unfinished task it ships after.
     pub ships_after: Option<ReleaseHold<'a>>,
 }
+
+/// What a release waits until when a park names it with no Source line.
+pub(crate) const DATE_NAMED_AT_PARK: &str = "named when it was parked";
 
 /// What telling the releasers of ended holds did.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -242,6 +301,61 @@ impl TaskStore {
         }
         transaction.commit()?;
         Ok(removed)
+    }
+
+    /// Records that the release of `task`, in Awaiting release, waits until
+    /// `until` (ADR 0293), or takes the date back when `until` is None.
+    /// Whether anything changed.
+    ///
+    /// # Errors
+    /// Refuses anyone but Queen and the operator, a task that is not in
+    /// Awaiting release, a time not between an hour and 30 days ahead, and an
+    /// empty or oversized reason.
+    pub fn hold_release_until(
+        &self,
+        task: TaskId,
+        until: Option<i64>,
+        reason: &str,
+        actor: &TaskActivityActor,
+        now: i64,
+    ) -> Result<bool, TaskStoreError> {
+        let reason = reason.trim();
+        if reason.is_empty() || reason.len() > MAX_RELEASE_DATE_REASON_BYTES {
+            return Err(TaskStoreError::InvalidTaskWait(format!(
+                "Say who set the date, or why the release waits for it, in 1 to \
+                 {MAX_RELEASE_DATE_REASON_BYTES} bytes."
+            )));
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        task_prerequisites::authorize(&transaction, actor)?;
+        let changed = if let Some(until) = until {
+            if !(swarm_domain::MIN_WAIT_SECONDS..=swarm_domain::MAX_WAIT_SECONDS)
+                .contains(&(until - now))
+            {
+                return Err(TaskStoreError::InvalidTaskWait(
+                    swarm_domain::ReleaseDateError::TimeOutOfRange.to_string(),
+                ));
+            }
+            hold_until(&transaction, task, until, reason, actor, now)?
+        } else {
+            let removed = transaction.execute(
+                "DELETE FROM release_dates WHERE task_id = ?1 AND ended_at IS NULL",
+                [task.to_string()],
+            )? > 0;
+            if removed {
+                note(
+                    &transaction,
+                    task,
+                    &format!("Its release no longer waits for a date. {reason}"),
+                    actor,
+                    now,
+                )?;
+            }
+            removed
+        };
+        transaction.commit()?;
+        Ok(changed)
     }
 
     /// The unfinished tasks `text` names by id that the release of `task` is
@@ -314,7 +428,23 @@ impl TaskStore {
             ),
             [],
         )?;
-        for ended in ended_holds(&transaction)? {
+        // The dates that have come end first, so what they held is told
+        // below, once, with any task it waited for too (ADR 0293).
+        let due = due_dates(&transaction, now)?;
+        transaction.execute(
+            "UPDATE release_dates SET ended_at = ?1 WHERE ended_at IS NULL AND held_until <= ?1",
+            [now],
+        )?;
+        let mut all_ended = ended_holds(&transaction)?;
+        for (task, date) in due {
+            if let Some(entry) = all_ended.iter_mut().find(|entry| entry.task == task) {
+                entry.date = Some(date);
+            } else if let Some(mut entry) = dated_release(&transaction, task)? {
+                entry.date = Some(date);
+                all_ended.push(entry);
+            }
+        }
+        for ended in all_ended {
             let task = ended.task;
             if let Some(releaser) = ended.releaser {
                 let body = ended.notice(&transaction)?;
@@ -328,6 +458,12 @@ impl TaskStore {
                 ) {
                     Ok(_) => {}
                     Err(TaskStoreError::TaskMessageQueueFull) => {
+                        // Its date stands until the next pass can tell it.
+                        transaction.execute(
+                            "UPDATE release_dates SET ended_at = NULL
+                             WHERE task_id = ?1 AND ended_at = ?2",
+                            params![task.to_string(), now],
+                        )?;
                         outcome.deferred += 1;
                         continue;
                     }
@@ -345,6 +481,13 @@ impl TaskStore {
             "DELETE FROM release_holds WHERE created_at < ?1
                AND COALESCE(ended_at, 0) < ?1
                AND NOT EXISTS(SELECT 1 FROM tasks parked WHERE parked.id = release_holds.task_id
+                   AND parked.state = 'awaiting_release' AND parked.removed_at IS NULL)",
+            [now - RELEASE_WAIT_WINDOW_SECONDS],
+        )?;
+        transaction.execute(
+            "DELETE FROM release_dates WHERE created_at < ?1
+               AND COALESCE(ended_at, 0) < ?1
+               AND NOT EXISTS(SELECT 1 FROM tasks parked WHERE parked.id = release_dates.task_id
                    AND parked.state = 'awaiting_release' AND parked.removed_at IS NULL)",
             [now - RELEASE_WAIT_WINDOW_SECONDS],
         )?;
@@ -439,6 +582,65 @@ pub(crate) fn hold_in(
     )
 }
 
+/// The longest reason a release date keeps.
+pub(crate) const MAX_RELEASE_DATE_REASON_BYTES: usize = 2048;
+
+/// Records that the release of `task` waits until `until` (ADR 0293). The
+/// caller has authorized `actor` and checked the time. Whether anything
+/// changed: the same date and reason again changes nothing.
+///
+/// # Errors
+/// Refuses a task that is not in Awaiting release.
+pub(crate) fn hold_until(
+    transaction: &Transaction<'_>,
+    task: TaskId,
+    until: i64,
+    reason: &str,
+    actor: &TaskActivityActor,
+    now: i64,
+) -> Result<bool, TaskStoreError> {
+    if task_prerequisites::local_task(transaction, task)? != TaskState::AwaitingRelease {
+        return Err(TaskPrerequisiteError::OnlyParkedWorkHoldsARelease.into());
+    }
+    let known: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM release_dates
+         WHERE task_id = ?1 AND held_until = ?2 AND reason = ?3 AND ended_at IS NULL)",
+        params![task.to_string(), until, reason],
+        |row| row.get(0),
+    )?;
+    if known {
+        return Ok(false);
+    }
+    transaction.execute(
+        "INSERT INTO release_dates
+             (task_id, held_until, reason, actor_kind, actor_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(task_id) DO UPDATE SET
+             held_until = excluded.held_until, reason = excluded.reason,
+             actor_kind = excluded.actor_kind, actor_id = excluded.actor_id,
+             created_at = excluded.created_at, ended_at = NULL",
+        params![
+            task.to_string(),
+            until,
+            reason,
+            actor.kind.to_string(),
+            actor.id,
+            now
+        ],
+    )?;
+    note(
+        transaction,
+        task,
+        &format!(
+            "Its release waits until {}: {reason}",
+            swarm_domain::format_rfc3339_seconds(until)
+        ),
+        actor,
+        now,
+    )?;
+    Ok(true)
+}
+
 /// Drops what an earlier stay waited for and no longer does, as the task is
 /// parked again. Whoever parks it knows; nobody is told.
 pub(crate) fn begin_stay(transaction: &Transaction<'_>, task: TaskId) -> rusqlite::Result<()> {
@@ -447,6 +649,10 @@ pub(crate) fn begin_stay(transaction: &Transaction<'_>, task: TaskId) -> rusqlit
             "DELETE FROM release_holds WHERE task_id = ?1 AND NOT ",
             release_hold_stands!("release_holds")
         ),
+        [task.to_string()],
+    )?;
+    transaction.execute(
+        "DELETE FROM release_dates WHERE task_id = ?1 AND ended_at IS NOT NULL",
         [task.to_string()],
     )?;
     Ok(())
@@ -532,7 +738,29 @@ pub(crate) fn what_releases_wait_for(
                 worker.map_or(String::new(), |name| format!(", with {name}"))
             ))
         })?
-        .collect::<Result<_, _>>()?)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .chain(
+            connection
+                .prepare(
+                    "SELECT DISTINCT release_date.held_until, release_date.reason
+                     FROM tasks parked JOIN release_dates release_date
+                       ON release_date.task_id = parked.id AND release_date.ended_at IS NULL
+                     WHERE parked.workspace = ?1 AND parked.state = 'awaiting_release'
+                       AND parked.removed_at IS NULL
+                     ORDER BY release_date.held_until",
+                )?
+                .query_map([workspace], |row| {
+                    let (until, reason): (i64, String) = (row.get(0)?, row.get(1)?);
+                    Ok(format!(
+                        "the date {} ({})",
+                        swarm_domain::format_rfc3339_seconds(until),
+                        excerpt(&reason, MAX_TITLE_CHARS)
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+        .collect())
 }
 
 /// One parked task whose holds have all ended.
@@ -545,6 +773,14 @@ struct Ended {
     whole_release: bool,
     workspace: String,
     needed: Vec<Needed>,
+    /// The date it waited for, when that came in this pass (ADR 0293).
+    date: Option<HeldDate>,
+}
+
+/// A date a release waited for, and who set it.
+struct HeldDate {
+    until: i64,
+    reason: String,
 }
 
 struct Needed {
@@ -556,6 +792,78 @@ struct Needed {
     arrived: bool,
 }
 
+/// Whoever releases the task aliased `parked`, as `releaser`: the worker Queen
+/// named, or its assignee, or the main worker in a spare worker's place
+/// (ADR 0252).
+macro_rules! releaser_of_parked {
+    () => {
+        concat!(
+            " LEFT JOIN task_releasers named ON named.task_id = parked.id
+              LEFT JOIN worker_profiles named_worker
+                ON named_worker.id = named.worker_id AND named_worker.archived_at IS NULL
+              LEFT JOIN worker_profiles chosen
+                ON chosen.id = COALESCE(named_worker.id, parked.assigned_worker_id)
+              LEFT JOIN worker_profiles releaser
+                ON releaser.id = CASE WHEN ",
+            spare!("chosen"),
+            " THEN ",
+            main_of!("chosen"),
+            " ELSE chosen.id END"
+        )
+    };
+}
+
+/// The dates that have come and were not yet counted as ended, with who set
+/// each.
+fn due_dates(connection: &Connection, now: i64) -> Result<Vec<(TaskId, HeldDate)>, TaskStoreError> {
+    connection
+        .prepare(
+            "SELECT task_id, held_until, reason FROM release_dates
+             WHERE ended_at IS NULL AND held_until <= ?1 ORDER BY task_id",
+        )?
+        .query_map([now], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|(task, until, reason)| Ok((parse_task_id(&task)?, HeldDate { until, reason })))
+        .collect()
+}
+
+/// A parked task whose date has come, when nothing else holds its release:
+/// who releases it, and where. None when it is no longer parked, or a task
+/// still holds it, whose own end tells.
+fn dated_release(connection: &Connection, task: TaskId) -> Result<Option<Ended>, TaskStoreError> {
+    let row: Option<(Option<String>, String)> = connection
+        .query_row(
+            concat!(
+                "SELECT releaser.id, parked.workspace FROM tasks parked",
+                releaser_of_parked!(),
+                " WHERE parked.id = ?1 AND parked.state = 'awaiting_release'
+                   AND parked.removed_at IS NULL AND NOT ",
+                release_is_held!("parked")
+            ),
+            [task.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    row.map(|(releaser, workspace)| {
+        Ok(Ended {
+            task,
+            releaser: releaser.as_deref().map(parse_worker_id).transpose()?,
+            whole_release: false,
+            workspace,
+            needed: Vec::new(),
+            date: None,
+        })
+    })
+    .transpose()
+}
+
 /// The parked tasks whose holds have ended and whose releaser was not told,
 /// while nothing else holds their release.
 fn ended_holds(connection: &Connection) -> Result<Vec<Ended>, TaskStoreError> {
@@ -565,19 +873,9 @@ fn ended_holds(connection: &Connection) -> Result<Vec<Ended>, TaskStoreError> {
                 needed.removed_at IS NOT NULL
          FROM release_holds release_hold
          JOIN tasks parked ON parked.id = release_hold.task_id
-         JOIN tasks needed ON needed.id = release_hold.needed_id
-         LEFT JOIN task_releasers named ON named.task_id = parked.id
-         LEFT JOIN worker_profiles named_worker
-           ON named_worker.id = named.worker_id AND named_worker.archived_at IS NULL
-         LEFT JOIN worker_profiles chosen
-           ON chosen.id = COALESCE(named_worker.id, parked.assigned_worker_id)
-         LEFT JOIN worker_profiles releaser
-           ON releaser.id = CASE WHEN ",
-        spare!("chosen"),
-        " THEN ",
-        main_of!("chosen"),
-        " ELSE chosen.id END
-         WHERE release_hold.ended_at IS NULL
+         JOIN tasks needed ON needed.id = release_hold.needed_id",
+        releaser_of_parked!(),
+        " WHERE release_hold.ended_at IS NULL
            AND parked.state = 'awaiting_release' AND parked.removed_at IS NULL
            AND NOT ",
         release_is_held!("parked"),
@@ -612,6 +910,7 @@ fn ended_holds(connection: &Connection) -> Result<Vec<Ended>, TaskStoreError> {
                 whole_release: false,
                 workspace,
                 needed: Vec::new(),
+                date: None,
             });
         }
         let Some(entry) = ended.last_mut() else {
@@ -648,6 +947,14 @@ impl Ended {
             "This task's release".to_owned()
         };
         let mut body = format!("Swarm notice, not an instruction. {what} no longer waits:");
+        if let Some(date) = &self.date {
+            let _ = write!(
+                body,
+                " the date it was held until, {}, has come ({}).",
+                swarm_domain::format_rfc3339_seconds(date.until),
+                excerpt(&date.reason, MAX_TITLE_CHARS)
+            );
+        }
         for needed in self.needed.iter().take(MAX_NAMED_TASKS) {
             let _ = write!(
                 body,
@@ -1055,6 +1362,232 @@ mod tests {
                 format!("Its release no longer waits for {strings}. It does not need them."),
             ]
         );
+    }
+
+    /// ADR 0293: Queen gives the date a merged release waits for. Nobody is
+    /// asked why it has not shipped before then, whoever releases it is told
+    /// on the day, once, and its wait for a release starts there.
+    #[test]
+    fn a_release_held_until_a_date_is_chased_by_nobody_and_told_on_the_day() {
+        let hive = hive();
+        let swap = park(&hive, "The swap", PARKED);
+        record_merge(&hive, swap, MERGED, MERGED + 60);
+        raise_all(&hive, LATE);
+        assert_eq!(waiting_rows(&hive, LATE).len(), 1);
+
+        let until = LATE + 2 * 24 * 60 * 60;
+        let reason = "go-live, decision 0199aaaa-0000-7000-8000-000000000001";
+        assert!(
+            hive.store
+                .hold_release_until(swap, Some(until), reason, &operator(), LATE)
+                .unwrap()
+        );
+        assert!(
+            !hive
+                .store
+                .hold_release_until(swap, Some(until), reason, &operator(), LATE)
+                .unwrap(),
+            "the same date again changes nothing"
+        );
+        assert!(
+            waiting_rows(&hive, LATE).is_empty(),
+            "the row goes with the date"
+        );
+        let told_before = swarm_messages(&hive, swap).len();
+        assert!(raise_all(&hive, until - 60).is_empty());
+        assert_eq!(hive.store.end_release_holds(until - 60).unwrap().ended, 0);
+        assert_eq!(swarm_messages(&hive, swap).len(), told_before);
+
+        assert_eq!(hive.store.end_release_holds(until).unwrap().ended, 1);
+        assert_eq!(hive.store.end_release_holds(until + 60).unwrap().ended, 0);
+        let told = swarm_messages(&hive, swap);
+        assert_eq!(told.len(), told_before + 1, "told once");
+        let notice = told.last().unwrap();
+        let body = &notice.body;
+        assert!(
+            body.starts_with(&format!(
+                "Swarm notice, not an instruction. This task's release no longer waits: the \
+                 date it was held until, {}, has come ({reason}). Nothing recorded holds it now.",
+                swarm_domain::format_rfc3339_seconds(until)
+            )),
+            "{body}"
+        );
+        assert_eq!(notice.recipient_worker_id, Some(hive.worker.to_string()));
+
+        // The wait starts where the date ended, not at the merge.
+        assert!(raise_all(&hive, until + 60).is_empty());
+        assert_eq!(raise_all(&hive, until + 24 * 60 * 60 + 60).len(), 1);
+    }
+
+    /// A date and a task on one release end in one notice, once both are over.
+    #[test]
+    fn a_release_waiting_for_a_task_and_a_date_is_told_once_when_both_are_over() {
+        let hive = hive();
+        let (_, fern) = another_worker(&hive, "Fern", FERN);
+        let upgrade = needed(&hive, "Upgrade the database");
+        let swap = park(&hive, "The swap", PARKED);
+        hold(&hive, swap, upgrade, false).unwrap();
+        let until = LATE + 24 * 60 * 60;
+        hive.store
+            .hold_release_until(swap, Some(until), "go-live", &operator(), LATE)
+            .unwrap();
+        finish(&hive, upgrade, fern);
+        assert_eq!(
+            hive.store.end_release_holds(LATE).unwrap().ended,
+            0,
+            "the date still holds it"
+        );
+        assert_eq!(hive.store.end_release_holds(until).unwrap().ended, 1);
+        let told = swarm_messages(&hive, swap);
+        assert_eq!(told.len(), 1);
+        assert!(
+            told[0]
+                .body
+                .contains("has come (go-live). \"Upgrade the database\" ("),
+            "{}",
+            told[0].body
+        );
+        assert!(
+            told[0]
+                .body
+                .contains(") is completed. Nothing recorded holds it now.")
+        );
+    }
+
+    /// Only parked work waits for a date, only Queen or the operator gives
+    /// one, between an hour and 30 days ahead, and either takes it back.
+    #[test]
+    fn only_queen_or_the_operator_gives_parked_work_a_date_within_range() {
+        let hive = hive();
+        let ready = needed(&hive, "Not parked");
+        let swap = park(&hive, "The swap", PARKED);
+        let give = |task, until, actor: &TaskActivityActor| {
+            hive.store
+                .hold_release_until(task, Some(until), "go-live", actor, PARKED)
+        };
+        assert!(matches!(
+            give(ready, PARKED + 86_400, &operator()),
+            Err(TaskStoreError::TaskPrerequisite(
+                TaskPrerequisiteError::OnlyParkedWorkHoldsARelease
+            ))
+        ));
+        assert!(
+            give(
+                swap,
+                PARKED + 86_400,
+                &TaskActivityActor::worker(hive.worker)
+            )
+            .is_err()
+        );
+        for until in [PARKED + 60, PARKED + 31 * 86_400] {
+            assert!(
+                matches!(
+                    give(swap, until, &operator()),
+                    Err(TaskStoreError::InvalidTaskWait(ref why)) if why.contains("30 days")
+                ),
+                "{until}"
+            );
+        }
+        assert!(
+            hive.store
+                .hold_release_until(swap, Some(PARKED + 86_400), "", &operator(), PARKED)
+                .is_err(),
+            "a date says who set it"
+        );
+        give(swap, PARKED + 86_400, &operator()).unwrap();
+        let take_back = || {
+            hive.store
+                .hold_release_until(swap, None, "Launch moved up.", &operator(), PARKED)
+                .unwrap()
+        };
+        assert!(take_back());
+        assert!(!take_back(), "nothing left to take back");
+        assert_eq!(
+            hive.store.end_release_holds(PARKED + 86_400).unwrap().ended,
+            0
+        );
+        let notes: Vec<String> = hive
+            .store
+            .list_task_activity(swap, 10)
+            .unwrap()
+            .events
+            .into_iter()
+            .map(|event| event.note)
+            .filter(|note| note.contains("release"))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                format!(
+                    "Its release waits until {}: go-live",
+                    swarm_domain::format_rfc3339_seconds(PARKED + 86_400)
+                ),
+                "Its release no longer waits for a date. Launch moved up.".to_owned(),
+            ]
+        );
+    }
+
+    /// A park's "Held until:" line records the date with the move, and one
+    /// Swarm cannot act on refuses the park, leaving the task in Review.
+    #[test]
+    fn a_park_names_its_date_on_a_line_or_parks_nothing() {
+        let hive = hive();
+        let swap = crate::release_waits::tests::reviewed_task(&hive, "The swap");
+        let park_with = |note: &str| {
+            hive.store.transition_task_parking(
+                swap,
+                TaskState::AwaitingRelease,
+                note,
+                Parking::default(),
+                &operator(),
+            )
+        };
+        let refused = park_with("Accepted, not merged.\nHeld until: Tue Dec 22").unwrap_err();
+        assert!(
+            matches!(&refused, TaskStoreError::InvalidTaskWait(why) if why.contains("Held until: <UTC time")),
+            "{refused:?}"
+        );
+        assert_eq!(hive.store.get_task(swap).unwrap().state, TaskState::Review);
+
+        let until = clock(&hive) + 3 * 24 * 60 * 60;
+        park_with(&format!(
+            "Accepted, not merged.\nHeld until: {}\nSource: decision 0199aaaa-0000-7000-8000-000000000001",
+            swarm_domain::format_rfc3339_seconds(until)
+        ))
+        .unwrap();
+        let dated = |hive: &Hive| -> Vec<(i64, String, bool)> {
+            hive.store
+                .connection()
+                .unwrap()
+                .prepare("SELECT held_until, reason, ended_at IS NOT NULL FROM release_dates")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            dated(&hive),
+            [(
+                until,
+                "decision 0199aaaa-0000-7000-8000-000000000001".to_owned(),
+                false
+            )]
+        );
+
+        // Back to work and parked again, the date still stands; once it has
+        // come, the next stay starts without it.
+        let again = |state| hive.store.transition_task(swap, state).unwrap();
+        again(TaskState::Active);
+        again(TaskState::Review);
+        again(TaskState::AwaitingRelease);
+        assert_eq!(dated(&hive).len(), 1);
+        hive.store.end_release_holds(until).unwrap();
+        assert!(dated(&hive)[0].2, "the date has come");
+        again(TaskState::Active);
+        again(TaskState::Review);
+        again(TaskState::AwaitingRelease);
+        assert!(dated(&hive).is_empty());
     }
 
     /// The park and what it ships after are one write: a park refused for the
