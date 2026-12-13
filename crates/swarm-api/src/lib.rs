@@ -45,6 +45,7 @@ pub use federation_events::{MemberEventBackoff, poll_member_events};
 pub use idle_engine_update::PACKAGE_LIFECYCLE_LOCK;
 mod check_gate_routes;
 mod ci_checks;
+mod command_runs;
 pub mod federation_http;
 mod feedback;
 mod gh_cli;
@@ -1956,7 +1957,11 @@ impl AppState {
             .keys()
             .copied()
             .collect::<std::collections::HashSet<_>>();
+        // Taken before the look, so a card run that started during it is not
+        // read as over from a look that may have finished first (ADR 0289).
+        let looked_from = unix_timestamp();
         let observed = provider_activity::refresh(self, &profiles, &live_ids).await;
+        command_runs::advance(self, &observed, looked_from);
         // ⚠️ THE USAGE FIGURES USED TO REFRESH ONLY WHEN SOMEBODY OPENED THE
         // PANEL, which made them a side effect of being looked at. Measured
         // 2026-09-19: 41 hours stale, and a stale row is indistinguishable from

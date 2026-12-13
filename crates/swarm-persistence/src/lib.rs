@@ -98,6 +98,8 @@ mod review_merges;
 pub use review_merges::{MAX_REVIEW_MERGE_READS, ReviewLanding, ReviewMerge, ReviewMergeRead};
 mod release_holds;
 pub use release_holds::{EndedReleaseHolds, Parking, ReleaseHold};
+mod command_runs;
+pub use command_runs::{COMMAND_RUN_WINDOW_SECONDS, CommandRun, OpenCommandRun};
 mod release_waits;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
@@ -687,7 +689,9 @@ const UNANSWERED_PROMPTS_SCHEMA_MARKER: i64 = 265;
 const PROMPT_PASSES_SCHEMA_MARKER: i64 = 266;
 /// What merged work waits for before it ships (ADR 0280).
 const RELEASE_HOLDS_SCHEMA_MARKER: i64 = 267;
-const CURRENT_SCHEMA_VERSION: i64 = RELEASE_HOLDS_SCHEMA_MARKER;
+/// When Swarm saw each command card's run over (ADR 0289).
+const COMMAND_RUNS_SCHEMA_MARKER: i64 = 268;
+const CURRENT_SCHEMA_VERSION: i64 = COMMAND_RUNS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5726,6 +5730,9 @@ fn migrate_daily_notice_schema_steps(
     if schema_version < RELEASE_HOLDS_SCHEMA_MARKER {
         // Empty: what a release waited for was only in words before this step.
         crate::release_holds::migrate_release_holds(transaction, RELEASE_HOLDS_SCHEMA_MARKER)?;
+    }
+    if schema_version < COMMAND_RUNS_SCHEMA_MARKER {
+        crate::command_runs::migrate_command_runs(transaction, COMMAND_RUNS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -12771,6 +12778,15 @@ mod tests {
             undo_sql: "DROP TABLE release_holds;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'release_holds')",
+        },
+        // When Swarm saw each command card's run over (ADR 0289).
+        SchemaStep {
+            table: "decision_command_grants",
+            artifact: "when Swarm saw a command card's run over",
+            undo_sql: "DROP INDEX decision_command_grants_open_runs;
+                       ALTER TABLE decision_command_grants DROP COLUMN run_settled_at;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM pragma_table_info('decision_command_grants')
+                WHERE name = 'run_settled_at')",
         },
     ];
 
