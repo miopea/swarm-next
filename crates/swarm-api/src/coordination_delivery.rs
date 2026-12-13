@@ -3162,7 +3162,10 @@ pub(super) fn task_message_message(messages: &[TaskMessageDispatch]) -> Coordina
                 message.sender_name, message.message_id
             );
         }
-        if message.sender == swarm_persistence::MessageParty::Queen {
+        // Only a returned-review request can be answered by naming it (ADR
+        // 0066). On any other message of Queen's, such as a GO, the same words
+        // sent workers to name it and be refused (ADR 0292).
+        if message.sender == swarm_persistence::MessageParty::Queen && message.open_review_request {
             let _ = writeln!(
                 text,
                 "Reply correlation: read this task's current returned-review request in swarm_read_task_history. If message {} is that exact request and you are submitting its answer, call swarm_message_queen with reply_to_message_id=\"{}\" and this task_id. That atomically hands review ownership back to Queen without completing the task. Leave reply_to_message_id absent for progress, clarification, unrelated messages or a superseded request. Saying 're-submitted' in prose or sending Review to Review does not answer the request.",
@@ -4875,6 +4878,7 @@ mod tests {
                 repeats_write: None,
                 needs_answer,
                 operator_word: false,
+                open_review_request: false,
             }]);
             String::from_utf8(message.bytes.clone()).unwrap()
         };
@@ -4901,6 +4905,7 @@ mod tests {
                 repeats_write: None,
                 needs_answer: false,
                 operator_word,
+                open_review_request: false,
             }]);
             String::from_utf8(message.bytes.clone()).unwrap()
         };
@@ -4953,6 +4958,7 @@ mod tests {
             repeats_write: repeats_write.map(str::to_owned),
             needs_answer: false,
             operator_word: false,
+            open_review_request: false,
         };
         let again = task_message_message(&[dispatch(Some("earlier-claim"))]);
         let text = std::str::from_utf8(&again.bytes).unwrap();
@@ -6059,6 +6065,7 @@ mod tests {
                     repeats_write: None,
                     needs_answer: false,
                     operator_word: false,
+                    open_review_request: false,
                 }])
                 .cadence,
             ),
@@ -6182,6 +6189,7 @@ mod tests {
                     repeats_write: None,
                     needs_answer: false,
                     operator_word: false,
+                    open_review_request: false,
                 }]),
             ),
             (
@@ -6294,6 +6302,7 @@ mod tests {
             repeats_write: None,
             needs_answer: false,
             operator_word: false,
+            open_review_request: false,
         }]);
         assert_eq!(
             message.bytes.last(),
@@ -6304,9 +6313,10 @@ mod tests {
 
     #[test]
     fn task_message_envelope_preserves_continuation_and_both_recipient_roles() {
-        for sender in [
-            swarm_persistence::MessageParty::Queen,
-            swarm_persistence::MessageParty::Worker,
+        for (sender, open_review_request) in [
+            (swarm_persistence::MessageParty::Queen, true),
+            (swarm_persistence::MessageParty::Queen, false),
+            (swarm_persistence::MessageParty::Worker, false),
         ] {
             let message = task_message_message(&[TaskMessageDispatch {
                 message_id: "continuation-contract".to_owned(),
@@ -6320,6 +6330,7 @@ mod tests {
                 repeats_write: None,
                 needs_answer: false,
                 operator_word: false,
+                open_review_request,
             }]);
             let text = std::str::from_utf8(&message.bytes).unwrap();
             assert!(!text.contains("This is a question, not an instruction"));
@@ -6332,9 +6343,9 @@ mod tests {
             assert!(text.contains("continuation-contract"));
             assert_eq!(
                 text.contains("reply_to_message_id=\"continuation-contract\""),
-                sender == swarm_persistence::MessageParty::Queen
+                open_review_request
             );
-            if sender == swarm_persistence::MessageParty::Queen {
+            if open_review_request {
                 assert!(text.contains("Leave reply_to_message_id absent for progress"));
                 assert!(text.contains("without completing the task"));
             }
@@ -6359,12 +6370,41 @@ mod tests {
             repeats_write: None,
             needs_answer: false,
             operator_word: false,
+            open_review_request: false,
         }]);
         let text = std::str::from_utf8(&message.bytes).unwrap();
         assert!(text.contains("\n[Swarm — task "), "{text}");
         assert!(!text.contains("[Queen — task"), "{text}");
         assert!(!text.contains("reply_to_message_id=\"reminder\""), "{text}");
         assert_eq!(message.bytes.last(), Some(&b'\r'));
+    }
+
+    /// ADR 0292: a GO waits for an answer, and the answer is the worker's next
+    /// message. It is no returned-review request, so it says nothing about
+    /// naming it with `reply_to_message_id`, which would be refused.
+    #[test]
+    fn a_go_that_waits_for_an_answer_does_not_ask_for_a_reply_to() {
+        let message = task_message_message(&[TaskMessageDispatch {
+            message_id: "go".to_owned(),
+            task_id: TaskId::new(),
+            task_title: "Reviewed work".to_owned(),
+            session_id: WorkerSessionId::new(),
+            sender: swarm_persistence::MessageParty::Queen,
+            sender_name: "Queen".to_owned(),
+            body: "GO for the merge at its head.".to_owned(),
+            recipient_worker_id: WorkerId::new(),
+            repeats_write: None,
+            needs_answer: true,
+            operator_word: false,
+            open_review_request: false,
+        }]);
+        let text = std::str::from_utf8(&message.bytes).unwrap();
+        assert!(
+            text.contains("Queen waits for your answer to message go."),
+            "{text}"
+        );
+        assert!(!text.contains("Reply correlation"), "{text}");
+        assert!(!text.contains("reply_to_message_id"), "{text}");
     }
 
     #[test]
@@ -6382,6 +6422,7 @@ mod tests {
                 repeats_write: None,
                 needs_answer: false,
                 operator_word: false,
+                open_review_request: true,
             })
             .collect::<Vec<_>>();
         let message = task_message_message(&messages);

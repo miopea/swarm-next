@@ -482,6 +482,50 @@ mod tests {
             .unwrap();
     }
 
+    /// ADR 0292: only the open request is delivered as one a `reply_to` can
+    /// answer. Queen's other messages on the same task are not, and the
+    /// request stops being one once it is answered.
+    #[test]
+    fn only_the_open_returned_review_request_is_delivered_as_answerable() {
+        let (store, task, worker, request) = fixture();
+        let go = store
+            .send_task_message(
+                task,
+                MessageEnd::queen(),
+                MessageEnd::worker(worker),
+                "GO for the merge.",
+                101,
+            )
+            .unwrap();
+        let answerable = |store: &TaskStore| {
+            store
+                .pending_task_message_dispatches()
+                .unwrap()
+                .into_iter()
+                .map(|dispatch| (dispatch.message_id, dispatch.open_review_request))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            answerable(&store),
+            [(request.clone(), true), (go.id.clone(), false)]
+        );
+        store
+            .message_queen_from_worker(task, worker, "abc123", Some(&request), 102)
+            .unwrap();
+        assert!(
+            answerable(&store)
+                .iter()
+                .all(|(id, open)| id == &go.id || !open),
+            "an answered request is no longer open"
+        );
+        assert!(
+            store
+                .message_queen_from_worker(task, worker, "Merged.", Some(&go.id), 103)
+                .is_err(),
+            "the GO is not a request a reply_to can name"
+        );
+    }
+
     #[test]
     fn answer_event_failure_rolls_back_message_and_ownership() {
         let (store, task, worker, request) = fixture();
