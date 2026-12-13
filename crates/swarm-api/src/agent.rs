@@ -626,11 +626,62 @@ impl AgentBridge {
                     grant = %source,
                     "a worker ran a granted command"
                 );
-                axum::Json(json!({ "granted": true, "grant": source.to_string() })).into_response()
+                // A card's run is listed to the repository's workers, and its
+                // grant mod says when its call came back (ADR 0294).
+                let run = match &source {
+                    swarm_persistence::CommandGrantSource::Card(decision_id) => {
+                        Some(decision_id.to_string())
+                    }
+                    swarm_persistence::CommandGrantSource::QueenGo(_) => None,
+                };
+                axum::Json(json!({ "granted": true, "grant": source.to_string(), "run": run }))
+                    .into_response()
             }
             Ok(None) => axum::Json(json!({ "granted": false })).into_response(),
             Err(error) => {
                 tracing::error!(message = %error, "command grant could not be read");
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
+    }
+
+    /// Hears from a worker's grant mod that the call a command card's grant
+    /// let start came back in the foreground, so its run is over (ADR 0294).
+    /// Only the worker's own run, and only one still open.
+    pub fn report_command_run_over(&self, headers: &HeaderMap, body: &[u8]) -> Response {
+        let principal = match self.authenticate(headers) {
+            Ok(principal) => principal,
+            Err(AgentBridgeError::Unauthorized) => return StatusCode::UNAUTHORIZED.into_response(),
+            Err(error) => {
+                tracing::error!(message = %error, "card run report authentication failed");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        let Some(decision_id) = serde_json::from_slice::<CommandRunOverRequest>(body)
+            .ok()
+            .and_then(|request| DecisionRequestId::from_str(&request.decision_id).ok())
+        else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let seen_at = crate::unix_timestamp();
+        match self
+            .tasks
+            .store()
+            .settle_own_command_run(principal.worker_id, decision_id, seen_at)
+        {
+            Ok(settled) => {
+                if settled {
+                    tracing::info!(
+                        worker_id = %principal.worker_id,
+                        %decision_id,
+                        seen_at,
+                        "a command card's call came back, so its run is over"
+                    );
+                }
+                axum::Json(json!({ "settled": settled })).into_response()
+            }
+            Err(error) => {
+                tracing::error!(message = %error, "a card run could not be settled");
                 StatusCode::SERVICE_UNAVAILABLE.into_response()
             }
         }
@@ -864,6 +915,12 @@ struct CommandGrantRequest {
     /// grant mod's merge check sends it (ADR 0179).
     #[serde(default)]
     operator_only: bool,
+}
+
+/// The card whose call came back, from a worker's grant mod (ADR 0294).
+#[derive(Deserialize)]
+struct CommandRunOverRequest {
+    decision_id: String,
 }
 
 /// What a worker's grant mod sends when auto mode refused a command: the
@@ -8651,7 +8708,7 @@ fn independent_check_hint(check: &IndependentCheckState) -> Option<String> {
 const RECENTLY_OVER_SECONDS: i64 = 60 * 60;
 
 /// What the card runs beside a command card are, and what they leave out.
-const REPOSITORY_RUNS_NOTE: &str = "Command card runs by your repository's workers, yours included, from the last 24 hours. A run starts when its grant is spent, as its command starts. Swarm sees it over the first time it finds that worker resting with nothing in the background after the run started, or when the worker's session ends, and seen_over_at is that moment, never before the real end. A worker that carries on in the same turn stays in may_still_be_running until it rests. Only card runs are listed: a write a worker's own permissions allow, or a script that detaches from its shell, is not.";
+const REPOSITORY_RUNS_NOTE: &str = "Command card runs by your repository's workers, yours included, from the last 24 hours. A run starts when its grant is spent, as its command starts. It is over when its command comes back in the foreground: the worker's grant mod tells Swarm at once, while that worker carries on. A command that went to the background, or one run by a worker whose engine is older than the one that tells, is seen over the first time Swarm finds that worker resting with nothing in the background, or when its session ends. seen_over_at is that moment, never before the real end. Only card runs are listed: a write a worker's own permissions allow, or a script that detaches from its shell, is not.";
 
 const DECISION_CARD_NOTE: &str = "The whole card as the operator sees it. An answer that refers to something, such as \"Yes, with the same three conditions\", means what this card says: read reason, evidence and the options' descriptions before acting on it.";
 
@@ -11997,6 +12054,92 @@ prefix"
         assert!(
             over[0]["seen_over_at"].as_i64().unwrap() > over[0]["started_at"].as_i64().unwrap()
         );
+    }
+
+    /// ADR 0294: a card's run is over as soon as its worker's grant mod says
+    /// the call came back, while that worker is still busy and no rest has
+    /// been seen. The grant's answer names the run; nobody else can end it.
+    #[tokio::test]
+    async fn a_card_run_is_over_when_its_call_comes_back_while_its_worker_works_on() {
+        let (bridge, store, _queen_id, worker_id, directory) = setup();
+        let _peer_session = a_peer_running_a_card(&store, worker_id);
+        let task = store
+            .create_task("Write the totals", "/workspace/petal")
+            .unwrap();
+        let command = "bash /scratch/write-totals.sh";
+        grant_command(&store, worker_id, task.id, command);
+        let card_of = |command: &str| {
+            store
+                .list_decision_requests()
+                .unwrap()
+                .into_iter()
+                .find(|decision| decision.requested_command.as_deref() == Some(command))
+                .unwrap()
+                .id
+        };
+        let (own, peers) = (card_of(command), card_of("bash /scratch/write-rows.sh"));
+        let app = crate::router(
+            crate::AppState::default()
+                .with_task_store(store.clone())
+                .with_agent_configuration(
+                    directory.path().to_path_buf(),
+                    "http://127.0.0.1:8876/mcp",
+                ),
+        );
+        let token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let post = |suffix: &'static str, body: Value| {
+            let (app, token) = (app.clone(), token.clone());
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(format!("/mcp{suffix}"))
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                response_json(response).await
+            }
+        };
+        let granted = post(
+            swarm_terminal::COMMAND_GRANT_PATH_SUFFIX,
+            json!({ "command": command }),
+        )
+        .await;
+        assert_eq!(granted["granted"], true, "{granted}");
+        assert_eq!(granted["run"], json!(own.to_string()), "{granted}");
+
+        let over = |card: DecisionRequestId| {
+            post(
+                swarm_terminal::COMMAND_RUN_OVER_PATH_SUFFIX,
+                json!({ "decision_id": card.to_string() }),
+            )
+        };
+        assert_eq!(
+            over(peers).await["settled"],
+            false,
+            "a worker cannot end a peer's run"
+        );
+        let seen_over = |card: DecisionRequestId| {
+            store
+                .repository_command_runs(worker_id, crate::unix_timestamp())
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .find(|run| run.decision_id == card)
+                .unwrap()
+                .seen_over_at
+        };
+        assert_eq!(seen_over(own), None, "no rest has been seen");
+        assert_eq!(over(own).await["settled"], true);
+        assert!(seen_over(own).is_some(), "over while its worker works on");
+        assert_eq!(over(own).await["settled"], false, "once");
+        assert_eq!(seen_over(peers), None);
     }
 
     /// ADR 0179: the grant mod's merge check asks for the operator's own grant

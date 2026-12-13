@@ -18,6 +18,21 @@ mod provider_grant;
 mod provider_session_start;
 mod unanswered_prompt;
 
+/// Runs the helper the grant mod named, each given the worker's MCP config and
+/// answering on standard output. `None` when `name` is no such helper.
+async fn grant_mod_helper(name: &str, config: Option<&str>) -> Option<()> {
+    match name {
+        "provider-grant" => provider_grant::run(config).await,
+        "provider-run-over" => provider_grant::run_over(config).await,
+        "provider-merge" => merge_gate::run(config).await,
+        "provider-refused" => provider_grant::run_refused(config).await,
+        "provider-prompt-pass" => prompt_pass::run(config).await,
+        "provider-unanswered" => unanswered_prompt::run(config).await,
+        _ => return None,
+    }
+    Some(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::args().nth(1).as_deref() == Some("provider-interview") {
@@ -39,24 +54,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::args().nth(1).as_deref() == Some("provider-resume-end") {
         return provider_session_start::run(true).await.map_err(Into::into);
     }
-    if env::args().nth(1).as_deref() == Some("provider-grant") {
-        provider_grant::run(env::args().nth(2).as_deref()).await;
-        return Ok(());
-    }
-    if env::args().nth(1).as_deref() == Some("provider-merge") {
-        merge_gate::run(env::args().nth(2).as_deref()).await;
-        return Ok(());
-    }
-    if env::args().nth(1).as_deref() == Some("provider-refused") {
-        provider_grant::run_refused(env::args().nth(2).as_deref()).await;
-        return Ok(());
-    }
-    if env::args().nth(1).as_deref() == Some("provider-prompt-pass") {
-        prompt_pass::run(env::args().nth(2).as_deref()).await;
-        return Ok(());
-    }
-    if env::args().nth(1).as_deref() == Some("provider-unanswered") {
-        unanswered_prompt::run(env::args().nth(2).as_deref()).await;
+    if let Some(name) = env::args().nth(1)
+        && grant_mod_helper(&name, env::args().nth(2).as_deref())
+            .await
+            .is_some()
+    {
         return Ok(());
     }
     if env::args().nth(1).as_deref() == Some("mcp-proxy") {

@@ -17,7 +17,8 @@ const hears = ({ tool }, e) =>
 // `switched` what the helper that asks whether it may pass does. With
 // `ignoresYes`, Claude takes no yes from a hook. With `refusesYes`, it takes
 // it, runs the tool, and the tool then refuses, as an artifact read does for
-// a page that needs the person's own yes.
+// a page that needs the person's own yes. `granting` is what the grant
+// helper prints, and `outcome` what the tool answers once it runs.
 async function prompt({
   id = 'call-1',
   input,
@@ -30,6 +31,8 @@ async function prompt({
   switched = 'ask',
   ignoresYes = false,
   refusesYes = false,
+  granting = '',
+  outcome = { result: 'ran' },
 }) {
   const ran = []
   const timers = []
@@ -47,6 +50,7 @@ async function prompt({
       run: async (argv, { stdin }) => {
         ran.push({ helper: argv[1], input: JSON.parse(stdin) })
         if (argv[1] === 'provider-prompt-pass') return { exitCode: 0, stdout: `${switched}\n` }
+        if (argv[1] === 'provider-grant') return { exitCode: 0, stdout: granting }
         return argv[1] === 'provider-unanswered' ? swarm() : { exitCode: 0, stdout: '' }
       },
     },
@@ -57,7 +61,7 @@ async function prompt({
       .reduceRight((next, { hook }) => e => hook($, e, next), core)(e)
   const call = { tool_use_id: id, ...input }
   const { tool, tool_use_id, ...tool_input } = call
-  const run = () => say('tool.run', call, async () => ({ result: 'ran' }))
+  const run = () => say('tool.run', call, async () => outcome)
   const pass = () => timers.filter(timer => !timer.cancelled).forEach(timer => timer.fn())
   const answer = await say('tool.call', call, async () => {
     const check = { tool, tool_use_id, input: tool_input, isReadOnly }
@@ -113,6 +117,18 @@ async function twins() {
   await first
   return second
 }
+// A command card's call (ADR 0294): granted with the card named, unless
+// `granting` says otherwise, and answered with `outcome`.
+const CARD = '0199aaaa-0000-7000-8000-000000000003'
+const card = (outcome, granting = `granted\n${CARD}\n`) =>
+  prompt({
+    input: { tool: 'Bash', command: 'bash /scratch/write-rows.sh' },
+    granting,
+    outcome,
+    person: nobody,
+    swarm: recorded,
+  })
+const shell = { stdout: '', stderr: '', interrupted: false }
 // Which of the commands it is given pass, where Claude says each only reads.
 const passes = []
 for (const each of JSON.parse(process.env.COMMANDS ?? '[]')) {
@@ -181,6 +197,15 @@ console.log(
       another_page: await on({ ...outside, url: 'https://outside.example/b' }),
       command_fails: await command('ls /srv/none', { refusesYes: true }),
       command_again: await command('ls /srv/none'),
+    },
+    card_runs: {
+      ended: await card({ result: shell }),
+      failed: await card({ isError: true, result: 'Exit code 1' }),
+      interrupted: await card({ result: { ...shell, interrupted: true } }),
+      backgrounded: await card({ result: { ...shell, backgroundTaskId: 'b1' } }),
+      unread: await card({ deny: 'withheld by another hook' }),
+      not_a_card: await card({ result: shell }, 'granted\n'),
+      not_granted: await card({ result: shell }, 'not granted\n'),
     },
     passes,
   }),

@@ -1,6 +1,7 @@
 # 0289 — A repository's workers read each other's card runs from Swarm
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0294 (a run is over when its call comes
+  back with its command ended)
 - Date: 2026-12-13
 - Decided by: the operator, on 2026-12-13. Watching three workers share one
   repository, they said a rule that has each worker wait for the others'

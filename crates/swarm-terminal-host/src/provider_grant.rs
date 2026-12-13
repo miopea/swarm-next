@@ -6,7 +6,12 @@
 //! `granted` only when Swarm spent a live grant for exactly that command
 //! there, and `not granted` otherwise. Every failure reads as `not granted`,
 //! so the worker's permission checks decide exactly as they would have
-//! without a grant.
+//! without a grant. When the grant was a command card's, a second line names
+//! the card, whose run that starts (ADR 0294).
+//!
+//! `swarm-terminal-host provider-run-over <worker MCP config>` is run when
+//! that card's call came back in the foreground, with `{"decision_id"}` on
+//! standard input, and tells Swarm the run is over. It prints nothing.
 //!
 //! `swarm-terminal-host provider-refused <worker MCP config>` is run when
 //! Claude's auto mode has refused a command, with `"reason"` added to that
@@ -51,13 +56,39 @@ pub(crate) async fn run(config: Option<&str>) {
         None => Err("usage: swarm-terminal-host provider-grant <worker MCP config>".into()),
     };
     match granted {
-        Ok(true) => println!("granted"),
-        Ok(false) => println!("not granted"),
+        Ok(Spent { granted: true, run }) => {
+            println!("granted");
+            if let Some(run) = run {
+                println!("{run}");
+            }
+        }
+        Ok(Spent { granted: false, .. }) => println!("not granted"),
         Err(error) => {
             eprintln!("swarm-terminal-host provider-grant: {error}");
             println!("not granted");
         }
     }
+}
+
+pub(crate) async fn run_over(config: Option<&str>) {
+    let told = match config {
+        Some(config) => match read_input().await {
+            Ok(input) => tell_over(Path::new(config), &input).await,
+            Err(error) => Err(error),
+        },
+        None => Err("usage: swarm-terminal-host provider-run-over <worker MCP config>".into()),
+    };
+    if let Err(error) = told {
+        eprintln!("swarm-terminal-host provider-run-over: {error}");
+    }
+}
+
+/// What Swarm answered a grant check: whether it spent a grant, and the card
+/// whose run that started, when the grant was a card's (ADR 0294).
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Spent {
+    pub(crate) granted: bool,
+    pub(crate) run: Option<String>,
 }
 
 pub(crate) async fn read_input() -> Result<Vec<u8>, String> {
@@ -70,24 +101,52 @@ pub(crate) async fn read_input() -> Result<Vec<u8>, String> {
     Ok(input)
 }
 
-pub(crate) async fn ask(config: &Path, input: &[u8]) -> Result<bool, String> {
+pub(crate) async fn ask(config: &Path, input: &[u8]) -> Result<Spent, String> {
     spend(config, input, false).await
 }
 
 /// As `ask`, but only a grant the operator pressed counts, never one Queen
 /// granted (ADR 0179).
 pub(crate) async fn ask_operator(config: &Path, input: &[u8]) -> Result<bool, String> {
-    spend(config, input, true).await
+    Ok(spend(config, input, true).await?.granted)
 }
 
-async fn spend(config: &Path, input: &[u8], operator_only: bool) -> Result<bool, String> {
+async fn spend(config: &Path, input: &[u8], operator_only: bool) -> Result<Spent, String> {
     let (command, cwd, _) = command_input(input)?;
     let mut body = json!({ "command": command, "cwd": cwd });
     if operator_only {
         body["operator_only"] = Value::Bool(true);
     }
     let answer = post(config, swarm_terminal::COMMAND_GRANT_PATH_SUFFIX, &body).await?;
-    Ok(answer.get("granted").and_then(Value::as_bool) == Some(true))
+    let granted = answer.get("granted").and_then(Value::as_bool) == Some(true);
+    // Only an id goes back to the mod, which hands it on as it is.
+    let run = answer
+        .get("run")
+        .and_then(Value::as_str)
+        .filter(|run| granted && is_card_id(run))
+        .map(str::to_owned);
+    Ok(Spent { granted, run })
+}
+
+/// Tells Swarm that the call a card's grant let start came back in the
+/// foreground, so its run is over (ADR 0294).
+async fn tell_over(config: &Path, input: &[u8]) -> Result<(), String> {
+    if input.len() as u64 > MAX_INPUT_BYTES {
+        return Err("the input is too long to name a card".into());
+    }
+    let input = serde_json::from_slice::<Value>(input).map_err(|_| "the input is not JSON")?;
+    let decision_id = input
+        .get("decision_id")
+        .and_then(Value::as_str)
+        .filter(|id| is_card_id(id))
+        .ok_or("the input names no card")?;
+    post(
+        config,
+        swarm_terminal::COMMAND_RUN_OVER_PATH_SUFFIX,
+        &json!({ "decision_id": decision_id }),
+    )
+    .await
+    .map(drop)
 }
 
 /// Tells Swarm that auto mode refused this command, and returns what Swarm
@@ -105,6 +164,19 @@ async fn report(config: &Path, input: &[u8]) -> Result<Option<String>, String> {
         .and_then(Value::as_str)
         .filter(|note| !note.trim().is_empty())
         .map(str::to_owned))
+}
+
+/// A card's id as Swarm writes it: a hyphenated UUID. Swarm reads it as a
+/// card; this only keeps anything else from passing through.
+fn is_card_id(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(at, letter)| {
+            if matches!(at, 8 | 13 | 18 | 23) {
+                letter == '-'
+            } else {
+                letter.is_ascii_hexdigit()
+            }
+        })
 }
 
 /// The command, the shell's directory and any refusal reason from the mod.
@@ -277,7 +349,13 @@ pub(crate) mod tests {
 
         let (url, served) = one_answer("200 OK", r#"{"granted":true}"#).await;
         let config = config_for(&directory, &url);
-        assert_eq!(ask(&config, input.as_bytes()).await, Ok(true));
+        assert_eq!(
+            ask(&config, input.as_bytes()).await,
+            Ok(Spent {
+                granted: true,
+                run: None
+            })
+        );
         let request = served.await.unwrap();
         assert!(request.starts_with("POST /mcp/command-grant "), "{request}");
         assert!(
@@ -291,13 +369,69 @@ pub(crate) mod tests {
 
         let (url, served) = one_answer("200 OK", r#"{"granted":false}"#).await;
         let config = config_for(&directory, &url);
-        assert_eq!(ask(&config, input.as_bytes()).await, Ok(false));
+        assert_eq!(
+            ask(&config, input.as_bytes())
+                .await
+                .map(|spent| spent.granted),
+            Ok(false)
+        );
         served.await.unwrap();
 
         let (url, served) = one_answer("401 Unauthorized", "").await;
         let config = config_for(&directory, &url);
         assert!(ask(&config, input.as_bytes()).await.is_err());
         served.await.unwrap();
+    }
+
+    /// ADR 0294: a card's grant names the card, so the mod can say when its
+    /// call came back, and that is told to Swarm with the card alone. Only
+    /// an id is passed on, either way.
+    #[tokio::test]
+    async fn a_cards_grant_names_its_run_and_its_end_is_told_to_swarm() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = json!({ "command": "bash /scratch/w.sh" }).to_string();
+        let card = "0199aaaa-0000-7000-8000-000000000002";
+        for (answer, run) in [
+            (
+                r#"{"granted":true,"run":"0199aaaa-0000-7000-8000-000000000002"}"#,
+                Some(card),
+            ),
+            (r#"{"granted":true,"run":"card; rm -rf /"}"#, None),
+            (
+                r#"{"granted":false,"run":"0199aaaa-0000-7000-8000-000000000002"}"#,
+                None,
+            ),
+        ] {
+            let (url, served) = one_answer("200 OK", answer).await;
+            let config = config_for(&directory, &url);
+            let spent = ask(&config, input.as_bytes()).await.unwrap();
+            assert_eq!(spent.run.as_deref(), run, "{answer}");
+            served.await.unwrap();
+        }
+
+        let (url, served) = one_answer("200 OK", r#"{"settled":true}"#).await;
+        let config = config_for(&directory, &url);
+        let over = json!({ "decision_id": card }).to_string();
+        assert_eq!(tell_over(&config, over.as_bytes()).await, Ok(()));
+        let request = served.await.unwrap();
+        assert!(
+            request.starts_with("POST /mcp/command-run-over "),
+            "{request}"
+        );
+        assert!(
+            request.contains("authorization: Bearer worker-token"),
+            "{request}"
+        );
+        assert!(
+            request.ends_with(&format!(r#"{{"decision_id":"{card}"}}"#)),
+            "{request}"
+        );
+        for unnamed in [r#"{"decision_id":"x"}"#, "{}", "not json"] {
+            assert!(
+                tell_over(&config, unnamed.as_bytes()).await.is_err(),
+                "{unnamed}"
+            );
+        }
     }
 
     /// A refusal is reported with the exact text, the folder and Claude's

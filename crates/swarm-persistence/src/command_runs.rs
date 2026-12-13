@@ -1,12 +1,13 @@
 //! When a command card's run started, and when Swarm saw it over (ADR 0289).
 //!
 //! A grant is spent as its command starts (ADR 0129), so `consumed_at` is the
-//! run's start. Nothing reports its end. A Bash call can be moved to the
-//! background and return while its command still runs, so the end of the call
-//! is not the end of the run. A run counts as over once Swarm sees its worker
-//! resting with nothing in the background after the run started, or once the
-//! session it ran in has ended. `run_settled_at` is when Swarm saw that, which
-//! is never before the command finished.
+//! run's start. A Bash call can be moved to the background and return while
+//! its command still runs, so the end of a call is the end of the run only
+//! when the call came back in the foreground. The worker's grant mod tells
+//! Swarm when it did (ADR 0294). Otherwise a run counts as over once Swarm
+//! sees its worker resting with nothing in the background after the run
+//! started, or once the session it ran in has ended. `run_settled_at` is when
+//! Swarm heard or saw that, which is never before the command finished.
 //!
 //! Workers sharing a repository read these before they run a card of their
 //! own, so none of them waits for another's reply to learn that nothing of
@@ -112,6 +113,29 @@ impl TaskStore {
              WHERE decision_id = ?1 AND run_settled_at IS NULL
                AND consumed_at IS NOT NULL AND consumed_at < ?2",
             params![decision_id.to_string(), seen_at],
+        )?;
+        Ok(settled == 1)
+    }
+
+    /// Records that `worker`'s own run of this card is over at `seen_at`: its
+    /// grant mod saw the command's call come back in the foreground
+    /// (ADR 0294). Only that worker's run, only one still open, and never
+    /// before it started.
+    ///
+    /// # Errors
+    /// Returns an error when the update fails.
+    pub fn settle_own_command_run(
+        &self,
+        worker: WorkerId,
+        decision_id: DecisionRequestId,
+        seen_at: i64,
+    ) -> Result<bool, TaskStoreError> {
+        let connection = self.connection()?;
+        let settled = connection.execute(
+            "UPDATE decision_command_grants SET run_settled_at = ?3
+             WHERE decision_id = ?1 AND worker_id = ?2 AND run_settled_at IS NULL
+               AND consumed_at IS NOT NULL AND consumed_at <= ?3",
+            params![decision_id.to_string(), worker.to_string(), seen_at],
         )?;
         Ok(settled == 1)
     }
@@ -408,6 +432,51 @@ mod tests {
                 .seen_over_at
                 .is_some_and(|over| over >= runs[0].started_at)
         );
+    }
+
+    /// ADR 0294: a run is over when its own worker's grant mod says its call
+    /// came back in the foreground, while that worker is still busy. Nobody
+    /// else can end it, nor end it before it started.
+    #[test]
+    fn a_card_run_is_over_when_its_worker_says_its_command_came_back() {
+        let petal = petal();
+        let card = run_card(&petal);
+        let started = run_started(&petal, card);
+        assert!(
+            !petal
+                .store
+                .settle_own_command_run(petal.peer, card, started + 5)
+                .unwrap(),
+            "another worker of the repository cannot end it"
+        );
+        assert!(
+            !petal
+                .store
+                .settle_own_command_run(petal.writer, card, started - 1)
+                .unwrap(),
+            "nor can a moment before it started"
+        );
+        assert!(
+            petal
+                .store
+                .settle_own_command_run(petal.writer, card, started)
+                .unwrap(),
+            "a command that came back within the second it started is over"
+        );
+        assert!(
+            !petal
+                .store
+                .settle_own_command_run(petal.writer, card, started + 9)
+                .unwrap(),
+            "once"
+        );
+        let runs = petal
+            .store
+            .repository_command_runs(petal.peer, started)
+            .unwrap()
+            .unwrap();
+        assert_eq!(runs[0].seen_over_at, Some(started));
+        assert!(petal.store.open_command_runs(started).unwrap().is_empty());
     }
 
     fn run_started(petal: &Petal, card: DecisionRequestId) -> i64 {

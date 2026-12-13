@@ -5034,6 +5034,10 @@ fn api_router(state: AppState) -> Router {
             post(command_refused).layer(DefaultBodyLimit::max(MAX_COMMAND_GRANT_BODY_BYTES)),
         )
         .route(
+            &format!("/mcp{}", swarm_terminal::COMMAND_RUN_OVER_PATH_SUFFIX),
+            post(command_run_over).layer(DefaultBodyLimit::max(MAX_UNANSWERED_PROMPT_BODY_BYTES)),
+        )
+        .route(
             &format!("/mcp{}", swarm_terminal::UNANSWERED_PROMPT_PATH_SUFFIX),
             post(unanswered_prompt).layer(DefaultBodyLimit::max(MAX_UNANSWERED_PROMPT_BODY_BYTES)),
         )
@@ -6225,6 +6229,18 @@ async fn command_refused(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     bridge.report_refused_command(&headers, &body)
+}
+
+/// A worker's grant mod saying a command card's call came back (ADR 0294).
+async fn command_run_over(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(bridge) = state.agent_bridge.clone() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    bridge.report_command_run_over(&headers, &body)
 }
 
 /// A worker's grant mod saying nobody answered a prompt in time (ADR 0275).

@@ -712,6 +712,56 @@ console.log(JSON.stringify(results))
         assert!(words.contains("Swarm could not write this down"), "{words}");
     }
 
+    /// ADR 0294: a command card's call that came back with its command ended
+    /// tells Swarm, naming the card, and the worker reads the tool's answer
+    /// as it was. A call sent to the background, one whose answer it cannot
+    /// read, and a grant that was no card's tell nothing.
+    #[test]
+    fn the_grant_mod_tells_swarm_when_a_card_call_comes_back() {
+        let ends = prompts_through_the_grant_mod();
+        let ways = &ends["card_runs"];
+        let helpers = |way: &str| -> Vec<(String, Value)> {
+            ways[way]["ran"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|ran| {
+                    (
+                        ran["helper"].as_str().unwrap().to_owned(),
+                        ran["input"].clone(),
+                    )
+                })
+                .collect()
+        };
+        let card = json!({"decision_id": "0199aaaa-0000-7000-8000-000000000003"});
+        for way in ["ended", "failed", "interrupted"] {
+            assert_eq!(
+                helpers(way).last(),
+                Some(&("provider-run-over".to_owned(), card.clone())),
+                "{way}"
+            );
+        }
+        assert_eq!(
+            ways["ended"]["answer"],
+            json!({"result": {"stdout": "", "stderr": "", "interrupted": false}}),
+            "the worker reads what the tool said"
+        );
+        for way in ["backgrounded", "unread", "not_a_card", "not_granted"] {
+            assert!(
+                helpers(way)
+                    .iter()
+                    .all(|(helper, _)| helper != "provider-run-over"),
+                "{way}: {:?}",
+                helpers(way)
+            );
+        }
+        assert_eq!(
+            helpers("ended")[0].0,
+            "provider-grant",
+            "the grant is asked for first"
+        );
+    }
+
     /// ADR 0275: whoever answers first is who answered. A call that may run
     /// is never refused, however long it then takes.
     #[test]

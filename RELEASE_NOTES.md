@@ -30,9 +30,15 @@ else the release carries.
   production write. A worker reading its own command card now also sees the
   card runs of its repository's other workers from the last day: each worker,
   task and start time, and either "may still be running" or when Swarm saw
-  that run end. Swarm counts a run as over once it sees that worker resting
+  that run end. A run counts as over once Swarm sees that worker resting
   with nothing in the background, or once the worker's session ends. Only
   command card runs are listed.
+
+- A card run counts as over as soon as its command comes back, while its
+  worker carries on. Without this, a run counted as possibly running until
+  the worker next rested, often ten minutes later. A command moved to the
+  background still counts until the worker rests with nothing in the
+  background (after the worker engine update)
 
 ### Fixes
 
