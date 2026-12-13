@@ -1,36 +1,36 @@
 {
   "payload": {
     "schema_version": 1,
-    "issued_at": 1797130026,
+    "issued_at": 1797194264,
     "releases": [
       {
-        "version": "1.34.0",
+        "version": "1.35.0",
         "protocol": "19",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.34.0/swarm-1.34.0-linux-aarch64.tar.gz",
-        "artifact_sha256": "2e12762848fe435a5d734d8ad0c4f926b9bb61d1d85d596ed78a881718fadb2e",
-        "artifact_bytes": 25632261,
-        "worker_engine_build_id": "5aa6a4143251ce48c1a37f1f3ab4523765deebc031bf15832fdc9c287b135634",
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.35.0/swarm-1.35.0-linux-aarch64.tar.gz",
+        "artifact_sha256": "1401068c52e895cd6095afbaa40020fcb61cc66e8bfda88c009f2bb28744253a",
+        "artifact_bytes": 25794861,
+        "worker_engine_build_id": "eed5e4865554a051d4971b2ce217aaa499c4d68b70ce48f1f242e1c4c7af8c18",
         "notes_url": null
       },
       {
-        "version": "1.34.0",
+        "version": "1.35.0",
         "protocol": "18",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.34.0/swarm-1.34.0-linux-aarch64.tar.gz",
-        "artifact_sha256": "2e12762848fe435a5d734d8ad0c4f926b9bb61d1d85d596ed78a881718fadb2e",
-        "artifact_bytes": 25632261,
-        "worker_engine_build_id": "5aa6a4143251ce48c1a37f1f3ab4523765deebc031bf15832fdc9c287b135634",
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.35.0/swarm-1.35.0-linux-aarch64.tar.gz",
+        "artifact_sha256": "1401068c52e895cd6095afbaa40020fcb61cc66e8bfda88c009f2bb28744253a",
+        "artifact_bytes": 25794861,
+        "worker_engine_build_id": "eed5e4865554a051d4971b2ce217aaa499c4d68b70ce48f1f242e1c4c7af8c18",
         "notes_url": null
       },
       {
-        "version": "1.34.0",
+        "version": "1.35.0",
         "protocol": "17",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.34.0/swarm-1.34.0-linux-aarch64.tar.gz",
-        "artifact_sha256": "2e12762848fe435a5d734d8ad0c4f926b9bb61d1d85d596ed78a881718fadb2e",
-        "artifact_bytes": 25632261,
-        "worker_engine_build_id": "5aa6a4143251ce48c1a37f1f3ab4523765deebc031bf15832fdc9c287b135634",
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.35.0/swarm-1.35.0-linux-aarch64.tar.gz",
+        "artifact_sha256": "1401068c52e895cd6095afbaa40020fcb61cc66e8bfda88c009f2bb28744253a",
+        "artifact_bytes": 25794861,
+        "worker_engine_build_id": "eed5e4865554a051d4971b2ce217aaa499c4d68b70ce48f1f242e1c4c7af8c18",
         "notes_url": null
       }
     ]
   },
-  "signature": "vqTu-3JgJ-EqKFcF-VoUnFSuiTOqYQltXAkRSkO39fY0a6g9I10QgfSwU9CYFCz8w5busFKTrGihv9KupppIBA"
+  "signature": "BgWbItjcEIfrMiNwdw3LVwtCRtItc8Nu6KqjJSHyGoZXDspRbh5s21U3uYKrPbbCHobVH6mL186Q_YF2Pw9MCg"
 }
