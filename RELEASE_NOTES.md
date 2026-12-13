@@ -19,6 +19,16 @@ else the release carries.
 
 ## Next release
 
+### New features
+
+- Workers that share a repository no longer have to ask each other before a
+  production write. A worker reading its own command card now also sees the
+  card runs of its repository's other workers from the last day: each worker,
+  task and start time, and either "may still be running" or when Swarm saw
+  that run end. Swarm counts a run as over once it sees that worker resting
+  with nothing in the background, or once the worker's session ends. Only
+  command card runs are listed.
+
 ### Fixes
 
 - A worker's card reads in one pass. Its own work says "23 waiting" instead of

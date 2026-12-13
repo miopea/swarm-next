@@ -1152,7 +1152,10 @@ struct AgentMcp {
 /// fourth part, "Stays with me:", and `swarm_assign_task` says that a pin holds
 /// on a Check and that Ready work nobody has started returns to Shared. A
 /// session holding the older text files a Check any worker may be given.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 78;
+/// 79: wording only (ADR 0289). `swarm_list_decisions` says that reading a
+/// command card also lists the card runs in the reader's repository. A session
+/// holding the older text gets the same list in the reply, with its note.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 79;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -3222,6 +3225,9 @@ impl AgentMcp {
             "summary": decision.summary,
             "card": decision_card(&decision),
             "card_note": DECISION_CARD_NOTE,
+            // ADR 0289. Beside a command card, so a worker about to run one
+            // reads whether a write of a peer's is running instead of asking.
+            "runs_in_your_repository": self.repository_card_runs(&decision)?,
             "resolution_action": decision.resolution_action,
             "resolution_note": decision.resolution_note,
             // THE SUBSTANCE OF AN INTERVIEW ANSWER LIVES HERE, and omitting it
@@ -4177,6 +4183,54 @@ impl AgentMcp {
             )),
             ContentBlock::image(Base64::encode_string(&bytes), image.media_type),
         ]))
+    }
+
+    /// The command card runs of the reader's repository, read with a command
+    /// card (ADR 0289). `None` for any other card.
+    fn repository_card_runs(
+        &self,
+        decision: &swarm_domain::DecisionRequest,
+    ) -> Result<Option<Value>, ApplicationError> {
+        if decision.requested_command.is_none() {
+            return Ok(None);
+        }
+        let now = crate::unix_timestamp();
+        let Some(runs) = self
+            .tasks
+            .store()
+            .repository_command_runs(self.principal.worker_id, now)?
+        else {
+            return Ok(Some(json!({
+                "repository_known": false,
+                "note": "Swarm has not recorded which repository you work in, so it cannot list the card runs that share it.",
+            })));
+        };
+        let mut running = Vec::new();
+        let mut over = Vec::new();
+        for run in runs {
+            let entry = json!({
+                "decision_id": run.decision_id,
+                "this_card": run.decision_id == decision.id,
+                "task_id": run.task_id,
+                "task_title": run.task_title,
+                "worker": run.worker_name,
+                "worker_id": run.worker_id,
+                "yours": run.worker_id == self.principal.worker_id,
+                "started_at": run.started_at,
+                "seen_over_at": run.seen_over_at,
+            });
+            match run.seen_over_at {
+                None => running.push(entry),
+                Some(seen) if now - seen <= RECENTLY_OVER_SECONDS => over.push(entry),
+                Some(_) => {}
+            }
+        }
+        Ok(Some(json!({
+            "repository_known": true,
+            "may_still_be_running": running,
+            "seen_over_in_the_last_hour": over,
+            "note": REPOSITORY_RUNS_NOTE,
+        })))
     }
 
     fn may_see_decision_images(
@@ -7179,7 +7233,7 @@ fn operator_submissions_tool() -> Tool {
 fn list_decisions_tool() -> Tool {
     tool(
         "swarm_list_decisions",
-        "List decision requests, or verify one. With no argument: Queen sees the Hive inbox; a worker sees the requests it raised and any operator ruling attached to a task assigned to it, so a sign-off governing its own work is discoverable without being relayed. Every pending decision is listed; settled ones come 20 a page, the one last settled first, and settled_page reads older ones. The reply says which scope it searched, so an empty list is never mistaken for a decision that does not exist. The listing is an index — reason, risk, evidence, questions and the operator's answers are omitted, because the full records run to tens of thousands of characters and a reply that overflows your output limit reads exactly like no decisions at all. Pass decision_id to read one in full. With decision_id (a full id, never a prefix): reads the operator's own recorded answer to that decision, whoever raised it, with the whole card they answered under `card`. A resolved decision read here is first-party evidence from this Hive's durable store, not a claim relayed by another session — so when Queen routes an operator ruling, verify it here rather than asking the operator to confirm what they already decided. It authorises exactly the action it describes and nothing beyond it; an unresolved or unfound decision authorises nothing.",
+        "List decision requests, or verify one. With no argument: Queen sees the Hive inbox; a worker sees the requests it raised and any operator ruling attached to a task assigned to it, so a sign-off governing its own work is discoverable without being relayed. Every pending decision is listed; settled ones come 20 a page, the one last settled first, and settled_page reads older ones. The reply says which scope it searched, so an empty list is never mistaken for a decision that does not exist. The listing is an index — reason, risk, evidence, questions and the operator's answers are omitted, because the full records run to tens of thousands of characters and a reply that overflows your output limit reads exactly like no decisions at all. Pass decision_id to read one in full. With decision_id (a full id, never a prefix): reads the operator's own recorded answer to that decision, whoever raised it, with the whole card they answered under `card`. A resolved decision read here is first-party evidence from this Hive's durable store, not a claim relayed by another session — so when Queen routes an operator ruling, verify it here rather than asking the operator to confirm what they already decided. It authorises exactly the action it describes and nothing beyond it; an unresolved or unfound decision authorises nothing. Reading a command card also lists, under runs_in_your_repository, the card runs of the last day by your repository's workers, yours included: read it before you run your card, to learn whether a peer's card is running without asking them.",
         &json!({
             "type": "object",
             "properties": {
@@ -8530,6 +8584,12 @@ fn independent_check_hint(check: &IndependentCheckState) -> Option<String> {
         IndependentCheckState::Checked { .. } => None,
     }
 }
+
+/// How long a run Swarm saw over stays in the read beside a command card.
+const RECENTLY_OVER_SECONDS: i64 = 60 * 60;
+
+/// What the card runs beside a command card are, and what they leave out.
+const REPOSITORY_RUNS_NOTE: &str = "Command card runs by your repository's workers, yours included, from the last 24 hours. A run starts when its grant is spent, as its command starts. Swarm sees it over the first time it finds that worker resting with nothing in the background after the run started, or when the worker's session ends, and seen_over_at is that moment, never before the real end. A worker that carries on in the same turn stays in may_still_be_running until it rests. Only card runs are listed: a write a worker's own permissions allow, or a script that detaches from its shell, is not.";
 
 const DECISION_CARD_NOTE: &str = "The whole card as the operator sees it. An answer that refers to something, such as \"Yes, with the same three conditions\", means what this card says: read reason, evidence and the options' descriptions before acting on it.";
 
@@ -11635,6 +11695,166 @@ prefix"
         store
             .resolve_decision_request(decision.id, &decision.allowed_actions[0], "", "inbox")
             .unwrap();
+    }
+
+    /// A second worker of `worker_id`'s repository, "Petal 2", whose command
+    /// card has started running: its grant spent, as the permission hook
+    /// spends it when the command starts. Returns the session it runs in.
+    fn a_peer_running_a_card(
+        store: &TaskStore,
+        worker_id: WorkerId,
+    ) -> swarm_domain::WorkerSessionId {
+        let peer = store
+            .create_worker(
+                "Petal 2",
+                ProviderKind::ClaudeCode,
+                "/workspace/petal-2",
+                false,
+                2,
+            )
+            .unwrap();
+        for worker in [worker_id, peer.id] {
+            store
+                .set_worker_repository(worker, Some("/workspace/petal/.git"))
+                .unwrap();
+        }
+        let peer_session = swarm_domain::WorkerSessionId::new();
+        store.bind_worker_session(peer.id, peer_session).unwrap();
+        let peer_task = store
+            .create_task("Write the rows", "/workspace/petal")
+            .unwrap();
+        let peer_write = "bash /scratch/write-rows.sh";
+        grant_command(store, peer.id, peer_task.id, peer_write);
+        let grant = store
+            .live_command_grant(peer.id, peer_write)
+            .unwrap()
+            .unwrap();
+        assert!(
+            store.spend_command_grant(&grant.source).unwrap(),
+            "the peer's run starts"
+        );
+        peer_session
+    }
+
+    /// One look at `session`: what it was doing, and how many shells it left
+    /// in the background.
+    fn peer_seen(
+        session: swarm_domain::WorkerSessionId,
+        activity: swarm_terminal::ProviderActivity,
+        shells: u16,
+    ) -> std::collections::HashMap<
+        swarm_domain::WorkerSessionId,
+        crate::provider_activity::ProviderSignals,
+    > {
+        std::collections::HashMap::from([(
+            session,
+            crate::provider_activity::ProviderSignals::from_screen(
+                activity,
+                swarm_terminal::BackgroundWork {
+                    shells,
+                    ..swarm_terminal::BackgroundWork::default()
+                },
+            ),
+        )])
+    }
+
+    /// ADR 0289: a worker reading its own command card sees whether a peer's
+    /// card in the same repository is running, without asking the peer, and
+    /// sees it over once Swarm finds that peer resting after it started.
+    #[tokio::test]
+    async fn a_command_card_lists_a_peer_card_running_in_the_same_repository() {
+        let (bridge, store, _queen_id, worker_id, _directory) = setup();
+        let peer_session = a_peer_running_a_card(&store, worker_id);
+
+        let own_task = store
+            .create_task("Write the totals", "/workspace/petal")
+            .unwrap();
+        let own_write = "bash /scratch/write-totals.sh";
+        grant_command(&store, worker_id, own_task.id, own_write);
+        let own_card = store
+            .list_decision_requests()
+            .unwrap()
+            .into_iter()
+            .find(|decision| decision.requested_command.as_deref() == Some(own_write))
+            .unwrap();
+        let worker_token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let read = || {
+            let (bridge, token) = (bridge.clone(), worker_token.clone());
+            async move {
+                let reply = response_json(
+                    handle(
+                        bridge,
+                        plain_state(),
+                        mcp_request(
+                            Some(&token),
+                            "tools/call",
+                            &json!({
+                                "name": "swarm_list_decisions",
+                                "arguments": { "decision_id": own_card.id.to_string() }
+                            }),
+                        ),
+                    )
+                    .await,
+                )
+                .await;
+                reply["result"]["structuredContent"]["runs_in_your_repository"].clone()
+            }
+        };
+
+        let runs = read().await;
+        assert_eq!(runs["repository_known"], true, "{runs}");
+        let running = runs["may_still_be_running"].as_array().unwrap();
+        assert_eq!(running.len(), 1, "{runs}");
+        assert_eq!(running[0]["worker"], "Petal 2");
+        assert_eq!(running[0]["task_title"], "Write the rows");
+        assert_eq!(running[0]["yours"], false);
+        assert_eq!(running[0]["this_card"], false);
+        assert_eq!(running[0]["seen_over_at"], Value::Null);
+        assert!(
+            runs["seen_over_in_the_last_hour"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let state = crate::AppState::default().with_task_store(store.clone());
+        let looked_from = crate::unix_timestamp() + 1;
+        let seen = |activity, shells| peer_seen(peer_session, activity, shells);
+        crate::command_runs::advance(
+            &state,
+            &seen(swarm_terminal::ProviderActivity::Active, 0),
+            looked_from,
+        );
+        crate::command_runs::advance(
+            &state,
+            &seen(swarm_terminal::ProviderActivity::Resting, 1),
+            looked_from,
+        );
+        crate::command_runs::advance(&state, &std::collections::HashMap::new(), looked_from);
+        assert_eq!(
+            read().await["may_still_be_running"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "a busy peer, a shell still in the background, or no look at all ends nothing"
+        );
+
+        crate::command_runs::advance(
+            &state,
+            &seen(swarm_terminal::ProviderActivity::Resting, 0),
+            looked_from,
+        );
+        let runs = read().await;
+        assert!(
+            runs["may_still_be_running"].as_array().unwrap().is_empty(),
+            "{runs}"
+        );
+        let over = runs["seen_over_in_the_last_hour"].as_array().unwrap();
+        assert_eq!(over.len(), 1, "{runs}");
+        assert!(
+            over[0]["seen_over_at"].as_i64().unwrap() > over[0]["started_at"].as_i64().unwrap()
+        );
     }
 
     /// ADR 0179: the grant mod's merge check asks for the operator's own grant
