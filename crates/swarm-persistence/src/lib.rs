@@ -916,6 +916,11 @@ pub enum TaskStoreError {
     InvalidDecisionSummary,
     #[error("decision request must offer 1 to 6 unique actions")]
     InvalidDecisionActions,
+    /// ADR 0288: a press records the answer only, so it cannot lift an order.
+    #[error(
+        "an answer on a card cannot lift an order: pressing it records the answer and nothing else, and the order stays in force. Only the operator lifts an order, with its Lift button in the orders band at the top of the board. Ask them to press it there, naming the order by its words, and offer answers that do not say anything was lifted"
+    )]
+    CardClaimsALift,
     #[error(
         "a request to run a command names its task_id and carries the exact command (at most 4000 bytes, with no control or invisible characters besides newlines and tabs), and offers no buttons or questions of its own: Swarm adds the one button that grants the command, and only that button lets it run. Leave allowed_actions, operator_actions and questions empty, and set suggested_action to an empty string or \"Allow the command shown in this request\". Ask anything else in a separate request"
     )]

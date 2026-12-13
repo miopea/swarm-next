@@ -36,6 +36,15 @@ const WORKER_LINES_FINISHING = "0199aaaa-0000-7000-8000-000000000005";
 const VERSION = import.meta.env.VITE_SWARM_HARNESS_VERSION ?? "1.0.0";
 const OFFERED_VERSION = nextMinor(VERSION);
 
+/** The fixture orders the board's Lift button lifted, until the page reloads. */
+export const FIXTURE_LIFTED = new Map<string, number>();
+
+/** Two invented orders in force, for `?orders=on` (ADR 0288). */
+export const FIXTURE_ORDERS = [
+  { id: "0199aaaa-0000-7000-8000-0000000000e1", words: "Only main workers tonight", recorded_at: 1789020000, ends_at: 1789063200, source: "board", decision_id: null, lifted_at: null },
+  { id: "0199aaaa-0000-7000-8000-0000000000e2", words: "No spare workers until the system is shown to work", kind: "no_spare_workers", recorded_at: 1789023600, ends_at: null, source: "card", decision_id: "0199aaaa-0000-7000-8000-0000000000e3", lifted_at: null },
+];
+
 export function hiveFixture(path: string, query = new URLSearchParams()): unknown | undefined {
   if (path === "/api/v1/decisions" && new URLSearchParams(window.location.search).get("decisionHistory") === "1") return [
     { ...demoDecision, id: "fixture-pending", title: "Fixture decision pending" },
@@ -148,6 +157,17 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
   }
   // The workers started before a setting changed (ADR 0132).
   if (path === "/api/v1/runtime/settings-restart") return fixtureSettingsRestart();
+  // ?orders=on is a Hive with two of the operator's orders in force, one of
+  // them held to spare workers (ADR 0288). Without it the board has none.
+  if (path === "/api/v1/operator-orders") {
+    const shown = query.get("orders") === "on" || new URLSearchParams(window.location.search).get("orders") === "on" ? FIXTURE_ORDERS : [];
+    return {
+      in_force: shown.filter((order) => !FIXTURE_LIFTED.has(order.id)),
+      ended: shown.filter((order) => FIXTURE_LIFTED.has(order.id)).map((order) => ({ ...order, lifted_at: FIXTURE_LIFTED.get(order.id) })),
+      next_morning: null,
+      morning_label: null,
+    };
+  }
   // The defaults the operator chose for spare workers (ADR 0250).
   if (path === "/api/v1/runtime/spare-workers") {
     return { run_below_percent: 70, stand_down_above_percent: 85 };

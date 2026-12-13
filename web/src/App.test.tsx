@@ -1123,6 +1123,11 @@ test("creates a persisted task draft from the task board", async () => {
     if (String(url).endsWith("/api/v1/tasks/removed")) {
       return Promise.resolve(ok([]));
     }
+    // The board's orders band (ADR 0288) reads on its own, so it is answered
+    // by URL rather than taking a positional slot.
+    if (String(url).endsWith("/api/v1/operator-orders")) {
+      return Promise.resolve(ok({ in_force: [], ended: [], next_morning: null, morning_label: null }));
+    }
     // The runtime indicator polls these on its own schedule, so they must not
     // draw from the ordered list below — an extra poll would shift every
     // remaining response onto the wrong request.

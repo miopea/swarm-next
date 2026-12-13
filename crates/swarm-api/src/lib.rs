@@ -12278,6 +12278,7 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         ),
         TaskStoreError::InvalidDecisionContent
         | TaskStoreError::InvalidDecisionActions
+        | TaskStoreError::CardClaimsALift
         | TaskStoreError::InvalidCommandDecision
         | TaskStoreError::InvalidUnansweredPrompt
         | TaskStoreError::InvalidDecisionDeadline

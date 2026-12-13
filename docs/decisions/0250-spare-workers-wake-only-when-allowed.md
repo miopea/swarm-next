@@ -138,7 +138,7 @@ Measured on this Hive on 2026-12-11 at about 21:25Z:
   set. A return restores a worker an update stopped while it ran.
 - **An order does not stand running spare workers down.** The ruling holds
   wakes. A running spare worker finishes its work.
-- The board's orders band, still to come since ADR 0247, will show the kind
-  when it lands.
+- The board's orders band (ADR 0288) shows what a kind of order does, beside
+  its words.
 - The other parts of the spec: the daily notices (part 4), Queen's authority
   (part 5) and her auto-mode rule (part 6).
