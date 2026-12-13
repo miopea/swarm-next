@@ -37,6 +37,11 @@ else the release carries.
   wait most of a day behind older work. Its place on the board reads "a
   Check due today". Urgent work and work you put first still go before it.
 
+- Workers answering Queen's go-ahead no longer have their answer refused
+  first. Every message from Queen told the worker how to answer a
+  returned review, and workers used that on a go-ahead too, where it is
+  refused. Only a returned review says so now.
+
 - A card's answer, such as Queen's grant of a command, no longer waits in a
   worker's prompt for you to press Enter when you open that worker's terminal
   just as Swarm types it. Swarm finds its own text still unsent there and

@@ -729,6 +729,10 @@ pub struct TaskMessageDispatch {
     pub needs_answer: bool,
     /// From a worker whose word counts as the operator's (ADR 0274).
     pub operator_word: bool,
+    /// It is its recipient's current returned-review request on that task,
+    /// still unanswered: the one message an answer can name with
+    /// `reply_to_message_id` (ADR 0066, ADR 0292).
+    pub open_review_request: bool,
 }
 
 impl TaskStore {
@@ -769,7 +773,12 @@ impl TaskStore {
                     m.body, recipient.id,
                     CASE WHEN delivery.resolution_reason = '{redelivered}'
                          THEN delivery.claim_id END,
-                    m.needs_answer, {carries_the_word}
+                    m.needs_answer, {carries_the_word},
+                    EXISTS (SELECT 1 FROM task_returned_reviews returned
+                        WHERE returned.task_id = m.task_id AND returned.request_message_id = m.id
+                          AND returned.request_worker_id = recipient.id
+                          AND returned.answered_at IS NULL AND returned.answer_message_id IS NULL
+                          AND task.state = 'review')
              FROM task_messages m
              JOIN task_message_deliveries delivery ON delivery.message_id = m.id
              JOIN tasks task ON task.id = m.task_id AND task.removed_at IS NULL
@@ -815,6 +824,7 @@ impl TaskStore {
                     repeats_write: row.get(8)?,
                     needs_answer: row.get(9)?,
                     operator_word: row.get(10)?,
+                    open_review_request: row.get(11)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
