@@ -562,8 +562,9 @@ const fn reread_step(resting: bool, typed: bool) -> Settle {
 }
 
 /// Resting at its prompt, by Swarm's own reading, with nothing it can see
-/// running: the test provider updates use before typing `/restart` (ADR 0122).
-fn resting(signals: Option<&ProviderSignals>) -> bool {
+/// running: the test provider updates use before typing `/restart` (ADR 0122),
+/// and the one that sees a command card's run over (ADR 0289).
+pub(super) fn resting(signals: Option<&ProviderSignals>) -> bool {
     signals.is_some_and(|signals| {
         signals.activity == ProviderActivity::Resting && !signals.background_work.is_running()
     })

@@ -17,6 +17,33 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### New features
+
+- Workers that share a repository no longer have to ask each other before a
+  production write. A worker reading its own command card now also sees the
+  card runs of its repository's other workers from the last day: each worker,
+  task and start time, and either "may still be running" or when Swarm saw
+  that run end. Swarm counts a run as over once it sees that worker resting
+  with nothing in the background, or once the worker's session ends. Only
+  command card runs are listed.
+
+### Fixes
+
+- A card's answer, such as Queen's grant of a command, no longer waits in a
+  worker's prompt for you to press Enter when you open that worker's terminal
+  just as Swarm types it. Swarm finds its own text still unsent there and
+  sends it once you leave the terminal, as it already did for task messages.
+
+- You can lift an order from the board. Your orders in force are listed at
+  the top of the task board, each with a Lift button, and one press lifts it.
+  Before, nothing on the board could lift an order, and Queen's cards offered
+  answers such as "Lifted now, try again" that recorded the answer and lifted
+  nothing. While an order is in force, a card can no longer offer an answer
+  that says an order was lifted; Queen is sent to ask you to press Lift
+  instead.
+
 ## 1.34.1
 
 The nightly backup no longer freezes Swarm or loses a night's snapshot, and
@@ -48,13 +75,6 @@ protocol 19, unchanged: install with `swarm-package update`.
   go-ahead or answering a review she sent back, now shows "Finishing: <the
   task>" under its name instead of the "Working with no task Active" warning.
   The warning is left for work the board cannot name.
-- You can lift an order from the board. Your orders in force are listed at
-  the top of the task board, each with a Lift button, and one press lifts it.
-  Before, nothing on the board could lift an order, and Queen's cards offered
-  answers such as "Lifted now, try again" that recorded the answer and lifted
-  nothing. While an order is in force, a card can no longer offer an answer
-  that says an order was lifted; Queen is sent to ask you to press Lift
-  instead.
 
 ## 1.34.0
 

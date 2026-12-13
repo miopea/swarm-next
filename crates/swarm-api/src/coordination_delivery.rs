@@ -682,66 +682,21 @@ async fn recover_unconfirmed_writes_on(
     let Some(session_id) = writes.first().map(|write| write.session_id) else {
         return false;
     };
-    let Ok(provider) = store.provider_for_active_session(session_id) else {
+    let Some(prompt) = read_prompt_for_recovery(store, client, session_id).await else {
         return false;
     };
-    // The policy check every coordination write passes, Enter included.
-    if !store
-        .operator_presence(unix_timestamp())
-        .is_ok_and(|presence| swarm_domain::permits_automation_in(provider, presence.mode))
-    {
-        return false;
-    }
-    let Ok(Some(HostResponse::Output {
-        session_id: observed,
-        running: true,
-        resume: swarm_terminal::Resume::Snapshot { snapshot },
-        provider_turn,
-        last_output_at,
-        ..
-    })) = coordination_request(
-        client,
-        &HostRequest::Read {
-            session_id,
-            after_sequence: None,
-        },
-    )
-    .await
-    else {
-        return false;
-    };
-    if observed != session_id {
-        return false;
-    }
-    let activity = provider_activity::observed_signals(
-        provider,
-        &snapshot,
-        provider_turn.as_ref(),
-        last_output_at,
-        unix_timestamp(),
-    )
-    .activity;
-    if activity_deferral(activity, BusyPolicy::Wait).is_some() {
-        return false;
-    }
-    let visible = snapshot_plain_text(&snapshot.bytes, snapshot.rows, snapshot.columns);
-    let open_input = provider_activity::has_open_provider_input(provider, &snapshot);
     let mut changed = false;
     for write in writes {
-        match unconfirmed_write_verdict(open_input, visible.as_bytes(), last_output_at, write) {
+        match unconfirmed_write_verdict(
+            prompt.open_input,
+            prompt.visible.as_bytes(),
+            prompt.last_output_at,
+            write,
+        ) {
             UnconfirmedWriteVerdict::UnsentInPrompt(marker) => {
                 // One Enter per terminal per pass. Whatever it did, the read
                 // above no longer describes this prompt.
-                return send_stranded_write(
-                    store,
-                    client,
-                    provider,
-                    write,
-                    marker,
-                    snapshot.sequence,
-                )
-                .await
-                    || changed;
+                return send_stranded_write(store, client, &prompt, write, marker).await || changed;
             }
             UnconfirmedWriteVerdict::NotInPrompt if !write.was_redelivery => {
                 tracing::info!(
@@ -762,39 +717,136 @@ async fn recover_unconfirmed_writes_on(
     changed
 }
 
+/// One read of a terminal Swarm may press Enter in to finish a write of its
+/// own (ADR 0173, ADR 0290).
+struct RecoveryPrompt {
+    session_id: WorkerSessionId,
+    provider: ProviderKind,
+    visible: String,
+    open_input: bool,
+    last_output_at: Option<i64>,
+    sequence: u64,
+}
+
+/// Reads `session_id`'s prompt for a recovery, or `None` when nothing may be
+/// decided there now: automation is not permitted in it, it is not running,
+/// or its provider is busy or asking something.
+async fn read_prompt_for_recovery(
+    store: &TaskStore,
+    client: &HostClient,
+    session_id: WorkerSessionId,
+) -> Option<RecoveryPrompt> {
+    let Ok(provider) = store.provider_for_active_session(session_id) else {
+        return None;
+    };
+    // The policy check every coordination write passes, Enter included.
+    if !store
+        .operator_presence(unix_timestamp())
+        .is_ok_and(|presence| swarm_domain::permits_automation_in(provider, presence.mode))
+    {
+        return None;
+    }
+    let Ok(Some(HostResponse::Output {
+        session_id: observed,
+        running: true,
+        resume: swarm_terminal::Resume::Snapshot { snapshot },
+        provider_turn,
+        last_output_at,
+        ..
+    })) = coordination_request(
+        client,
+        &HostRequest::Read {
+            session_id,
+            after_sequence: None,
+        },
+    )
+    .await
+    else {
+        return None;
+    };
+    if observed != session_id {
+        return None;
+    }
+    let activity = provider_activity::observed_signals(
+        provider,
+        &snapshot,
+        provider_turn.as_ref(),
+        last_output_at,
+        unix_timestamp(),
+    )
+    .activity;
+    if activity_deferral(activity, BusyPolicy::Wait).is_some() {
+        return None;
+    }
+    Some(RecoveryPrompt {
+        session_id,
+        provider,
+        visible: snapshot_plain_text(&snapshot.bytes, snapshot.rows, snapshot.columns),
+        open_input: provider_activity::has_open_provider_input(provider, &snapshot),
+        last_output_at,
+        sequence: snapshot.sequence,
+    })
+}
+
 /// Presses Enter on a write of Swarm's own found unsent in its recipient's
 /// prompt, and settles it delivered once the terminal acknowledges.
-///
-/// The Enter delivers it, so it waits out the terminal's cooldown like the
-/// delivery it completes. The prompt holds the write either way, and the next
-/// pass after the cooldown sends it.
 async fn send_stranded_write(
     store: &TaskStore,
     client: &HostClient,
-    provider: ProviderKind,
+    prompt: &RecoveryPrompt,
     write: &UnconfirmedTaskMessageWrite,
     marker: &str,
-    sequence: u64,
 ) -> bool {
-    let session_id = write.session_id;
-    if store
-        .coordination_is_cooling_down(session_id, unix_timestamp())
-        .unwrap_or(false)
-    {
+    if cooling_down(store, prompt.session_id) {
         return false;
     }
     tracing::info!(
-        %session_id,
+        session_id = %prompt.session_id,
         claim_id = %write.claim_id,
         messages = write.message_ids.len(),
         "an unconfirmed message write is unsent in the prompt; submitting it"
     );
+    press_enter_on_stranded_write(
+        store,
+        client,
+        prompt,
+        marker,
+        &crate::message_delivery_hold_subject(prompt.session_id),
+    )
+    .await
+        && settle_unconfirmed_write(
+            store,
+            write,
+            swarm_persistence::UnconfirmedWriteSettlement::Delivered,
+        )
+}
+
+/// Whether a terminal is still in its cooldown. An Enter that finishes a
+/// stranded write delivers it, so it waits that out like the delivery it
+/// completes; the prompt holds the write either way, and a later pass sends it.
+fn cooling_down(store: &TaskStore, session_id: WorkerSessionId) -> bool {
+    store
+        .coordination_is_cooling_down(session_id, unix_timestamp())
+        .unwrap_or(false)
+}
+
+/// Presses Enter once on Swarm's own write unsent in `prompt`, and says
+/// whether the terminal took it. It never writes the text again: a payload
+/// whose Enter went unconfirmed is never replayed (ADR 0062).
+async fn press_enter_on_stranded_write(
+    store: &TaskStore,
+    client: &HostClient,
+    prompt: &RecoveryPrompt,
+    marker: &str,
+    hold_subject: &str,
+) -> bool {
+    let session_id = prompt.session_id;
     let submitted = submit_rendered_message(
         client,
         session_id,
-        provider,
+        prompt.provider,
         marker.as_bytes(),
-        sequence,
+        prompt.sequence,
         None,
     )
     .await;
@@ -805,12 +857,85 @@ async fn send_stranded_write(
         tracing::warn!(message = %error, %session_id, "a recovered write landed but its cooldown could not be recorded");
     }
     // The prompt no longer holds the text the terminal's hold describes.
-    crate::clear_held_delivery_refusals(store, &crate::message_delivery_hold_subject(session_id));
-    settle_unconfirmed_write(
-        store,
-        write,
-        swarm_persistence::UnconfirmedWriteSettlement::Delivered,
-    )
+    crate::clear_held_delivery_refusals(store, hold_subject);
+    true
+}
+
+/// Finds card deliveries left unsent in their workers' prompts, and sends
+/// them (ADR 0290).
+///
+/// A card's paste can arrive and its Enter be refused: on 2026-12-13, twice,
+/// the operator's view took the terminal in the second between them, and the
+/// engine refused the Enter as the operator's. The delivery ended uncertain,
+/// and nothing looked at it again: the grant sat typed in the prompt until the
+/// operator pressed Enter. Task messages have been recovered from this since
+/// ADR 0173, and this is the same recovery for cards. Only the card's own
+/// marked text, whole and with nothing typed after it, is sent; a prompt that
+/// holds anything else, or an empty one, is left as it is, and the card stays
+/// uncertain as before.
+///
+/// Returns whether any card changed.
+pub(super) async fn recover_unconfirmed_decision_deliveries(
+    store: &TaskStore,
+    client: &HostClient,
+) -> bool {
+    let writes = match store.unconfirmed_decision_writes(unix_timestamp()) {
+        Ok(writes) => writes,
+        Err(error) => {
+            tracing::warn!(message = %error, "unconfirmed card deliveries could not be read");
+            return false;
+        }
+    };
+    let mut changed = false;
+    for terminal in group_by_terminal(writes, |write| write.session_id) {
+        let Some(first) = terminal.first() else {
+            continue;
+        };
+        if cooling_down(store, first.session_id) {
+            continue;
+        }
+        let Some(prompt) = read_prompt_for_recovery(store, client, first.session_id).await else {
+            continue;
+        };
+        if !prompt.open_input {
+            continue;
+        }
+        let Some(write) = terminal.iter().find(|write| {
+            unsent_write_is_whole(
+                prompt.visible.as_bytes(),
+                &delivery_marker(write.decision_id),
+            )
+        }) else {
+            continue;
+        };
+        tracing::info!(
+            session_id = %write.session_id,
+            decision_id = %write.decision_id,
+            "a card delivery is unsent in the prompt; submitting it"
+        );
+        let marker = write.decision_id.to_string();
+        // One Enter per terminal per pass: whatever it did, the read above no
+        // longer describes this prompt.
+        if press_enter_on_stranded_write(
+            store,
+            client,
+            &prompt,
+            &marker,
+            &format!("decision:{}", write.decision_id),
+        )
+        .await
+        {
+            match store.settle_unconfirmed_decision_write(write, unix_timestamp()) {
+                Ok(settled) => changed |= settled,
+                Err(error) => tracing::warn!(
+                    message = %error,
+                    decision_id = %write.decision_id,
+                    "a recovered card delivery could not be settled"
+                ),
+            }
+        }
+    }
+    changed
 }
 
 fn settle_unconfirmed_write(

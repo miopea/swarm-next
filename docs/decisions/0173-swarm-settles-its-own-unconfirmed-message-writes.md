@@ -4,6 +4,8 @@
 - Date: 2026-11-13
 - Amended by: ADR 0202. Queen on Claude has no cooldown and is paced by her
   reported turns, and a worker's cooldown is sixty seconds, not five minutes.
+- Amended by: ADR 0290. A card delivery left unsent in a worker's prompt is
+  found and sent the same way.
 - Decided by: the operator. A report said workers' messages to Queen stopped
   arriving while her session sat idle, and every task waiting on her stalled.
   The report asked for delivery within a minute. Shown that Queen's terminal
