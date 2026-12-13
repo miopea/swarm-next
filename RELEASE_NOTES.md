@@ -21,6 +21,11 @@ else the release carries.
 
 ### Fixes
 
+- A card's answer, such as Queen's grant of a command, no longer waits in a
+  worker's prompt for you to press Enter when you open that worker's terminal
+  just as Swarm types it. Swarm finds its own text still unsent there and
+  sends it once you leave the terminal, as it already did for task messages.
+
 - A worker's card reads in one pass. Its own work says "23 waiting" instead of
   blocked, scheduled and waiting on side by side, and hovering shows what each
   task waits on: another task, a date or a person. The line below starts

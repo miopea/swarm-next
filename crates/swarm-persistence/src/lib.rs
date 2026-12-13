@@ -269,6 +269,7 @@ pub use decisions::{
     CommandGrantOutcome, CommandGrantSource, DecisionDeliveryFailure, DecisionDispatch,
     DecisionIndexPage, FollowedApproval, LiveCommandGrant, MAX_PENDING_REFUSED_COMMANDS,
     NewDecisionRequest, RaiseRecord, RefusalWording, RefusedCommand, RefusedCommandFiling,
+    UnconfirmedDecisionWrite,
 };
 pub use email::{
     EmailAttachmentSnapshot, EmailImport, EmailMessageSnapshot, EmailReplyDispatch,

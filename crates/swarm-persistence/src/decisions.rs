@@ -290,6 +290,17 @@ pub struct HeldForAnswer {
     pub overdue: bool,
 }
 
+/// A card delivery whose arrival Swarm could not confirm (ADR 0290).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnconfirmedDecisionWrite {
+    pub decision_id: DecisionRequestId,
+    pub session_id: WorkerSessionId,
+    /// When delivery stopped waiting to see it.
+    pub given_up_at: i64,
+}
+
+/// How many unconfirmed card deliveries one pass looks at.
+const UNCONFIRMED_DECISION_WRITE_ROW_LIMIT: i64 = 32;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DecisionDispatch {
     pub decision_id: DecisionRequestId,
@@ -1595,6 +1606,83 @@ impl TaskStore {
         )? == 1;
         // Back where the unpublished claim found it, so nothing a page shows
         // has changed (ADR 0016, ADR 0204).
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    /// The card deliveries whose arrival Swarm could not confirm, on sessions
+    /// still running, newest first.
+    ///
+    /// Each may be Swarm's own text left unsent in its worker's prompt: on
+    /// 2026-12-13, twice, the operator's view took a terminal between a card's
+    /// paste and its Enter, the engine refused the Enter, and the text waited
+    /// for the operator to press it. Task messages have been recovered from
+    /// this since ADR 0173; cards now are too (ADR 0290). A terminal the
+    /// operator is engaged in is left out, exactly as a delivery to it waits:
+    /// what follows Swarm's text there may be theirs, half typed.
+    ///
+    /// # Errors
+    /// Returns database failures, never an empty healthy result on a failed read.
+    pub fn unconfirmed_decision_writes(
+        &self,
+        now: i64,
+    ) -> Result<Vec<UnconfirmedDecisionWrite>, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT d.decision_id, d.session_id, d.updated_at
+             FROM decision_deliveries d
+             JOIN worker_sessions s ON s.session_id = d.session_id AND s.ended_at IS NULL
+             WHERE d.state = 'uncertain'
+               AND NOT EXISTS(SELECT 1 FROM worker_engagements e
+                 WHERE e.worker_id = s.worker_id AND e.expires_at > ?1)
+             ORDER BY d.updated_at DESC, d.decision_id
+             LIMIT ?2",
+        )?;
+        let rows = statement
+            .query_map(params![now, UNCONFIRMED_DECISION_WRITE_ROW_LIMIT], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(decision, session, given_up_at)| {
+                Ok(UnconfirmedDecisionWrite {
+                    decision_id: parse_id(&decision)?,
+                    session_id: parse_id(&session)?,
+                    given_up_at,
+                })
+            })
+            .collect()
+    }
+
+    /// Records a card delivery Swarm found unsent in its worker's prompt and
+    /// has just seen submitted. Only an uncertain delivery to that session
+    /// changes; returns whether it did.
+    ///
+    /// # Errors
+    /// Returns a persistence error.
+    pub fn settle_unconfirmed_decision_write(
+        &self,
+        write: &UnconfirmedDecisionWrite,
+        now: i64,
+    ) -> Result<bool, TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE decision_deliveries SET state = 'delivered', delivered_at = ?3, updated_at = ?3
+             WHERE decision_id = ?1 AND session_id = ?2 AND state = 'uncertain'",
+            params![
+                write.decision_id.to_string(),
+                write.session_id.to_string(),
+                now
+            ],
+        )? == 1;
+        if changed {
+            insert_control_room_event(&transaction, ControlRoomEventKind::DecisionsChanged)?;
+        }
         transaction.commit()?;
         Ok(changed)
     }

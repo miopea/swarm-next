@@ -776,3 +776,167 @@ async fn a_held_answer_is_logged_once_and_published_to_no_page() {
     );
     server.abort();
 }
+
+/// A card answered for a worker whose delivery wrote it and never saw it sent:
+/// what the operator's view taking the terminal between paste and Enter leaves
+/// behind (ADR 0290).
+#[cfg(unix)]
+fn unconfirmed_card_to_a_worker() -> (TaskStore, WorkerSessionId, swarm_domain::DecisionRequestId) {
+    let store = TaskStore::in_memory().unwrap();
+    let worker = store
+        .create_worker("Petal", ProviderKind::ClaudeCode, "/workspace", false, 1)
+        .unwrap();
+    let session = WorkerSessionId::new();
+    store.bind_worker_session(worker.id, session).unwrap();
+    let task = store.create_task("Write the rows", "/workspace").unwrap();
+    store.assign_task_to_worker(task.id, worker.id).unwrap();
+    let card = store
+        .create_decision_request(&swarm_persistence::NewDecisionRequest {
+            requesting_worker_id: worker.id,
+            task_id: Some(task.id),
+            kind: swarm_domain::DecisionRequestKind::Approval,
+            urgency: swarm_domain::DecisionUrgency::Normal,
+            title: "Write the rows once",
+            summary: "One guarded write.",
+            reason: "Needed for the task.",
+            risk: "",
+            evidence: "",
+            suggested_action: "",
+            allowed_actions: &["Go".to_owned()],
+            operator_actions: &[],
+            questions: &[],
+            deadline: None,
+            requested_command: None,
+            requested_script: None,
+        })
+        .unwrap();
+    store
+        .resolve_decision_request(card.id, "Go", "", "inbox")
+        .unwrap();
+    let claimed = store
+        .claim_decision_deliveries(crate::unix_timestamp())
+        .unwrap();
+    assert_eq!(claimed.len(), 1, "the answer is claimed for delivery");
+    assert!(
+        store
+            .fail_decision_delivery(
+                card.id,
+                crate::unix_timestamp(),
+                swarm_persistence::DecisionDeliveryFailure::Uncertain,
+            )
+            .unwrap()
+    );
+    (store, session, card.id)
+}
+
+/// ⚠️ THE STRANDED CARD. Twice on 2026-12-13 the operator's view took a
+/// worker's terminal in the second between a card's paste and its Enter; the
+/// engine refused the Enter, the delivery ended uncertain, and the answer sat
+/// typed in the prompt until the operator pressed Enter. Swarm now finds its
+/// own marked text there and presses Enter once, as it does for a task message
+/// (ADR 0290).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_card_left_unsent_in_the_prompt_is_sent_and_delivered() {
+    let (store, session, card) = unconfirmed_card_to_a_worker();
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("host.sock");
+    let (server, writes) = serve_terminal(
+        tokio::net::UnixListener::bind(&socket).unwrap(),
+        screen(
+            session,
+            &format!(
+                "● Done.\r\n\r\n❯ [Swarm delivery {card}] [Pasted text #1 +3 lines]\r\n  auto mode on"
+            ),
+            None,
+        ),
+        screen(session, "✻ Thinking… (esc to interrupt)\r\n❯ ", None),
+    );
+    let client = HostClient::new(socket);
+
+    assert!(
+        crate::coordination_delivery::recover_unconfirmed_decision_deliveries(&store, &client)
+            .await
+    );
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [vec![b'\r']],
+        "one Enter, and the card is never written again"
+    );
+    assert_eq!(
+        store.get_decision_request(card).unwrap().delivery_state,
+        Some(swarm_domain::DecisionDeliveryState::Delivered)
+    );
+    assert!(
+        store
+            .unconfirmed_decision_writes(crate::unix_timestamp())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !crate::coordination_delivery::recover_unconfirmed_decision_deliveries(&store, &client)
+            .await
+    );
+    assert_eq!(writes.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+/// Only the card's own text, whole, is sent. Somebody's words typed after it,
+/// an empty prompt, or a terminal the operator is using leave the card
+/// uncertain, with nothing written (ADR 0290).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_card_is_not_sent_past_text_typed_after_it_or_while_the_operator_is_there() {
+    let (store, session, card) = unconfirmed_card_to_a_worker();
+    let directory = tempfile::tempdir().unwrap();
+    let mut held = Vec::new();
+    for (name, prompt) in [
+        (
+            "typed.sock",
+            format!(
+                "● Done.\r\n\r\n❯ [Swarm delivery {card}] [Pasted text #1 +3 lines] and also\r\n"
+            ),
+        ),
+        (
+            "empty.sock",
+            "● Done.\r\n\r\n❯ \r\n  ? for shortcuts".to_owned(),
+        ),
+    ] {
+        let socket = directory.path().join(name);
+        let (server, writes) = serve_terminal(
+            tokio::net::UnixListener::bind(&socket).unwrap(),
+            screen(session, &prompt, Some(crate::unix_timestamp())),
+            screen(session, "✻ Thinking… (esc to interrupt)\r\n❯ ", None),
+        );
+        let client = HostClient::new(socket);
+        assert!(
+            !crate::coordination_delivery::recover_unconfirmed_decision_deliveries(&store, &client)
+                .await,
+            "{name}"
+        );
+        assert!(writes.lock().unwrap().is_empty(), "{name}: nothing written");
+        held.push(server);
+    }
+    assert_eq!(
+        store
+            .unconfirmed_decision_writes(crate::unix_timestamp())
+            .unwrap()
+            .len(),
+        1,
+        "the card stays uncertain"
+    );
+
+    store
+        .renew_worker_engagement(session, None, crate::unix_timestamp(), 90)
+        .unwrap();
+    assert!(
+        store
+            .unconfirmed_decision_writes(crate::unix_timestamp())
+            .unwrap()
+            .is_empty(),
+        "a terminal the operator is using is not read at all"
+    );
+    for server in held {
+        server.abort();
+    }
+}
