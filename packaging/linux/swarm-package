@@ -32,6 +32,11 @@ systemctl_bin=${SWARM_SYSTEMCTL_BIN:-systemctl}
 min_operator_token=16
 max_operator_token=200
 curl_bin=${SWARM_CURL_BIN:-curl}
+# The nightly snapshot's download tries and the pause between them. Tests set
+# the pause to 0; the tries stay bounded either way.
+daily_backup_attempts=3
+daily_backup_retry_seconds=${SWARM_DAILY_BACKUP_RETRY_SECONDS:-60}
+case "$daily_backup_retry_seconds" in ''|*[!0-9]*) daily_backup_retry_seconds=60;; esac
 health_url=${SWARM_HEALTH_URL:-http://127.0.0.1:8766/health}
 # The page a person opens, as opposed to the endpoint the installer polls.
 app_url=${health_url%/health}
@@ -1001,9 +1006,19 @@ daily_database_backup() {
   : > "$daily_auth"
   token=$(sed -n 's/^SWARM_OPERATOR_TOKEN=//p' "$config_root/swarm.env")
   printf 'header = "Authorization: Bearer %s"\n' "$token" > "$daily_auth"
-  authenticated_curl "$daily_auth" --fail --silent --show-error --max-time 120 --max-filesize 2147483648 \
-    --output "$daily_incoming" "${health_url%/health}/api/v1/backups/database" \
-    || die "daily database backup could not be downloaded; retained snapshots were not changed"
+  # One busy moment in the API must not cost the night's snapshot. On
+  # 2026-12-13 the API stalled for under three minutes, the one download was
+  # refused, and the night had no snapshot; a run by hand minutes later took
+  # eight seconds. A refused download is tried again, a bounded number of times.
+  daily_attempt=1
+  until authenticated_curl "$daily_auth" --fail --silent --show-error --max-time 120 --max-filesize 2147483648 \
+      --output "$daily_incoming" "${health_url%/health}/api/v1/backups/database"; do
+    [ "$daily_attempt" -lt "$daily_backup_attempts" ] \
+      || die "daily database backup could not be downloaded after $daily_attempt attempts; retained snapshots were not changed"
+    daily_attempt=$((daily_attempt + 1))
+    : > "$daily_incoming"
+    sleep "$daily_backup_retry_seconds"
+  done
   rm -f "$daily_auth"
   daily_auth=
   timeout 60 "$current/bin/swarmctl" verify-database "$daily_incoming" >/dev/null \
