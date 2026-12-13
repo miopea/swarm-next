@@ -234,7 +234,21 @@ const SECTIONS: [Section; 19] = [
         reference: &[],
         title: Some("title"),
         age: Age::TaskUpdated,
-        why: |item| format!("Yours to move ({})", text(item, "state")),
+        why: |item| {
+            // Her own hold still covers it, so she records nothing (ADR 0284
+            // amendment). Said as "yours to move", she checked it again.
+            match item["your_hold_stands"]["recorded_at"]
+                .as_i64()
+                .and_then(|at| chrono::DateTime::<chrono::Utc>::from_timestamp(at, 0))
+            {
+                Some(at) => format!(
+                    "Yours ({}), held: your hold of {} still covers it, so record nothing",
+                    text(item, "state"),
+                    at.format("%H:%MZ")
+                ),
+                None => format!("Yours to move ({})", text(item, "state")),
+            }
+        },
         truncated: |all| flag(&all["queue_snapshot"], "queen_tasks_truncated"),
     },
     Section {
@@ -660,6 +674,25 @@ mod tests {
             (section.why)(&item),
             "stale_owned_work_attention: Real Truth's terminal is resting; your check of 20:13Z \
              still covers it, so record nothing"
+        );
+    }
+
+    /// Her short queue row says her hold still covers it, and when she made
+    /// it (ADR 0284 amendment).
+    #[test]
+    fn a_queue_row_her_hold_covers_says_record_nothing() {
+        let section = SECTIONS
+            .iter()
+            .find(|section| section.key == "queue_snapshot")
+            .unwrap();
+        let mut item = json!({"task_id": "a", "state": "awaiting_release"});
+        assert_eq!((section.why)(&item), "Yours to move (awaiting_release)");
+        item["your_hold_stands"] =
+            json!({"kind": "external_condition", "recorded_at": 1_797_105_555});
+        assert_eq!(
+            (section.why)(&item),
+            "Yours (awaiting_release), held: your hold of 19:59Z still covers it, so record \
+             nothing"
         );
     }
 

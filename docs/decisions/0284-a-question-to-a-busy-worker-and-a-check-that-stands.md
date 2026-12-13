@@ -75,3 +75,36 @@ What the code and the store showed:
   `a_recovery_row_her_check_covers_says_record_nothing`, on what she reads.
 - `recovery_tool_round_trip_replays_checked_wait_without_completing_work` now
   reads her attention after the record and finds the check standing on the row.
+
+## Extended to her holds on queue rows (2026-12-13)
+
+The same gap, one list over. A queue row in her attention list said "Yours to
+move" and nothing of a hold she had recorded. On 2026-12-12 she held an
+Awaiting release task at 19:39Z. At 20:39Z its row still read "Yours to move
+(awaiting_release)" and named no hold. No review focus listed it, and no
+finish had named it uncovered: her finish counted the hold throughout. She
+checked the wait again and recorded the same hold on an unchanged revision.
+
+From 08:11Z that day to 01:05Z the next, 3 of her 27 accepted holds were
+recorded again on an unchanged revision.
+
+- One was this case.
+- Two came at 12:16Z, right after her brief gained the rule that a hold on
+  work waiting for a worker stopped at a prompt names that prompt. That is one
+  rewrite for a new rule, not a repeat.
+
+3. A queue row carries `your_hold_stands` while her own hold covers its task:
+   what kind it is, and when she recorded it. Her short row says "Yours
+   (awaiting_release), held: your hold of 19:39Z still covers it, so record
+   nothing". The same saved receipt and the same test as her finish decide
+   it: the store reads both from one function. Her procedures say a queue row
+   that shows it needs nothing from her.
+
+### Evidence
+
+- `a_hold_stands_exactly_while_her_finish_counts_it`, in the store: nothing
+  stands before the hold, the hold stands while her finish counts it, and
+  neither does once the evidence changes.
+- `a_queue_row_says_her_hold_stands_until_its_evidence_changes`, through the
+  attention tool, full and compact.
+- `a_queue_row_her_hold_covers_says_record_nothing`, on the short row.
