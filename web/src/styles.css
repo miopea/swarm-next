@@ -1120,6 +1120,20 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .app-crash-recovery p:not(.eyebrow) { max-width: 470px; color: var(--muted); line-height: 1.55; }
 
 .task-board { min-height: 0; padding: 26px; overflow-x: clip; overflow-y: auto; container-name: task-board; container-type: inline-size; }
+/* The operator's orders in force, each with its Lift button (ADR 0288). */
+.orders-band { display: grid; max-width: 1600px; gap: 10px; margin: 0 auto 18px; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); box-shadow: inset 4px 0 var(--honey); }
+.orders-band h3 { margin: 0; font-size: 1rem; }
+.orders-band ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.orders-band-order { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 14px; padding-top: 8px; border-top: 1px solid var(--line); }
+.orders-band-words { display: grid; min-width: 0; gap: 3px; }
+.orders-band-words q { overflow-wrap: anywhere; font-weight: 600; }
+.orders-band-words small { color: var(--muted); font-size: .76rem; line-height: 1.4; }
+.orders-band-words .orders-band-failure { color: var(--danger); }
+.orders-band-order button { flex: 0 0 auto; }
+.orders-band-lifted q { color: var(--muted); font-weight: 500; }
+@container task-board (max-width: 520px) {
+  .orders-band-order { flex-direction: column; align-items: stretch; }
+}
 .task-compose { display: grid; max-width: 1600px; gap: 16px; margin: 0 auto 24px; padding: 18px 20px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); box-shadow: 0 7px 20px color-mix(in srgb, var(--text) 6%, transparent); }
 .task-compose-header { display: flex; min-width: 0; align-items: end; justify-content: space-between; gap: 22px; }
 .task-compose h3 { margin: 0 0 5px; font-size: 1.08rem; letter-spacing: -.015em; }

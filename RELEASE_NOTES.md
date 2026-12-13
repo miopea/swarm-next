@@ -43,6 +43,13 @@ else the release carries.
   go-ahead or answering a review she sent back, now shows "Finishing: <the
   task>" under its name instead of the "Working with no task Active" warning.
   The warning is left for work the board cannot name.
+- You can lift an order from the board. Your orders in force are listed at
+  the top of the task board, each with a Lift button, and one press lifts it.
+  Before, nothing on the board could lift an order, and Queen's cards offered
+  answers such as "Lifted now, try again" that recorded the answer and lifted
+  nothing. While an order is in force, a card can no longer offer an answer
+  that says an order was lifted; Queen is sent to ask you to press Lift
+  instead.
 
 ## 1.34.0
 
