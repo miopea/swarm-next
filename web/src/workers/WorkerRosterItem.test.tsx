@@ -51,7 +51,9 @@ test("shows terminal state separately from assigned work state", () => {
   render(<WorkerRosterItem worker={{ ...queen, attention_state: "resting" }} selected detail="Repair the release" workSummary="1 active · 2 ready" busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} />);
 
   expect(screen.getByText("Resting")).toBeInTheDocument();
-  expect(screen.getByText("1 active · 2 ready")).toHaveAttribute("title", "Open work: 1 active · 2 ready");
+  const work = screen.getByText("1 active").parentElement;
+  expect(work).toHaveTextContent("1 active · 2 ready");
+  expect(work).toHaveAttribute("title", "Open work: 1 active · 2 ready");
 });
 
 test("a worker with shells running reads as buzzing, with the count under its name", () => {
@@ -258,12 +260,19 @@ test("a permanent worker is offered providers other than the one it runs", () =>
 test("a worker that shares a repository shows its shared Ready number and opens the list", () => {
   const onOpenReady = vi.fn();
   const daisy: Worker = { ...queen, id: "worker", name: "Daisy", role: "worker", running: false, active_session_id: null, attention_state: "sleeping" };
-  render(<WorkerRosterItem worker={daisy} selected={false} detail="Sleeping" workSummary="9 blocked · 2 ready" sharedWork={{ ready: 70, waiting: 7, repository: "shop" }} busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} onOpenReady={onOpenReady} />);
+  render(<WorkerRosterItem worker={daisy} selected={false} detail="Sleeping" workSummary="9 waiting · 2 ready" workDetail="Open work: 9 waiting · 2 ready. 9 waiting: 9 on another task." sharedWork={{ ready: 70, waiting: 7, waitingDetail: "5 on another task · 2 not yet routed", repository: "shop" }} busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} onOpenReady={onOpenReady} />);
 
   // Beside its own count, which keeps the work it has started.
-  expect(screen.getByText("9 blocked · 2 ready")).toBeInTheDocument();
-  expect(screen.getByText("70 shared ready")).toHaveAttribute("title", expect.stringContaining("every worker of shop"));
-  expect(screen.getByText("7 waiting, no worker")).toHaveAttribute("title", expect.stringContaining("no worker holds"));
+  const own = screen.getByText("9 waiting").parentElement;
+  expect(own).toHaveTextContent("9 waiting · 2 ready");
+  expect(own).toHaveAttribute("title", expect.stringContaining("9 on another task"));
+  // Each part stays whole, so a narrow rail wraps between them and never hides one.
+  expect(screen.getByText("2 ready").tagName).toBe("SPAN");
+  // The shared line says whose, in the same words (2026-12-13).
+  expect(screen.getByText("70 ready").parentElement).toHaveTextContent("Shared: 70 ready · 7 waiting");
+  expect(screen.getByText("70 ready")).toHaveAttribute("title", expect.stringContaining("every worker of shop"));
+  expect(screen.getByText("7 waiting")).toHaveAttribute("title", expect.stringContaining("5 on another task · 2 not yet routed"));
+  expect(screen.queryByText(/no worker$/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Actions for Daisy" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Show its Ready tasks" }));
   expect(onOpenReady).toHaveBeenCalledOnce();
@@ -271,7 +280,7 @@ test("a worker that shares a repository shows its shared Ready number and opens 
 
 test("a worker with no shared Ready work has no such line", () => {
   render(<WorkerRosterItem worker={queen} selected detail="Always active" busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} />);
-  expect(screen.queryByText(/shared ready/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Shared:/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Actions for Queen" }));
   expect(screen.queryByRole("menuitem", { name: "Show its Ready tasks" })).not.toBeInTheDocument();
 });

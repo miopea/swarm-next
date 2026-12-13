@@ -2146,8 +2146,11 @@ export function App() {
       assigned.push(task);
       grouped.set(task.assigned_worker_id, assigned);
     });
-    return new Map([...grouped].map(([workerId, assigned]) => [workerId, workerWork(assigned)]));
-  }, [tasks]);
+    // A worker that shares its repository keeps only some of its Ready work,
+    // and its hover says which.
+    const sharing = new Set(workers.filter((worker) => worker.shared_repository).map((worker) => worker.id));
+    return new Map([...grouped].map(([workerId, assigned]) => [workerId, workerWork(assigned, sharing.has(workerId))]));
+  }, [tasks, workers]);
   const sharedWorkByWorker = useMemo(() => new Map(workers.map((worker) => [worker.id, sharedWork(worker, tasks)])), [workers, tasks]);
   const activeWorkerWork = activeWorker ? workByWorker.get(activeWorker.id) : undefined;
   /** What each running worker is doing, for the line under its name (ADR 0220). */
@@ -2511,6 +2514,7 @@ export function App() {
                         detail={worker.runtime_error ?? line?.text ?? task?.title ?? (worker.role === "queen" ? "Always-active command terminal" : worker.running ? `${repositoryName(worker.workspace)} · Ready for work` : `${repositoryName(worker.workspace)} · Sleeping`)}
                         untracked={!worker.runtime_error && line?.untracked === true}
                         workSummary={work?.summary}
+                        workDetail={work?.detail}
                         sharedWork={sharedWorkByWorker.get(worker.id)}
                         busy={busy}
                         busyReason={busyLabel}
@@ -2833,7 +2837,7 @@ export function App() {
                             {detail.rest ? <span className={`mobile-worker-detail-rest${titleLine?.untracked ? " worker-untracked" : ""}`}>{detail.rest}</span> : null}
                           </small>
                         )}
-                        {work?.summary ? <span className="worker-work-summary" title={`${worker.name}'s open work: ${work.summary}`}>Open work · {work.summary}</span> : null}
+                        {work?.summary ? <span className="worker-work-summary" title={`${worker.name}: ${work.detail ?? work.summary}`}>Open work · {work.summary}</span> : null}
                         <SharedWorkLine shared={sharedWorkByWorker.get(worker.id)} />
                       </span>
                       <span className={`presence ${detail.presence}`} aria-label={detail.state} />

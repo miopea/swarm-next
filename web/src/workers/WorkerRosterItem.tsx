@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 import { TEMPORARY_PROVIDERS, type Worker } from "../api";
 import WorkerAvatar from "./WorkerAvatar";
@@ -14,6 +14,8 @@ type Props = {
   /** The worker is busy with no Active task: work the board cannot see (ADR 0220). */
   untracked?: boolean;
   workSummary?: string;
+  /** The summary's hover: what each waiting task waits on, and why its Ready work is its own. */
+  workDetail?: string;
   /** The Ready work its repository's workers share, which every one of them shows. */
   sharedWork?: SharedWork;
   busy: boolean;
@@ -47,7 +49,7 @@ type Props = {
   onRelease?: () => void;
 };
 
-export default function WorkerRosterItem({ worker, selected, detail, untracked = false, workSummary, sharedWork, busy, busyReason, onOpen, onStart, onStop, onOpenReady, onOpenShell, onSpawnTemporary, onAdopt, onRelease }: Props) {
+export default function WorkerRosterItem({ worker, selected, detail, untracked = false, workSummary, workDetail, sharedWork, busy, busyReason, onOpen, onStart, onStop, onOpenReady, onOpenShell, onSpawnTemporary, onAdopt, onRelease }: Props) {
   const [menuPoint, setMenuPoint] = useState<MenuPoint>();
   const [, refreshAttention] = useState(0);
   const primaryAction = worker.running ? onOpen : onStart;
@@ -104,7 +106,14 @@ export default function WorkerRosterItem({ worker, selected, detail, untracked =
           {untracked
             ? <small className="worker-untracked" title="Busy with no task Active, so the board cannot see what it is doing">{detail}</small>
             : <small title={detail}>{detail}</small>}
-          {workSummary ? <span className="worker-work-summary" title={`Open work: ${workSummary}`}>{workSummary}</span> : null}
+          {workSummary ? (
+            // Each part whole, wrapping only between them, as the Shared line
+            // does: cut short, the rail hid "ready", the word that tells the
+            // two lines apart.
+            <span className="worker-work-summary worker-own-work" title={workDetail ?? `Open work: ${workSummary}`}>
+              {workSummary.split(" · ").map((part, index) => <Fragment key={part}>{index ? " · " : null}<span>{part}</span></Fragment>)}
+            </span>
+          ) : null}
           <SharedWorkLine shared={sharedWork} />
           {attention.backgroundWork ? <span className="worker-work-summary">{attention.backgroundWork}</span> : null}
           {attention.notice ? <span className="worker-notice" title={attention.notice}>{attention.notice}</span> : null}

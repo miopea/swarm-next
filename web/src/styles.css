@@ -515,6 +515,9 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 /* Nothing in it can start yet, so it is drawn quieter than the Ready work. */
 .worker-shared-work > .waiting { color: var(--muted); font-weight: 650; }
 .worker-work-summary { overflow: hidden; color: var(--good); font-size: .61rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
+/* A worker's own counts wrap between parts and are never cut short. */
+.worker-own-work { white-space: normal; text-overflow: clip; }
+.worker-own-work > span { white-space: nowrap; }
 .worker-notice { overflow: hidden; color: var(--warn); font-size: .61rem; font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .worker-menu-trigger { min-height: 30px; padding: 0; border-color: transparent; color: var(--quiet); background: transparent; letter-spacing: 1px; }
 .worker-menu-trigger:hover:not(:disabled) { border-color: transparent; color: var(--text); background: var(--panel); }

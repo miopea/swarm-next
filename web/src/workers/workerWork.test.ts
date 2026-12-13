@@ -64,7 +64,7 @@ test("a blocked task is not what the worker is on while ready work exists", () =
 
   expect(work.current?.id).toBe("ready-one");
   // The summary still reads as a progression, which is a different question.
-  expect(work.summary).toBe("1 blocked · 2 ready");
+  expect(work.summary).toBe("1 waiting · 2 ready");
 });
 
 /** Same reasoning: work in review is finished and waiting on Queen. */
@@ -115,7 +115,7 @@ test("a worker's finished-but-unshipped work is counted, summarised, and never c
   expect(work.openCount).toBe(27);
   // The summary must account for every open task, or it disagrees with the
   // badge printed next to it by exactly the states it forgot.
-  expect(work.summary).toBe("1 review · 25 awaiting release · 1 blocked");
+  expect(work.summary).toBe("1 review · 25 awaiting release · 1 waiting");
   // AND THE HEADER MUST NOT LEAD WITH FINISHED WORK. `indexOf` returned -1 for
   // awaiting_release and -1 sorts before 0, so it outranked everything.
   expect(work.current?.state).toBe("review");
@@ -141,7 +141,13 @@ test("abandoned work is closed and does not swell the open count", () => {
   expect(work.summary).toBe("1 active");
 });
 
-test("work waiting on a date reads as scheduled and on a person as waiting on (ADR 0210, ADR 0240)", () => {
+/**
+ * The operator, 2026-12-13, of "1 active · 1 review · 8 blocked · 8 scheduled ·
+ * 7 waiting on · 1 ready" over "63 shared ready · 7 waiting, no worker": "not
+ * clear, duplicate information". Blocked work is one waiting count, and its
+ * hover says what each task waits on (ADR 0240, amended 2026-12-13).
+ */
+test("blocked work is one waiting count, and its hover says what each task waits on", () => {
   const work = workerWork([
     task("active", "active", 1),
     { ...task("on-task", "blocked", 2), lane: "blocked" },
@@ -151,7 +157,8 @@ test("work waiting on a date reads as scheduled and on a person as waiting on (A
     task("ready", "ready", 6),
   ]);
 
-  expect(work.summary).toBe("1 active · 1 blocked · 2 scheduled · 1 waiting on · 1 ready");
+  expect(work.summary).toBe("1 active · 4 waiting · 1 ready");
+  expect(work.detail).toBe("Open work: 1 active · 4 waiting · 1 ready. 4 waiting: 1 on another task · 2 on a date · 1 on a person.");
   expect(work.openCount).toBe(6);
 });
 
@@ -173,8 +180,8 @@ test("every worker of a repository has the repository's shared Ready number, asl
   const tasks = [shared("one"), shared("two"), shared("blocked", "blocked"), shared("barn", "ready", "/projects/barn/.git"), { ...task("started", "ready", 1), assigned_worker_id: "awake" }];
 
   const awake = worker("awake", { running: true, attention_state: "resting" });
-  expect(sharedWork(awake, tasks)).toEqual({ ready: 2, waiting: 1, repository: "shop" });
-  expect(sharedWork(worker("asleep"), tasks)).toEqual({ ready: 2, waiting: 1, repository: "shop" });
+  expect(sharedWork(awake, tasks)).toEqual({ ready: 2, waiting: 1, waitingDetail: "1 on another task", repository: "shop" });
+  expect(sharedWork(worker("asleep"), tasks)).toEqual({ ready: 2, waiting: 1, waitingDetail: "1 on another task", repository: "shop" });
   // The task a worker started is in its own count alone.
   expect(workerWork(tasks.filter((candidate) => candidate.assigned_worker_id === "awake")).summary).toBe("1 ready");
   expect(sharedWork(worker("alone", { shared_repository: undefined }), tasks)).toBeUndefined();
@@ -212,13 +219,27 @@ test("the workers' own counts and the one for work nobody holds add up to the re
   const own = (one: Worker) => workerWork(all.filter((candidate) => candidate.assigned_worker_id === one.id)).openCount;
 
   const shopShared = sharedWork(sharers[0], all);
-  expect(shopShared).toEqual({ ready: 1, waiting: 2, repository: "shop" });
+  expect(shopShared).toEqual({ ready: 1, waiting: 2, waitingDetail: "1 on another task · 1 not yet routed", repository: "shop" });
   expect(sharers.reduce((sum, one) => sum + own(one), 0) + 1 + 2).toBe(open(shopTasks));
 
-  expect(sharedWork(alone, all)).toEqual({ ready: 0, waiting: 1, repository: "barn" });
+  expect(sharedWork(alone, all)).toEqual({ ready: 0, waiting: 1, waitingDetail: "1 not yet routed", repository: "barn" });
   expect(own(alone) + 1).toBe(open(barnTasks));
   // A worker of another kind in a sharer's folder is never handed the shared work.
-  expect(sharedWork(worker("shop-other", "/projects/shop"), all)).toEqual({ ready: 0, waiting: 1, repository: "shop" });
+  expect(sharedWork(worker("shop-other", "/projects/shop"), all)).toEqual({ ready: 0, waiting: 1, waitingDetail: "1 not yet routed", repository: "shop" });
   // Queen works in a folder too, and holds no work of a repository's.
   expect(sharedWork(worker("queen", "/projects/barn", { role: "queen" }), all)).toBeUndefined();
+});
+
+/**
+ * A worker that shares its repository keeps only some Ready work: its hover
+ * says why that work is its own, and points to the Shared line for the rest.
+ * A worker alone in its repository is given all of it, and says nothing.
+ */
+test("a sharing worker's own Ready work says why it is its own", () => {
+  const tasks = [task("set-aside", "ready", 1), { ...task("vendor", "blocked", 2), lane: "waiting_on_others" as const }];
+
+  const sharing = workerWork(tasks, true);
+  expect(sharing.summary).toBe("1 waiting · 1 ready");
+  expect(sharing.detail).toBe("Open work: 1 waiting · 1 ready. 1 waiting: 1 on a person. 1 ready kept for this worker: started and set aside, given to it by you, or a Check only it can do. The rest of its repository's Ready work is on the Shared line.");
+  expect(workerWork(tasks).detail).toBe("Open work: 1 waiting · 1 ready. 1 waiting: 1 on a person.");
 });
