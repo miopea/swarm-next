@@ -11417,9 +11417,10 @@ prefix"
         );
         assert_eq!(held.store.get_task(swap).unwrap().state, TaskState::Review);
 
-        let at = |days: i64| {
-            swarm_domain::format_rfc3339_seconds(crate::unix_timestamp() + days * 86_400)
-        };
+        // One clock read: each date is written and then checked, and two reads
+        // a second apart would check a date one second off.
+        let now = crate::unix_timestamp();
+        let at = |days: i64| swarm_domain::format_rfc3339_seconds(now + days * 86_400);
         let note = format!("Not merged.\nHeld until: {}\nSource: go-live", at(3));
         let parked = held.park(swap, &json!({"note": note})).await;
         assert_ne!(parked["result"]["isError"], true, "{parked}");
