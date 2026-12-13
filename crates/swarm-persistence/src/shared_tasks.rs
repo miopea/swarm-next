@@ -1877,6 +1877,90 @@ mod tests {
         assert!(refused.is_err(), "a task with a holder cannot be Shared");
     }
 
+    /// A task shared with one repository's workers whose workspace is then
+    /// corrected to another repository leaves the first's shared work in the
+    /// same transaction. The next pass hands it to no worker of the first and
+    /// routes it by its new workspace, here to that repository's one worker.
+    #[test]
+    fn a_new_workspace_takes_a_task_out_of_its_old_repositorys_shared_work() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let resting = HashSet::from([live(&store, &family.first), live(&store, &family.second)]);
+        let orchard = store
+            .create_worker(
+                "Orchard",
+                ProviderKind::ClaudeCode,
+                "/projects/orchard",
+                false,
+                3,
+            )
+            .unwrap();
+        store
+            .set_worker_repository(orchard.id, Some("/projects/orchard/.git"))
+            .unwrap();
+        let shared = |title: &str| {
+            let task = ready_task(&store, title);
+            store
+                .route_task_as(task.id, family.first.id, None, &family.queen)
+                .unwrap();
+            assert_eq!(
+                shared_repository(&store, task.id).as_deref(),
+                Some(REPOSITORY)
+            );
+            task.id
+        };
+        let (corrected, edited, kept) = (
+            shared("Look at the orchard page"),
+            shared("Fix the orchard form"),
+            shared("Fix the petal form"),
+        );
+
+        store
+            .correct_task_workspace(
+                corrected,
+                "/projects/orchard",
+                "The page is the orchard's.",
+                &family.queen,
+            )
+            .unwrap();
+        assert_eq!(shared_repository(&store, corrected), None);
+        assert_eq!(
+            last_note(&store, corrected),
+            "Workspace corrected from /projects/petal to /projects/orchard. The page is the \
+             orchard's. It is no longer shared with the workers of petal, and Swarm routes it \
+             by its new workspace."
+        );
+        let edit = |workspace: &str| swarm_domain::TaskDetailsUpdate {
+            workspace: Some(workspace.to_owned()),
+            ..swarm_domain::TaskDetailsUpdate::default()
+        };
+        store
+            .update_task_details(edited, &edit("/projects/orchard"))
+            .unwrap();
+        assert_eq!(shared_repository(&store, edited), None, "an edit, too");
+        store
+            .update_task_details(kept, &edit("/projects/petal"))
+            .unwrap();
+        assert_eq!(
+            shared_repository(&store, kept).as_deref(),
+            Some(REPOSITORY),
+            "the same workspace keeps it shared"
+        );
+
+        let pass = store.settle_shared_work(1, &resting).unwrap();
+        for moved in [corrected, edited] {
+            assert_eq!(
+                store.get_task(moved).unwrap().assigned_worker_id,
+                Some(orchard.id),
+                "routed by its new workspace"
+            );
+            assert!(
+                pass.handed_over.iter().all(|(task, _)| *task != moved),
+                "no worker of its old repository is handed it"
+            );
+        }
+    }
+
     #[test]
     fn swarm_hands_shared_ready_work_to_resting_workers_one_each_in_board_order() {
         let store = TaskStore::in_memory().unwrap();

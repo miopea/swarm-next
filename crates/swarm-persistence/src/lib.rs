@@ -3415,9 +3415,12 @@ impl TaskStore {
         validate_text(title, workspace)?;
         validate_description(description)?;
         validate_operator_instruction(operator_instruction)?;
+        // A new workspace takes a shared task out of its old repository's
+        // shared work, as a correction does; `workspace` here is the old one.
         transaction.execute(
             "UPDATE tasks
              SET title = ?2, description = ?3, priority = ?4, workspace = ?5,
+                 shared_repository = CASE WHEN workspace IS ?5 THEN shared_repository END,
                  operator_instruction = ?6, updated_at = unixepoch()
              WHERE id = ?1",
             params![

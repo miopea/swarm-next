@@ -42,6 +42,10 @@ else the release carries.
 
 ### Fixes
 
+- A task whose repository is corrected now goes to the workers of the new
+  repository. Before, a task already shared with the old repository's workers
+  stayed shared with them, and Swarm handed it to one of them.
+
 - A Check that has come due now goes ahead of ordinary work in its
   worker's line, so live fixes get proved the day they come due. Before,
   a due Check ranked like any normal task, and in a busy repository it could
