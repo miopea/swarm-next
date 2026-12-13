@@ -16,6 +16,7 @@ export SWARM_WORKSPACE_ROOT="$HOME/workspaces"
 export SWARM_SYSTEMCTL_BIN="$test_root/systemctl"
 export SWARM_CURL_BIN="$test_root/curl"
 export SWARM_HEALTH_ATTEMPTS=1
+export SWARM_DAILY_BACKUP_RETRY_SECONDS=0
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 
 cat > "$SWARM_SYSTEMCTL_BIN" <<'EOF'
@@ -125,6 +126,10 @@ if [ -n "$output" ]; then
   if [ -f "$HOME/curl-leaks" ]; then
     printf 'curl: (26) Authorization: Bearer %s\n' "$(cat "$HOME/curl-leaks")" >&2
     exit 26
+  fi
+  if [ -f "$HOME/download-refusals" ] && [ "$(cat "$HOME/download-refusals")" -gt 0 ]; then
+    printf '%s\n' "$(($(cat "$HOME/download-refusals") - 1))" > "$HOME/download-refusals"
+    exit 22
   fi
   cp "$SWARM_STATE_ROOT/swarm.sqlite3" "$output"
   exit 0
@@ -1476,9 +1481,19 @@ grep -q '^state=failed$' "$SWARM_STATE_ROOT/daily-backup.status"
 grep -q '^step=daily-backup$' "$SWARM_STATE_ROOT/daily-backup.status"
 [ "$(find "$SWARM_STATE_ROOT/backups" -name 'daily-2000*.sqlite3' | wc -l)" -eq 9 ]
 rm "$HOME/verify-fails"
+# A download refused every time fails after its three tries.
+printf '3\n' > "$HOME/download-refusals"
+if "$package" backup-daily; then echo "refused daily download accepted" >&2; exit 1; fi
+[ "$(cat "$HOME/download-refusals")" = 0 ]
+grep -q '^state=failed$' "$SWARM_STATE_ROOT/daily-backup.status"
+[ ! -f "$SWARM_STATE_ROOT/backups/daily-$(date -u +%Y%m%d).sqlite3" ]
+# A download refused twice is tried again and saves the night's snapshot.
+printf '2\n' > "$HOME/download-refusals"
 : > "$HOME/systemctl.log"
 printf 'daily source\n' > "$SWARM_STATE_ROOT/swarm.sqlite3"
 "$package" backup-daily
+[ "$(cat "$HOME/download-refusals")" = 0 ]
+rm "$HOME/download-refusals"
 daily_path="$SWARM_STATE_ROOT/backups/daily-$(date -u +%Y%m%d).sqlite3"
 [ "$(cat "$daily_path")" = 'daily source' ]
 grep -q '^state=ready$' "$SWARM_STATE_ROOT/daily-backup.status"
