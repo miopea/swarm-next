@@ -189,6 +189,23 @@ fn message_delivery_hold_subject(session: WorkerSessionId) -> String {
     format!("message-delivery:{session}")
 }
 
+/// Starts shared work Swarm handed over, now that its brief has landed
+/// (ADR 0287). A refused move leaves the task Ready, as it was before.
+fn start_delivered_hand_over(store: &TaskStore, delivery: &swarm_persistence::TaskDispatch) {
+    match store.start_delivered_hand_over(&delivery.assignment_id, delivery.generation) {
+        Ok(swarm_persistence::HandOverStart::Started(task_id)) => {
+            tracing::info!(%task_id, worker_id = %delivery.worker_id, "handed-over work started on delivery");
+        }
+        Ok(swarm_persistence::HandOverStart::Refused { task_id, reason }) => {
+            tracing::warn!(%task_id, worker_id = %delivery.worker_id, %reason, "handed-over work stays Ready: its start was refused");
+        }
+        Ok(swarm_persistence::HandOverStart::NotAHandOver) => {}
+        Err(error) => {
+            tracing::warn!(task_id = %delivery.task_id, message = %error, "handed-over work could not be started");
+        }
+    }
+}
+
 /// Clears both ways a delivery can be held, for one subject.
 ///
 /// A delivery held first because the provider was busy and then because the
@@ -3602,11 +3619,15 @@ impl AppState {
                 Ok(TerminalSubmission::Acknowledged) => {
                     clear_held_delivery_refusals(store, &subject);
                     self.coordination_passes.hold_ended(&subject);
-                    store.complete_task_dispatch(
+                    let completed = store.complete_task_dispatch(
                         &delivery.assignment_id,
                         delivery.generation,
                         unix_timestamp(),
-                    )
+                    );
+                    if matches!(completed, Ok(true)) {
+                        start_delivered_hand_over(store, &delivery);
+                    }
+                    completed
                 }
                 Ok(TerminalSubmission::Deferred(reason)) => {
                     if self.hold_is_news(&subject, reason) {
@@ -12459,6 +12480,13 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "task_already_completed",
             error.to_string(),
         ),
+        // Likewise not a fault: Swarm started the work as its brief landed
+        // (ADR 0287), and the worker only repeated the move.
+        TaskStoreError::StartedOnDelivery { .. } => ApiError::new(
+            StatusCode::CONFLICT,
+            "task_started_on_delivery",
+            error.to_string(),
+        ),
         TaskStoreError::InvalidTransition { .. }
         | TaskStoreError::SharedTaskHasNoHolder { .. }
         | TaskStoreError::CompletedTask
@@ -13174,6 +13202,39 @@ mod tests {
         assert!(!message[..message.len() - 1].contains(&b'\n'));
         assert!(!message.contains(&0x1b));
     }
+    /// ADR 0287. Swarm starts shared work it handed over as the brief lands, so
+    /// the brief says so: a worker told to go Active on pickup would otherwise
+    /// repeat a move already made.
+    #[test]
+    fn a_hand_over_brief_says_swarm_starts_it_and_another_brief_does_not() {
+        let dispatch = |handed_over: bool| TaskDispatch {
+            generation: 0,
+            assignment_id: "assignment-3".into(),
+            task_id: TaskId::new(),
+            worker_id: WorkerId::new(),
+            session_id: WorkerSessionId::new(),
+            title: "Shared work".into(),
+            description: String::new(),
+            priority: swarm_domain::TaskPriority::Normal,
+            workspace: "/workspace".into(),
+            operator_instruction: String::new(),
+            operator_rulings: Vec::new(),
+            email_requester: None,
+            jira_issue_key: None,
+            operator_wait_answer: None,
+            set_aside: None,
+            handed_over,
+        };
+        let line = "Swarm moves it to Active as this reaches you, so do not move it yourself.";
+
+        let handed =
+            String::from_utf8_lossy(&task_dispatch_message(&dispatch(true)).bytes).into_owned();
+        let assigned =
+            String::from_utf8_lossy(&task_dispatch_message(&dispatch(false)).bytes).into_owned();
+
+        assert!(handed.contains(&format!("Shared work. {line}")), "{handed}");
+        assert!(!assigned.contains(line), "{assigned}");
+    }
     /// The operator's ruling arrives WITH the work.
     ///
     /// A task whose gate says "the operator must sign off, not a Queen note or
@@ -13203,6 +13264,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_over: false,
         };
 
         let rendered =
@@ -13275,6 +13337,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_over: false,
         };
 
         let rendered =
@@ -13327,6 +13390,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_over: false,
         };
 
         let rendered =
@@ -13365,6 +13429,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_over: false,
         };
 
         let rendered =
@@ -13402,6 +13467,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: Some(answer.into()),
             set_aside: None,
+            handed_over: false,
         };
         let render = |dispatch: &TaskDispatch| {
             String::from_utf8_lossy(&task_dispatch_message(dispatch).bytes).into_owned()
@@ -13475,6 +13541,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_over: false,
         };
 
         let message = task_dispatch_message(&dispatch).bytes;
@@ -13512,6 +13579,7 @@ mod tests {
             jira_issue_key: Some("IS-1\u{1b}[31m0".into()),
             operator_wait_answer: None,
             set_aside: None,
+            handed_over: false,
         };
 
         let message = task_dispatch_message(&dispatch).bytes;
@@ -13544,6 +13612,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_over: false,
         };
 
         let rendered =
@@ -13574,6 +13643,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_over: false,
         };
         let message = task_dispatch_message(&dispatch).bytes;
         // The operator's instruction governs how the work is approached, so a

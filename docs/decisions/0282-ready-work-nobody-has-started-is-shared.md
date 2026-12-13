@@ -109,3 +109,10 @@ started other work, half of them after 30 minutes and one after 4.3 hours.
 ## Removal condition
 
 None.
+
+## Amended 2026-12-13
+
+A hand-over its worker is about to start lasts only until its brief is
+delivered. Swarm then moves it to Active (ADR 0287), so it is started work and
+never returns. A hand-over whose brief fails or cannot be confirmed stays Ready
+and returns as before.

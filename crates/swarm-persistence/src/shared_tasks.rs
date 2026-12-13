@@ -153,6 +153,49 @@ macro_rules! ready_since {
 }
 pub(crate) use ready_since;
 
+/// Whether the task aliased `$task` is a hand-over its holder has not yet
+/// moved: the latest routing line is Swarm handing it to that worker, and its
+/// state has not changed since. Such work starts Active when its brief reaches
+/// the worker (ADR 0287).
+macro_rules! fresh_hand_over {
+    ($task:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM task_routes route
+                 JOIN task_activity routed ON routed.sequence = route.activity_sequence
+                 WHERE route.task_id = ",
+            $task,
+            ".id AND route.route = 'handed_over' AND route.worker_id = ",
+            $task,
+            ".assigned_worker_id
+                   AND routed.sequence = (SELECT max(entry.sequence) FROM task_activity entry
+                       WHERE entry.task_id = ",
+            $task,
+            ".id AND entry.kind IN ('assigned', 'unassigned'))
+                   AND NOT EXISTS (SELECT 1 FROM task_activity moved
+                       WHERE moved.task_id = ",
+            $task,
+            ".id AND moved.kind = 'state_changed' AND moved.sequence > routed.sequence))"
+        )
+    };
+}
+
+/// Whether this task is a hand-over its holder has not yet moved, so its brief
+/// says Swarm starts it (ADR 0287).
+pub(crate) fn is_fresh_hand_over(
+    transaction: &rusqlite::Transaction<'_>,
+    task_id: TaskId,
+) -> Result<bool, TaskStoreError> {
+    Ok(transaction.query_row(
+        concat!(
+            "SELECT ",
+            fresh_hand_over!("t"),
+            " FROM tasks t WHERE t.id = ?1"
+        ),
+        [task_id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
 const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS tasks_shared_by_repository
         ON tasks(shared_repository, state) WHERE shared_repository IS NOT NULL;
@@ -630,6 +673,77 @@ impl TaskStore {
             .optional()?
             .unwrap_or(false))
     }
+
+    /// Starts work Swarm handed over once its brief has reached the worker
+    /// (ADR 0287).
+    ///
+    /// A worker handed shared work used to move it to Active itself. One that
+    /// began without doing so worked with nothing Active, and its task could
+    /// go back to the shared work and on to a second worker. Swarm already
+    /// knows the moment the brief lands, so it makes the move there. Only a
+    /// delivered brief starts it: a failed or uncertain one leaves the task
+    /// Ready and shareable, so nothing is ever Active with nobody on it.
+    ///
+    /// # Errors
+    /// Returns an error when storage is unavailable. A move the lifecycle
+    /// refuses is not an error: the task stays Ready, and the result says why.
+    pub fn start_delivered_hand_over(
+        &self,
+        assignment_id: &str,
+        generation: i64,
+    ) -> Result<HandOverStart, TaskStoreError> {
+        let found: Option<(String, String)> = self
+            .connection()?
+            .query_row(
+                concat!(
+                    "SELECT t.id, profile.name FROM task_dispatches td
+                     JOIN task_assignments assignment
+                       ON assignment.id = td.assignment_id AND assignment.released_at IS NULL
+                     JOIN tasks t ON t.id = td.task_id AND t.assigned_worker_id = td.worker_id
+                     JOIN worker_profiles profile ON profile.id = td.worker_id
+                     WHERE td.assignment_id = ?1 AND td.generation = ?2
+                       AND td.state = 'delivered'
+                       AND t.state = 'ready' AND t.removed_at IS NULL AND ",
+                    fresh_hand_over!("t")
+                ),
+                params![assignment_id, generation],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((task_id, worker)) = found else {
+            return Ok(HandOverStart::NotAHandOver);
+        };
+        let id = parse_task_id(&task_id)?;
+        match self.transition_task_inner(
+            id,
+            TaskState::Active,
+            &format!(
+                "Swarm started this when its brief reached {worker}, which it had handed this \
+                 shared task to (ADR 0287)."
+            ),
+            None,
+            &TaskActivityActor::system(),
+        ) {
+            Ok(_) => Ok(HandOverStart::Started(id)),
+            Err(TaskStoreError::Sql(error)) => Err(TaskStoreError::Sql(error)),
+            Err(refused) => Ok(HandOverStart::Refused {
+                task_id: id,
+                reason: refused.to_string(),
+            }),
+        }
+    }
+}
+
+/// What a delivered brief did to the work it briefed (ADR 0287).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HandOverStart {
+    /// The brief was not for a hand-over its worker had yet to move, or it
+    /// was not delivered.
+    NotAHandOver,
+    /// Swarm moved the handed-over task to Active.
+    Started(TaskId),
+    /// The lifecycle refused the move, so the task stays Ready.
+    Refused { task_id: TaskId, reason: String },
 }
 
 /// A Ready or Blocked task nobody has started that one worker of a shared
@@ -1973,6 +2087,170 @@ mod tests {
             )
             .unwrap();
         assert_eq!(given_up.handed_over, vec![(better.id, family.first.id)]);
+    }
+
+    /// ADR 0287. The operator: "A task should come from the shared list and be
+    /// assigned to the worker and set as active."
+    #[test]
+    fn a_delivered_hand_over_starts_active_and_its_worker_need_not_move_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let task = shared_task(&store, &family, "Matters", "normal");
+        let now = now(&store);
+        let pass = store
+            .settle_shared_work(now, &HashSet::from([first]))
+            .unwrap();
+        assert_eq!(pass.handed_over, vec![(task.id, family.first.id)]);
+        let briefed = store.claim_task_dispatches(now, &HashSet::new()).unwrap();
+        assert_eq!(briefed.len(), 1);
+        assert!(briefed[0].handed_over, "the brief says Swarm starts it");
+        assert_eq!(
+            store.get_task(task.id).unwrap().state,
+            TaskState::Ready,
+            "nothing starts before the brief lands"
+        );
+
+        assert!(
+            store
+                .complete_task_dispatch(&briefed[0].assignment_id, briefed[0].generation, now)
+                .unwrap()
+        );
+        let started = store
+            .start_delivered_hand_over(&briefed[0].assignment_id, briefed[0].generation)
+            .unwrap();
+
+        assert_eq!(started, super::HandOverStart::Started(task.id));
+        let after = store.get_task(task.id).unwrap();
+        assert_eq!(after.state, TaskState::Active);
+        assert_eq!(after.assigned_worker_id, Some(family.first.id));
+        assert_eq!(
+            last_note(&store, task.id),
+            "Swarm started this when its brief reached Petal, which it had handed this shared \
+             task to (ADR 0287)."
+        );
+        assert_eq!(
+            store
+                .start_delivered_hand_over(&briefed[0].assignment_id, briefed[0].generation)
+                .unwrap(),
+            super::HandOverStart::NotAHandOver,
+            "a second confirmation starts nothing again"
+        );
+        let repeated = store
+            .transition_task(task.id, TaskState::Active)
+            .unwrap_err();
+        assert!(
+            matches!(repeated, TaskStoreError::StartedOnDelivery { .. }),
+            "{repeated}"
+        );
+        assert!(
+            repeated.to_string().contains("Nothing is wrong"),
+            "{repeated}"
+        );
+        store
+            .settle_shared_work(now + 3_600, &HashSet::from([first]))
+            .unwrap();
+        assert_eq!(
+            store.get_task(task.id).unwrap().assigned_worker_id,
+            Some(family.first.id),
+            "started work never goes back to the shared work"
+        );
+    }
+
+    #[test]
+    fn a_hand_over_whose_brief_did_not_land_stays_ready() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let second = live(&store, &family.second);
+        let rejected = shared_task(&store, &family, "Rejected", "high");
+        let unsure = shared_task(&store, &family, "Unsure", "normal");
+        let now = now(&store);
+        let pass = store
+            .settle_shared_work(now, &HashSet::from([first, second]))
+            .unwrap();
+        assert_eq!(pass.handed_over.len(), 2);
+        let briefed = store.claim_task_dispatches(now, &HashSet::new()).unwrap();
+        assert_eq!(briefed.len(), 2);
+
+        for brief in &briefed {
+            let failure = if brief.task_id == rejected.id {
+                crate::TaskDispatchFailure::Retryable
+            } else {
+                crate::TaskDispatchFailure::Uncertain
+            };
+            assert!(
+                store
+                    .fail_task_dispatch(&brief.assignment_id, brief.generation, now, failure)
+                    .unwrap()
+            );
+            assert_eq!(
+                store
+                    .start_delivered_hand_over(&brief.assignment_id, brief.generation)
+                    .unwrap(),
+                super::HandOverStart::NotAHandOver,
+                "{failure:?} starts nothing"
+            );
+        }
+        for task in [rejected.id, unsure.id] {
+            assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        }
+    }
+
+    #[test]
+    fn a_brief_for_work_given_to_one_worker_starts_nothing() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        live(&store, &family.first);
+        let task = own_task(&store, &family.first, "Chosen", "normal");
+        let now = now(&store);
+        let briefed = store.claim_task_dispatches(now, &HashSet::new()).unwrap();
+        assert_eq!(briefed.len(), 1);
+        assert!(!briefed[0].handed_over);
+        assert!(
+            store
+                .complete_task_dispatch(&briefed[0].assignment_id, briefed[0].generation, now)
+                .unwrap()
+        );
+
+        assert_eq!(
+            store
+                .start_delivered_hand_over(&briefed[0].assignment_id, briefed[0].generation)
+                .unwrap(),
+            super::HandOverStart::NotAHandOver
+        );
+        assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Ready);
+    }
+
+    #[test]
+    fn a_hand_over_its_worker_cannot_start_stays_ready_and_says_why() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let task = shared_task(&store, &family, "Matters", "normal");
+        let now = now(&store);
+        store
+            .settle_shared_work(now, &HashSet::from([first]))
+            .unwrap();
+        let briefed = store.claim_task_dispatches(now, &HashSet::new()).unwrap();
+        let other = own_task(&store, &family.first, "Started meanwhile", "low");
+        store.transition_task(other.id, TaskState::Active).unwrap();
+        assert!(
+            store
+                .complete_task_dispatch(&briefed[0].assignment_id, briefed[0].generation, now)
+                .unwrap()
+        );
+
+        let refused = store
+            .start_delivered_hand_over(&briefed[0].assignment_id, briefed[0].generation)
+            .unwrap();
+
+        let super::HandOverStart::Refused { task_id, reason } = refused else {
+            panic!("expected a refusal, got {refused:?}");
+        };
+        assert_eq!(task_id, task.id);
+        assert!(reason.contains("Started meanwhile"), "{reason}");
+        assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Ready);
     }
 
     #[test]
