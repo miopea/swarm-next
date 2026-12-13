@@ -2410,9 +2410,11 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
     };
     // Swarm starts shared work it handed over as this brief lands (ADR 0287).
     // A worker told to go Active on pickup would otherwise try a move already
-    // made, and read the refusal as something wrong.
+    // made, and read the refusal as something wrong. The lifecycle can refuse
+    // Swarm's move and leave the task Ready, so the worker is told what to do
+    // then too.
     let started = if delivery.handed_over {
-        " Swarm moves it to Active as this reaches you, so do not move it yourself."
+        " Swarm moves it to Active as this reaches you; if it still reads Ready, move it yourself."
     } else {
         ""
     };
