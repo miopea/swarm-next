@@ -393,6 +393,60 @@ mod tests {
         );
     }
 
+    /// ADR 0288: the board's Lift button sends one request with the operator's
+    /// credential. Once it lands, a spare worker the order held can be woken.
+    #[tokio::test]
+    async fn one_lift_press_on_the_board_frees_a_spare_worker_the_order_held() {
+        use axum::{
+            body::Body,
+            http::{Method, Request},
+        };
+        use tower::ServiceExt;
+
+        let petal = petal();
+        let at = unix_timestamp();
+        let late = at + 3 * 3600;
+        queued(&petal);
+        weekly(&petal.state, 50, late).await;
+        let order = petal
+            .store
+            .record_operator_order(
+                "No spare workers until the system is shown to work",
+                OrderEnd::UntilLifted,
+                Some(OrderKind::NoSpareWorkers),
+                at,
+            )
+            .unwrap();
+        let held = start_refusal_at(&petal.state, &petal.store, petal.spare, late)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(held.contains("an order from the operator"), "{held}");
+
+        let board = crate::router(
+            AppState::default()
+                .with_terminal_host(crate::HostClient::new("/unreachable/socket"), "secret")
+                .with_task_store(petal.store.clone()),
+        );
+        let press = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/v1/operator-orders/{}/lift", order.id))
+            .header("authorization", "Bearer secret")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            board.oneshot(press).await.unwrap().status(),
+            axum::http::StatusCode::OK
+        );
+        assert_eq!(
+            start_refusal_at(&petal.state, &petal.store, petal.spare, late)
+                .await
+                .unwrap(),
+            None,
+            "nothing else holds it"
+        );
+    }
+
     /// ADR 0273: the recorded list is the workers the wake is refused for, so
     /// an order, and usage past the limit, each put the spare worker on it, and
     /// lifting the last of them takes it off. The main worker is never on it.

@@ -8,7 +8,7 @@ import "@fontsource-variable/atkinson-hyperlegible-mono";
 import "@fontsource-variable/atkinson-hyperlegible-next";
 import "@xterm/xterm/css/xterm.css";
 import "../styles.css";
-import { hiveFixture } from "./hiveFixture";
+import { FIXTURE_LIFTED, FIXTURE_ORDERS, hiveFixture } from "./hiveFixture";
 import { FixtureWebSocket, fixtureTranscript } from "./terminalFixture";
 import { SURFACES } from "./surfaces";
 import { supportFixtureResponse } from "./SupportFeedbackFixture";
@@ -108,6 +108,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init.signal?.aborted) abort();
       else init.signal?.addEventListener("abort", abort, { once: true });
     });
+  }
+  // The board's Lift button (ADR 0288) lifts the fixture's order until the
+  // page reloads. Nothing is saved.
+  const lift = /^\/api\/v1\/operator-orders\/([^/]+)\/lift$/.exec(path);
+  if (lift && init?.method === "POST") {
+    const order = FIXTURE_ORDERS.find((candidate) => candidate.id === decodeURIComponent(lift[1]));
+    if (order) {
+      FIXTURE_LIFTED.set(order.id, Math.floor(Date.now() / 1000));
+      return json({ ...order, lifted_at: FIXTURE_LIFTED.get(order.id) });
+    }
   }
   // The engine card's switch (ADR 0156) echoes what it was set to.
   if (path === "/api/v1/runtime/worker-engine-auto-update" && init?.method === "PUT" && typeof init.body === "string") {

@@ -66,6 +66,31 @@ pub const MAX_ORDER_SECONDS: i64 = 366 * 24 * 60 * 60;
 /// command card's grant does.
 pub const RECORD_ORDER_ACTION: &str = "Record this order";
 
+/// Whether an answer offered on a card claims a lift (ADR 0288).
+///
+/// Pressing an answer records that answer and nothing else, so a card cannot
+/// lift an order. The operator lifts one with its Lift button on the board.
+/// While an order is in force, an answer reading "Lifted now, try again" is a
+/// claim no press can make true, and the operator believes it.
+///
+/// An answer claims a lift when it says something was lifted or is being
+/// lifted ("lifted", "lifting"), or when it starts with "lift" or "lifts", as
+/// a button that would do the lift does. An answer that only names a lift to
+/// come, such as "Refuse it until I lift the order", claims nothing.
+#[must_use]
+pub fn claims_a_lift(answer: &str) -> bool {
+    let mut words = answer
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    let says =
+        |word: &str, forms: &[&str]| forms.iter().any(|form| word.eq_ignore_ascii_case(form));
+    let Some(first) = words.next() else {
+        return false;
+    };
+    says(first, &["lift", "lifts", "lifted", "lifting"])
+        || words.any(|word| says(word, &["lifted", "lifting"]))
+}
+
 /// When an order ends, as it is asked for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -314,6 +339,35 @@ mod tests {
 
     const NOW: i64 = 1_797_000_000;
     const MORNING: i64 = NOW + 9 * 3600;
+
+    /// ADR 0288: the three answers cards offered the operator on 2026-12-13
+    /// claim a lift, and so does a button that says it lifts. The answers
+    /// that waited for the operator's own lift claim nothing, nor does a word
+    /// that only contains "lift".
+    #[test]
+    fn an_answer_that_says_lifted_claims_a_lift() {
+        for claim in [
+            "I've lifted both, start them",
+            "Lifted now, try again",
+            "I lifted both on the board",
+            "Lift it",
+            "LIFTS the order",
+            "Lifting the order now",
+        ] {
+            assert!(claims_a_lift(claim), "{claim}");
+        }
+        for answer in [
+            "Refuse it until I lift the order",
+            "No, keep the worker asleep until you lift the order",
+            "Start them",
+            "",
+            "Uplift the page",
+            "Liftoff",
+            "From each gift automatically",
+        ] {
+            assert!(!claims_a_lift(answer), "{answer}");
+        }
+    }
 
     fn order(ends_at: Option<i64>, lifted_at: Option<i64>) -> OperatorOrder {
         OperatorOrder {

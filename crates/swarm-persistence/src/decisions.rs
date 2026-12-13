@@ -1808,6 +1808,20 @@ fn validate_new_request(request: &NewDecisionRequest<'_>) -> Result<(), TaskStor
     Ok(())
 }
 
+/// Whether any answer the card offers says something was lifted.
+fn offers_a_lift(request: &NewDecisionRequest<'_>) -> bool {
+    swarm_domain::claims_a_lift(request.suggested_action)
+        || request
+            .allowed_actions
+            .iter()
+            .any(|action| swarm_domain::claims_a_lift(action))
+        || request
+            .questions
+            .iter()
+            .flat_map(|question| &question.options)
+            .any(|option| swarm_domain::claims_a_lift(option))
+}
+
 /// Files a command card carrying what its worker said of the operator's
 /// reasons, as stored by `queen_grants::encode_reasons` (ADR 0158).
 pub(crate) fn create_with_reasons(
@@ -1827,6 +1841,14 @@ fn create_with_reasons_option(
     let id = DecisionRequestId::new();
     let mut connection = store.connection()?;
     let transaction = connection.transaction()?;
+    // ADR 0288: pressing an answer records the answer and lifts nothing, so
+    // while an order is in force no card offers one that says it was lifted.
+    if offers_a_lift(request) {
+        let now: i64 = transaction.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+        if crate::operator_orders::in_force_count(&transaction, now)? > 0 {
+            return Err(TaskStoreError::CardClaimsALift);
+        }
+    }
     insert_decision_request(&transaction, request, id, reasons)?;
     transaction.commit()?;
     drop(connection);

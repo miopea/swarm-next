@@ -194,7 +194,10 @@ fn in_force(
     orders_where(connection, IN_FORCE, now)
 }
 
-fn in_force_count(connection: &rusqlite::Connection, now: i64) -> Result<usize, TaskStoreError> {
+pub(crate) fn in_force_count(
+    connection: &rusqlite::Connection,
+    now: i64,
+) -> Result<usize, TaskStoreError> {
     let count: i64 = connection.query_row(
         "SELECT COUNT(*) FROM operator_orders
          WHERE lifted_at IS NULL AND (ends_at IS NULL OR ends_at > ?1)",
@@ -882,5 +885,81 @@ mod tests {
             "pending",
             "a refused press leaves the card waiting"
         );
+    }
+
+    /// ADR 0288: while an order is in force, a card cannot offer an answer
+    /// saying something was lifted, as a button or as a question's option.
+    /// Other answers file as before. With no order in force the same words
+    /// file, so a lift on the board frees them.
+    #[test]
+    fn a_card_cannot_offer_a_lift_while_an_order_is_in_force() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = worker(&store);
+        let file = |actions: &[String], options: &[&str]| {
+            let questions: Vec<swarm_domain::DecisionQuestion> = if options.is_empty() {
+                Vec::new()
+            } else {
+                vec![swarm_domain::DecisionQuestion {
+                    header: "Workers".to_owned(),
+                    question: "May I start the two spare workers?".to_owned(),
+                    options: options.iter().map(|option| (*option).to_owned()).collect(),
+                    option_descriptions: std::collections::BTreeMap::new(),
+                    multi_select: false,
+                }]
+            };
+            store.create_decision_request(&NewDecisionRequest {
+                requesting_worker_id: queen,
+                task_id: None,
+                kind: DecisionRequestKind::Approval,
+                urgency: DecisionUrgency::Normal,
+                title: "Start two spare workers",
+                summary: "Two spare workers are asleep while work waits.",
+                reason: "An order holds them.",
+                risk: "None.",
+                evidence: "None.",
+                suggested_action: "",
+                allowed_actions: actions,
+                operator_actions: &[],
+                questions: &questions,
+                deadline: None,
+                requested_command: None,
+                requested_script: None,
+            })
+        };
+        let claims = ["Lifted now, try again".to_owned(), "Not yet".to_owned()];
+        let plain = ["Start them".to_owned(), "Not yet".to_owned()];
+        file(&claims, &[]).expect("with no order in force the words mean nothing");
+
+        // The store reads the clock when it checks, so the order binds now.
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
+        let order = store
+            .record_operator_order(
+                "No spare workers until the system is shown to work",
+                OrderEnd::UntilLifted,
+                Some(swarm_domain::OrderKind::NoSpareWorkers),
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            file(&claims, &[]),
+            Err(TaskStoreError::CardClaimsALift)
+        ));
+        assert!(matches!(
+            file(&[], &["I've lifted both, start them", "Not yet"]),
+            Err(TaskStoreError::CardClaimsALift)
+        ));
+        file(&plain, &[]).expect("an answer that claims no lift files");
+        file(&[], &["Start them", "Not yet"]).expect("so does a question's");
+        file(&["Refuse it until I lift the order".to_owned()], &[])
+            .expect("an answer that waits for the operator's lift claims none");
+
+        store.lift_operator_order(order.id, now).unwrap();
+        file(&claims, &[]).expect("lifted on the board, nothing is in force");
     }
 }

@@ -38,6 +38,7 @@ import BeeMascot from "../brand/BeeMascot";
 import { useReorderDrag } from "../shared/useReorderDrag";
 import JiraTaskIntake from "./JiraTaskIntake";
 import EmailTaskIntake from "./EmailTaskIntake";
+import { OrdersBand } from "./OrdersBand";
 import TaskBoardControls, { type TaskProjectChoice } from "./TaskBoardControls";
 import TaskCard from "./TaskCard";
 import TaskRow from "./TaskRow";
@@ -542,6 +543,7 @@ export default function TaskBoard({
 
   return (
     <div className="task-board">
+      <OrdersBand operatorToken={operatorToken} refreshKey={sharedWorkRefreshKey} />
       <section className={`task-compose${composeOpen || jiraOpen || emailOpen ? " compose-open" : " compose-collapsed"}`} aria-labelledby="new-task-heading">
         <div className="task-compose-header">
           <div>

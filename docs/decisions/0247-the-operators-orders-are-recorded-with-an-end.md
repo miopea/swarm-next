@@ -112,7 +112,8 @@ The spec settles what an order is:
 ## Not addressed here
 
 - The board's orders band: the list in force, the Record form and each
-  Lift button. The routes are here; the web view follows in its own change.
+  Lift button. The routes are here. ADR 0288 builds the band with its Lift
+  buttons; the Record form is still to come.
 - Swarm checking that Queen cited an order. Her citations are on the
   record, in her notes and messages, where the operator can read them.
 
