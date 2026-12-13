@@ -19,7 +19,20 @@ else the release carries.
 
 ## Next release
 
-This release has database updates: it adds the tables that hold the
+## 1.34.0
+
+Ready work now goes out by what matters: urgent and broken work first, then
+work that is due, and where workers share a repository, whoever is free takes
+it. You can record orders Queen follows, let a worker speak for you to her,
+and let harmless permission prompts pass. Queen has limits of her own, and a
+worker stopped at a prompt nobody answers is told no after 30 minutes.
+
+It brings a new worker engine build, which applies by itself once every worker
+is resting, or from Settings with Apply worker engine update. Engine protocol
+19, unchanged: install with `swarm-package update`.
+
+This release has database updates, and the backup before the update is
+automatic. It adds the tables that hold the
 operator's recorded orders (schema 254), an order's kind and the spare
 worker limits (schema 255), which daily notices were written (schema 256),
 the ticket replies Queen posted (schema 257), what was undone (schema 258),
@@ -302,7 +315,9 @@ already stored changes.
 - A question Queen sends a busy worker about its finished work no longer leaves
   her reviews unfinished while it waits to reach that worker. And when a check
   she made on a stalled worker still holds, her list now says so, so she stops
-  recording the same check again in every review.
+  recording the same check again in every review. The same goes for her hold
+  on work that waits: its row in her list says when she recorded it and that
+  it still covers the task, so she does not record it again.
 - Queen's reviews no longer repeat her 13 procedures every time. She gets them
   once in a conversation, and again after each compaction or when their text
   changes, which takes about 40% off the text of her reviews.
