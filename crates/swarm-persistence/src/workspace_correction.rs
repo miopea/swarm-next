@@ -9,6 +9,10 @@
 //! attributed activity row, so the record says what the workspace was, what it
 //! became, why, and who said so. Who may correct it, and which workspaces it
 //! may name, are the application's rules; this module stores what it is handed.
+//!
+//! A task shared with its old repository's workers leaves their shared work in
+//! the same transaction, and the next routing pass routes it by the new one
+//! (ADR 0201). Kept there, it was handed to a worker of the wrong repository.
 
 use rusqlite::{OptionalExtension as _, params};
 use swarm_domain::{ControlRoomEventKind, Task, TaskActivityActor, TaskId};
@@ -48,14 +52,15 @@ impl TaskStore {
         }
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let current: Option<(String, String)> = transaction
+        let current: Option<(String, String, Option<String>)> = transaction
             .query_row(
-                "SELECT state, workspace FROM tasks WHERE id = ?1 AND removed_at IS NULL",
+                "SELECT state, workspace, shared_repository FROM tasks
+                 WHERE id = ?1 AND removed_at IS NULL",
                 [task_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((state, before)) = current else {
+        let Some((state, before, shared)) = current else {
             return Err(TaskStoreError::NotFound);
         };
         if state == "completed" || state == "abandoned" {
@@ -64,12 +69,21 @@ impl TaskStore {
         if before == workspace {
             return Ok(WorkspaceCorrection::Unchanged);
         }
-        let note = format!("Workspace corrected from {before} to {workspace}. {reason}");
+        let left_shared = shared.as_deref().map_or_else(String::new, |shared| {
+            format!(
+                " It is no longer shared with the workers of {}, and Swarm routes it by its new \
+                 workspace.",
+                crate::shared_tasks::repository_label(shared)
+            )
+        });
+        let note =
+            format!("Workspace corrected from {before} to {workspace}. {reason}{left_shared}");
         if reason.is_empty() || note.len() > crate::MAX_TASK_ACTIVITY_NOTE_BYTES {
             return Err(TaskStoreError::InvalidTaskActivityNote);
         }
         transaction.execute(
-            "UPDATE tasks SET workspace = ?2, updated_at = unixepoch() WHERE id = ?1",
+            "UPDATE tasks SET workspace = ?2, shared_repository = NULL, updated_at = unixepoch()
+             WHERE id = ?1",
             params![task_id.to_string(), workspace],
         )?;
         transaction.execute(
