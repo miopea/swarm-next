@@ -19,6 +19,22 @@ else the release carries.
 
 ## Next release
 
+## 1.35.0
+
+Workers that share a repository see each other's command card runs, so they
+no longer ask each other before a production write, and Queen can hold
+finished work until a date such as a launch. Shared work starts Active the
+moment its brief lands, a Check that has come due goes ahead of ordinary
+work, and the nightly backup no longer freezes Swarm while it copies.
+
+It brings a new worker engine build, which applies by itself once every worker
+is resting, or from Settings with Apply worker engine update. Engine protocol
+19, unchanged: install with `swarm-package update`.
+
+This release has database updates, and the backup before the update is
+automatic. It records when a card run ended (schema 268) and adds the table
+that holds the dates a release waits for (schema 269).
+
 ### New features
 
 - Queen can say that finished work ships only after a date someone set,
