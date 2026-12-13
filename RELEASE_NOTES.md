@@ -315,7 +315,9 @@ already stored changes.
 - A question Queen sends a busy worker about its finished work no longer leaves
   her reviews unfinished while it waits to reach that worker. And when a check
   she made on a stalled worker still holds, her list now says so, so she stops
-  recording the same check again in every review.
+  recording the same check again in every review. The same goes for her hold
+  on work that waits: its row in her list says when she recorded it and that
+  it still covers the task, so she does not record it again.
 - Queen's reviews no longer repeat her 13 procedures every time. She gets them
   once in a conversation, and again after each compaction or when their text
   changes, which takes about 40% off the text of her reviews.
