@@ -2462,6 +2462,11 @@ impl AppState {
         if coordination_delivery::recover_unconfirmed_task_messages(store, client).await {
             self.control_room_notify.notify_waiters();
         }
+        // And a card's, which the operator's view can strand the same way by
+        // taking the terminal between its paste and its Enter (ADR 0290).
+        if coordination_delivery::recover_unconfirmed_decision_deliveries(store, client).await {
+            self.control_room_notify.notify_waiters();
+        }
         // Work whose wait has cleared comes back to its worker before the
         // briefings below are delivered, so its briefing can go in this same
         // pass (ADR 0119).
