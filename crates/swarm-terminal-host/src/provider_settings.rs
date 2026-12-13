@@ -783,6 +783,41 @@ console.log(JSON.stringify(results))
         );
     }
 
+    /// ADR 0276, amended: Claude takes only the person's own yes for some
+    /// artifact reads, and says so once it has looked. Such a read is not
+    /// answered yes again: the next prompt for it waits for the operator and
+    /// Swarm is not asked about it. Another page still passes.
+    #[test]
+    fn the_grant_mod_asks_the_operator_next_time_for_a_read_whose_yes_did_not_go_through() {
+        let ends = prompts_through_the_grant_mod();
+        let ways = &ends["switch"];
+        let said = ways["not_taken"]["answer"]["deny"].as_str().unwrap();
+        assert!(
+            said.starts_with("Only the user can approve this read."),
+            "{said}"
+        );
+        let minutes = swarm_engine_types::PROMPT_WAITS_FOR_A_PERSON_SECONDS / 60;
+        assert!(
+            said.contains(&format!(
+                "the prompt goes to the operator, and Swarm answers it no after {minutes} minutes"
+            )),
+            "{said}"
+        );
+        let again = &ways["after_not_taken"];
+        assert_eq!(again["answer"], json!({"deny": "Swarm answered no."}));
+        let helpers: Vec<&str> = again["ran"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|ran| ran["helper"].as_str().unwrap())
+            .collect();
+        assert_eq!(helpers, ["provider-turn", "provider-unanswered"]);
+        assert_eq!(ways["another_page"]["answer"], json!({"result": "ran"}));
+        // A command that only reads fails whenever it finds nothing.
+        assert_eq!(ways["command_fails"]["answer"]["deny"], json!(null));
+        assert_eq!(ways["command_again"]["answer"], json!({"result": "ran"}));
+    }
+
     /// ADR 0276: of the commands that only read, a plain one passes. One that
     /// names something private asks, however the name is spelled, because any
     /// character or program that could stand in for part of it asks too.

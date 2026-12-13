@@ -121,11 +121,29 @@ pub(super) async fn observe(
                     observation["recovery_identity_status"] = json!("unavailable");
                 }
             }
+            if let Some(check) = standing_check(store, &observation) {
+                observation["your_check_stands"] = check;
+            }
             (item.action_id.clone(), observation)
         })
         .buffer_unordered(8)
         .collect()
         .await
+}
+
+/// Her own saved check, while it still covers this row by the test her finish
+/// applies, so she does not record it again (ADR 0284).
+fn standing_check(store: &TaskStore, observation: &Value) -> Option<Value> {
+    let facts = recovery_fact(observation)?;
+    let check = store
+        .queen_recovery_check_standing(&facts, crate::unix_timestamp())
+        .ok()??;
+    Some(json!({
+        "recorded_at": check.recorded_at,
+        "disposition": check.record.disposition,
+        "reason": check.record.reason,
+        "scope": "Your finish counts this row as covered by this check while the task and this screen stay as they are. Record nothing again for it: it comes back to you when either changes.",
+    }))
 }
 
 /// How long a recovery verdict on a working terminal holds while it keeps
@@ -308,6 +326,8 @@ fn recovery_fact(observation: &Value) -> Option<swarm_domain::QueenRecoveryFacts
         pending_message_id: None,
         pending_decision_id: None,
         verified_external_wait: false,
+        // Re-read by the store before anything is judged on it.
+        task_state: None,
     })
 }
 
@@ -379,7 +399,7 @@ pub(super) fn active_work_recovery(
         if observation["activity"] != "resting" || observation["background_work_visible"] != false {
             return None;
         }
-        Some(json!({
+        let mut row = json!({
             "attention_kind": item.kind,
             "task_id": item.task_id,
             "task_title": item.task_title,
@@ -393,7 +413,11 @@ pub(super) fn active_work_recovery(
             "resting_terminal_excerpt": observation["resting_terminal_excerpt"],
             "prompt_has_unsent_input": observation["prompt_has_unsent_input"],
             "current_observation": "Terminal resting; no background work visible in the terminal. This is not a process-tree check.",
-        }))
+        });
+        if observation["your_check_stands"].is_object() {
+            row["your_check_stands"] = observation["your_check_stands"].clone();
+        }
+        Some(row)
     }).take(32).collect::<Vec<_>>();
     json!({
         "tasks": tasks,
@@ -887,6 +911,39 @@ mod tests {
             observed_at: 1,
             age_seconds: 1000,
         }
+    }
+
+    /// A row her own check still covers says so, and only that row (ADR 0284).
+    #[test]
+    fn a_recovery_row_carries_her_standing_check_only_when_there_is_one() {
+        let row = recovery_fixture();
+        let resting = || {
+            evidence(
+                Some(&ProviderSignals {
+                    activity: ProviderActivity::Resting,
+                    background_work: swarm_terminal::BackgroundWork::default(),
+                    turn_failure: None,
+                    denial: None,
+                    permission_prompt: None,
+                }),
+                42,
+            )
+        };
+        let listed = |observation: Value| {
+            let observations = HashMap::from([(row.action_id.clone(), observation)]);
+            active_work_recovery(std::slice::from_ref(&row), &observations)["tasks"][0].clone()
+        };
+        assert!(
+            listed(resting()).get("your_check_stands").is_none(),
+            "no check, no field"
+        );
+        let mut checked = resting();
+        checked["your_check_stands"] =
+            json!({"recorded_at": 40, "reason": "Pages cached until 20:20Z"});
+        assert_eq!(
+            listed(checked)["your_check_stands"]["reason"],
+            "Pages cached until 20:20Z"
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Evidence gates for Queen's recovery responsibility, not task completion.
 //! Application/persistence must supply current observations and verified sources.
 
-use crate::{DecisionRequestId, TaskId, WorkerId, WorkerSessionId};
+use crate::{DecisionRequestId, TaskId, TaskState, WorkerId, WorkerSessionId};
 
 /// Presentation of an existing recovery obligation, never delivery authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -250,6 +250,9 @@ pub struct QueenRecoveryFacts {
     pub pending_decision_id: Option<DecisionRequestId>,
     /// An external wait checked for this run, with its source validated separately.
     pub verified_external_wait: bool,
+    /// The task's state, re-read by persistence, never taken from a request.
+    /// Unread, it covers nothing an outside wait would.
+    pub task_state: Option<TaskState>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -288,7 +291,7 @@ impl QueenRecoveryDisposition {
                 "await_operator requires this exact pending task-linked operator decision; a resolved or unrelated decision does not qualify"
             }
             Self::VerifiedExternalWait { .. } => {
-                "verified_external_wait requires a freshly checked condition, evidence and source for this run; it is not permission to hide actionable work"
+                "verified_external_wait requires a freshly checked condition, evidence and source for this run, on work that is not Active or Ready; it is not permission to hide actionable work. Active or Ready work that waits on something outside is not being worked and cannot start, so block it with swarm_transition_task: prerequisite_id for a task on the board, decision_id for a pending card, or a note with Waiting on, Needs and Recheck for someone off it. Its worker is then free for other work, and it comes back when its wait ends. A wait under an hour gets a Recheck a little over an hour ahead, the shortest a hold takes; once it ends sooner, move the task to Ready or tell its worker, who may take it back itself (ADR 0286)"
             }
         }
     }
@@ -382,8 +385,13 @@ pub fn assess_queen_recovery(
         {
             QueenRecoveryAssessment::Waiting
         }
+        // ⚠️ NEVER ON ACTIVE OR READY WORK (ADR 0286). Work that waits is
+        // blocked, so the board says so and its worker can be given more.
         QueenRecoveryDisposition::VerifiedExternalWait { checked_evidence }
             if facts.verified_external_wait
+                && facts.task_state.is_some_and(|state| {
+                    !matches!(state, TaskState::Active | TaskState::Ready)
+                })
                 && !checked_evidence.trim().is_empty()
                 && checked_evidence.len() <= 2000 =>
         {
@@ -414,7 +422,39 @@ mod tests {
             pending_message_id: None,
             pending_decision_id: None,
             verified_external_wait: false,
+            task_state: Some(TaskState::Review),
         }
+    }
+
+    /// Work that waits on something outside is blocked, not kept Active or
+    /// Ready under a checked wait (ADR 0286; the operator, 2026-12-12: "Ready
+    /// means work can be picked up").
+    #[test]
+    fn an_outside_wait_never_covers_active_or_ready_work() {
+        let mut facts = facts();
+        facts.verified_external_wait = true;
+        let wait = QueenRecoveryDisposition::VerifiedExternalWait {
+            checked_evidence: "The vendor's status page says the import resumes at 14:00Z".into(),
+        };
+        assert_eq!(
+            assess_queen_recovery(&facts.identity, &facts, &wait),
+            QueenRecoveryAssessment::Waiting,
+            "a Review answer that waits on something outside"
+        );
+        for state in [Some(TaskState::Active), Some(TaskState::Ready), None] {
+            facts.task_state = state;
+            assert_eq!(
+                assess_queen_recovery(&facts.identity, &facts, &wait),
+                QueenRecoveryAssessment::Uncovered,
+                "{state:?}"
+            );
+        }
+        let requirement = wait.evidence_requirement();
+        assert!(requirement.contains("swarm_transition_task"));
+        assert!(
+            requirement.contains("a Recheck a little over an hour ahead"),
+            "a wait under an hour has an answer too: {requirement}"
+        );
     }
 
     #[test]

@@ -132,6 +132,18 @@ already stored changes.
   tasks". The parked work says "Ships after" and who moves that. Nobody is
   chased about it meanwhile, and Swarm tells whoever releases it as soon as the
   wait is over.
+- Finished work in Review that waits for another task now counts for that task.
+  It moves up with the finished work's priority and date, and says how much of
+  it there is: "29 tasks wait on it, 19 of them finished". The longer finished
+  work waits, and the more of it there is, the higher the task goes, though
+  never above urgent work or work due soon.
+- With Require passing CI on, finished work is no longer held for good by a CI
+  run that a newer push cancelled. That run now counts as whatever the same
+  check said on the next push. Old runs no longer count once the same check
+  has run again on the same commit. Where a branch names its required checks,
+  only those count. Two workflows with a job of the same name, such as an iOS
+  and an Android build, are judged apart, so one's pass no longer hides the
+  other's failure.
 - A task blocked on another now says what it needs from it, and the board
   shows that beside the link. Queen and workers can no longer block a task
   only because another one should go first. That work stays Ready, where
@@ -171,14 +183,16 @@ already stored changes.
 - You can let harmless permission prompts pass without asking you. Settings,
   Authority has a card, Let these pass without asking you, with a switch for
   reading and listing artifacts and one for commands that Claude itself marks as
-  read-only. Both are off until you turn them on, and only you can. With the
-  first on, workers open pages from other organizations too. Publishing or
-  changing an artifact still asks. Of the commands, only simple ones that list,
+  read-only. Both are off until you turn them on, and only you can. Publishing
+  or changing an artifact still asks. Claude opens some pages only on your own
+  yes, such as a public one from another organization: it refuses Swarm's yes
+  there, and the worker's next try asks you. Of the commands, only simple ones that list,
   show or search files pass: one with a wildcard asks, and so does one that
   names a hidden file, a password or a key. A search through a whole folder can
   still show what is in its hidden files. Each switch shows how many prompts
-  passed in the last 7 days. If Claude does not take Swarm's yes, the prompt
-  asks you as before. (after the worker engine update)
+  Swarm said yes to in the last 7 days, including any Claude then refused. If
+  Claude does not take Swarm's yes, the prompt asks you as before. (after the
+  worker engine update)
 - Every worker of a shared repository shows how much Ready work waits for any
   of them, such as "70 shared ready", whether it is awake or asleep. Choose
   Show its Ready tasks in a worker's menu to see that work in the order Swarm
@@ -191,6 +205,12 @@ already stored changes.
 
 ### Fixes
 
+- Work that waits on something outside is now blocked, not left Active, so its
+  worker gets other work. Queen used to record that she had checked the wait,
+  and the worker sat idle beside shared work it could start. A task whose own
+  words say "do not start before" a date is held until then, not started.
+  Queen moves or lifts that date with a correction, and you can always start
+  it yourself.
 - A worker engine update that waits now shows how long it has really waited. A
   newer build in its place used to start the count again, so the card that
   appears after a day could stay away.
@@ -292,6 +312,10 @@ already stored changes.
   itself is in Needs you, as before.
 - Queen is no longer asked to recover work whose worker is stopped at such a
   prompt. Her reviews used to end incomplete over it until you answered.
+- A question Queen sends a busy worker about its finished work no longer leaves
+  her reviews unfinished while it waits to reach that worker. And when a check
+  she made on a stalled worker still holds, her list now says so, so she stops
+  recording the same check again in every review.
 - Queen's reviews no longer repeat her 13 procedures every time. She gets them
   once in a conversation, and again after each compaction or when their text
   changes, which takes about 40% off the text of her reviews.

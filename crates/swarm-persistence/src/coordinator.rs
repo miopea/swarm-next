@@ -391,9 +391,14 @@ pub(super) const LIVE_ATTENTION_SOURCE: &str = concat!("FROM coordinator_actions
                                  AND exemption.approved_at IS NOT NULL AND exemption.withdrawn_at IS NULL
                            ))
                        -- Work that can still finish, or a pending ruling, holds
-                       -- the close as it holds the review (ADR 0241).
+                       -- the close as it holds the review (ADR 0241). So does
+                       -- an answer its worker owes her (ADR 0284): on
+                       -- 2026-12-12, 28 of her runs finished incomplete over
+                       -- such a review while her question waited for a busy
+                       -- worker, and nothing she could do moved it.
                        AND NOT ", crate::task_waits::unfinished_prerequisite_holds!("task"), "
-                       AND NOT ", crate::task_waits::pending_decision_holds!("task"), ")
+                       AND NOT ", crate::task_waits::pending_decision_holds!("task"), "
+                       AND NOT ", crate::task_waits::review_owed_by_worker!("task"), ")
                    OR (action.kind = 'stale_owned_work_attention'
                        AND task.assigned_worker_id = action.worker_id
                        AND NOT EXISTS (SELECT 1 FROM decision_requests decision

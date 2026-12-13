@@ -15,6 +15,8 @@
   and wait this uses.
 - Amends: ADR 0129, whose mod now also answers yes to such a prompt; ADR 0275,
   which says that a yes is always a person's.
+- Amended: 2026-12-12, by the section on the reads Claude takes only from a
+  person.
 
 ## Context
 
@@ -127,9 +129,58 @@ worker could make, is refused.
   read-only mark and no rule, hook or setting; each asked Swarm once as the
   dialog opened; each was answered no when its wait ended.
 
+## Amendment, 2026-12-12: the reads Claude takes only from a person
+
+The first yes Swarm gave, on the day the operator turned the artifact switch
+on, was refused. A worker read a public artifact from outside the organization
+the session was signed in to. Claude took the yes and looked at the page. It
+then answered the worker that a PermissionRequest hook had answered in the
+user's place, and that only the user's own approval allows that read. No dialog
+stood, so the operator was never asked, and Swarm counted the prompt as passed.
+
+Which reads the switch can pass:
+
+- **Cannot:** a public artifact from outside the signed-in organization. Claude
+  takes only the person's own yes for it.
+- **Not yet seen either way:** an artifact inside the signed-in organization, or
+  one whose maker Claude cannot check. They pass when Claude takes Swarm's yes,
+  which nothing has shown yet.
+
+The mod cannot tell these apart when the prompt opens. Claude learns where a
+page comes from only when it opens it, and its refusal says the page "turned
+out" to be from outside. What would show it: a reason on Claude's own
+`tool.check` verdict, or in the dialog, naming a page outside the organization.
+The mod could then leave that prompt to the person from the start.
+
+So the mod now does this:
+
+1. When an artifact read Swarm answered yes ends in a refusal or an error, the
+   mod adds Swarm's words to what the worker reads. If Claude said only the
+   operator's own approval allows it, the worker asks once more.
+2. That next prompt for the same page and action is not answered yes, and
+   Swarm is not asked. It waits for the operator, with the 30-minute no of ADR
+   0275, as any prompt does.
+3. The mod remembers the last 32 such reads, for as long as the session lasts.
+   A read that failed for another reason, such as a missing page, also asks next
+   time, which costs one prompt. Commands are not remembered: one that only
+   reads fails whenever it finds nothing.
+4. Swarm still records a yes when it gives one, so Settings now says how many
+   prompts Swarm said yes to, including any Claude then refused, rather than how
+   many passed.
+
+Evidence: `the_grant_mod_asks_the_operator_next_time_for_a_read_whose_yes_did_not_go_through`
+runs the mod under node. Claude takes the yes and the tool refuses the read.
+The worker reads Claude's words and then Swarm's. The next prompt for that page
+waits for a person and ends in the timed no, and Swarm is not asked. Another
+page still passes. A yes that Claude ignores, with its dialog left standing,
+still ends in the timed no alone. `claude plugin validate` and `tsc` against
+the plugin API's types pass on the changed mod.
+
 ## Not proven
 
-- Whether Claude takes a yes from Swarm for these prompts. Its documentation says
-  a hook may give one. It was not tried, because an agent may not answer a
-  permission prompt yes; the operator turning a switch on is the first trial.
-'''
+- Whether Claude takes a yes from Swarm for any artifact read. The one yes given
+  so far was refused. The next read of a page inside the signed-in organization
+  is the first trial.
+- That the refusal reaches the mod as an error or a deny on the call, as the
+  test assumes. Claude's own words say it refused the call. Seeing it would take
+  a yes from an agent, which an agent may not give.

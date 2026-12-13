@@ -329,9 +329,10 @@ use events::insert_control_room_event;
 use events::{MAX_CONTROL_ROOM_EVENT_PAGE, MAX_CONTROL_ROOM_EVENTS};
 pub use fleet_version::{FleetVersionReport, HiveVersionStanding};
 pub use hive_capability::{StoredHiveCapability, verify_hive_capability_update};
-pub use queen_recovery::RepeatedRecovery;
+pub use queen_recovery::{RepeatedRecovery, StandingRecoveryCheck};
 pub use queen_review::{
-    MAX_UNASKED_STILL_SECONDS, RepeatedReview, UnaskedStalledWork, UnroutedReadyWork,
+    MAX_UNASKED_STILL_SECONDS, RepeatedReview, StandingQueenHold, UnaskedStalledWork,
+    UnroutedReadyWork,
 };
 pub use worker_recovery::WorkerRecoveryCircuit;
 use workers::CONNECTION_WORKSPACE;
@@ -994,6 +995,10 @@ pub enum TaskStoreError {
     /// A Blocked note that starts to name a wait and gets it wrong (ADR 0119).
     #[error("{0}")]
     InvalidTaskWait(String),
+    /// Ready work whose own words name a start date that has not come, started
+    /// by an agent (ADR 0286). The message carries the hold that fits.
+    #[error("{0}")]
+    NotYetStartable(String),
     /// A handoff's Check line, or a Check task's result, written wrongly or
     /// too early (ADR 0222).
     #[error("{0}")]
@@ -3720,6 +3725,11 @@ impl TaskStore {
             checks.line.is_some(),
             carried.is_some(),
         )?;
+        // Ready means it can start now (ADR 0286): work its own words date
+        // later is held until then, not started.
+        if current == TaskState::Ready && target == TaskState::Active {
+            date_sources::ensure_start_date_reached(&transaction, id, actor, now)?;
+        }
         // A worker's date hold says who set the date (ADR 0223).
         if target == TaskState::Blocked {
             date_sources::ensure_date_source(

@@ -996,72 +996,8 @@ pub(super) fn review_coverage(
             return Ok(QueenReviewCoverage::Unavailable);
         }
         let current = task_review_evidence(connection, task.id)?;
-        let saved: Option<(String, i64, String)> = connection
-            .query_row(
-                // ⚠️ A HOLD COVERS THE STATE IT WAS RECORDED IN. The bound below
-                // accepts the current revision "until the task moves", and
-                // `times_seen` resets only at her next record, so a hold settled on
-                // Blocked went on covering the task once Queen moved it on. Since a
-                // hold covers Ready and Awaiting release too (ADR 0246), that would
-                // hide Ready work she must route.
-                "SELECT accepted_revision, times_seen, kind FROM queen_task_review_receipts r
-             WHERE task_id=?1 AND kind IN ('operator_deferral','external_condition')
-               AND NOT EXISTS (SELECT 1 FROM task_activity moved
-                   WHERE moved.task_id = r.task_id AND moved.kind = 'state_changed'
-                     AND moved.sequence > r.recorded_sequence)",
-                rusqlite::params![task.id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        // ⚠️ A RECEIPT COVERS ONLY A STATE THAT STILL ACCEPTS ITS KIND. Approved
-        // work sat in Review behind "waiting on deploy" receipts recorded before
-        // ADR 0135 refused them there, and a receipt past the bound below would
-        // have kept covering it until the task moved.
-        let saved = saved.filter(|(_, _, kind)| {
-            let kind = if kind == "operator_deferral" {
-                QueenReviewDispositionKind::OperatorDeferral
-            } else {
-                QueenReviewDispositionKind::ExternalCondition
-            };
-            kind.covers(task.state, task.next_move_owner)
-        });
-        // Nor one that waits for a release production already carries
-        // (ADR 0266): what is left has to be named.
-        let saved = match saved {
-            Some(_) if released_already(connection, task.id)? => None,
-            saved => saved,
-        };
-        if let Some((accepted_revision, times_seen, _)) = saved {
-            receipts.push(VerifiedQueenReviewReceipt {
-                task_id: task.id,
-                // ⚠️ THE BOUND, ON THE COVERAGE PATH TOO, and it reuses both the
-                // constant and the anchor rather than adding a third number.
-                //
-                // `times_seen` resets to 1 whenever the task MOVES state and
-                // otherwise increments, so reaching the bound already means
-                // "re-derived this many times while standing still". Matching
-                // the saved revision was never a question about whether the
-                // ANSWER changed: the revision hashes task_messages and message
-                // deliveries, so a message or a delivery-state update uncovered
-                // the receipt and forced a re-review that could only reach the
-                // same conclusion. Measured 2026-09-19: a receipt created after
-                // the offer-path and refusal-path bounds both shipped still
-                // reached twice the bound in 3.7 hours.
-                //
-                // Accepting the CURRENT revision here says the wait is covered
-                // until the task moves, which is exactly what the count means.
-                // Operator decision 01a0bc10-821a resolved this; ADR 0104
-                // declined it for these two kinds and is superseded on that
-                // point, with the cost named there and in its amendment.
-                //
-                // ⚠️ NOTHING IS HIDDEN. `reviews_repeating` still reports the
-                // count, and a real state change resets it and returns the work.
-                evidence_revision: if times_seen >= MAX_UNCHANGED_REVIEW_PASSES {
-                    current.evidence_revision.clone()
-                } else {
-                    accepted_revision
-                },
-            });
+        if let Some(hold) = saved_hold(connection, &task, &current)? {
+            receipts.push(hold.receipt);
         }
         obligations.push(current);
     }
@@ -1088,6 +1024,151 @@ pub(super) fn review_coverage(
             QueenReviewCoverage::Missing { task_ids }
         }
     })
+}
+
+/// Her saved hold on `task`, as her finish reads it: the receipt coverage
+/// matches against `current`, and when and of what kind she recorded it. None
+/// when no saved hold applies to the task as it stands.
+fn saved_hold(
+    connection: &Connection,
+    task: &swarm_domain::Task,
+    current: &QueenReviewObligation,
+) -> Result<Option<SavedHold>, TaskStoreError> {
+    let saved: Option<(String, i64, String, i64)> = connection
+        .query_row(
+            // ⚠️ A HOLD COVERS THE STATE IT WAS RECORDED IN. The bound below
+            // accepts the current revision "until the task moves", and
+            // `times_seen` resets only at her next record, so a hold settled on
+            // Blocked went on covering the task once Queen moved it on. Since a
+            // hold covers Ready and Awaiting release too (ADR 0246), that would
+            // hide Ready work she must route.
+            "SELECT accepted_revision, times_seen, kind, recorded_at FROM queen_task_review_receipts r
+             WHERE task_id=?1 AND kind IN ('operator_deferral','external_condition')
+               AND NOT EXISTS (SELECT 1 FROM task_activity moved
+                   WHERE moved.task_id = r.task_id AND moved.kind = 'state_changed'
+                     AND moved.sequence > r.recorded_sequence)",
+            rusqlite::params![task.id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    // ⚠️ A RECEIPT COVERS ONLY A STATE THAT STILL ACCEPTS ITS KIND. Approved
+    // work sat in Review behind "waiting on deploy" receipts recorded before
+    // ADR 0135 refused them there, and a receipt past the bound below would
+    // have kept covering it until the task moved.
+    let saved = saved.and_then(|(revision, times_seen, kind, recorded_at)| {
+        let kind = if kind == "operator_deferral" {
+            QueenReviewDispositionKind::OperatorDeferral
+        } else {
+            QueenReviewDispositionKind::ExternalCondition
+        };
+        kind.covers(task.state, task.next_move_owner).then_some((
+            revision,
+            times_seen,
+            kind,
+            recorded_at,
+        ))
+    });
+    // Nor one that waits for a release production already carries
+    // (ADR 0266): what is left has to be named.
+    let Some((accepted_revision, times_seen, kind, recorded_at)) = saved else {
+        return Ok(None);
+    };
+    if released_already(connection, task.id)? {
+        return Ok(None);
+    }
+    Ok(Some(SavedHold {
+        receipt: VerifiedQueenReviewReceipt {
+            task_id: task.id,
+            // ⚠️ THE BOUND, ON THE COVERAGE PATH TOO, and it reuses both the
+            // constant and the anchor rather than adding a third number.
+            //
+            // `times_seen` resets to 1 whenever the task MOVES state and
+            // otherwise increments, so reaching the bound already means
+            // "re-derived this many times while standing still". Matching
+            // the saved revision was never a question about whether the
+            // ANSWER changed: the revision hashes task_messages and message
+            // deliveries, so a message or a delivery-state update uncovered
+            // the receipt and forced a re-review that could only reach the
+            // same conclusion. Measured 2026-09-19: a receipt created after
+            // the offer-path and refusal-path bounds both shipped still
+            // reached twice the bound in 3.7 hours.
+            //
+            // Accepting the CURRENT revision here says the wait is covered
+            // until the task moves, which is exactly what the count means.
+            // Operator decision 01a0bc10-821a resolved this; ADR 0104
+            // declined it for these two kinds and is superseded on that
+            // point, with the cost named there and in its amendment.
+            //
+            // ⚠️ NOTHING IS HIDDEN. `reviews_repeating` still reports the
+            // count, and a real state change resets it and returns the work.
+            evidence_revision: if times_seen >= MAX_UNCHANGED_REVIEW_PASSES {
+                current.evidence_revision.clone()
+            } else {
+                accepted_revision
+            },
+        },
+        standing: StandingQueenHold { kind, recorded_at },
+    }))
+}
+
+/// A saved hold, with what is said about it where it stands.
+struct SavedHold {
+    receipt: VerifiedQueenReviewReceipt,
+    standing: StandingQueenHold,
+}
+
+/// A hold of Queen's that covers its task now: of what kind, and when she
+/// recorded it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandingQueenHold {
+    pub kind: QueenReviewDispositionKind,
+    pub recorded_at: i64,
+}
+
+impl TaskStore {
+    /// Which of `task_ids` a hold of Queen's covers now, by the test her finish
+    /// applies, so a list that names the task cannot disagree with it about the
+    /// same moment (ADR 0284, amended 2026-12-13).
+    ///
+    /// ⚠️ A ROW THAT SAID "YOURS TO MOVE" OVER A HOLD THAT STOOD. On 2026-12-12
+    /// Queen held an Awaiting release task at 19:39Z. An hour later her
+    /// attention list still named it "Yours to move" and said nothing of the
+    /// hold, so she checked the wait again and recorded the same hold on an
+    /// unchanged revision. Her finish had counted the first one throughout.
+    ///
+    /// Reads at most `MAX_QUEEN_REVIEW_OBLIGATIONS` tasks; a task gone since is
+    /// left out.
+    ///
+    /// # Errors
+    /// Returns an error when the store cannot be read.
+    pub fn queen_holds_standing(
+        &self,
+        task_ids: &[TaskId],
+    ) -> Result<std::collections::HashMap<TaskId, StandingQueenHold>, TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let mut standing = std::collections::HashMap::new();
+        for task_id in task_ids.iter().take(MAX_QUEEN_REVIEW_OBLIGATIONS) {
+            let Some(task) = transaction
+                .query_row(
+                    &format!("{} WHERE t.id = ?1 AND t.removed_at IS NULL AND t.hive_id = (SELECT hive_id FROM local_hive_identity WHERE singleton = 1)", TaskStore::TASK_PROJECTION),
+                    [task_id.to_string()],
+                    crate::task_from_row,
+                )
+                .optional()?
+            else {
+                continue;
+            };
+            let current = task_review_evidence(&transaction, task.id)?;
+            if let Some(hold) = saved_hold(&transaction, &task, &current)?
+                && hold.receipt.evidence_revision == current.evidence_revision
+            {
+                standing.insert(task.id, hold.standing);
+            }
+        }
+        transaction.commit()?;
+        Ok(standing)
+    }
 }
 
 /// Called inside the same transaction as eventual receipt acceptance/completion.
@@ -3234,6 +3315,52 @@ pub(crate) mod tests {
                 "{path:?}"
             );
         }
+    }
+
+    /// A hold is named as standing exactly while her finish counts it, so a
+    /// row cannot tell her to move work her finish says she covered (ADR 0284
+    /// amendment).
+    #[test]
+    fn a_hold_stands_exactly_while_her_finish_counts_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let input = external_wait(&store);
+        let stands = || store.queen_holds_standing(&[input.task_id]).unwrap();
+        let covered = || {
+            matches!(
+                store.queen_run_review_coverage(&input.run_id).unwrap(),
+                QueenReviewCoverage::Covered { .. }
+            )
+        };
+        assert!(stands().is_empty(), "no hold, nothing stands");
+        assert!(!covered(), "the premise: the wait is hers to cover");
+
+        store
+            .record_queen_review_disposition(&input, &TaskActivityActor::operator(), 101)
+            .unwrap();
+        assert_eq!(
+            stands().get(&input.task_id),
+            Some(&StandingQueenHold {
+                kind: QueenReviewDispositionKind::ExternalCondition,
+                recorded_at: 101,
+            })
+        );
+        assert!(covered(), "her finish counts the same hold");
+
+        store
+            .append_task_correction(
+                input.task_id,
+                "The outside answer arrived",
+                &TaskActivityActor::operator(),
+            )
+            .unwrap();
+        assert!(stands().is_empty(), "changed evidence ends it");
+        assert!(!covered(), "and her finish agrees");
+
+        let gone = TaskId::new();
+        assert!(
+            store.queen_holds_standing(&[gone]).unwrap().is_empty(),
+            "a task gone since is left out, not an error"
+        );
     }
 
     /// A hold from before its task last moved covers nothing, so it takes no

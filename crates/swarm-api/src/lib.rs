@@ -12346,6 +12346,11 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "invalid_task_wait",
             error.to_string(),
         ),
+        TaskStoreError::NotYetStartable(_) => ApiError::new(
+            StatusCode::CONFLICT,
+            "start_date_not_reached",
+            error.to_string(),
+        ),
         // A Check line or a Check task's result written wrongly or too early
         // (ADR 0222). The message carries the form that works.
         TaskStoreError::InvalidCheck(_) => {

@@ -52,6 +52,14 @@ pub struct RepeatedRecovery {
     pub last_seen_at: i64,
 }
 
+/// A check of Queen's that still covers its recovery row, and when she
+/// recorded it (ADR 0284).
+#[derive(Debug, Clone)]
+pub struct StandingRecoveryCheck {
+    pub recorded_at: i64,
+    pub record: QueenRecoveryRecord,
+}
+
 /// Count the repetition that was previously overwritten on every pass.
 ///
 /// `first_seen_at` rather than a bare counter, for the same reason schema 179
@@ -287,6 +295,48 @@ impl TaskStore {
         let identity = recovery_identity(&transaction, attention_id)?;
         transaction.commit()?;
         Ok(identity)
+    }
+
+    /// Queen's recorded check that her finish counts as covering this recovery
+    /// row as it is observed now, or None (ADR 0284).
+    ///
+    /// ⚠️ SHE RE-RECORDED WHAT STILL STOOD. A check carries to later runs while
+    /// the task and the screen are unchanged (ADR 0105), and nothing she read
+    /// said so. In the week to 2026-12-12, 330 of her 589 saved checks
+    /// repeated one that still covered its row, a median 83 seconds after it.
+    /// The same receipt and test as her finish decide it, so the two cannot
+    /// disagree about the same observation.
+    ///
+    /// # Errors
+    /// Returns persistence failures and unreadable saved checks.
+    pub fn queen_recovery_check_standing(
+        &self,
+        observed: &QueenRecoveryFacts,
+        now: i64,
+    ) -> Result<Option<StandingRecoveryCheck>, TaskStoreError> {
+        let connection = self.connection()?;
+        let Some(mut current) = recovery_identity(&connection, &observed.identity.attention_id)?
+        else {
+            return Ok(None);
+        };
+        current
+            .terminal_revision
+            .clone_from(&observed.identity.terminal_revision);
+        let Some((saved, recorded_at)) = saved_check(&connection, &current)? else {
+            return Ok(None);
+        };
+        let mut fresh = observed.clone();
+        refresh_durable_facts(&connection, &mut fresh, now)?;
+        fresh.verified_external_wait = matches!(
+            saved.disposition,
+            swarm_domain::QueenRecoveryDisposition::VerifiedExternalWait { .. }
+        );
+        let covers = assess_queen_recovery(&current, &fresh, &saved.disposition)
+            != QueenRecoveryAssessment::Uncovered;
+        Ok(covers.then_some(StandingRecoveryCheck {
+            recorded_at,
+            record: saved,
+        }))
     }
 
     /// Save a bounded, fenced assessment, not a task transition or authorization.
@@ -541,52 +591,7 @@ pub(super) fn recovery_coverage(
         if let Some(decision_id) = fresh.pending_decision_id {
             dispositions.push(QueenRecoveryDisposition::AwaitOperator { decision_id });
         }
-        let receipt: Option<String> = connection
-            .query_row(
-                // ⚠️ NO `run_id` HERE, AND THAT IS THE FIX. This clause used to
-                // read `AND run_id=?2`, which is the same defect removed from
-                // review coverage on 2026-09-18: a receipt counted only inside
-                // the run that wrote it, so the next run found the obligation
-                // uncovered and the conductor forced Incomplete.
-                //
-                // Measured on this Hive 2026-09-20: 2109 runs before that review
-                // fix, 2108 of them Incomplete. Afterwards the review gate went
-                // healthy and 54 of 75 runs were STILL Incomplete, because this
-                // gate is checked with `||` beside it. Across all 2184 runs the
-                // Hive had recorded FOUR recovery receipts, each under a
-                // different run_id, so not one of them could ever cover
-                // anything.
-                //
-                // ⚠️ WHAT STILL UNCOVERS IT, and this is why dropping the run is
-                // safe where dropping the revisions would not be. The verdict
-                // holds only while the task evidence AND the terminal output are
-                // both byte-identical. A worker that writes one line, or a task
-                // that gains any activity, uncovers immediately and returns to
-                // Queen. The run was never what made this judgment current;
-                // these two revisions are.
-                //
-                // ⚠️ NO BOUND ON THIS PATH. `times_seen` is counted and reported
-                // through `recoveries_repeating_without_progress`, but it never
-                // certifies coverage the way the review path lets it. A recovery
-                // obligation means a worker is not moving, so a count that rises
-                // while nothing changes is the symptom, and covering it would
-                // hide the stall instead of ending it.
-                "SELECT input_payload FROM queen_recovery_receipts
-            WHERE task_id=?1 AND attention_id=?2 AND worker_id=?3 AND session_id=?4
-            AND accepted_revision=?5 AND terminal_revision IS ?6",
-                params![
-                    current.task_id.to_string(),
-                    current.attention_id,
-                    current.worker_id.to_string(),
-                    current.session_id.to_string(),
-                    current.evidence_revision,
-                    current.terminal_revision
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(payload) = receipt {
-            let saved = read_saved_recovery(&payload)?;
+        if let Some((saved, _)) = saved_check(connection, &current)? {
             // The query fences this judgment to the current task, session and
             // terminal identity. It carries across runs while all three are
             // unchanged, and stops the moment any of them moves.
@@ -615,11 +620,74 @@ pub(super) fn recovery_coverage(
     })
 }
 
+/// Queen's saved check on this recovery row, and when she recorded it, while
+/// the row's task, session and terminal are as they were when she checked.
+fn saved_check(
+    connection: &Connection,
+    current: &QueenRecoveryIdentity,
+) -> Result<Option<(QueenRecoveryRecord, i64)>, TaskStoreError> {
+    let receipt: Option<(String, i64)> = connection
+        .query_row(
+            // ⚠️ NO `run_id` HERE, AND THAT IS THE FIX. This clause used to
+            // read `AND run_id=?2`, which is the same defect removed from
+            // review coverage on 2026-09-18: a receipt counted only inside
+            // the run that wrote it, so the next run found the obligation
+            // uncovered and the conductor forced Incomplete.
+            //
+            // Measured on this Hive 2026-09-20: 2109 runs before that review
+            // fix, 2108 of them Incomplete. Afterwards the review gate went
+            // healthy and 54 of 75 runs were STILL Incomplete, because this
+            // gate is checked with `||` beside it. Across all 2184 runs the
+            // Hive had recorded FOUR recovery receipts, each under a
+            // different run_id, so not one of them could ever cover
+            // anything.
+            //
+            // ⚠️ WHAT STILL UNCOVERS IT, and this is why dropping the run is
+            // safe where dropping the revisions would not be. The verdict
+            // holds only while the task evidence AND the terminal output are
+            // both byte-identical. A worker that writes one line, or a task
+            // that gains any activity, uncovers immediately and returns to
+            // Queen. The run was never what made this judgment current;
+            // these two revisions are.
+            //
+            // ⚠️ NO BOUND ON THIS PATH. `times_seen` is counted and reported
+            // through `recoveries_repeating_without_progress`, but it never
+            // certifies coverage the way the review path lets it. A recovery
+            // obligation means a worker is not moving, so a count that rises
+            // while nothing changes is the symptom, and covering it would
+            // hide the stall instead of ending it.
+            "SELECT input_payload, recorded_at FROM queen_recovery_receipts
+            WHERE task_id=?1 AND attention_id=?2 AND worker_id=?3 AND session_id=?4
+            AND accepted_revision=?5 AND terminal_revision IS ?6",
+            params![
+                current.task_id.to_string(),
+                current.attention_id,
+                current.worker_id.to_string(),
+                current.session_id.to_string(),
+                current.evidence_revision,
+                current.terminal_revision
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    receipt
+        .map(|(payload, recorded_at)| Ok((read_saved_recovery(&payload)?, recorded_at)))
+        .transpose()
+}
+
 fn refresh_durable_facts(
     connection: &Connection,
     facts: &mut QueenRecoveryFacts,
     now: i64,
 ) -> Result<(), TaskStoreError> {
+    facts.task_state = connection
+        .query_row(
+            "SELECT state FROM tasks WHERE id=?1",
+            [facts.identity.task_id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|state| state.parse().ok());
     facts.operator_engaged = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM worker_engagements
         WHERE worker_id=?1 AND expires_at>?2)",
@@ -868,6 +936,20 @@ mod tests {
     }
 
     fn fixture(store: &TaskStore) -> (QueenRecoveryRecord, QueenRecoveryFacts) {
+        fixture_in(store, false)
+    }
+
+    /// A row on finished work in Review whose worker owes Queen an answer: the
+    /// one recovery row an outside wait may still cover (ADR 0286). Her question
+    /// is already delivered, so no pending delivery covers it by itself.
+    fn owed_review_fixture(store: &TaskStore) -> (QueenRecoveryRecord, QueenRecoveryFacts) {
+        fixture_in(store, true)
+    }
+
+    fn fixture_in(
+        store: &TaskStore,
+        owed_review: bool,
+    ) -> (QueenRecoveryRecord, QueenRecoveryFacts) {
         let worker = store
             .create_worker(
                 "Recovery fixture",
@@ -888,6 +970,28 @@ mod tests {
             .assign_task_to_worker_as(task.id, worker.id, &TaskActivityActor::operator())
             .unwrap();
         store.transition_task(task.id, TaskState::Active).unwrap();
+        if owed_review {
+            store.transition_task(task.id, TaskState::Review).unwrap();
+            let in_review = store.get_task(task.id).unwrap().updated_at;
+            let question = store
+                .send_queen_worker_message(
+                    task.id,
+                    worker.id,
+                    swarm_domain::WorkerMessagePurpose::AssignedTask,
+                    "Does the fixture page still list all twelve entries?",
+                    Some(true),
+                    in_review + 1,
+                )
+                .unwrap();
+            let session = store
+                .get_worker_profile(worker.id)
+                .unwrap()
+                .active_session_id
+                .unwrap();
+            store
+                .mark_task_message_delivered(&question.id, session, in_review + 2)
+                .unwrap();
+        }
         let candidate = store
             .stale_owned_work_candidates(NOW, 600)
             .unwrap()
@@ -930,6 +1034,7 @@ mod tests {
             pending_message_id: None,
             pending_decision_id: None,
             verified_external_wait: false,
+            task_state: None,
         };
         (
             QueenRecoveryRecord {
@@ -1030,7 +1135,7 @@ mod tests {
     fn external_judgment_is_checked_bounded_and_valid_for_its_evidence_across_runs() {
         let directory = tempfile::tempdir().unwrap();
         let store = TaskStore::open(directory.path().join("external.sqlite3")).unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         facts.activity = RecoveryTerminalActivity::Resting;
         input.reason = "Fictional upstream endpoint is unavailable".into();
         input.source = "Fictional endpoint status response".into();
@@ -1088,7 +1193,8 @@ mod tests {
         ));
         assert_eq!(
             store.get_task(input.identity.task_id).unwrap().state,
-            TaskState::Active
+            TaskState::Review,
+            "a recorded judgment moves no task"
         );
     }
 
@@ -1263,13 +1369,42 @@ mod tests {
         };
     }
 
+    /// Active work Queen checks as waiting on something outside is refused that
+    /// cover, and told how to block it, so the board says it waits and its
+    /// worker can be given other work (ADR 0286). On 2026-12-12 a worker sat
+    /// idle beside 23 startable shared tasks under such a check.
+    #[test]
+    fn an_outside_wait_on_active_work_is_refused_with_how_to_block_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let (mut input, mut facts) = fixture(&store);
+        needs_a_stored_verdict(&mut facts);
+        external_wait(&mut input);
+        let refusal = store
+            .record_queen_recovery(&input, &facts, &TaskActivityActor::operator(), NOW)
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("not Active or Ready"), "{refusal}");
+        assert!(refusal.contains("swarm_transition_task"), "{refusal}");
+        assert!(matches!(
+            store
+                .queen_recovery_coverage(&input.run_id, &[facts], true, NOW)
+                .unwrap(),
+            swarm_domain::QueenReviewCoverage::Missing { .. }
+        ));
+        assert_eq!(
+            store.get_task(input.identity.task_id).unwrap().state,
+            TaskState::Active,
+            "the refusal moves nothing: blocking it is Queen's move"
+        );
+    }
+
     /// ⚠️ THE REGRESSION TEST FOR THE RUN FENCE. Recorded under one run, asked
     /// about under another. Before the fence came out this was Missing, which is
     /// what forced 54 of 75 runs to Incomplete after the review gate was healthy.
     #[test]
     fn a_recovery_verdict_survives_the_run_that_reached_it() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         facts.identity = store
@@ -1301,7 +1436,7 @@ mod tests {
     #[test]
     fn a_moved_terminal_uncovers_the_carried_verdict() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         facts.identity = store
@@ -1320,6 +1455,67 @@ mod tests {
         );
     }
 
+    /// Queen is told her check still stands, by the test her finish applies,
+    /// so she does not record it again, and is told nothing once the row moves
+    /// (ADR 0284).
+    #[test]
+    fn a_standing_check_says_so_until_the_row_moves() {
+        let store = TaskStore::in_memory().unwrap();
+        let (mut input, mut facts) = owed_review_fixture(&store);
+        needs_a_stored_verdict(&mut facts);
+        external_wait(&mut input);
+        let standing = |facts: &QueenRecoveryFacts| {
+            store
+                .queen_recovery_check_standing(facts, NOW + 60)
+                .unwrap()
+        };
+        assert!(standing(&facts).is_none(), "nothing recorded yet");
+        facts.identity = store
+            .record_queen_recovery(&input, &facts, &TaskActivityActor::operator(), NOW)
+            .unwrap();
+        let check = standing(&facts).expect("her check stands");
+        assert_eq!(check.recorded_at, NOW);
+        assert_eq!(check.record.disposition, input.disposition);
+        assert_eq!(
+            store
+                .queen_recovery_coverage("a later run", &[facts.clone()], true, NOW + 60)
+                .unwrap(),
+            swarm_domain::QueenReviewCoverage::Covered {
+                waiting_obligations: 1
+            },
+            "and her finish agrees"
+        );
+        let mut moved = facts.clone();
+        moved.identity.terminal_revision = Some("c".repeat(64));
+        assert!(standing(&moved).is_none(), "a moved screen is hers again");
+    }
+
+    /// A saved check that no longer holds on what is observed now is not
+    /// offered as standing, though the row is unchanged: a working verdict
+    /// on a terminal now read as resting (ADR 0284).
+    #[test]
+    fn a_saved_check_that_no_longer_holds_is_not_standing() {
+        let store = TaskStore::in_memory().unwrap();
+        let (input, mut facts) = fixture(&store);
+        facts.identity = store
+            .record_queen_recovery(&input, &facts, &TaskActivityActor::operator(), NOW)
+            .unwrap();
+        assert!(
+            store
+                .queen_recovery_check_standing(&facts, NOW)
+                .unwrap()
+                .is_some(),
+            "the premise: working, it stands"
+        );
+        facts.activity = RecoveryTerminalActivity::Resting;
+        assert!(
+            store
+                .queen_recovery_check_standing(&facts, NOW)
+                .unwrap()
+                .is_none()
+        );
+    }
+
     /// ⚠️ COUNTED, NEVER CERTIFYING, and this is the one way this path departs
     /// from `reviews_repeating`. A recovery obligation means a worker is NOT
     /// moving, so a count that rises while nothing changes is the symptom. It is
@@ -1327,7 +1523,7 @@ mod tests {
     #[test]
     fn a_repeating_recovery_is_reported_and_still_never_covers() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         for pass in 0..8 {
@@ -1369,7 +1565,7 @@ mod tests {
     #[test]
     fn the_recovery_repeat_count_resets_when_the_task_moves() {
         let store = TaskStore::in_memory().unwrap();
-        let (mut input, mut facts) = fixture(&store);
+        let (mut input, mut facts) = owed_review_fixture(&store);
         needs_a_stored_verdict(&mut facts);
         external_wait(&mut input);
         for pass in 0..3 {
@@ -1394,7 +1590,7 @@ mod tests {
         drop(connection);
 
         store
-            .transition_task(input.identity.task_id, TaskState::Blocked)
+            .transition_task(input.identity.task_id, TaskState::Active)
             .unwrap();
         let mut connection = store.connection().unwrap();
         let tx = connection.transaction().unwrap();

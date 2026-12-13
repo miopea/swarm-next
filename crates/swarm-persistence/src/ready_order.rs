@@ -1,5 +1,5 @@
 //! Where each Ready task stands, stored once for every reader (ADR 0262,
-//! ADR 0263).
+//! ADR 0263, ADR 0283).
 //!
 //! The rule is [`swarm_domain::rank_ready_work`]. This loads what it reads and
 //! keeps its answer in `ready_places`, so the hand-over, the briefings,
@@ -11,8 +11,8 @@ use std::str::FromStr;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use swarm_domain::{
-    ControlRoomEventKind, DUE_SOON_DAYS, RankedAt, RankedWork, ReadyEntry, ReadyPlace,
-    ReadyPlacedBy, ReadyPlacing, TaskActivityActor, TaskId, TaskPriority, TaskState,
+    ControlRoomEventKind, DUE_SOON_DAYS, FinishedWork, RankedAt, RankedWork, ReadyEntry,
+    ReadyPlace, ReadyPlacedBy, ReadyPlacing, TaskActivityActor, TaskId, TaskPriority, TaskState,
     rank_ready_work,
 };
 
@@ -123,9 +123,24 @@ fn details(place: &ReadyPlace) -> Result<String, TaskStoreError> {
         .map_err(|error| TaskStoreError::IntegrityFailure(format!("ready place: {error}")))
 }
 
-/// Ready, Active and Blocked work, and merged work whose release waits for a
-/// task (ADR 0280). A Draft lends nothing to what it waits on: Queen has not
-/// accepted its priority. Other reviewed work waits on nothing.
+/// Whether the task aliased `$task` can hold up what waits on it: agreed to,
+/// and not closed. A wait on anything else leads nowhere.
+macro_rules! holds_up_others {
+    ($task:literal) => {
+        concat!(
+            "(",
+            $task,
+            ".removed_at IS NULL AND ",
+            $task,
+            ".state IN ('ready', 'active', 'blocked', 'review', 'awaiting_release'))"
+        )
+    };
+}
+
+/// Ready, Active and Blocked work, and finished work that has not closed: in
+/// Review (ADR 0283), or merged while its release waits for a task (ADR 0280).
+/// A Draft lends nothing to what it waits on: Queen has not accepted its
+/// priority.
 pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStoreError> {
     let mut statement = transaction.prepare(concat!(
         "SELECT t.id, t.priority, placing.placed_by, placing.sequence,
@@ -141,16 +156,33 @@ pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>
         ready_since!("t"),
         " END,
                 COALESCE(t.shared_repository, t.assigned_worker_id),
-                known.due_on, known.impact, t.state = 'awaiting_release'
+                known.due_on, known.impact, t.state = 'awaiting_release',
+                -- Handed in, and waiting for another task. Before the link
+                -- was made it waited for its review alone.
+                CASE WHEN t.state = 'review' THEN max(
+                    COALESCE((SELECT max(entry.occurred_at) FROM task_activity entry
+                        WHERE entry.task_id = t.id AND entry.to_state = 'review'
+                          AND entry.kind IN ('created', 'state_changed')), t.created_at),
+                    COALESCE((SELECT min(link.created_at) FROM task_prerequisites link
+                        JOIN tasks needed ON needed.id = link.prerequisite_id
+                        WHERE link.task_id = t.id AND ",
+        holds_up_others!("needed"),
+        "), 0)) END
          FROM tasks t LEFT JOIN task_placings placing ON placing.task_id = t.id
          LEFT JOIN task_importance known ON known.task_id = t.id
-         WHERE t.removed_at IS NULL AND (t.state IN ('ready', 'active', 'blocked')
+         WHERE t.removed_at IS NULL AND (t.state IN ('ready', 'active', 'blocked', 'review')
             OR (t.state = 'awaiting_release' AND ",
         release_is_held!("t"),
         "))"
     ))?;
     let rows = statement
         .query_map([], |row| {
+            let finished = if row.get(8)? {
+                Some(FinishedWork::InHeldRelease)
+            } else {
+                let since: Option<i64> = row.get(9)?;
+                since.map(|since| FinishedWork::InReview { since })
+            };
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -158,7 +190,7 @@ pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>
                 row.get::<_, Option<i64>>(3)?,
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, Option<String>>(5)?,
-                (row.get(6)?, row.get(7)?, row.get(8)?),
+                (row.get(6)?, row.get(7)?, finished),
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -179,27 +211,29 @@ pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>
                     sequence,
                 }),
                 ready: since.map(|since| ReadyEntry { since, queue }),
-                awaiting_release: known.2,
+                finished: known.2,
             })
         })
         .collect()
 }
 
-/// Each open task waiting on another open one: the waiting task first. Merged
-/// work waits with its release, and a task that needs it to ship waits too.
+/// Each open task waiting on another open one: the waiting task first. Work in
+/// Review waits like the rest (ADR 0283). Merged work waits with its release,
+/// and a task that needs it to ship waits too.
 pub(crate) fn open_waits(
     transaction: &Transaction<'_>,
 ) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
     let mut waits = release_holds::held_releases(transaction)?;
     for (waiting, needed) in transaction
-        .prepare(
+        .prepare(concat!(
             "SELECT p.task_id, p.prerequisite_id FROM task_prerequisites p
              JOIN tasks waiting ON waiting.id = p.task_id
              JOIN tasks needed ON needed.id = p.prerequisite_id
-             WHERE waiting.removed_at IS NULL AND needed.removed_at IS NULL
-               AND waiting.state IN ('ready', 'active', 'blocked')
-               AND needed.state IN ('ready', 'active', 'blocked', 'awaiting_release')",
-        )?
+             WHERE waiting.removed_at IS NULL
+               AND waiting.state IN ('ready', 'active', 'blocked', 'review')
+               AND ",
+            holds_up_others!("needed")
+        ))?
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
@@ -554,6 +588,118 @@ mod tests {
         store.transition_task(launch, TaskState::Abandoned).unwrap();
         rank(&store);
         assert_eq!(ids(&board(&store)), [first, needed]);
+    }
+
+    /// A low task that got as far as `state` and then was found to need
+    /// `needed`.
+    fn needs(store: &TaskStore, needed: TaskId, state: TaskState) -> TaskId {
+        let task = ready(store, "A low fix", "low");
+        store.transition_task(task, TaskState::Active).unwrap();
+        store.transition_task(task, state).unwrap();
+        link(store, task, needed);
+        task
+    }
+
+    fn link(store: &TaskStore, waiting: TaskId, needed: TaskId) {
+        store
+            .add_task_prerequisite(waiting, needed, "Its text", &operator(), now(store))
+            .unwrap();
+    }
+
+    const HANDED_IN_EARLIER: &str = "UPDATE task_activity SET occurred_at = occurred_at - ?2
+         WHERE task_id = ?1 AND to_state = 'review'";
+    const LINKED_EARLIER: &str =
+        "UPDATE task_prerequisites SET created_at = created_at - ?2 WHERE task_id = ?1";
+
+    fn backdate(store: &TaskStore, tasks: &[TaskId], which: &str, days: i64) {
+        let connection = store.connection().unwrap();
+        for task in tasks {
+            connection
+                .execute(which, params![task.to_string(), days * DAY])
+                .unwrap();
+        }
+    }
+
+    /// The tier of `task` after a ranking, and why.
+    fn standing(store: &TaskStore, task: TaskId) -> (ReadyTier, String) {
+        rank(store);
+        let listed = board(store).into_iter().find(|listed| listed.id == task);
+        let place = listed.unwrap().ready_order.unwrap();
+        (place.tier, place.reason)
+    }
+
+    /// Finished work waits for a write nobody has started. It counts as
+    /// stopped work does, and from the later of its hand-in and its link: before
+    /// that, nothing was waiting for the write.
+    #[test]
+    fn finished_and_stopped_work_count_for_the_write_they_wait_on() {
+        let store = TaskStore::in_memory().unwrap();
+        let first = ready(&store, "Normal, and first filed", "normal");
+        let write = ready(&store, "The write", "normal");
+        needs(&store, write, TaskState::Blocked);
+        let finished = [(); 2].map(|()| needs(&store, write, TaskState::Review));
+
+        // Handed in long ago, and linked just now: nothing has waited yet.
+        backdate(&store, &finished, HANDED_IN_EARLIER, 30);
+        let counted = "3 tasks wait on it, 2 of them finished";
+        assert_eq!(
+            standing(&store, write),
+            (ReadyTier::Normal, format!("normal priority, {counted}"))
+        );
+        assert_eq!(ids(&board(&store)), [write, first]);
+        // Each has waited a day for the write, so together they raise it.
+        backdate(&store, &finished, LINKED_EARLIER, 1);
+        let waited = "finished work has waited 2 days in all";
+        assert_eq!(
+            standing(&store, write),
+            (
+                ReadyTier::High,
+                format!("normal priority, {waited}, {counted}")
+            )
+        );
+        // Linked while it was still being worked on, so it counts from the
+        // hand-in: 30 days for each of them.
+        backdate(&store, &finished, LINKED_EARLIER, 60);
+        let waited = "finished work has waited 60 days in all";
+        assert_eq!(
+            standing(&store, write),
+            (
+                ReadyTier::WaitedTooLong,
+                format!("normal priority, {waited}, {counted}")
+            )
+        );
+    }
+
+    /// An abandoned write has no place, lends nothing, and what was waited on
+    /// it does not raise the write that takes over.
+    #[test]
+    fn work_that_waited_on_an_abandoned_task_starts_waiting_anew() {
+        let store = TaskStore::in_memory().unwrap();
+        let first = ready(&store, "Normal, and first filed", "normal");
+        let write = ready(&store, "The write", "normal");
+        let finished = [(); 2].map(|()| needs(&store, write, TaskState::Review));
+        backdate(&store, &finished, HANDED_IN_EARLIER, 30);
+        backdate(&store, &finished, LINKED_EARLIER, 30);
+        assert_eq!(standing(&store, write).0, ReadyTier::WaitedTooLong);
+
+        store.transition_task(write, TaskState::Abandoned).unwrap();
+        assert_eq!(
+            standing(&store, first),
+            (ReadyTier::Normal, "normal priority".to_owned())
+        );
+        assert_eq!(ids(&board(&store)), [first]);
+
+        let again = ready(&store, "The write, again", "normal");
+        for task in finished {
+            link(&store, task, again);
+        }
+        assert_eq!(
+            standing(&store, again),
+            (
+                ReadyTier::Normal,
+                "normal priority, 2 finished tasks wait on it".to_owned()
+            )
+        );
     }
 
     #[test]

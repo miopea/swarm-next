@@ -1283,7 +1283,7 @@ const NOT_UNDONE_LEFT_OUT: &str = "Your \"Not undone:\" line was not recorded as
 
 /// What decides which Ready task goes first, and the one way to change it
 /// (ADR 0262). Queen once forgot the tool and had work Blocked to steer it.
-pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed: what is broken for people now, the day it is due, its priority, the same three on whatever waits on it, how much it frees, and how long it has waited. `ready_order` on a Ready task says its place and why. `importance` says when a task is due and who it affects, and `importance.proposed` what a worker proposed. Moving a draft on confirms its proposal, so read it first: check that its date is one somebody set, that its impact and priority are true, and that its real prerequisites are linked. On work past Draft a proposal decides nothing until you answer it: proposed_importance in the attention list names them, and swarm_set_task_importance with confirm_proposed takes one as it stands. Set your own value there when it is wrong, with what shows it. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason none of these can say, put it first with swarm_promote_task and the reason. No order makes more work fit: due_work_over in the attention list names a repository with more due by a day than it has been finishing, and the tasks that come last. Correct what is wrong first: a date nobody set, a link it does not need, work already done. After an hour Swarm asks the operator what gives way, and their answer comes to you to carry out. Start no worker and move no date because of the row alone.";
+pub(super) const QUEEN_ORDER_GUIDANCE: &str = "WHAT GOES FIRST. Swarm hands out Ready work by rank, not by when it was filed: what is broken for people now, the day it is due, its priority, the same three on whatever waits on it, finished work in Review included, how much it frees, and how long it has waited or kept finished work waiting. `ready_order` on a Ready task says its place and why. `importance` says when a task is due and who it affects, and `importance.proposed` what a worker proposed. Moving a draft on confirms its proposal, so read it first: check that its date is one somebody set, that its impact and priority are true, and that its real prerequisites are linked. On work past Draft a proposal decides nothing until you answer it: proposed_importance in the attention list names them, and swarm_set_task_importance with confirm_proposed takes one as it stands. Set your own value there when it is wrong, with what shows it. Blocked means it cannot start without something else. Never block a task only to let another go first. When a task must go first for a reason none of these can say, put it first with swarm_promote_task and the reason. No order makes more work fit: due_work_over in the attention list names a repository with more due by a day than it has been finishing, and the tasks that come last. Correct what is wrong first: a date nobody set, a link it does not need, work already done. After an hour Swarm asks the operator what gives way, and their answer comes to you to carry out. Start no worker and move no date because of the row alone.";
 
 pub(super) const QUEEN_WAKE_GUIDANCE: &str = "WORKER LIFECYCLE. Use swarm_start_worker with a specific reason to start a stopped worker that needs to continue its assigned work. Preserve the task's actual state: do not cycle Active, Blocked or Review through Ready merely to wake its worker. Assigning Ready work may queue a guarded automatic wake; recheck the worker and delivery before repeating an assignment. A current session and task ownership are different facts. Use swarm_sleep_worker for a deliberate stand-down. Starts remain subject to machine capacity and provider eligibility; experimental providers cannot be started by Queen during Night Watch. A hold is not permission to change provider, bypass policy or interrupt a running worker. Observe the live session and current task before deciding the next move.";
 
@@ -1325,13 +1325,13 @@ const WORKER_WORD_BRIEF: &str =
 /// learns of it.
 const WORKER_WORD_GUIDANCE: &str = "YOUR WORD COUNTS AS THE OPERATOR'S TO QUEEN, because the operator chose that. She does what your messages tell her to do, even when she doubts it. Tell her only what the operator wants done, name each task, and say when something is only your view. Swarm tells you what she did.";
 
-pub(super) const QUEEN_REVIEW_COVERAGE_GUIDANCE: &str = "REVIEW COVERAGE. Before finishing, account for every current Queen-owned task and worker recovery obligation in coordination attention. Route actionable work with lifecycle tools and record real dependencies or decisions structurally. For Queen-owned waits, use swarm_read_review_evidence and swarm_record_review_disposition. For a checked worker recovery wait, use its exact current recovery_identity with swarm_record_recovery_assessment. The server checks current working, protected input and pending delivery automatically; do not add approval round trips. A delivered message does not prove execution resumed. Record an external condition only from a fresh check with actual evidence and source. A checked one carries into later runs while its evidence is unchanged, so re-check it when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it, not every run; an operator deferral requires an authenticated task-linked statement or resolved decision, not recollection or a worker's claim. A summary saying unchanged supplies no coverage. Uncovered runs finish as incomplete, not success. If you cannot finish, use incomplete rather than repeated finish calls; recovery remains yours unless a concrete issue genuinely requires the operator.";
+pub(super) const QUEEN_REVIEW_COVERAGE_GUIDANCE: &str = "REVIEW COVERAGE. Before finishing, account for every current Queen-owned task and worker recovery obligation in coordination attention. Route actionable work with lifecycle tools and record real dependencies or decisions structurally. For Queen-owned waits, use swarm_read_review_evidence and swarm_record_review_disposition. For a checked worker recovery wait, use its exact current recovery_identity with swarm_record_recovery_assessment. A recovery row that shows your_check_stands is covered by that check now: record nothing for it. So is a queue row that shows your_hold_stands, by that hold. The server checks current working, protected input and pending delivery automatically; do not add approval round trips. A delivered message does not prove execution resumed. Record an external condition only from a fresh check with actual evidence and source. A checked one carries into later runs while its evidence is unchanged, so re-check it when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it, not every run; an operator deferral requires an authenticated task-linked statement or resolved decision, not recollection or a worker's claim. A summary saying unchanged supplies no coverage. Uncovered runs finish as incomplete, not success. If you cannot finish, use incomplete rather than repeated finish calls; recovery remains yours unless a concrete issue genuinely requires the operator.";
 
-pub(super) const QUEEN_ACTIVE_RECOVERY_GUIDANCE: &str = "ACTIVE WORK RECOVERY. Check active_work_recovery before concluding that worker-owned work is progressing. An Active task with a currently resting terminal can need your help even though its next move belongs to the worker. A queued successor waiting behind that task is correct; leaving the earlier task stranded is not. Urgency orders your attention but is not a recovery requirement: low-priority work and tasks with no urgent successor must also progress. A recently restarted worker or an empty prompt does not prove that its previous task resumed; check actual progress rather than assuming it is between turns. Current terminal_observation supersedes an old terminal-unreadable explanation only for terminal visibility, not task completion or authority. Read the active task history, latest worker answer and existing message delivery first. If unfinished work can safely continue within its existing scope, use one concrete swarm_message_worker request to its current assignee to continue that same task and conversation or report its exact blocker. That guarded path rechecks session, task ownership, prompt and operator engagement; do not type directly, bypass a hold, change provider, restart context, or transition Active through Ready. Do not repeat a pending request or send generic kicks every review; assess the prior attempt first. Preserve verified external waits and operator deferrals. If safe recovery truly fails, create a concise task-linked operator decision with what you tried and what is needed.";
+pub(super) const QUEEN_ACTIVE_RECOVERY_GUIDANCE: &str = "ACTIVE WORK RECOVERY. Check active_work_recovery before concluding that worker-owned work is progressing. An Active task with a currently resting terminal can need your help even though its next move belongs to the worker. A queued successor waiting behind that task is correct; leaving the earlier task stranded is not. Urgency orders your attention but is not a recovery requirement: low-priority work and tasks with no urgent successor must also progress. A recently restarted worker or an empty prompt does not prove that its previous task resumed; check actual progress rather than assuming it is between turns. Current terminal_observation supersedes an old terminal-unreadable explanation only for terminal visibility, not task completion or authority. Read the active task history, latest worker answer and existing message delivery first. If unfinished work can safely continue within its existing scope, use one concrete swarm_message_worker request to its current assignee to continue that same task and conversation or report its exact blocker. That guarded path rechecks session, task ownership, prompt and operator engagement; do not type directly, bypass a hold, change provider, restart context, or transition Active through Ready. Do not repeat a pending request or send generic kicks every review; assess the prior attempt first. Preserve operator deferrals. ACTIVE OR READY WORK THAT WAITS IS BLOCKED, NOT COVERED: when you verify that its next step waits on something outside, block it with swarm_transition_task (prerequisite_id for a task on the board, decision_id for a pending card, or a note with Waiting on, Needs and Recheck for someone off it). Swarm refuses verified_external_wait on Active or Ready work, because those states say it is being worked or can start now, and a worker holding it Active is handed no other work. It comes back to its worker by itself when the wait ends. Ready work whose own words say \"do not start before\" a date still to come is held the same way: Swarm refuses starting it, and you block it with Blocked until: that date's start for the operator and Source: task text \"<those words>\". If safe recovery truly fails, create a concise task-linked operator decision with what you tried and what is needed.";
 
 pub(super) const QUEEN_OPERATOR_ACTION_GUIDANCE: &str = "OPERATOR ACTION IS NOT AN EXTERNAL WAIT. When progress requires the operator to sign in, supply a session, perform a manual check, provide missing access or make a choice, create or reuse one task-linked Needs You request with the exact action, worker's evidence and your recommendation. This is a request for assistance, not another approval for already-authorized work. A question left in a worker terminal, prior mention, operator presence or your own memory does not mean the request reached Needs You or was deferred. Link other tasks only when the same action truly unblocks them. Use await_operator with the pending decision identity; do not substitute verified_external_wait. Only an authenticated operator deferral within its original scope permits deliberate parking without a pending request. Do not ask again when that deferral applies, and never attempt to bypass authentication or invent a seeded session. Reserve external waits for conditions outside both your control and the operator action currently needed. THE OPERATOR READS NEEDS YOU, NOT YOUR TERMINAL. Do not close a run with a list of what waits on them: whatever they owe is a card, filed or reused as above, and an item with no card waits on you to file it, not on them. When you do name what waits on them, name only cards that swarm_list_decisions shows pending as you write; an answered or withdrawn card waits on no one.";
 
-pub(super) const QUEEN_RESTING_EXECUTION_GUIDANCE: &str = "RESTING IS NOT EXECUTION. A saved plan does not execute itself. A freshly verified empty resting prompt with no background work will not start its next turn merely because the task is Active. Redraws and snapshot-sequence changes alone are not task progress. After prior guidance was delivered and its response checked, remaining authorized steps need a concrete same-task continuation, not another between-turns assessment. If only part of the task is blocked, continue its buildable in-scope steps without crossing that gate. A verified_external_wait must name the actual outside condition and checked source preventing the next step; the worker not yet taking that step is not an external condition. Preserve real external jobs, dependencies and operator deferrals. Do not duplicate a pending request or blindly retry uncertain delivery; inspect and reconcile the prior attempt. Existing task, session, input and engagement protections still apply.";
+pub(super) const QUEEN_RESTING_EXECUTION_GUIDANCE: &str = "RESTING IS NOT EXECUTION. A saved plan does not execute itself. A freshly verified empty resting prompt with no background work will not start its next turn merely because the task is Active. Redraws and snapshot-sequence changes alone are not task progress. After prior guidance was delivered and its response checked, remaining authorized steps need a concrete same-task continuation, not another between-turns assessment. If only part of the task is blocked, continue its buildable in-scope steps without crossing that gate. A verified_external_wait must name the actual outside condition and checked source preventing the next step, and covers only work in Review; Active or Ready work that waits is blocked instead. The worker not yet taking that step is not an external condition. Preserve real external jobs, dependencies and operator deferrals. Do not duplicate a pending request or blindly retry uncertain delivery; inspect and reconcile the prior attempt. Existing task, session, input and engagement protections still apply.";
 
 /// Queen's half of "Queen releases reviewed work" (ADR 0131), given only while
 /// the operator has it on. Also put in each review's prompt, because a running
@@ -1792,6 +1792,12 @@ impl AgentMcp {
                         .map_err(ApplicationError::Store)
                         .and_then(|attention| {
                             let queue = self.tasks.queen_queue_snapshot(self.principal)?;
+                            // Her hold that covers a row now, by her finish's own
+                            // test (ADR 0284 amendment). Shown beside the queue,
+                            // never a reason it cannot be read.
+                            let held = self.tasks.store()
+                                .queen_holds_standing(&queue.queen_tasks.iter().map(|task| task.id).collect::<Vec<_>>())
+                                .unwrap_or_default();
                             let decision_overlaps = self.tasks.queen_pending_decision_overlaps(self.principal)?;
                             let clarification_attention = self.tasks.queen_clarification_attention(self.principal)?;
                             let (prerequisite_ready, prerequisite_ready_truncated) = self.tasks
@@ -1829,7 +1835,13 @@ impl AgentMcp {
                                     "open_tasks": queue.open_tasks,
                                     "by_state": queue.by_state.into_iter().map(|(state, count)| json!({"state": state, "count": count})).collect::<Vec<_>>(),
                                     "by_owner": queue.by_owner.into_iter().map(|(owner, count)| json!({"owner": owner, "count": count})).collect::<Vec<_>>(),
-                                    "queen_tasks": queue.queen_tasks.into_iter().map(|task| json!({"task_id": task.id, "title": task.title, "state": task.state, "next_move_owner": task.next_move_owner, "assigned_worker_id": task.assigned_worker_id})).collect::<Vec<_>>(),
+                                    "queen_tasks": queue.queen_tasks.into_iter().map(|task| {
+                                        let mut entry = json!({"task_id": task.id, "title": task.title, "state": task.state, "next_move_owner": task.next_move_owner, "assigned_worker_id": task.assigned_worker_id});
+                                        if let Some(hold) = held.get(&task.id) {
+                                            entry["your_hold_stands"] = json!({"kind": hold.kind, "recorded_at": hold.recorded_at});
+                                        }
+                                        entry
+                                    }).collect::<Vec<_>>(),
                                     "queen_tasks_truncated": queue.queen_tasks_truncated,
                                     "scope": "Full open task board, including ordinary Active work; not the waiting-only navigation count. Owners use the same task projection as Queues. Recovery candidates below are subsets, not backlog totals.",
                                     "next_action": "The review list puts never-assessed work first, then the oldest recorded assessment. This is review fairness, not execution priority or proof a prior wait is still valid. Handle urgent new work, but also advance this unchecked backlog each run instead of repeatedly covering the same recent cluster and leaving it incomplete. Triage Draft tasks and account for every Queen-owned item before saying nothing waits on you. Read current task facts/history before routing, deferring or settling. Preserve operator-reserved drafts by recording authenticated deferrals, not by starting them. A prose explanation does not change recorded ownership. When details are truncated, use swarm_list_tasks for remaining items. Counts and ordering never authorize clearing a blocker."
@@ -7885,7 +7897,7 @@ fn record_queen_review_disposition_tool() -> Tool {
 fn record_queen_recovery_tool() -> Tool {
     tool(
         "swarm_record_recovery_assessment",
-        "Queen only: record an assessment using the exact recovery_identity from current coordination attention. The server rereads evidence and refuses stale identities. Working, protected input and pending delivery are also checked automatically at finish; do not add approval rounds. Delivery is not execution. For verified_external_wait, reason names the condition, checked_evidence states what you freshly checked, and source identifies where. This is your explicit judgment for this run, not machine proof, operator approval or permission to resume. Use actual prerequisite/decision/window records instead where applicable; never hide actionable routing work as an external wait.",
+        "Queen only: record an assessment using the exact recovery_identity from current coordination attention. The server rereads evidence and refuses stale identities. Working, protected input and pending delivery are also checked automatically at finish; do not add approval rounds. Delivery is not execution. For verified_external_wait, reason names the condition, checked_evidence states what you freshly checked, and source identifies where. It is refused on Active or Ready work: block that with swarm_transition_task instead. This is your explicit judgment for this run, not machine proof, operator approval or permission to resume. Use actual prerequisite/decision/window records instead where applicable; never hide actionable routing work as an external wait.",
         &json!({"type":"object","properties":{
             "run_id":{"type":"string","format":"uuid"},
             "identity":{"type":"object","properties":{
@@ -13546,7 +13558,9 @@ prefix"
         store.transition_task(task.id, TaskState::Ready).unwrap();
         store.assign_task_to_worker(task.id, worker_id).unwrap();
         store.transition_task(task.id, TaskState::Active).unwrap();
+        // Active work that waits is blocked instead, and refused this cover.
         let now = crate::unix_timestamp();
+        owe_queen_an_answer_in_review(&store, task.id, worker_id, now);
         let candidate = store
             .stale_owned_work_candidates(now + 3600, 600)
             .unwrap()
@@ -13612,6 +13626,13 @@ prefix"
             first["result"]["structuredContent"],
             replay["result"]["structuredContent"]
         );
+        // Her next read says the check still covers the row (ADR 0284).
+        let row = full_attention_row(bridge.clone(), &token, task.id).await;
+        assert_eq!(
+            row["terminal_observation"]["your_check_stands"]["reason"],
+            "Waiting on the fictional upstream service",
+            "{row}"
+        );
         let finish = call_review_test_tool(
             bridge,
             &token,
@@ -13624,7 +13645,7 @@ prefix"
             finish["result"]["structuredContent"]["review_covered"], true,
             "{finish}"
         );
-        assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Active);
+        assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Review);
         assert_eq!(
             store
                 .get_worker_profile(worker_id)
@@ -13632,6 +13653,32 @@ prefix"
                 .active_session_id,
             Some(session)
         );
+    }
+
+    /// Finished work in Review whose worker owes Queen an answer to her
+    /// delivered question: the work an outside wait still covers (ADR 0286).
+    fn owe_queen_an_answer_in_review(
+        store: &TaskStore,
+        task: swarm_domain::TaskId,
+        worker: swarm_domain::WorkerId,
+        now: i64,
+    ) {
+        store.transition_task(task, TaskState::Review).unwrap();
+        let question = store
+            .send_queen_worker_message(
+                task,
+                worker,
+                swarm_domain::WorkerMessagePurpose::AssignedTask,
+                "Does the fictional gate list the build yet?",
+                Some(true),
+                store.get_task(task).unwrap().updated_at + 1,
+            )
+            .unwrap();
+        let claim = store.claim_task_messages(now).unwrap().remove(0);
+        assert_eq!(claim.message.message_id, question.id);
+        store
+            .finish_task_message(&claim, swarm_persistence::TaskMessageResult::Delivered, now)
+            .unwrap();
     }
 
     fn listed_tool_names(response: &Value) -> Vec<&str> {
@@ -16773,6 +16820,126 @@ prefix"
         )
         .await;
         assert!(finished["result"]["structuredContent"]["unfinished_delivered_review"].is_null());
+    }
+
+    /// ⚠️ "YOURS TO MOVE" OVER A HOLD THAT STOOD. On 2026-12-12 her queue row
+    /// named a task she had held an hour before, said nothing of the hold, and
+    /// she recorded it again on an unchanged revision (ADR 0284 amendment).
+    #[tokio::test]
+    async fn a_queue_row_says_her_hold_stands_until_its_evidence_changes() {
+        let (bridge, store, queen_id, _, _) = setup();
+        let task = store
+            .create_task("Fictional vendor window", "/workspace")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.transition_task(task.id, TaskState::Blocked).unwrap();
+        store
+            .bind_worker_session(queen_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let now = crate::unix_timestamp();
+        store.request_queen_automation_run(now).unwrap();
+        let run = store.claim_queen_automation(now).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, now)
+            .unwrap();
+        let token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let queue_row = |detail: &'static str| {
+            let bridge = bridge.clone();
+            let token = token.clone();
+            async move {
+                let listed = call_review_test_tool(
+                    bridge,
+                    &token,
+                    "swarm_list_coordination_attention",
+                    json!({"detail": detail, "sections": ["queue_snapshot"]}),
+                )
+                .await["result"]["structuredContent"]
+                    .clone();
+                let rows = if detail == "full" {
+                    listed["queue_snapshot"]["queen_tasks"].clone()
+                } else {
+                    listed["rows"].clone()
+                };
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["task_id"] == task.id.to_string())
+                    .cloned()
+                    .unwrap()
+            }
+        };
+        assert!(queue_row("full").await.get("your_hold_stands").is_none());
+        assert!(
+            queue_row("compact").await["why"]
+                .as_str()
+                .unwrap()
+                .starts_with("Yours to move"),
+            "the premise: the wait is hers"
+        );
+
+        let revision = store
+            .queen_task_review_evidence(task.id)
+            .unwrap()
+            .evidence_revision;
+        let held = call_review_test_tool(
+            bridge.clone(),
+            &token,
+            "swarm_record_review_disposition",
+            json!({
+                "task_id": task.id, "run_id": run.run_id, "expected_revision": revision,
+                "kind": "external_condition", "condition": "Fixture vendor window",
+                "evidence": "Read the fictional status page", "source": "Fixture status page"
+            }),
+        )
+        .await;
+        assert!(
+            !held["result"]["isError"].as_bool().unwrap_or(false),
+            "{held}"
+        );
+        let full = queue_row("full").await;
+        assert_eq!(
+            full["your_hold_stands"]["kind"], "external_condition",
+            "{full}"
+        );
+        assert!(full["your_hold_stands"]["recorded_at"].as_i64().is_some());
+        let compact = queue_row("compact").await;
+        assert!(
+            compact["why"]
+                .as_str()
+                .unwrap()
+                .ends_with("still covers it, so record nothing"),
+            "{compact}"
+        );
+
+        store
+            .append_task_correction(
+                task.id,
+                "The vendor answered",
+                &swarm_domain::TaskActivityActor::operator(),
+            )
+            .unwrap();
+        assert!(
+            queue_row("full").await.get("your_hold_stands").is_none(),
+            "changed evidence ends it"
+        );
+    }
+
+    /// Queen's full attention row for one task.
+    async fn full_attention_row(bridge: AgentBridge, token: &str, task: TaskId) -> Value {
+        let listed = call_review_test_tool(
+            bridge,
+            token,
+            "swarm_list_coordination_attention",
+            json!({"detail": "full", "sections": ["attention"]}),
+        )
+        .await;
+        listed["result"]["structuredContent"]["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["task_id"] == task.to_string())
+            .cloned()
+            .unwrap()
     }
 
     async fn call_review_test_tool(

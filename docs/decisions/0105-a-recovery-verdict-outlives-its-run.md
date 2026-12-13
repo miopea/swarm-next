@@ -4,6 +4,12 @@ Status: Accepted implementation direction for the operator's instruction of
 2026-09-20 — improve Swarm so tasks stop getting stuck — taken with full board
 access granted for that purpose.
 
+Amended by: ADR 0284. Each recovery row Queen reads says when her own check
+still covers it, so she does not record it again.
+
+Amended by: ADR 0286. An outside wait no longer covers Active or Ready work.
+Swarm refuses it there and tells Queen to block the task instead.
+
 A `queen_recovery_receipts` row covers its obligation for as long as the task
 evidence and the terminal output are unchanged, rather than only inside the run
 that wrote it. The repetition count added alongside it is REPORTED and never

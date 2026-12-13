@@ -168,11 +168,22 @@ const SECTIONS: [Section; 19] = [
         title: Some("task_title"),
         age: Age::TaskUpdated,
         why: |item| {
-            format!(
+            let resting = format!(
                 "{}: {}'s terminal is resting",
                 text(item, "attention_kind"),
                 text(item, "worker_name")
-            )
+            );
+            // Her own check still covers it, so she records nothing (ADR 0284).
+            match item["your_check_stands"]["recorded_at"]
+                .as_i64()
+                .and_then(|at| chrono::DateTime::<chrono::Utc>::from_timestamp(at, 0))
+            {
+                Some(at) => format!(
+                    "{resting}; your check of {} still covers it, so record nothing",
+                    at.format("%H:%MZ")
+                ),
+                None => resting,
+            }
         },
         truncated: never,
     },
@@ -223,7 +234,21 @@ const SECTIONS: [Section; 19] = [
         reference: &[],
         title: Some("title"),
         age: Age::TaskUpdated,
-        why: |item| format!("Yours to move ({})", text(item, "state")),
+        why: |item| {
+            // Her own hold still covers it, so she records nothing (ADR 0284
+            // amendment). Said as "yours to move", she checked it again.
+            match item["your_hold_stands"]["recorded_at"]
+                .as_i64()
+                .and_then(|at| chrono::DateTime::<chrono::Utc>::from_timestamp(at, 0))
+            {
+                Some(at) => format!(
+                    "Yours ({}), held: your hold of {} still covers it, so record nothing",
+                    text(item, "state"),
+                    at.format("%H:%MZ")
+                ),
+                None => format!("Yours to move ({})", text(item, "state")),
+            }
+        },
         truncated: |all| flag(&all["queue_snapshot"], "queen_tasks_truncated"),
     },
     Section {
@@ -625,6 +650,49 @@ mod tests {
             stopped_at(&prompt),
             "stopped at a prompt (Artifact (read)) until the operator answers, or Swarm answers \
              no at 2026-12-12 06:34Z"
+        );
+    }
+
+    /// Her short row says her check still covers it, and when she made it
+    /// (ADR 0284).
+    #[test]
+    fn a_recovery_row_her_check_covers_says_record_nothing() {
+        let section = SECTIONS
+            .iter()
+            .find(|section| section.key == "active_work_recovery")
+            .unwrap();
+        let mut item = json!({
+            "attention_kind": "stale_owned_work_attention",
+            "worker_name": "Real Truth",
+        });
+        assert_eq!(
+            (section.why)(&item),
+            "stale_owned_work_attention: Real Truth's terminal is resting"
+        );
+        item["your_check_stands"] = json!({"recorded_at": 1_797_106_422});
+        assert_eq!(
+            (section.why)(&item),
+            "stale_owned_work_attention: Real Truth's terminal is resting; your check of 20:13Z \
+             still covers it, so record nothing"
+        );
+    }
+
+    /// Her short queue row says her hold still covers it, and when she made
+    /// it (ADR 0284 amendment).
+    #[test]
+    fn a_queue_row_her_hold_covers_says_record_nothing() {
+        let section = SECTIONS
+            .iter()
+            .find(|section| section.key == "queue_snapshot")
+            .unwrap();
+        let mut item = json!({"task_id": "a", "state": "awaiting_release"});
+        assert_eq!((section.why)(&item), "Yours to move (awaiting_release)");
+        item["your_hold_stands"] =
+            json!({"kind": "external_condition", "recorded_at": 1_797_105_555});
+        assert_eq!(
+            (section.why)(&item),
+            "Yours (awaiting_release), held: your hold of 19:59Z still covers it, so record \
+             nothing"
         );
     }
 

@@ -54,11 +54,30 @@ impl FromStr for CheckGateLevel {
 /// One GitHub check run on a commit, as read.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CheckRunReading {
+    /// GitHub's id for the run. A later run has a larger one, so it says which
+    /// of several runs of one check on one commit is the newest (ADR 0285).
+    #[serde(default)]
+    pub id: u64,
     pub name: String,
+    /// The workflow file of the GitHub Actions run that made it, such as
+    /// `.github/workflows/ios.yml`. GitHub names an Actions check run after its
+    /// job alone, so two workflows with a job of one name give two runs of that
+    /// name, and this keeps them apart (ADR 0285). `None` for a run from
+    /// another app, which its name alone keeps apart.
+    #[serde(default)]
+    pub workflow: Option<String>,
     /// `queued`, `in_progress`, `completed`, and so on.
     pub status: String,
     /// Set once `status` is `completed`.
     pub conclusion: Option<String>,
+}
+
+impl CheckRunReading {
+    /// Whether `other` is a run of the same check: the same name, from the
+    /// same workflow.
+    fn same_check(&self, other: &Self) -> bool {
+        self.name == other.name && self.workflow == other.workflow
+    }
 }
 
 /// One commit status context, as read.
@@ -96,25 +115,55 @@ const PASSING_CONCLUSIONS: [&str; 3] = ["success", "neutral", "skipped"];
 /// ⚠️ A RUN THAT FINISHED ANY OTHER WAY THAN PASSING IS A FAILURE: `cancelled`,
 /// `timed_out`, `action_required` and `stale` included. A gate that let an
 /// unfamiliar conclusion through would pass exactly the runs nobody looked at.
+/// Only a cancelled run that a later commit of the branch answered is judged by
+/// that answer, which [`classify_on_branch`] is given and this is not.
 #[must_use]
 pub fn classify_checks(runs: &[CheckRunReading], statuses: &[StatusReading]) -> Option<CiOutcome> {
+    classify_on_branch(runs, statuses, &[], &[])
+}
+
+/// Judges one commit's checks where its branch went on (ADR 0285).
+///
+/// - Each check by its newest run on the commit: a check run again on the same
+///   commit is decided by the last run, as GitHub decides a required check. A
+///   check is a name from one workflow, so two workflows' jobs of one name are
+///   judged apart, and named with their workflow's file.
+/// - A run GitHub cancelled by the same check on the commits after it, oldest
+///   first: our repositories cancel a run when a newer push replaces it, and
+///   nobody runs the old one again. A later run still going waits; a later run
+///   also cancelled passes the question on. ⚠️ A CANCELLED RUN NO LATER COMMIT
+///   ANSWERED IS STILL A FAILURE: nothing replaced it, so somebody stopped it.
+/// - When `required`, the checks the branch requires, names any that ran, only
+///   those count. A branch that requires none, or none that ran here, has every
+///   check counted: a gate never passes on nothing.
+#[must_use]
+pub fn classify_on_branch(
+    runs: &[CheckRunReading],
+    statuses: &[StatusReading],
+    later: &[Vec<CheckRunReading>],
+    required: &[String],
+) -> Option<CiOutcome> {
     if runs.is_empty() && statuses.is_empty() {
         return None;
     }
+    let newest = newest_runs(runs);
+    let required_ran = newest
+        .iter()
+        .map(|run| &run.name)
+        .chain(statuses.iter().map(|status| &status.context))
+        .any(|name| required.contains(name));
+    let counts = |name: &String| !required_ran || required.contains(name);
     let mut failing = Vec::new();
     let mut waiting = Vec::new();
-    for run in runs {
-        if run.status != "completed" {
-            waiting.push(run.name.clone());
-        } else if !run
-            .conclusion
-            .as_deref()
-            .is_some_and(|conclusion| PASSING_CONCLUSIONS.contains(&conclusion))
-        {
-            failing.push(run.name.clone());
+    for run in newest.iter().copied().filter(|run| counts(&run.name)) {
+        let label = label(run, &newest);
+        match deciding_run(run, later) {
+            Some(decided) if decided.status != "completed" => waiting.push(label),
+            Some(decided) if passed(decided) => {}
+            _ => failing.push(label),
         }
     }
-    for status in statuses {
+    for status in statuses.iter().filter(|status| counts(&status.context)) {
         match status.state.as_str() {
             "success" => {}
             "pending" => waiting.push(status.context.clone()),
@@ -122,6 +171,81 @@ pub fn classify_checks(runs: &[CheckRunReading], statuses: &[StatusReading]) -> 
         }
     }
     Some(outcome_of(failing, waiting))
+}
+
+/// The checks on a commit that GitHub cancelled and that no later commit of
+/// the branch has answered yet. Whoever reads CI reads the next commit while
+/// this names any, and no further (ADR 0285).
+#[must_use]
+pub fn unanswered_cancellations(
+    runs: &[CheckRunReading],
+    later: &[Vec<CheckRunReading>],
+) -> Vec<String> {
+    let newest = newest_runs(runs);
+    newest
+        .iter()
+        .filter(|run| deciding_run(run, later).is_none())
+        .map(|run| label(run, &newest))
+        .collect()
+}
+
+/// A check's name, with its workflow's file where another workflow's check on
+/// the commit has the same name, as in `build (ios.yml)`.
+fn label(run: &CheckRunReading, newest: &[&CheckRunReading]) -> String {
+    let shared = newest
+        .iter()
+        .any(|other| other.name == run.name && other.workflow != run.workflow);
+    match run.workflow.as_deref() {
+        Some(path) if shared => {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            format!("{} ({file})", run.name)
+        }
+        _ => run.name.clone(),
+    }
+}
+
+/// The newest run of each check: of each name from each workflow.
+fn newest_runs(runs: &[CheckRunReading]) -> Vec<&CheckRunReading> {
+    let mut newest: Vec<&CheckRunReading> = Vec::new();
+    for run in runs {
+        match newest.iter_mut().find(|kept| kept.same_check(run)) {
+            Some(kept) if run.id >= kept.id => *kept = run,
+            Some(_) => {}
+            None => newest.push(run),
+        }
+    }
+    newest
+}
+
+fn cancelled(run: &CheckRunReading) -> bool {
+    run.status == "completed" && run.conclusion.as_deref() == Some("cancelled")
+}
+
+fn passed(run: &CheckRunReading) -> bool {
+    run.conclusion
+        .as_deref()
+        .is_some_and(|conclusion| PASSING_CONCLUSIONS.contains(&conclusion))
+}
+
+/// The run that decides a check: the run itself, or for a cancelled one the
+/// newest run of the same check, from the same workflow, on the first later
+/// commit that ran it and did not cancel it too. `None` while no later commit
+/// has answered it.
+fn deciding_run<'a>(
+    run: &'a CheckRunReading,
+    later: &'a [Vec<CheckRunReading>],
+) -> Option<&'a CheckRunReading> {
+    if !cancelled(run) {
+        return Some(run);
+    }
+    later
+        .iter()
+        .filter_map(|runs| {
+            newest_runs(runs)
+                .into_iter()
+                .find(|other| other.same_check(run))
+        })
+        .find(|other| !cancelled(other))
 }
 
 fn outcome_of(mut failing: Vec<String>, mut waiting: Vec<String>) -> CiOutcome {
@@ -291,7 +415,9 @@ mod tests {
 
     fn run(name: &str, status: &str, conclusion: Option<&str>) -> CheckRunReading {
         CheckRunReading {
+            id: 0,
             name: name.to_owned(),
+            workflow: None,
             status: status.to_owned(),
             conclusion: conclusion.map(str::to_owned),
         }
@@ -357,6 +483,179 @@ mod tests {
                 failing: vec!["ci/legacy".to_owned()]
             }),
             "a failure decides even while something else runs"
+        );
+    }
+
+    fn run_numbered(id: u64, name: &str, conclusion: &str) -> CheckRunReading {
+        CheckRunReading {
+            id,
+            ..run(name, "completed", Some(conclusion))
+        }
+    }
+
+    fn failed(names: &[&str]) -> CiOutcome {
+        CiOutcome::Failed {
+            failing: names.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    /// A check run again on one commit is decided by its last run (ADR 0285).
+    /// One commit carried 32 runs named "check", 31 of them passed and the
+    /// oldest failed, and the gate held its task over that one.
+    #[test]
+    fn a_check_run_again_is_decided_by_its_newest_run() {
+        let again = [
+            run_numbered(7, "check", "failure"),
+            run_numbered(9, "check", "success"),
+        ];
+        assert_eq!(classify_checks(&again, &[]), Some(CiOutcome::Passed));
+        let broke = [
+            run_numbered(9, "check", "failure"),
+            run_numbered(7, "check", "success"),
+        ];
+        assert_eq!(classify_checks(&broke, &[]), Some(failed(&["check"])));
+    }
+
+    /// GitHub names an Actions check run after its job alone, so two workflows
+    /// with a job of one name give two runs of that name. One commit had its
+    /// iOS build fail and its Android build pass two minutes later: by name
+    /// alone the pass hid the failure. Each is judged apart (ADR 0285).
+    #[test]
+    fn two_workflows_with_a_job_of_one_name_are_judged_apart() {
+        let from = |id, workflow: &str, conclusion| CheckRunReading {
+            workflow: Some(format!(".github/workflows/{workflow}")),
+            ..run_numbered(id, "build", conclusion)
+        };
+        let ios_failed = [
+            from(1, "ios.yml", "failure"),
+            from(2, "android.yml", "success"),
+        ];
+        assert_eq!(
+            classify_checks(&ios_failed, &[]),
+            Some(failed(&["build (ios.yml)"]))
+        );
+        let ios_again = [
+            from(1, "ios.yml", "failure"),
+            from(2, "android.yml", "success"),
+            from(3, "ios.yml", "success"),
+        ];
+        assert_eq!(
+            classify_checks(&ios_again, &[]),
+            Some(CiOutcome::Passed),
+            "a workflow run again on the commit is still judged by its newest run"
+        );
+        let stopped = [
+            from(1, "ios.yml", "cancelled"),
+            from(2, "android.yml", "success"),
+        ];
+        let on = |later: &[Vec<CheckRunReading>]| classify_on_branch(&stopped, &[], later, &[]);
+        assert_eq!(
+            on(&[vec![from(5, "android.yml", "success")]]),
+            Some(failed(&["build (ios.yml)"])),
+            "another workflow's job of that name has not answered it"
+        );
+        assert_eq!(
+            unanswered_cancellations(&stopped, &[]),
+            vec!["build (ios.yml)"]
+        );
+        assert_eq!(
+            on(&[vec![
+                from(5, "ios.yml", "success"),
+                from(6, "android.yml", "success")
+            ]]),
+            Some(CiOutcome::Passed)
+        );
+        let other_app = [
+            run("build", "completed", Some("failure")),
+            from(2, "android.yml", "success"),
+        ];
+        assert_eq!(
+            classify_checks(&other_app, &[]),
+            Some(failed(&["build"])),
+            "a run from another app keeps its name"
+        );
+    }
+
+    /// A run GitHub cancelled because a newer push replaced it is judged by the
+    /// same check on the later commits; one no later commit answered still
+    /// holds (ADR 0285).
+    #[test]
+    fn a_cancelled_run_is_judged_by_the_push_that_replaced_it() {
+        let stopped = [run("rust", "completed", Some("cancelled"))];
+        let on = |later: &[Vec<CheckRunReading>]| classify_on_branch(&stopped, &[], later, &[]);
+        assert_eq!(on(&[]), Some(failed(&["rust"])), "nothing replaced it");
+        assert_eq!(
+            on(&[vec![run("web", "completed", Some("success"))]]),
+            Some(failed(&["rust"])),
+            "a later push that did not run it has not answered it"
+        );
+        assert_eq!(
+            on(&[vec![run("rust", "completed", Some("success"))]]),
+            Some(CiOutcome::Passed)
+        );
+        assert_eq!(
+            on(&[vec![run("rust", "completed", Some("failure"))]]),
+            Some(failed(&["rust"]))
+        );
+        assert_eq!(
+            on(&[vec![run("rust", "in_progress", None)]]),
+            Some(CiOutcome::Pending {
+                waiting: vec!["rust".to_owned()]
+            })
+        );
+        assert_eq!(
+            on(&[
+                stopped.to_vec(),
+                vec![run("rust", "completed", Some("success"))]
+            ]),
+            Some(CiOutcome::Passed),
+            "a later run cancelled too passes the question on"
+        );
+        assert_eq!(unanswered_cancellations(&stopped, &[]), vec!["rust"]);
+        assert!(
+            unanswered_cancellations(&stopped, &[vec![run("rust", "in_progress", None)]])
+                .is_empty()
+        );
+        assert!(
+            unanswered_cancellations(&[run("rust", "completed", Some("failure"))], &[]).is_empty(),
+            "only a cancelled run asks the next commit"
+        );
+    }
+
+    /// Where the branch requires checks and any of them ran, only those count.
+    /// Otherwise every check counts, so the gate never passes on nothing
+    /// (ADR 0285).
+    #[test]
+    fn the_checks_a_branch_requires_decide_when_any_of_them_ran() {
+        let runs = [
+            run("rust", "completed", Some("success")),
+            run("UI strings drift", "completed", Some("failure")),
+        ];
+        let required = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        assert_eq!(
+            classify_on_branch(&runs, &[], &[], &required(&["rust", "web"])),
+            Some(CiOutcome::Passed)
+        );
+        assert_eq!(
+            classify_on_branch(&runs, &[], &[], &[]),
+            Some(failed(&["UI strings drift"]))
+        );
+        assert_eq!(
+            classify_on_branch(&runs, &[], &[], &required(&["web"])),
+            Some(failed(&["UI strings drift"])),
+            "none of the required checks ran here, so every check counts"
+        );
+        assert_eq!(
+            classify_on_branch(
+                &runs,
+                &[status("ci/legacy", "failure")],
+                &[],
+                &required(&["ci/legacy"])
+            ),
+            Some(failed(&["ci/legacy"])),
+            "a required status counts as a required run does"
         );
     }
 
