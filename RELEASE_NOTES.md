@@ -33,6 +33,10 @@ else the release carries.
   itself, and one that started without doing so showed "Working with no task
   Active", with its task free to go to a second worker. A brief that fails to
   arrive leaves the task Ready, so nothing is Active with nobody on it.
+- A worker busy finishing its own work in Review, such as merging on Queen's
+  go-ahead or answering a review she sent back, now shows "Finishing: <the
+  task>" under its name instead of the "Working with no task Active" warning.
+  The warning is left for work the board cannot name.
 
 ## 1.34.0
 

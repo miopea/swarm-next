@@ -21,9 +21,13 @@ function when(seconds: number) {
  * 1. its Active task's title;
  * 2. "Asking you: …", naming the permission prompt's tool, its oldest
  *    question, or a question in its terminal;
- * 3. "Working with no task Active", flagged, when it is busy with no Active
- *    task, which is work the board cannot see;
- * 4. "Back <time>: <title>" for its soonest task that comes back by itself,
+ * 3. "Finishing: <title>" when it is busy with no Active task but holds work
+ *    in Review or Awaiting release whose next move is its own, such as
+ *    merging on Queen's GO or answering a returned review; the newest such
+ *    task, with how many more there are;
+ * 4. "Working with no task Active", flagged, when it is busy with nothing
+ *    the board can name, which is work the board cannot see;
+ * 5. "Back <time>: <title>" for its soonest task that comes back by itself,
  *    or "Nothing waiting", when it rests. The state word beside its name
  *    already says Resting, and the rail is narrow. While its repository has
  *    shared work Ready, whose number is under this line, it says "Nothing of
@@ -53,7 +57,22 @@ export function workerTitleLine(
       .sort((left, right) => left.created_at - right.created_at)[0];
     return { text: `Asking you: ${question ? question.title : "a question in its terminal"}` };
   }
-  if (working) return { text: "Working with no task Active", untracked: true };
+  if (working) {
+    // Finished work Queen sent back to it, to merge on her GO or to answer,
+    // is work the board can name. Flagging it trained the operator to read
+    // the warning as noise (2026-12-13).
+    const finishing = tasks
+      .filter((task) => task.assigned_worker_id === worker.id
+        && (task.state === "review" || task.state === "awaiting_release")
+        && task.next_move_owner === "worker")
+      .sort((left, right) => right.updated_at - left.updated_at);
+    const [newest] = finishing;
+    if (newest) {
+      const more = finishing.length > 1 ? ` (+${finishing.length - 1} more)` : "";
+      return { text: `Finishing: ${newest.title}${more}` };
+    }
+    return { text: "Working with no task Active", untracked: true };
+  }
   if (attention.state !== "resting") return undefined;
   const next = tasks
     .filter((task) => task.assigned_worker_id === worker.id && comesBackByItself(task) && returnsAt(task) !== null)
