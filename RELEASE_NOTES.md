@@ -17,7 +17,12 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.34.1
+
+The nightly backup no longer freezes Swarm or loses a night's snapshot, and
+the worker list reads more plainly. It changes the app only: no new worker
+engine build and no database updates, so running workers keep running. Engine
+protocol 19, unchanged: install with `swarm-package update`.
 
 ### Fixes
 
