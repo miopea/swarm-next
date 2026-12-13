@@ -756,6 +756,9 @@ impl Default for ReleaseCheckState {
 #[derive(Clone)]
 pub struct TaskStore {
     connection: Arc<Mutex<Connection>>,
+    /// The database file, for a store that has one. A backup reads it through
+    /// a connection of its own, so copying never holds `connection`.
+    database_path: Option<PathBuf>,
     recovery_required: Arc<AtomicBool>,
     review_queue_cache: Arc<Mutex<Option<queen_review::ReviewQueueCache>>>,
 }
@@ -1716,8 +1719,14 @@ impl TaskStore {
         if integrity != "ok" {
             return Err(TaskStoreError::IntegrityFailure(integrity));
         }
+        // An in-memory database reports an empty path, and has no file to read.
+        let database_path = connection
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            database_path,
             recovery_required: Arc::new(AtomicBool::new(false)),
             review_queue_cache: Arc::new(Mutex::new(None)),
         })
@@ -3433,6 +3442,18 @@ impl TaskStore {
 
     /// Writes a consistent online backup to a separate `SQLite` file.
     ///
+    /// ⚠️ A FILE-BACKED STORE IS COPIED THROUGH A READ-ONLY CONNECTION OF ITS
+    /// OWN, IN ONE STEP. The copy used to hold the store's only connection
+    /// for its whole length, so every other call in the API waited behind it.
+    /// On 2026-12-13 the API logged nothing for 2 minutes 40 seconds while the
+    /// nightly backup ran, the backup missed its 60-second deadline, and the
+    /// operator was told the daily snapshot had failed. The night before, the
+    /// same copy took seconds.
+    ///
+    /// One step holds one read transaction for the whole copy. In WAL mode the
+    /// store's own writes go on meanwhile and cannot make it start over, as
+    /// they would between the steps of a copy taken in pieces.
+    ///
     /// # Errors
     /// Returns an error when the destination or `SQLite` backup operation fails.
     pub fn backup_to(&self, path: impl AsRef<Path>) -> Result<(), TaskStoreError> {
@@ -3440,9 +3461,22 @@ impl TaskStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let connection = self.connection()?;
-        connection.backup("main", path, None::<fn(rusqlite::backup::Progress)>)?;
-        Ok(())
+        if self.recovery_required.load(Ordering::Acquire) {
+            return Err(TaskStoreError::DatabaseRecoveryRequired);
+        }
+        match &self.database_path {
+            Some(database) => {
+                let source = Connection::open_with_flags(
+                    database,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                // A reader waits out a checkpoint's brief lock instead of failing.
+                source.busy_timeout(std::time::Duration::from_secs(5))?;
+                copy_in_one_step(&source, path)
+            }
+            None => copy_in_one_step(&*self.connection()?, path),
+        }
     }
 
     /// The schema version this database is actually at, right now.
@@ -4079,6 +4113,20 @@ impl TaskStore {
             return Err(TaskStoreError::DatabaseRecoveryRequired);
         }
         Ok(connection)
+    }
+}
+
+/// Copies every page of `source` into a new database at `destination` in one
+/// backup step, so nothing written meanwhile makes the copy start over.
+fn copy_in_one_step(source: &Connection, destination: &Path) -> Result<(), TaskStoreError> {
+    let mut copy = Connection::open(destination)?;
+    let backup = rusqlite::backup::Backup::new(source, &mut copy)?;
+    match backup.step(-1)? {
+        rusqlite::backup::StepResult::Done => Ok(()),
+        other => Err(TaskStoreError::Sql(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some(format!("the database backup could not finish: {other:?}")),
+        ))),
     }
 }
 
@@ -9893,6 +9941,86 @@ mod tests {
         let before = std::fs::read(&unrelated).unwrap();
         assert!(verify_existing_hive_backup(&unrelated).is_err());
         assert_eq!(std::fs::read(&unrelated).unwrap(), before);
+    }
+
+    /// 2026-12-13: the nightly copy held the store's only connection, the API
+    /// logged nothing for 2 minutes 40 seconds while it ran, and the backup
+    /// missed its deadline. A copy now reads through a connection of its own.
+    #[test]
+    fn a_backup_does_not_wait_for_the_stores_connection() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(directory.path().join("source.sqlite3")).unwrap();
+        let task = store.create_task("Kept", "/workspace").unwrap();
+        let backup = directory.path().join("snapshot.sqlite3");
+        let busy = store.connection().unwrap();
+        let (finished, outcome) = std::sync::mpsc::channel();
+        let other_store = store.clone();
+        let target = backup.clone();
+        std::thread::spawn(move || finished.send(other_store.backup_to(&target)).unwrap());
+
+        let result = outcome.recv_timeout(std::time::Duration::from_secs(30));
+        drop(busy);
+
+        result
+            .expect("the backup finished while the store's connection was in use")
+            .unwrap();
+        verify_existing_hive_backup(&backup).unwrap();
+        let title: String = Connection::open(&backup)
+            .unwrap()
+            .query_row(
+                "SELECT title FROM tasks WHERE id = ?1",
+                [task.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "Kept");
+    }
+
+    /// The store keeps writing while a copy runs, and the copy is still one
+    /// whole database at one moment.
+    #[test]
+    fn a_backup_taken_while_the_store_writes_is_whole() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(directory.path().join("source.sqlite3")).unwrap();
+        for index in 0..200 {
+            store
+                .create_task(&format!("Before {index}"), "/workspace")
+                .unwrap();
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (store, stop) = (store.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut written = 0_u32;
+                while !stop.load(Ordering::Acquire) {
+                    store
+                        .create_task(&format!("During {written}"), "/workspace")
+                        .unwrap();
+                    written += 1;
+                }
+                written
+            })
+        };
+        let backup = directory.path().join("snapshot.sqlite3");
+
+        store.backup_to(&backup).unwrap();
+        stop.store(true, Ordering::Release);
+        writer.join().unwrap();
+
+        verify_existing_hive_backup(&backup).unwrap();
+        let copy = Connection::open(&backup).unwrap();
+        let integrity: String = copy
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let before: i64 = copy
+            .query_row(
+                "SELECT count(*) FROM tasks WHERE title LIKE 'Before %'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(before, 200);
     }
 
     #[test]

@@ -33,6 +33,12 @@ else the release carries.
   itself, and one that started without doing so showed "Working with no task
   Active", with its task free to go to a second worker. A brief that fails to
   arrive leaves the task Ready, so nothing is Active with nobody on it.
+- The nightly database backup no longer freezes Swarm while it copies, and one
+  busy moment no longer costs the night's snapshot. The copy used to hold the
+  database's only connection, so every board update waited behind it, and one
+  slow copy failed the backup with "Daily backup needs attention". It now reads
+  through a connection of its own. A refused download is tried up to three
+  times, a minute apart, and a failed export is logged with its reason.
 
 ## 1.34.0
 

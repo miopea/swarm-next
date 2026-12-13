@@ -116,23 +116,33 @@ pub(super) async fn download_database(
         }
         Ok((backup, file, length, permit))
     });
-    let (backup, file, length, permit) =
-        tokio::time::timeout(std::time::Duration::from_secs(60), prepared)
-            .await
-            .map_err(|_| {
-                ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "backup_timeout",
-                    "database export preparation exceeded its request deadline",
-                )
-            })?
-            .map_err(|_| {
-                ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "backup_unavailable",
-                    "database export preparation failed",
-                )
-            })??;
+    let started = std::time::Instant::now();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), prepared).await;
+    let prepared = match outcome {
+        Err(_) => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "backup_timeout",
+            "database export preparation exceeded its request deadline",
+        )),
+        Ok(Err(_)) => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "backup_unavailable",
+            "database export preparation failed",
+        )),
+        Ok(Ok(prepared)) => prepared,
+    };
+    // A refused export used to leave no line at all. On 2026-12-13 the nightly
+    // backup failed and the only record was the backup script's "the API
+    // refused the request": the code and how long it ran are what tell a
+    // stall from a fault.
+    let (backup, file, length, permit) = prepared.inspect_err(|error| {
+        tracing::warn!(
+            code = error.code,
+            message = %error.message,
+            elapsed_ms = started.elapsed().as_millis(),
+            "database export failed"
+        );
+    })?;
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(2);
     tokio::spawn(async move {
         let _owned = (backup, permit);
