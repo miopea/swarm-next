@@ -19,6 +19,12 @@ else the release carries.
 
 ## Next release
 
+### Fixes
+
+- When a task comes back because its card was settled, its history now says who
+  settled it. It used to say you had answered even when Queen granted the card
+  or the card was withdrawn.
+
 ## 1.36.0
 
 Queen can hold finished work for one command card's run instead of the whole
