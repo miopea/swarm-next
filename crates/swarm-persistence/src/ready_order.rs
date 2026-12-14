@@ -16,7 +16,7 @@ use swarm_domain::{
     rank_ready_work,
 };
 
-use crate::release_holds::release_waits_for_a_task;
+use crate::release_holds::release_waits_for_work;
 use crate::shared_tasks::{parse_task_id, ready_since};
 use crate::task_importance::{read_due_date, read_impact};
 use crate::{TaskStore, TaskStoreError, insert_control_room_event, release_holds};
@@ -180,7 +180,7 @@ pub(crate) fn open_work(
          LEFT JOIN task_importance known ON known.task_id = t.id
          WHERE t.removed_at IS NULL AND (t.state IN ('ready', 'active', 'blocked', 'review')
             OR (t.state = 'awaiting_release' AND ",
-        release_waits_for_a_task!("t"),
+        release_waits_for_work!("t"),
         "))"
     ))?;
     let rows = statement

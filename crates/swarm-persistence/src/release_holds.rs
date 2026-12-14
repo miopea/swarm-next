@@ -13,7 +13,8 @@
 //! same release, or will never finish. Whoever releases the work is told once.
 //!
 //! A release can also wait for a date, such as a launch (ADR 0293). That date
-//! holds it the same way, and ends on the day.
+//! holds it the same way, and ends on the day. And it can wait for one
+//! command card's run rather than all of its task (ADR 0296).
 
 use std::fmt::Write as _;
 
@@ -163,6 +164,21 @@ macro_rules! release_waits_for_a_task {
 }
 pub(crate) use release_waits_for_a_task;
 
+/// Whether the release of the task aliased `$task` waits for work: a task
+/// Queen named (ADR 0280), or a card's run (ADR 0296).
+macro_rules! release_waits_for_work {
+    ($task:literal) => {
+        concat!(
+            "(",
+            $crate::release_holds::release_waits_for_a_task!($task),
+            " OR ",
+            $crate::release_card_holds::release_waits_for_a_card!($task),
+            ")"
+        )
+    };
+}
+pub(crate) use release_waits_for_work;
+
 /// Whether the release of the task aliased `$task` waits for a date the pass
 /// has not ended (ADR 0293): one still to come, or one that came while a task
 /// still held the same release.
@@ -186,21 +202,22 @@ macro_rules! date_ends {
             "release_dates.ended_at IS NULL AND release_dates.held_until <= ?1
              AND NOT EXISTS(SELECT 1 FROM tasks parked
                  WHERE parked.id = release_dates.task_id AND ",
-            release_waits_for_a_task!("parked"),
+            release_waits_for_work!("parked"),
             ")"
         )
     };
 }
 
 /// Whether the release of the task aliased `$task`, in Awaiting release, waits
-/// for work Queen named or for a date she gave (ADR 0280, ADR 0293). She has
+/// for work Queen named, a card's run or a date she gave (ADR 0280, ADR 0293,
+/// ADR 0296). She has
 /// said what it waits for, so nobody is asked why it has not shipped, and the
 /// named task's own limits chase it.
 macro_rules! release_is_held {
     ($task:literal) => {
         concat!(
             "(",
-            $crate::release_holds::release_waits_for_a_task!($task),
+            $crate::release_holds::release_waits_for_work!($task),
             " OR ",
             $crate::release_holds::release_date_stands!($task),
             ")"
@@ -444,6 +461,13 @@ impl TaskStore {
             ),
             [],
         )?;
+        transaction.execute(
+            concat!(
+                "UPDATE release_card_holds SET ended_at = NULL WHERE ended_at IS NOT NULL AND ",
+                crate::release_card_holds::card_hold_stands!("release_card_holds")
+            ),
+            [],
+        )?;
         // The dates that have come end first, so what they held is told
         // below, once, with any task it waited for too (ADR 0293). One that
         // came while a task still holds the same release waits for that
@@ -495,6 +519,11 @@ impl TaskStore {
                 "UPDATE release_holds SET ended_at = ?2 WHERE task_id = ?1 AND ended_at IS NULL",
                 params![task.to_string(), now],
             )?;
+            transaction.execute(
+                "UPDATE release_card_holds SET ended_at = ?2
+                 WHERE task_id = ?1 AND ended_at IS NULL",
+                params![task.to_string(), now],
+            )?;
             outcome.ended += 1;
         }
         // A hold matters until its task's wait has left the measured window.
@@ -509,6 +538,14 @@ impl TaskStore {
             "DELETE FROM release_dates WHERE created_at < ?1
                AND COALESCE(ended_at, 0) < ?1
                AND NOT EXISTS(SELECT 1 FROM tasks parked WHERE parked.id = release_dates.task_id
+                   AND parked.state = 'awaiting_release' AND parked.removed_at IS NULL)",
+            [now - RELEASE_WAIT_WINDOW_SECONDS],
+        )?;
+        transaction.execute(
+            "DELETE FROM release_card_holds WHERE created_at < ?1
+               AND COALESCE(ended_at, 0) < ?1
+               AND NOT EXISTS(SELECT 1 FROM tasks parked
+                   WHERE parked.id = release_card_holds.task_id
                    AND parked.state = 'awaiting_release' AND parked.removed_at IS NULL)",
             [now - RELEASE_WAIT_WINDOW_SECONDS],
         )?;
@@ -676,15 +713,29 @@ pub(crate) fn begin_stay(transaction: &Transaction<'_>, task: TaskId) -> rusqlit
         "DELETE FROM release_dates WHERE task_id = ?1 AND ended_at IS NOT NULL",
         [task.to_string()],
     )?;
+    transaction.execute(
+        concat!(
+            "DELETE FROM release_card_holds WHERE task_id = ?1 AND NOT ",
+            crate::release_card_holds::card_hold_stands!("release_card_holds")
+        ),
+        [task.to_string()],
+    )?;
     Ok(())
 }
 
 /// Each parked task whose release waits, then the task it waits for, oldest
 /// hold first. A hold on a whole release gives a pair for everything merged in
-/// its repository.
+/// its repository. A hold on a card names the card's task, after the holds on
+/// tasks (ADR 0296).
 pub(crate) fn held_releases(
     connection: &Connection,
 ) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
+    let mut held = held_on_tasks(connection)?;
+    held.extend(crate::release_card_holds::held_for_cards(connection)?);
+    Ok(held)
+}
+
+fn held_on_tasks(connection: &Connection) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
     connection
         .prepare(concat!(
             "SELECT parked.id, release_hold.needed_id FROM release_holds release_hold
@@ -704,12 +755,15 @@ pub(crate) fn held_releases(
         .collect()
 }
 
-/// Every wait of one task on another: the links, and the releases that wait.
+/// Every wait of one task on another: the links, and the releases that wait
+/// for a task.
 pub(crate) fn wait_edges(
     transaction: &Transaction<'_>,
 ) -> Result<Vec<(TaskId, TaskId)>, TaskStoreError> {
     let mut edges = task_prerequisites::links(transaction)?;
-    edges.extend(held_releases(transaction)?);
+    // Not a card hold: a card runs while its task is open, so waiting for one
+    // closes no loop through the task (ADR 0296).
+    edges.extend(held_on_tasks(transaction)?);
     Ok(edges)
 }
 
@@ -784,6 +838,9 @@ pub(crate) fn what_releases_wait_for(
                 })?
                 .collect::<Result<Vec<_>, _>>()?,
         )
+        .chain(crate::release_card_holds::cards_releases_wait_for(
+            connection, workspace,
+        )?)
         .collect())
 }
 
@@ -808,10 +865,12 @@ struct HeldDate {
 }
 
 struct Needed {
+    /// "card " for a card, nothing for a task.
+    kind: &'static str,
     id: String,
     title: String,
     /// What became of it.
-    became: &'static str,
+    became: String,
     /// Whether what the release needed from it exists.
     arrived: bool,
 }
@@ -948,10 +1007,30 @@ fn ended_holds(connection: &Connection) -> Result<Vec<Ended>, TaskStoreError> {
             _ => ("is completed", true),
         };
         entry.needed.push(Needed {
+            kind: "",
             id,
             title,
-            became,
+            became: became.to_owned(),
             arrived,
+        });
+    }
+    for card in crate::release_card_holds::ended_card_holds(connection)? {
+        let task = card.task;
+        let index = if let Some(index) = ended.iter().position(|entry| entry.task == task) {
+            index
+        } else {
+            let Some(entry) = dated_release(connection, task)? else {
+                continue;
+            };
+            ended.push(entry);
+            ended.len() - 1
+        };
+        ended[index].needed.push(Needed {
+            kind: "card ",
+            id: card.id,
+            title: card.title,
+            became: card.became,
+            arrived: card.arrived,
         });
     }
     Ok(ended)
@@ -982,7 +1061,8 @@ impl Ended {
         for needed in self.needed.iter().take(MAX_NAMED_TASKS) {
             let _ = write!(
                 body,
-                " \"{}\" ({}) {}.",
+                " {}\"{}\" ({}) {}.",
+                needed.kind,
                 excerpt(&needed.title, MAX_TITLE_CHARS),
                 needed.id,
                 needed.became
@@ -1009,7 +1089,7 @@ impl Ended {
 }
 
 /// Writes what changed on the parked task's history.
-fn note(
+pub(crate) fn note(
     transaction: &Transaction<'_>,
     task: TaskId,
     text: &str,

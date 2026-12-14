@@ -96,7 +96,9 @@ pub use release_cards::{
 };
 mod review_merges;
 pub use review_merges::{MAX_REVIEW_MERGE_READS, ReviewLanding, ReviewMerge, ReviewMergeRead};
+mod release_card_holds;
 mod release_holds;
+pub use release_card_holds::{CROWDED_HOLD_TASKS, CrowdedReleaseHold};
 pub use release_holds::{EndedReleaseHolds, Parking, ReleaseHold};
 mod command_runs;
 pub use command_runs::{COMMAND_RUN_WINDOW_SECONDS, CommandRun, OpenCommandRun};
@@ -698,7 +700,9 @@ const COMMAND_RUNS_SCHEMA_MARKER: i64 = 268;
 const RELEASE_DATES_SCHEMA_MARKER: i64 = 269;
 /// The workers Queen or the operator put to sleep (ADR 0295).
 const WORKER_SLEEPS_SCHEMA_MARKER: i64 = 270;
-const CURRENT_SCHEMA_VERSION: i64 = WORKER_SLEEPS_SCHEMA_MARKER;
+/// The cards whose runs releases wait for (ADR 0296).
+const RELEASE_CARD_HOLDS_SCHEMA_MARKER: i64 = 271;
+const CURRENT_SCHEMA_VERSION: i64 = RELEASE_CARD_HOLDS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5776,6 +5780,13 @@ fn migrate_daily_notice_schema_steps(
     if schema_version < WORKER_SLEEPS_SCHEMA_MARKER {
         // Empty: a sleep was only a session's ended reason before this step.
         crate::worker_sleeps::migrate_worker_sleeps(transaction, WORKER_SLEEPS_SCHEMA_MARKER)?;
+    }
+    if schema_version < RELEASE_CARD_HOLDS_SCHEMA_MARKER {
+        // Empty: a release waited only for whole tasks before this step.
+        crate::release_card_holds::migrate_release_card_holds(
+            transaction,
+            RELEASE_CARD_HOLDS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -12846,6 +12857,14 @@ mod tests {
             undo_sql: "DROP TABLE worker_sleeps;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'worker_sleeps')",
+        },
+        // The cards whose runs releases wait for (ADR 0296).
+        SchemaStep {
+            table: "release_card_holds",
+            artifact: "",
+            undo_sql: "DROP TABLE release_card_holds;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'release_card_holds')",
         },
     ];
 
