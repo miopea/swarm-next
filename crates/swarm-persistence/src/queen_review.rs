@@ -1234,6 +1234,7 @@ pub(super) fn task_review_evidence(
         task_id,
         &mut digest,
     )?;
+    hash_named_cards(connection, task_id, &mut digest)?;
     hash_rows(
         connection,
         "SELECT * FROM task_messages WHERE task_id = ?1 ORDER BY id LIMIT 257",
@@ -1254,6 +1255,91 @@ pub(super) fn task_review_evidence(
         task_id,
         evidence_revision: format!("{:x}", digest.finalize()),
     })
+}
+
+/// How many cards one hold's note can name for its revision to follow.
+const MAX_NAMED_CARDS: usize = 32;
+
+/// Where the cards of OTHER tasks that the task's latest hold names stand
+/// (ADR 0284, 2026-12-14 amendment).
+///
+/// ⚠️ A HOLD CAN WAIT FOR A CARD THAT IS NOT ITS TASK'S. On 2026-12-13 Queen
+/// held a task on "the operator's pending card", which belonged to another
+/// task. The operator answered it at 15:08Z. Nothing this revision read had
+/// changed, so the hold went on covering a wait that had ended, and Queen
+/// rewrote it two hours later on the same revision. Now the answer changes
+/// the revision, so Swarm asks her again when it arrives.
+///
+/// The task's own cards are hashed in full above, so only other tasks' cards
+/// are read here. A hold that names none leaves the digest as it was, so the
+/// revision of every other hold stays put.
+fn hash_named_cards(
+    connection: &Connection,
+    task_id: TaskId,
+    digest: &mut Sha256,
+) -> Result<(), TaskStoreError> {
+    let note: Option<String> = connection
+        .query_row(
+            "SELECT note FROM task_activity WHERE task_id = ?1 AND kind = 'corrected'
+               AND note LIKE 'Queen review (%' ORDER BY sequence DESC LIMIT 1",
+            [task_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(note) = note else {
+        return Ok(());
+    };
+    let mut ids = full_ids(&note).collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.truncate(MAX_NAMED_CARDS);
+    if ids.is_empty() {
+        return Ok(());
+    }
+    // Each id is 36 hex digits and hyphens, checked by `full_ids`, so it is
+    // safe to write into the statement.
+    let listed = ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let named = format!(
+        "FROM decision_requests WHERE id IN ({listed}) AND id NOT IN
+         (SELECT decision_id FROM task_decision_membership WHERE task_id = ?1)"
+    );
+    let any: bool = connection.query_row(
+        &format!("SELECT EXISTS(SELECT 1 {named})"),
+        [task_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if !any {
+        return Ok(());
+    }
+    hash_rows(
+        connection,
+        &format!(
+            "SELECT id, state, resolution_action, resolved_at, withdrawn_at, superseded_at \
+             {named} ORDER BY id"
+        ),
+        task_id,
+        digest,
+    )
+}
+
+/// The whole ids written in `text`: 36 characters, hyphens at 8, 13, 18 and
+/// 23, lowercase hex between, as Swarm prints them.
+fn full_ids(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|character: char| !(character.is_ascii_hexdigit() || character == '-'))
+        .filter(|token| {
+            token.len() == 36
+                && token.char_indices().all(|(at, character)| {
+                    if matches!(at, 8 | 13 | 18 | 23) {
+                        character == '-'
+                    } else {
+                        character.is_ascii_digit() || matches!(character, 'a'..='f')
+                    }
+                })
+        })
 }
 
 fn hash_rows(
@@ -3360,6 +3446,89 @@ pub(crate) mod tests {
         assert!(
             store.queen_holds_standing(&[gone]).unwrap().is_empty(),
             "a task gone since is left out, not an error"
+        );
+    }
+
+    /// ADR 0284, 2026-12-14: a hold that waits for another task's card stands
+    /// until that card is answered, and then asks again. A card it does not
+    /// name changes nothing.
+    #[test]
+    fn a_hold_naming_another_tasks_card_ends_when_that_card_is_answered() {
+        let store = TaskStore::in_memory().unwrap();
+        let mut input = external_wait(&store);
+        let worker = store
+            .create_worker(
+                "Petal",
+                swarm_domain::ProviderKind::ClaudeCode,
+                "/workspace/demo",
+                false,
+                1,
+            )
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let release = store.create_task("The release", "/workspace/demo").unwrap();
+        let actions = vec!["Release now".to_owned(), "Wait".to_owned()];
+        let card = |title: &'static str| {
+            store
+                .create_decision_request(&crate::NewDecisionRequest {
+                    requesting_worker_id: worker.id,
+                    task_id: Some(release.id),
+                    kind: swarm_domain::DecisionRequestKind::Approval,
+                    urgency: swarm_domain::DecisionUrgency::Normal,
+                    title,
+                    summary: "Fixture.",
+                    reason: "Fixture.",
+                    risk: "",
+                    evidence: "",
+                    suggested_action: "Release now",
+                    allowed_actions: &actions,
+                    operator_actions: &[],
+                    questions: &[],
+                    deadline: None,
+                    requested_command: None,
+                    requested_script: None,
+                })
+                .unwrap()
+                .id
+        };
+        let (named, other) = (card("When to release"), card("Something else"));
+        let before = store.queen_task_review_evidence(input.task_id).unwrap();
+        input.condition = format!("The release waits for the operator's pending card {named}.");
+        input.expected_revision = before.evidence_revision;
+        store
+            .record_queen_review_disposition(&input, &TaskActivityActor::operator(), 101)
+            .unwrap();
+        let stands = || {
+            store
+                .queen_holds_standing(&[input.task_id])
+                .unwrap()
+                .contains_key(&input.task_id)
+        };
+        assert!(stands(), "the premise: her hold covers the wait");
+
+        store
+            .resolve_decision_request(other, "Wait", "", "inbox")
+            .unwrap();
+        assert!(stands(), "a card the hold does not name changes nothing");
+
+        store
+            .resolve_decision_request(named, "Release now", "", "inbox")
+            .unwrap();
+        assert!(
+            !stands(),
+            "the card it waited for is answered, so it asks again"
+        );
+    }
+
+    #[test]
+    fn full_ids_are_read_whole_and_nothing_shorter() {
+        let text = "card 01a26fdb-b0f5-71c2-ae9a-253241deafb3, task 01a26d93 and \
+                    (01A26FDB-B0F5-71C2-AE9A-253241DEAFB3) or a01a26fdb-b0f5-71c2-ae9a-253241deafb3";
+        assert_eq!(
+            full_ids(text).collect::<Vec<_>>(),
+            ["01a26fdb-b0f5-71c2-ae9a-253241deafb3"]
         );
     }
 
