@@ -1016,6 +1016,170 @@ mod tests {
         ));
     }
 
+    /// Blocks the hive's task on a new card, settles it and returns the note
+    /// the task comes back with.
+    fn note_once_settled(
+        hive: &Hive,
+        settle: impl FnOnce(&Hive, swarm_domain::DecisionRequestId),
+    ) -> String {
+        let filed = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        hive.store
+            .transition_task_with_note(
+                hive.task,
+                swarm_domain::TaskState::Blocked,
+                "Waiting for the card.",
+            )
+            .unwrap();
+        settle(hive, filed.id);
+        last_return_note(hive)
+    }
+
+    /// Runs the pass that brings the task back, and returns its note.
+    fn last_return_note(hive: &Hive) -> String {
+        assert_eq!(
+            hive.store
+                .resume_cleared_waits(i64::MAX / 2)
+                .unwrap()
+                .resumed,
+            [hive.task]
+        );
+        hive.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1 AND to_state = 'ready'
+                 ORDER BY sequence DESC LIMIT 1",
+                [hive.task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn operator_allows(hive: &Hive, id: swarm_domain::DecisionRequestId) {
+        hive.store
+            .resolve_decision_request(id, GRANT_COMMAND_ACTION, "", "control_room")
+            .unwrap();
+    }
+
+    fn queen_grants(hive: &Hive, id: swarm_domain::DecisionRequestId) {
+        hive.store
+            .grant_command_as_queen(hive.queen, id, "Read the script; it adds one row.")
+            .unwrap();
+    }
+
+    fn worker_withdraws(hive: &Hive, id: swarm_domain::DecisionRequestId) {
+        hive.store
+            .withdraw_decision_request(id, hive.worker, "The release already ran.")
+            .unwrap();
+    }
+
+    /// The note on a task a card brings back names who settled the card. It
+    /// used to say the operator answered, for Queen's grants and withdrawn
+    /// cards too.
+    #[test]
+    fn a_task_that_comes_back_says_who_settled_its_card() {
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+
+        assert_eq!(
+            note_once_settled(&hive, operator_allows),
+            "Came back by itself: the operator answered the decision it was waiting on. \
+             Read the answer before going on."
+        );
+        // An answer from before this block is not what ended it.
+        hive.store
+            .connection()
+            .unwrap()
+            .execute("UPDATE decision_requests SET resolved_at = 1000", [])
+            .unwrap();
+        assert_eq!(
+            note_once_settled(&hive, queen_grants),
+            "Came back by itself: Queen granted the command card it was waiting on. That is her \
+             grant, not the operator's answer. Read her note on it before going on."
+        );
+        hive.store
+            .connection()
+            .unwrap()
+            .execute("UPDATE decision_requests SET resolved_at = 1000", [])
+            .unwrap();
+        assert_eq!(
+            note_once_settled(&hive, worker_withdraws),
+            "Came back by itself: the decision it was waiting on was withdrawn, so nobody \
+             answered it. Read why before going on."
+        );
+    }
+
+    #[test]
+    fn a_task_that_waited_on_several_cards_says_how_each_was_settled() {
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+        let file = || {
+            hive.store
+                .create_command_request(&card(hive.worker, hive.task), &[])
+                .unwrap()
+                .id
+        };
+        let allowed = file();
+        let note = note_once_settled(&hive, |hive, granted| {
+            operator_allows(hive, allowed);
+            queen_grants(hive, granted);
+            let withdrawn = file();
+            worker_withdraws(hive, withdrawn);
+        });
+        assert_eq!(
+            note,
+            "Came back by itself: every decision it was waiting on is settled: 1 answered by the \
+             operator; 1 granted by Queen, which is not the operator's answer; 1 withdrawn with \
+             no answer. Read each one before going on."
+        );
+    }
+
+    /// A card another task raised can stop holding this one by being unlinked,
+    /// and then nobody settled anything here.
+    #[test]
+    fn a_task_whose_card_was_unlinked_claims_no_answer() {
+        let hive = hive();
+        let other = hive
+            .store
+            .create_task("Another release", "/workspace/shop")
+            .unwrap()
+            .id;
+        let filed = hive
+            .store
+            .create_command_request(&card(hive.worker, other), &[])
+            .unwrap();
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO task_decision_links
+                     (task_id, decision_id, reason, actor_kind, actor_id, created_at)
+                 VALUES (?1, ?2, 'The same card.', 'operator', NULL, 1)",
+                [hive.task.to_string(), filed.id.to_string()],
+            )
+            .unwrap();
+        hive.store
+            .transition_task_with_note(
+                hive.task,
+                swarm_domain::TaskState::Blocked,
+                "Waiting for the card.",
+            )
+            .unwrap();
+        hive.store
+            .connection()
+            .unwrap()
+            .execute("DELETE FROM task_decision_links", [])
+            .unwrap();
+        assert_eq!(
+            last_return_note(&hive),
+            "Came back by itself: the decision it was waiting on no longer holds it. Read the \
+             task before going on."
+        );
+    }
+
     /// A card Queen will not grant goes to the operator with her reason, and
     /// she cannot then grant it after all.
     #[test]

@@ -317,6 +317,21 @@ to Review, and Queen had to move it out, because Review cannot hold a wait.
 That text now says a wait named in the note needs no link, and that waiting
 work never goes to Review.
 
+## Amendment: the note names who settled the decision (2026-12-14)
+
+The note on a task that came back from a decision always said that the operator
+had answered it. Since ADR 0158 Queen can grant a command card, and a card can
+be withdrawn, so the note was wrong for both. On one Hive, 609 of the 1,570
+returns in the 30 days before this named the operator when they had answered
+nothing. A task's history is where a worker reads what was decided, and Queen's
+grant is not the operator's ruling.
+
+The note now says which it was: the operator answered, Queen granted the card,
+or it was withdrawn and nobody answered. Where several decisions held the task,
+it counts each kind. Only decisions settled since the task blocked are read. If
+the decision was unlinked instead, the note claims no answer. Notes written
+before this stay as they are.
+
 ## Related decisions
 
 0037, 0047, 0067, 0076, 0081, 0084, 0106, 0111, 0113.

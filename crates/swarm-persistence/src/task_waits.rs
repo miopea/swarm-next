@@ -826,6 +826,84 @@ fn bounded(value: &str) -> String {
     value[..end].to_owned()
 }
 
+/// How the decisions a block waited on were settled while it waited.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettledDecisions {
+    by_operator: i64,
+    by_queen: i64,
+    withdrawn: i64,
+}
+
+impl SettledDecisions {
+    /// The note on the task this brings back.
+    ///
+    /// ⚠️ IT NAMES WHO SETTLED THEM. Queen's grant lets one command run and is
+    /// not the operator's ruling, and a withdrawn card was answered by nobody.
+    /// This line said the operator answered either way, for good, in the
+    /// history a worker reads to learn what was decided.
+    fn note(self) -> String {
+        let settled = match (self.by_operator, self.by_queen, self.withdrawn) {
+            // Its link was removed, so nothing here says how it ended.
+            (0, 0, 0) => {
+                return "Came back by itself: the decision it was waiting on no longer holds it. \
+                        Read the task before going on."
+                    .to_owned();
+            }
+            (_, 0, 0) => "the operator answered the decision it was waiting on. Read the answer",
+            (0, _, 0) => {
+                "Queen granted the command card it was waiting on. That is her grant, not the \
+                 operator's answer. Read her note on it"
+            }
+            (0, 0, _) => {
+                "the decision it was waiting on was withdrawn, so nobody answered it. Read why"
+            }
+            (operator, queen, withdrawn) => {
+                let parts = [
+                    (operator, "answered by the operator"),
+                    (
+                        queen,
+                        "granted by Queen, which is not the operator's answer",
+                    ),
+                    (withdrawn, "withdrawn with no answer"),
+                ]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, how)| format!("{count} {how}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+                return format!(
+                    "Came back by itself: every decision it was waiting on is settled: {parts}. \
+                     Read each one before going on."
+                );
+            }
+        };
+        format!("Came back by itself: {settled} before going on.")
+    }
+}
+
+/// What the operator did about a wait on them, for the note that brings its
+/// task back.
+///
+/// Done says the operator did it; an answer says what they said instead, and
+/// the worker goes on from that (ADR 0196). A long answer is pointed to: the
+/// note is bounded, and the history line the operator's answer wrote keeps it
+/// whole.
+fn operator_move(needs: &str, answer: Option<&str>) -> String {
+    match answer {
+        None => format!("the operator pressed Done on \"{needs}\""),
+        Some(answer) if answer.chars().count() <= crate::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS => {
+            format!(
+                "instead of pressing Done on \"{needs}\", the operator answered in their own \
+                 words: \"{answer}\""
+            )
+        }
+        Some(_) => format!(
+            "instead of pressing Done on \"{needs}\", the operator answered in their own \
+             words, at length: their answer is the history line just before this one"
+        ),
+    }
+}
+
 /// What one pass of `resume_cleared_waits` did.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ResumedWaits {
@@ -1310,27 +1388,7 @@ impl TaskStore {
         for (task_id, kind, needs, party, parked_from_release, answer) in due {
             let id = TaskId::from_str(&task_id)
                 .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?;
-            // Done says the operator did it; an answer says what they said
-            // instead, and the worker goes on from that (ADR 0196).
-            // A long answer is pointed to: the note is bounded, and the history
-            // line the operator's answer wrote keeps it whole.
-            let operator_move = answer.as_deref().map_or_else(
-                || format!("the operator pressed Done on \"{needs}\""),
-                |answer| {
-                    if answer.chars().count() <= crate::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
-                        format!(
-                            "instead of pressing Done on \"{needs}\", the operator answered in \
-                             their own words: \"{answer}\""
-                        )
-                    } else {
-                        format!(
-                            "instead of pressing Done on \"{needs}\", the operator answered in \
-                             their own words, at length: their answer is the history line just \
-                             before this one"
-                        )
-                    }
-                },
-            );
+            let operator_move = operator_move(&needs, answer.as_deref());
             if parked_from_release {
                 let note = format!(
                     "Came back by itself: {operator_move}. Back in Awaiting Release, where their \
@@ -1342,13 +1400,17 @@ impl TaskStore {
                 continue;
             }
             let note = match kind.as_str() {
-                "task" => "Came back by itself: every task it was waiting on is complete.".to_owned(),
-                "decision" => "Came back by itself: the operator answered the decision it was waiting on. Read the answer before going on.".to_owned(),
+                "task" => {
+                    "Came back by itself: every task it was waiting on is complete.".to_owned()
+                }
+                "decision" => self.settled_decisions(id)?.note(),
                 "operator_action" if answer.is_some() => {
                     format!("Came back by itself: {operator_move}. Go on from their answer.")
                 }
                 "operator_action" => format!("Came back by itself: {operator_move}."),
-                "queen" => format!("Came back by itself: Queen answered on this task about \"{needs}\". Read her message before going on."),
+                "queen" => format!(
+                    "Came back by itself: Queen answered on this task about \"{needs}\". Read her message before going on."
+                ),
                 // The operator answered for a party that had not (ADR 0221).
                 "outside" if answer.is_some() => crate::silent_rechecks::answered_return_note(
                     party.as_deref(),
@@ -1360,7 +1422,9 @@ impl TaskStore {
                      If not, block it again with a new Recheck time.",
                     party.as_deref().unwrap_or("an outside party")
                 ),
-                _ => format!("Came back by itself: the date it was waiting for has arrived. {needs}"),
+                _ => {
+                    format!("Came back by itself: the date it was waiting for has arrived. {needs}")
+                }
             };
             match self.transition_task_inner(
                 id,
@@ -1376,6 +1440,35 @@ impl TaskStore {
         // Held by work that will never finish, which this pass cannot move.
         outcome.to_queen = self.refer_abandoned_blockers(now)?;
         Ok(outcome)
+    }
+
+    /// How the decisions holding a blocked task were settled since it blocked.
+    fn settled_decisions(&self, id: TaskId) -> Result<SettledDecisions, TaskStoreError> {
+        Ok(self.connection()?.query_row(
+            concat!(
+                "SELECT COUNT(*) FILTER (WHERE d.state = 'resolved' AND d.granted_by_queen IS NULL),
+                        COUNT(*) FILTER (WHERE d.state = 'resolved'
+                            AND d.granted_by_queen IS NOT NULL),
+                        COUNT(*) FILTER (WHERE d.state = 'withdrawn')
+                 FROM tasks t
+                 JOIN task_decision_membership m ON m.task_id = t.id
+                 JOIN decision_requests d ON d.id = m.decision_id
+                 WHERE t.id = ?1
+                   AND COALESCE(d.resolved_at, d.withdrawn_at) >= (
+                       SELECT entered.occurred_at FROM task_activity entered
+                       WHERE entered.sequence = ",
+                wait_block_entry!(),
+                ")"
+            ),
+            [id.to_string()],
+            |row| {
+                Ok(SettledDecisions {
+                    by_operator: row.get(0)?,
+                    by_queen: row.get(1)?,
+                    withdrawn: row.get(2)?,
+                })
+            },
+        )?)
     }
 
     /// Sends Queen every blocked task held only by prerequisites that can
