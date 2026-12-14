@@ -108,3 +108,32 @@ recorded again on an unchanged revision.
 - `a_queue_row_says_her_hold_stands_until_its_evidence_changes`, through the
   attention tool, full and compact.
 - `a_queue_row_her_hold_covers_says_record_nothing`, on the short row.
+
+## Extended to the cards her holds name (2026-12-14)
+
+A hold can wait for a card that is not its task's. On 2026-12-13 she held a
+merged task on "the operator's pending card", which belonged to another task.
+The operator answered it at 15:08Z. The task's evidence revision reads its
+own cards, its activity and its messages, so nothing it read had changed. The
+hold went on covering a wait that had ended, and nothing asked her about it.
+At 17:05Z she rewrote it to say what the answer was, on the same revision.
+
+From the development deployment at 01:39Z that day to 01:41Z the next, 1 of
+her 22 second or later accepted holds was recorded on the revision her
+previous hold on that task returned. This was that one.
+
+4. The revision also reads where each card of another task stands, when the
+   task's latest hold names that card by its full id: its state, its answer,
+   and when it was answered, withdrawn or superseded. A card she names is
+   answered, the hold stops covering, and she is asked again at once. A hold
+   that names no other task's card leaves the revision as it was, so at this
+   deployment 1 of the 19 current holds on open tasks is asked again.
+
+### Evidence
+
+- `a_hold_naming_another_tasks_card_ends_when_that_card_is_answered`, in the
+  store: the hold stands, an answer to a card it does not name leaves it
+  standing, and the answer to the card it names ends it. Without the new read
+  it fails at that last step.
+- `full_ids_are_read_whole_and_nothing_shorter`: a short id, an uppercase id
+  and a longer run of hex are not read as a card.

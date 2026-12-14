@@ -46,6 +46,11 @@ and the table of releases waiting for one card's run (schema 271).
   Before, she was refused until it was idle, and Swarm handed it shared work
   each time it rested, so it never was.
 
+- When Queen holds work until one of your cards is answered, and that card
+  belongs to another task, your answer now ends the hold and Swarm asks her
+  about it again at once. Before, the hold went on covering the wait, and
+  she found the answer on her own, hours later.
+
 ## 1.35.0
 
 Workers that share a repository see each other's command card runs, so they
