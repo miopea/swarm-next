@@ -57,7 +57,12 @@ card's task.
    abandoned or removed. The notice says what the release needed will not
    come that way, as an abandoned task's does. When the card's task
    completes, the hold ends as arrived, as a hold on that task would. A
-   granted card not yet run keeps the hold standing.
+   granted card not yet run keeps the hold standing while the session it was
+   granted to is open. A grant runs only in that session, and a card has one
+   grant, so a grant left unspent when the session ends will never run: the
+   hold ends as not arrived, and the notice says the grant lapsed with its
+   session. A run that started before the session ended still waits to be
+   read back.
 
 4. **Refused:** a card that asks no command, since no run of it can end the
    wait; a card that has already run and been read back, or can no longer
@@ -105,6 +110,11 @@ card's task.
   (store).
 - `a_card_withdrawn_unrun_ends_the_hold_and_sends_the_releaser_to_queen`
   (store).
+- `a_grant_left_unrun_when_its_session_ends_ends_the_hold_and_says_why` and
+  `a_run_started_before_its_session_ended_still_holds_until_read_back`
+  (store): a lapsed grant ends the hold and is refused for a new one; a run
+  that started is settled when its session ends and still waits for its
+  read-back.
 - `only_a_command_card_that_can_still_run_holds_parked_work` (store): a
   worker, open work, the parked task's own card and a withdrawn card are
   refused.
@@ -112,8 +122,8 @@ card's task.
   (store), and `queen_holds_a_parked_release_on_one_cards_run` (API): the
   tool adds, repeats without change and removes, and Queen's listing shows
   the hold at three and not at two.
-- Three rules were removed in turn: the seen-over check, the read-back, and
-  the card hold counting as a hold. Each time, the test above that covers it
-  failed.
+- Five rules were removed in turn: the seen-over check, the read-back, the
+  card hold counting as a hold, the lapsed grant, and a started run counting
+  as not lapsed. Each time, the test above that covers it failed.
 - **Not proven:** a real card's run ending a hold on this Hive. The tests
   build the grant rows the permission hook and the run watcher write.

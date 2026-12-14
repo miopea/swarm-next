@@ -79,8 +79,12 @@ macro_rules! card_read_back {
 }
 
 /// Whether the card aliased `$card` can still end a hold by its run: it waits
-/// for its answer or its command was granted, it has not run and been read
-/// back, and its task is still open.
+/// for its answer, or its command was granted and has started or can still
+/// start, it has not run and been read back, and its task is still open.
+///
+/// A grant runs only in the session it was granted to (`LIVE_GRANT`), and a
+/// card has one grant, so a grant left unspent when that session ends will
+/// never run.
 macro_rules! card_still_to_run {
     ($card:literal) => {
         concat!(
@@ -89,7 +93,10 @@ macro_rules! card_still_to_run {
             ".state = 'pending' OR EXISTS(SELECT 1 FROM decision_command_grants held_grant
                  WHERE held_grant.decision_id = ",
             $card,
-            ".id)) AND NOT ",
+            ".id AND (held_grant.consumed_at IS NOT NULL
+                   OR EXISTS(SELECT 1 FROM worker_sessions grant_session
+                       WHERE grant_session.session_id = held_grant.session_id
+                         AND grant_session.ended_at IS NULL)))) AND NOT ",
             $crate::release_card_holds::card_read_back!($card),
             " AND NOT EXISTS(SELECT 1 FROM tasks card_task WHERE card_task.id = ",
             $card,
@@ -167,7 +174,8 @@ impl TaskStore {
     /// # Errors
     /// Refuses anyone but Queen and the operator, a task that is not in
     /// Awaiting release, a card that names no command, is the task's own or
-    /// can no longer run, and an empty or oversized reason.
+    /// can no longer run, its grant included, and an empty or oversized
+    /// reason.
     pub fn hold_release_for_card(
         &self,
         task: TaskId,
@@ -215,7 +223,8 @@ impl TaskStore {
         if !still_to_run {
             return Err(TaskStoreError::InvalidTaskWait(
                 "That card has already run and been read back, or it can no longer run: \
-                 withdrawn, answered without its command, or its task is closed."
+                 withdrawn, answered without its command, its grant lapsed unrun with the \
+                 session it was granted to, or its task is closed."
                     .to_owned(),
             ));
         }
@@ -429,6 +438,7 @@ pub(crate) fn ended_card_holds(connection: &Connection) -> Result<Vec<EndedCard>
                   ORDER BY read_back.sequence LIMIT 1),
                 ran_by.name, ",
         card_read_back!("card"),
+        ", card_grant.decision_id IS NOT NULL AND card_grant.consumed_at IS NULL",
         " FROM release_card_holds card_hold
          JOIN tasks parked ON parked.id = card_hold.task_id
          JOIN decision_requests card ON card.id = card_hold.decision_id
@@ -443,78 +453,109 @@ pub(crate) fn ended_card_holds(connection: &Connection) -> Result<Vec<EndedCard>
     ))?;
     let rows = statement
         .query_map([], |row| {
-            Ok((
-                (
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ),
-                (
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<bool>>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    row.get::<_, bool>(9)?,
-                ),
-            ))
+            Ok(EndedCardRow {
+                parked: row.get(0)?,
+                id: row.get(1)?,
+                title: row.get(2)?,
+                state: row.get(3)?,
+                answer: row.get(4)?,
+                task_state: row.get(5)?,
+                removed: row.get(6)?,
+                read_back: row.get(7)?,
+                ran_by: row.get(8)?,
+                done: row.get(9)?,
+                lapsed: row.get(10)?,
+            })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(
-            |(
-                (parked, id, title, state, answer),
-                (task_state, removed, read_back, ran_by, done),
-            )| {
-                let (became, arrived) = if done {
-                    let line = read_back.as_deref().and_then(|note| note.lines().next());
-                    (
-                        format!(
-                            "ran, and {} read it back: \"{}\"",
-                            ran_by.as_deref().unwrap_or("the worker that ran it"),
-                            excerpt(line.unwrap_or_default(), MAX_QUOTED_CHARS)
-                        ),
-                        true,
-                    )
-                } else if removed == Some(true) {
-                    (
-                        "did not run, and its task was removed from the board".to_owned(),
-                        false,
-                    )
-                } else if task_state.as_deref() == Some("abandoned") {
-                    ("did not run, and its task was abandoned".to_owned(), false)
-                } else if task_state.as_deref() == Some("completed") {
-                    (
-                        "did not run here, and its task is completed".to_owned(),
-                        true,
-                    )
-                } else if state == "withdrawn" {
-                    ("was withdrawn without running".to_owned(), false)
-                } else {
-                    (
-                        format!(
-                            "was answered \"{}\", which does not run its command",
-                            excerpt(answer.as_deref().unwrap_or_default(), MAX_QUOTED_CHARS)
-                        ),
-                        false,
-                    )
-                };
-                Ok(EndedCard {
-                    task: parse_task_id(&parked)?,
-                    id,
-                    title,
-                    became,
-                    arrived,
-                })
-            },
-        )
+        .map(|row| {
+            let (became, arrived) = row.became();
+            Ok(EndedCard {
+                task: parse_task_id(&row.parked)?,
+                id: row.id,
+                title: row.title,
+                became,
+                arrived,
+            })
+        })
         .collect()
+}
+
+/// One ended card hold as the store reads it.
+struct EndedCardRow {
+    parked: String,
+    id: String,
+    title: String,
+    /// The card's state.
+    state: String,
+    /// The answer it was given, if any.
+    answer: Option<String>,
+    /// Its task's state and whether that task was removed, if it has one.
+    task_state: Option<String>,
+    removed: Option<bool>,
+    /// The worker's first note or move after its run started.
+    read_back: Option<String>,
+    ran_by: Option<String>,
+    /// Whether it ran and was read back.
+    done: bool,
+    /// Whether its grant was left unspent.
+    lapsed: bool,
+}
+
+impl EndedCardRow {
+    /// What became of the card, and whether what the release waited for
+    /// came.
+    fn became(&self) -> (String, bool) {
+        if self.done {
+            let line = self
+                .read_back
+                .as_deref()
+                .and_then(|note| note.lines().next());
+            (
+                format!(
+                    "ran, and {} read it back: \"{}\"",
+                    self.ran_by.as_deref().unwrap_or("the worker that ran it"),
+                    excerpt(line.unwrap_or_default(), MAX_QUOTED_CHARS)
+                ),
+                true,
+            )
+        } else if self.removed == Some(true) {
+            (
+                "did not run, and its task was removed from the board".to_owned(),
+                false,
+            )
+        } else if self.task_state.as_deref() == Some("abandoned") {
+            ("did not run, and its task was abandoned".to_owned(), false)
+        } else if self.task_state.as_deref() == Some("completed") {
+            (
+                "did not run here, and its task is completed".to_owned(),
+                true,
+            )
+        } else if self.state == "withdrawn" {
+            ("was withdrawn without running".to_owned(), false)
+        } else if self.lapsed {
+            (
+                "was granted, and the grant lapsed unrun when the session it was granted to \
+                 ended"
+                    .to_owned(),
+                false,
+            )
+        } else {
+            (
+                format!(
+                    "was answered \"{}\", which does not run its command",
+                    excerpt(self.answer.as_deref().unwrap_or_default(), MAX_QUOTED_CHARS)
+                ),
+                false,
+            )
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use swarm_domain::{DecisionRequestKind, DecisionUrgency, WorkerId};
+    use swarm_domain::{DecisionRequestKind, DecisionUrgency, WorkerId, WorkerSessionId};
 
     use super::*;
     use crate::release_waits::tests::{
@@ -534,8 +575,9 @@ mod tests {
     /// a migration, and merged work parked behind the upgrade.
     struct Plan {
         hive: Hive,
-        /// The worker running the upgrade.
+        /// The worker running the upgrade, and its session.
         upgrader: WorkerId,
+        upgrader_session: WorkerSessionId,
         upgrade: TaskId,
         swap: TaskId,
         card: DecisionRequestId,
@@ -582,6 +624,7 @@ mod tests {
         Plan {
             hive,
             upgrader,
+            upgrader_session: session,
             upgrade,
             swap,
             card,
@@ -771,6 +814,88 @@ mod tests {
             body.contains("What the release needed from it will not come that way."),
             "{body}"
         );
+    }
+
+    /// A grant runs only in the session it was granted to. Left unspent when
+    /// that session ends, it never runs, so the hold ends as not arrived and
+    /// the releaser is told why. A grant whose run started is not lapsed.
+    #[test]
+    fn a_grant_left_unrun_when_its_session_ends_ends_the_hold_and_says_why() {
+        let up = plan();
+        assert!(up.hold_on_card(up.swap).unwrap());
+        up.hive
+            .store
+            .resolve_decision_request(up.card, GRANT_COMMAND_ACTION, "", "inbox")
+            .unwrap();
+        assert_eq!(
+            up.ended(LATE),
+            0,
+            "granted, and its session can still run it"
+        );
+        up.hive
+            .store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE worker_sessions SET ended_at = unixepoch() WHERE session_id = ?1",
+                [up.upgrader_session.to_string()],
+            )
+            .unwrap();
+        assert!(
+            up.hive
+                .store
+                .live_command_grant(up.upgrader, RELEASE)
+                .unwrap()
+                .is_none(),
+            "the grant can no longer be spent"
+        );
+        assert_eq!(up.ended(LATE + 60), 1);
+        let told = swarm_messages(&up.hive, up.swap);
+        let body = &told.last().unwrap().body;
+        assert!(
+            body.contains(&format!(
+                "card \"Release the migration\" ({}) was granted, and the grant lapsed unrun \
+                 when the session it was granted to ended.",
+                up.card
+            )),
+            "{body}"
+        );
+        assert!(
+            body.contains("What the release needed from it will not come that way."),
+            "{body}"
+        );
+        let fonts = park(&up.hive, "The fonts", PARKED);
+        let refused = up.hold_on_card(fonts).unwrap_err().to_string();
+        assert!(refused.contains("its grant lapsed unrun"), "{refused}");
+    }
+
+    /// A run that started before its session ended is not lapsed: it still
+    /// waits to be read back.
+    #[test]
+    fn a_run_started_before_its_session_ended_still_holds_until_read_back() {
+        let up = plan();
+        assert!(up.hold_on_card(up.swap).unwrap());
+        up.run();
+        up.hive
+            .store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE worker_sessions SET ended_at = unixepoch() WHERE session_id = ?1",
+                [up.upgrader_session.to_string()],
+            )
+            .unwrap();
+        assert_eq!(up.ended(LATE), 0, "it may have run, so nothing is told yet");
+        assert_eq!(
+            up.hive
+                .store
+                .settle_command_runs_of_ended_sessions()
+                .unwrap(),
+            1
+        );
+        assert_eq!(up.ended(LATE + 60), 0, "seen over, and nobody read it back");
+        up.read_back("Ran before the restart; the migration is live.");
+        assert_eq!(up.ended(LATE + 120), 1);
     }
 
     /// Only Queen or the operator holds a release, only parked work is held,
