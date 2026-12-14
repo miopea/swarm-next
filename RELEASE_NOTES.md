@@ -19,8 +19,18 @@ else the release carries.
 
 ## Next release
 
-It has a database update, and the backup before the update is automatic. It
-adds the table of workers Queen or the operator put to sleep (schema 270).
+It has two database updates, and the backup before the update is automatic.
+They add the table of workers Queen or the operator put to sleep (schema 270)
+and the table of releases waiting for one card's run (schema 271).
+
+### New features
+
+- Queen can hold merged work for one command card's run instead of the whole
+  task the card belongs to. The work ships once the card has run and its
+  worker has written what happened, which the notice to whoever releases it
+  quotes. Before, a release that needed one step of a long task waited for
+  the task's last step. Queen's board listing also shows when three or more
+  merged tasks of one repository wait for the same thing, and since when.
 
 ### Fixes
 

@@ -1215,7 +1215,10 @@ struct AgentMcp {
 /// 80: `swarm_hold_release_until`, for Queen (ADR 0293). A session holding the
 /// older list can still name a date as it parks work, with a "Held until:"
 /// line in the note, and cannot give one to work already parked.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 80;
+/// 81: `swarm_hold_release_for_card`, for Queen (ADR 0296). A session holding
+/// the older list can still hold a release on the card's whole task, and
+/// cannot hold one on the card's run alone.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 81;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1235,7 +1238,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 80;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "1e6da52d2529815f8120ba2f9c2d2604c2a33fc129cc9872e1a9680af8090d89";
+    "bb3cf5564cc7331bc43053e12dfa34f3d5996cb7009803b8356e695b6e24fbc9";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1357,7 +1360,7 @@ pub(super) const QUEEN_WAIT_GUIDANCE: &str = "WAITS ON YOU. A worker that needs 
 
 /// Who releases parked work, and what Swarm does when merged work waits
 /// (ADR 0180, ADR 0181).
-pub(super) const QUEEN_RELEASE_WAIT_GUIDANCE: &str = "MERGED WORK WAITING FOR ITS RELEASE. When you park a task in awaiting_release and someone other than its assignee will release it, name them with release_worker_id on swarm_transition_task. WHEN IT SHIPS ONLY AFTER ANOTHER TASK, name that task with prerequisite_id on the same call, and add whole_release when everything merged in the repository waits for it. Written only in the note, nobody ranks that task for what it holds up, and nobody is told when it is done. Recorded, it raises no row or reminder while it waits, and Swarm tells whoever releases it when the wait is over; on parked work, swarm_set_task_prerequisite records it or takes it back. WHEN IT SHIPS ONLY AFTER A DATE someone set, such as a launch, add a line \"Held until: <UTC time>\" with \"Source: <who set the date>\" to the note, or give parked work its date with swarm_hold_release_until. Nobody is chased before the date, and on the day Swarm tells whoever releases it. If merged work then waits too long, coordination attention shows one row for its repository: 30 minutes after the merge when unfinished work waits on it, or once it has waited longer than 90% of that repository's recent release waits. Swarm reminds whoever releases it once, as Swarm and not as you; that reminder authorises nothing, so your go is still what releases it. Work whose pending card waits on the operator raises no row and no reminder, because the operator already has it in Needs you: another task's row in that repository names it, and its wait starts again at the operator's answer. THE ROW IS YOURS TO SETTLE, and it never tells the operator. Give the go with its exact command, or record what holds the release: the task it waits for or, when that is no task, an external_condition on this one with swarm_record_review_disposition. When you have done neither for a day, Swarm files the operator one card for that repository, filed for whoever releases it, with one button, Release it. So a go nobody acted on for a day is asked about too, and a reason left only in a message or a note is not a record. Their press is the operator's go for that release and reaches the releaser as the answer to that card. While it is pending it holds your row for that repository, as any operator card does; your go still releases the work meanwhile, and Swarm takes the card down when the work leaves Awaiting release or you record the task it waits for. No one else can withdraw it. WORK PRODUCTION ALREADY RUNS WAITS FOR NO RELEASE, and it is yours at once: record its production deployment again with swarm_record_deployment, with the same environment and reference, and name each thing still owed in steps_left. Swarm files each as its own task and the released one completes; no hold is recorded on it.";
+pub(super) const QUEEN_RELEASE_WAIT_GUIDANCE: &str = "MERGED WORK WAITING FOR ITS RELEASE. When you park a task in awaiting_release and someone other than its assignee will release it, name them with release_worker_id on swarm_transition_task. WHEN IT SHIPS ONLY AFTER ANOTHER TASK, name that task with prerequisite_id on the same call, and add whole_release when everything merged in the repository waits for it. Written only in the note, nobody ranks that task for what it holds up, and nobody is told when it is done. Recorded, it raises no row or reminder while it waits, and Swarm tells whoever releases it when the wait is over; on parked work, swarm_set_task_prerequisite records it or takes it back. WHEN IT SHIPS ONLY AFTER A DATE someone set, such as a launch, add a line \"Held until: <UTC time>\" with \"Source: <who set the date>\" to the note, or give parked work its date with swarm_hold_release_until. Nobody is chased before the date, and on the day Swarm tells whoever releases it. WHEN IT NEEDS ONE STEP OF A TASK, such as a migration one command card releases, hold it on that card with swarm_hold_release_for_card rather than on the whole task: it ends when the card has run and its worker read it back, not at the task's last step. While three or more parked tasks of one repository wait for one thing, your board listing shows it under held_releases with the oldest hold's time: weigh whether they all need it. If merged work then waits too long, coordination attention shows one row for its repository: 30 minutes after the merge when unfinished work waits on it, or once it has waited longer than 90% of that repository's recent release waits. Swarm reminds whoever releases it once, as Swarm and not as you; that reminder authorises nothing, so your go is still what releases it. Work whose pending card waits on the operator raises no row and no reminder, because the operator already has it in Needs you: another task's row in that repository names it, and its wait starts again at the operator's answer. THE ROW IS YOURS TO SETTLE, and it never tells the operator. Give the go with its exact command, or record what holds the release: the task it waits for or, when that is no task, an external_condition on this one with swarm_record_review_disposition. When you have done neither for a day, Swarm files the operator one card for that repository, filed for whoever releases it, with one button, Release it. So a go nobody acted on for a day is asked about too, and a reason left only in a message or a note is not a record. Their press is the operator's go for that release and reaches the releaser as the answer to that card. While it is pending it holds your row for that repository, as any operator card does; your go still releases the work meanwhile, and Swarm takes the card down when the work leaves Awaiting release or you record the task it waits for. No one else can withdraw it. WORK PRODUCTION ALREADY RUNS WAITS FOR NO RELEASE, and it is yours at once: record its production deployment again with swarm_record_deployment, with the same environment and reference, and name each thing still owed in steps_left. Swarm files each as its own task and the released one completes; no hold is recorded on it.";
 
 pub(super) const QUEEN_EVIDENCE_GUIDANCE: &str = "EVIDENCE BEFORE ESCALATION. Missing facts are not automatically missing operator authority. Obtain task-scoped evidence through the owning worker when existing access and authority permit it; use guarded task messages or a properly assigned investigation task, not an approval for routine investigation. Keep the real scope choice open until the evidence returns. If access, permission, scope or judgment is genuinely missing, ask the operator for that exact boundary and explain why it prevents investigation. Never infer new authority from a read-only label or bypass a permission refusal. Each decision button must have one unambiguous outcome, not combine operator execution with authorization for a worker to execute.";
 
@@ -1706,6 +1709,7 @@ impl AgentMcp {
                 | "swarm_assign_task"
                 | "swarm_set_task_prerequisite"
                 | "swarm_hold_release_until"
+                | "swarm_hold_release_for_card"
                 | "swarm_set_task_read_link"
                 | "swarm_set_task_must_not_touch"
                 | "swarm_set_task_decision_link"
@@ -2124,6 +2128,7 @@ impl AgentMcp {
                 .and_then(|input| self.tasks.change_task_prerequisite(self.principal, &input, crate::unix_timestamp()))
                 .and_then(|task| structured(written_task(&task))),
             "swarm_hold_release_until" => self.hold_release_until(arguments),
+            "swarm_hold_release_for_card" => self.hold_release_for_card(arguments),
             "swarm_set_task_read_link" => parse::<swarm_domain::TaskReadLinkChange>(arguments)
                 .and_then(|input| self.tasks.change_task_read_link(self.principal, &input, crate::unix_timestamp()))
                 .and_then(|links| structured(json!({ "read_links": links }))),
@@ -4124,6 +4129,32 @@ impl AgentMcp {
         structured(payload)
     }
 
+    /// Queen holds a parked task's release on one command card's run, or takes
+    /// that back (ADR 0296). The store refuses anyone but her and the operator.
+    fn hold_release_for_card(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<HoldReleaseForCardInput>(arguments)?;
+        let task_id = TaskId::from_str(&input.task_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
+        let card = DecisionRequestId::from_str(&input.decision_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("decision id"))?;
+        let store = self.tasks.store();
+        let actor = swarm_domain::TaskActivityActor::worker(self.principal.worker_id);
+        let now = crate::unix_timestamp();
+        let changed = match input.operation {
+            swarm_domain::PrerequisiteOperation::Add => {
+                store.hold_release_for_card(task_id, card, &input.reason, &actor, now)?
+            }
+            swarm_domain::PrerequisiteOperation::Remove => {
+                store.let_release_go_for_card(task_id, card, &input.reason, &actor, now)?
+            }
+        };
+        let mut payload = written_task(&store.get_task(task_id)?);
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("changed".to_owned(), json!(changed));
+        }
+        structured(payload)
+    }
+
     /// ADR 0201: Ready work nobody holds routes itself, and the answer says
     /// how, so Queen knows whether it is still hers to assign. The move has
     /// already happened, so a failed route is left to the next delivery pass,
@@ -5419,7 +5450,55 @@ time, or read again before calling it current."
         );
         first_page.insert("closed".into(), json!(closed));
         first_page.insert("closed_total".into(), json!(closed_total));
+        self.crowded_release_holds(&mut first_page)?;
         structured(Self::listing_page(entries, page, every_page, first_page))
+    }
+
+    /// How many crowded release holds page 0 of a whole-board listing names.
+    const CROWDED_HOLD_ENTRIES: usize = 10;
+
+    /// ADR 0296: what three or more parked tasks of one repository wait for,
+    /// with how long the oldest has waited, so a hold that has become a
+    /// repository's queue is seen before it reaches twelve tasks.
+    fn crowded_release_holds(
+        &self,
+        first_page: &mut serde_json::Map<String, Value>,
+    ) -> Result<(), ApplicationError> {
+        let crowded = self.tasks.store().crowded_release_holds()?;
+        if crowded.is_empty() {
+            return Ok(());
+        }
+        let now = crate::unix_timestamp();
+        let total = crowded.len();
+        let entries = crowded
+            .into_iter()
+            .take(Self::CROWDED_HOLD_ENTRIES)
+            .map(|held| {
+                json!({
+                    "repository": held.repository,
+                    "waits_for": held.waits_for,
+                    "parked_tasks": held.tasks,
+                    "oldest_hold_at": swarm_domain::format_rfc3339_seconds(held.oldest_hold_at),
+                    "oldest_hold_hours": (now - held.oldest_hold_at).max(0) / 3600,
+                })
+            })
+            .collect::<Vec<_>>();
+        first_page.insert(
+            "held_releases_note".into(),
+            json!(format!(
+                "{total} thing(s) each hold the release of {} or more parked tasks in one \
+repository, the most held first{}. Check that every one of them needs it; when they need one step of \
+a task, hold them on its card with swarm_hold_release_for_card.",
+                swarm_persistence::CROWDED_HOLD_TASKS,
+                if total > Self::CROWDED_HOLD_ENTRIES {
+                    format!("; the first {} are listed", Self::CROWDED_HOLD_ENTRIES)
+                } else {
+                    String::new()
+                }
+            )),
+        );
+        first_page.insert("held_releases".into(), json!(entries));
+        Ok(())
     }
 
     /// One page of a task listing: the open-task entries, in board order,
@@ -6997,6 +7076,16 @@ struct ReadTaskHistoryInput {
     limit: Option<usize>,
 }
 
+/// The command card whose run a parked release waits for (ADR 0296).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldReleaseForCardInput {
+    task_id: String,
+    decision_id: String,
+    operation: swarm_domain::PrerequisiteOperation,
+    reason: String,
+}
+
 /// What Queen says a parked release waits until (ADR 0293).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -7815,6 +7904,7 @@ fn queen_tools() -> Vec<Tool> {
         assign_task_tool(),
         task_prerequisite_tool(),
         hold_release_until_tool(),
+        hold_release_for_card_tool(),
         task_read_link_tool(),
         set_task_must_not_touch_tool(),
         task_decision_link_tool(),
@@ -8188,6 +8278,20 @@ fn hold_release_until_tool() -> Tool {
             "held_until":{"type":["string","null"],"description":"A UTC time such as 2026-12-22T05:00:00Z. null takes the date back."},
             "reason":{"type":"string","minLength":1,"maxLength":2048,"description":"Who set the date, such as decision <full id>, or why the release waits for it. The notice quotes it."}
         }, "required":["task_id","held_until","reason"],"additionalProperties":false}),
+        false,
+    )
+}
+
+fn hold_release_for_card_tool() -> Tool {
+    tool(
+        "swarm_hold_release_for_card",
+        "Queen only: say that the release of a task in Awaiting release waits for one command card to run, not for all of the card's task, or take that back with operation remove. Use it when the release needs one step of a task, such as a migration a card releases, and the task's last step comes later. It replaces a hold on the card's own task. The hold ends when the card's command has run, Swarm has seen the run over, and the worker that ran it has noted or moved its task since: that read-back is quoted to whoever releases the work, because Swarm cannot tell whether the command did what it was for. It also ends, as not arrived, when the card is withdrawn, answered without its command, or its task is abandoned; when its task completes it ends as arrived. Like a task hold, it ranks the card's task by what it holds up and nobody is asked why the work has not shipped meanwhile. Your go still releases the work. The answer leaves out the task's description and blocker note.",
+        &json!({"type":"object", "properties": {
+            "task_id":{"type":"string","format":"uuid","description":"The parked task whose release waits."},
+            "decision_id":{"type":"string","format":"uuid","description":"The command card, pending or granted and not yet run."},
+            "operation":{"type":"string","enum":["add","remove"]},
+            "reason":{"type":"string","minLength":1,"maxLength":2048,"description":"What the release needs from the card's run. It goes on the task's history."}
+        }, "required":["task_id","decision_id","operation","reason"],"additionalProperties":false}),
         false,
     )
 }
@@ -11248,6 +11352,8 @@ prefix"
         bridge: AgentBridge,
         store: TaskStore,
         queen: String,
+        worker: WorkerId,
+        session: swarm_domain::WorkerSessionId,
         swap: TaskId,
         fix: TaskId,
         strings: TaskId,
@@ -11277,6 +11383,8 @@ prefix"
                 queen: bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap()),
                 bridge,
                 store,
+                worker: worker_id,
+                session,
                 swap,
                 fix,
                 strings,
@@ -11477,6 +11585,104 @@ prefix"
         );
     }
 
+    /// ADR 0296: Queen holds parked work on one command card's run rather
+    /// than on the card's whole task, and takes it back. At three parked tasks
+    /// of one repository waiting for the card, her board listing says so.
+    #[tokio::test]
+    async fn queen_holds_a_parked_release_on_one_cards_run() {
+        let held = HeldRelease::new();
+        let third = held
+            .store
+            .create_task("A third fix", "/workspace/petal")
+            .unwrap()
+            .id;
+        held.store.transition_task(third, TaskState::Ready).unwrap();
+        held.store.assign_task(third, held.session).unwrap();
+        held.store
+            .transition_task(third, TaskState::Active)
+            .unwrap();
+        held.store
+            .transition_task(third, TaskState::Review)
+            .unwrap();
+        for task in [held.swap, held.fix, third] {
+            let parked = held.park(task, &json!({"note": "Merged."})).await;
+            assert_ne!(parked["result"]["isError"], true, "{parked}");
+        }
+        let card = held
+            .store
+            .create_decision_request(&swarm_persistence::NewDecisionRequest {
+                requesting_worker_id: held.worker,
+                task_id: Some(held.strings),
+                kind: DecisionRequestKind::Approval,
+                urgency: DecisionUrgency::Normal,
+                title: "Release the strings",
+                summary: "One release.",
+                reason: "It writes production.",
+                risk: "",
+                evidence: "",
+                suggested_action: "",
+                allowed_actions: &[],
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: Some("bash scripts/release.sh"),
+                requested_script: None,
+            })
+            .unwrap()
+            .id;
+        let call = |task: TaskId, operation: &str| {
+            let bridge = held.bridge.clone();
+            let queen = held.queen.clone();
+            let arguments = json!({
+                "task_id": task, "decision_id": card, "operation": operation,
+                "reason": "the strings ship with it",
+            });
+            async move {
+                call_review_test_tool(bridge, &queen, "swarm_hold_release_for_card", arguments)
+                    .await
+            }
+        };
+        for task in [held.swap, held.fix, third] {
+            let given = call(task, "add").await;
+            assert_eq!(
+                given["result"]["structuredContent"]["changed"], true,
+                "{given}"
+            );
+        }
+        let again = call(held.swap, "add").await;
+        assert_eq!(
+            again["result"]["structuredContent"]["changed"], false,
+            "{again}"
+        );
+
+        let bridge = held.bridge.clone();
+        let listed =
+            call_review_test_tool(bridge, &held.queen, "swarm_list_tasks", json!({})).await;
+        let crowded = &listed["result"]["structuredContent"]["held_releases"];
+        assert_eq!(crowded[0]["repository"], "petal", "{listed}");
+        assert_eq!(crowded[0]["parked_tasks"], 3, "{listed}");
+        assert_eq!(
+            crowded[0]["waits_for"],
+            format!("card \"Release the strings\" ({card})"),
+            "{listed}"
+        );
+
+        let taken = call(held.swap, "remove").await;
+        assert_eq!(
+            taken["result"]["structuredContent"]["changed"], true,
+            "{taken}"
+        );
+        let bridge = held.bridge.clone();
+        let listed =
+            call_review_test_tool(bridge, &held.queen, "swarm_list_tasks", json!({})).await;
+        assert!(
+            listed["result"]["structuredContent"]
+                .get("held_releases")
+                .is_none(),
+            "two waiting is a sibling shipping after another: {listed}"
+        );
+    }
+
     /// Tools Queen holds and a worker must never see. Recording work is not on
     /// this list: a worker files drafts, and only Queen routes them.
     const QUEEN_ONLY_TOOLS: &[&str] = &[
@@ -11506,6 +11712,7 @@ prefix"
         "swarm_list_jira_projects",
         "swarm_set_task_prerequisite",
         "swarm_hold_release_until",
+        "swarm_hold_release_for_card",
         // Posting a drafted reply without the operator is Queen's, and only
         // while they let her (ADR 0258).
         "swarm_list_ticket_replies",
