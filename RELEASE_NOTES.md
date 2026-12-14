@@ -19,9 +19,18 @@ else the release carries.
 
 ## Next release
 
-It has two database updates, and the backup before the update is automatic.
-They add the table of workers Queen or the operator put to sleep (schema 270)
-and the table of releases waiting for one card's run (schema 271).
+## 1.36.0
+
+Queen can hold finished work for one command card's run instead of the whole
+task the card belongs to, and a worker Queen or you put to sleep stays asleep
+until one of you wakes it.
+
+The worker engine build and engine protocol 19 are unchanged: install with
+`swarm-package update`, and running workers are not restarted.
+
+This release has two database updates, and the backup before the update is
+automatic. They add the table of workers Queen or you put to sleep (schema
+270) and the table of releases waiting for one card's run (schema 271).
 
 ### New features
 
