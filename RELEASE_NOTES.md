@@ -39,6 +39,9 @@ else the release carries.
 - When a task comes back because its card was settled, its history now says who
   settled it. It used to say you had answered even when Queen granted the card
   or the card was withdrawn.
+- When a blocked task comes back because a task it waited on was taken off its
+  list, its history now names that task as removed, not finished. It used to
+  say every task it waited on was complete.
 
 ## 1.36.0
 
