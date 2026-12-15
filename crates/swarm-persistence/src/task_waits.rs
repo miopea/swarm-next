@@ -380,6 +380,45 @@ macro_rules! pending_decision_holds {
 }
 pub(crate) use pending_decision_holds;
 
+/// Whether Queen has since asked the worker of the returned review aliased
+/// `$returned` something newer on its task that needs an answer, not
+/// withdrawn, and the worker has written to her after it (ADR 0297). She moved
+/// past her hand-back when she asked again, and the worker answered what she
+/// asked last, so the hand-back no longer holds the task.
+///
+/// Until the worker writes, the hand-back holds as before: the worker owes
+/// her either way, and nothing settles on the worker's silence.
+///
+/// ⚠️ A HAND-BACK SHE HAD MOVED PAST HELD MERGED WORK FOR HOURS. She handed a
+/// review back, then sent a GO, and the worker answered the GO without naming
+/// the hand-back. On 2026-12-15 five Reviews sat as the worker's move that
+/// way, off her list, and three already merged were refused Awaiting release
+/// on every pass. In the week before, 11 of 289 hand-backs were held so, 8 of
+/// them never answered by name.
+macro_rules! returned_review_replaced {
+    ($returned:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM task_messages newer
+                 WHERE newer.task_id = ",
+            $returned,
+            ".task_id AND newer.needs_answer = 1
+                   AND newer.recipient_worker_id = ",
+            $returned,
+            ".request_worker_id AND newer.id > ",
+            $returned,
+            ".request_message_id
+                   AND (SELECT newer_delivery.state FROM task_message_deliveries newer_delivery
+                        WHERE newer_delivery.message_id = newer.id)
+                       IN ('queued','dispatching','delivered','uncertain')
+                   AND EXISTS (SELECT 1 FROM task_messages answer
+                       WHERE answer.task_id = newer.task_id AND answer.sender = 'worker'
+                         AND answer.sender_worker_id = newer.recipient_worker_id
+                         AND answer.id > newer.id))"
+        )
+    };
+}
+pub(crate) use returned_review_replaced;
+
 /// Whether the worker on the Review task aliased `$task` owes an answer to a
 /// review Queen handed back. The debt is the worker's, and the stalled-work
 /// alarm follows its silence, so Queen is not woken for the task meanwhile.
@@ -395,7 +434,9 @@ macro_rules! returned_review_owed {
                    AND returned.request_message_id IS NOT NULL
                    AND returned.request_worker_id = ",
             $task,
-            ".assigned_worker_id)"
+            ".assigned_worker_id AND NOT ",
+            $crate::task_waits::returned_review_replaced!("returned"),
+            ")"
         )
     };
 }
@@ -483,7 +524,9 @@ macro_rules! review_owed_message {
             ".id AND returned.answered_at IS NULL
                    AND returned.request_worker_id = ",
             $task,
-            ".assigned_worker_id), ",
+            ".assigned_worker_id AND NOT ",
+            $crate::task_waits::returned_review_replaced!("returned"),
+            "), ",
             $crate::task_waits::unanswered_queen_message!($task),
             ")"
         )

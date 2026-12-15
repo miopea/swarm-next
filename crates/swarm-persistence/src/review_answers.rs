@@ -42,11 +42,16 @@ pub(super) fn ensure_no_pending_request(
     task_id: TaskId,
 ) -> Result<(), TaskStoreError> {
     let pending: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_returned_reviews r
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM task_returned_reviews r
          JOIN tasks t ON t.id = r.task_id
          WHERE r.task_id = ?1 AND t.state = 'review'
            AND r.answered_at IS NULL AND r.request_message_id IS NOT NULL
-           AND r.request_worker_id = t.assigned_worker_id)",
+           AND r.request_worker_id = t.assigned_worker_id
+           AND NOT ",
+            crate::task_waits::returned_review_replaced!("r"),
+            ")"
+        ),
         [task_id.to_string()],
         |row| row.get(0),
     )?;
@@ -480,6 +485,62 @@ mod tests {
         store
             .message_queen_from_worker(task, worker, "development", Some(&next.id), 107)
             .unwrap();
+    }
+
+    /// ADR 0297: once the worker answers the newer question Queen asked after
+    /// her hand-back, the settle sweep no longer waits on the hand-back.
+    #[test]
+    fn settlement_does_not_wait_on_a_hand_back_her_newer_question_replaced() {
+        let (store, task, worker, request) = fixture();
+        let session = WorkerSessionId::new();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .cast_signed();
+        store
+            .record_task_commits(
+                task,
+                "/workspace",
+                swarm_domain::CommitRepositoryState::Read,
+                &[],
+                now,
+            )
+            .unwrap();
+        store
+            .mark_task_message_delivered(&request, session, now)
+            .unwrap();
+        let go = store
+            .send_queen_worker_message(
+                task,
+                worker,
+                WorkerMessagePurpose::AssignedTask,
+                "GO to close it.",
+                Some(true),
+                now + 1,
+            )
+            .unwrap();
+        store
+            .mark_task_message_delivered(&go.id, session, now + 2)
+            .unwrap();
+        assert!(
+            store
+                .settle_reviewed_work_without_deployment_page(now + 3, None)
+                .unwrap()
+                .closed
+                .is_empty(),
+            "the worker still owes her GO"
+        );
+        store
+            .message_queen_from_worker(task, worker, "Nothing left to do.", None, now + 4)
+            .unwrap();
+        assert_eq!(
+            store
+                .settle_reviewed_work_without_deployment_page(now + 5, None)
+                .unwrap()
+                .closed,
+            vec![task]
+        );
     }
 
     /// ADR 0292: only the open request is delivered as one a `reply_to` can

@@ -246,8 +246,8 @@ impl TaskStore {
 #[cfg(test)]
 mod tests {
     use swarm_domain::{
-        CommitRepositoryState, CommitVerdict, ProviderKind, TaskCommit, TaskId, TaskState,
-        WorkerSessionId,
+        CommitRepositoryState, CommitVerdict, NextMoveOwner, ProviderKind, TaskCommit, TaskId,
+        TaskState, WorkerMessagePurpose, WorkerSessionId,
     };
 
     use super::{ReviewLanding, ReviewMerge};
@@ -485,5 +485,84 @@ mod tests {
         assert_eq!(held, ReviewMerge::Unchanged);
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Review);
         assert_eq!(read_ids(&store), [task]);
+    }
+
+    /// ADR 0297: Queen handed the review back, then sent a GO that needs an
+    /// answer, and the worker answered the GO without naming the hand-back.
+    /// Her GO replaced the hand-back, so the move is hers again and the merge
+    /// moves the work on.
+    #[test]
+    fn a_hand_back_her_go_replaced_does_not_hold_merged_work() {
+        let (store, task) = in_review(&[commit(CODE, "crates/app/src/export.rs", Some(false))]);
+        let worker = store.get_task(task).unwrap().assigned_worker_id.unwrap();
+        let session = WorkerSessionId::new();
+        // Her question counts from the task's last entry to Review, which
+        // the fixture stamps with the clock.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .cast_signed();
+        let merge = |store: &TaskStore| {
+            store
+                .record_review_merge(
+                    task,
+                    &[CODE.to_owned()],
+                    ReviewLanding::Merged,
+                    "refs/remotes/origin/main",
+                )
+                .unwrap()
+        };
+        let hand_back = store
+            .return_review_to_worker(task, "Hold the merge until the release.", now + 100)
+            .unwrap();
+        store
+            .mark_task_message_delivered(&hand_back.id, session, now + 101)
+            .unwrap();
+        store
+            .message_queen_from_worker(task, worker, "Holding, as asked.", None, now + 200)
+            .unwrap();
+        assert_eq!(
+            store.get_task(task).unwrap().next_move_owner,
+            NextMoveOwner::Worker,
+            "a message that names nothing does not answer her hand-back"
+        );
+        assert_eq!(merge(&store), ReviewMerge::Unchanged);
+
+        let go = store
+            .send_queen_worker_message(
+                task,
+                worker,
+                WorkerMessagePurpose::AssignedTask,
+                "GO for PR #12.",
+                Some(true),
+                now + 300,
+            )
+            .unwrap();
+        store
+            .mark_task_message_delivered(&go.id, session, now + 301)
+            .unwrap();
+        assert_eq!(
+            store.get_task(task).unwrap().next_move_owner,
+            NextMoveOwner::Worker,
+            "it owes the GO"
+        );
+        assert_eq!(
+            merge(&store),
+            ReviewMerge::Unchanged,
+            "nothing settles on the worker's silence"
+        );
+
+        store
+            .message_queen_from_worker(task, worker, "PR #12 merged.", None, now + 400)
+            .unwrap();
+        let answered = store.get_task(task).unwrap();
+        assert_eq!(answered.next_move_owner, NextMoveOwner::Queen);
+        assert!(answered.review_request_id.is_none(), "the GO replaced it");
+        assert_eq!(merge(&store), ReviewMerge::Parked);
+        assert_eq!(
+            store.get_task(task).unwrap().state,
+            TaskState::AwaitingRelease
+        );
     }
 }

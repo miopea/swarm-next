@@ -3809,6 +3809,9 @@ impl TaskStore {
                        WHERE r.task_id = task.id AND r.answered_at IS NULL
                          AND r.request_message_id IS NOT NULL
                          AND r.request_worker_id = task.assigned_worker_id
+                         AND NOT ",
+                crate::task_waits::returned_review_replaced!("r"),
+                "
                    )
                    -- Closing now would cancel a message to the worker
                    -- unread (ADR 0150). The next pass looks again.

@@ -2902,6 +2902,7 @@ impl TaskStore {
               ON review_request.task_id = t.id AND t.state = 'review'
               AND review_request.answered_at IS NULL
               AND review_request.request_worker_id = t.assigned_worker_id
+              AND NOT ", crate::task_waits::returned_review_replaced!("review_request"), "
             LEFT JOIN task_messages review_message
               ON review_message.id = review_request.request_message_id
 ");
