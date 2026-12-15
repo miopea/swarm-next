@@ -36,6 +36,36 @@ fn second_opinion_asked(
     )?)
 }
 
+/// Whether a `reply_to` naming something other than the open request goes as
+/// an ordinary message (ADR 0299). It must name one of Queen's messages to
+/// this worker on this task, and no returned-review request may be open for
+/// the worker there. With one open, the worker may have meant it and named the
+/// wrong message, so the refusal stands.
+fn names_no_open_request(
+    tx: &rusqlite::Transaction<'_>,
+    task_id: TaskId,
+    worker_id: WorkerId,
+    reply_to: &str,
+) -> Result<bool, TaskStoreError> {
+    Ok(tx.query_row(
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM task_messages m
+             WHERE m.id = ?3 AND m.task_id = ?1 AND m.sender = 'queen'
+               AND m.recipient = 'worker' AND m.recipient_worker_id = ?2)
+         AND NOT EXISTS(SELECT 1 FROM task_returned_reviews r
+             JOIN tasks t ON t.id = r.task_id
+             WHERE r.task_id = ?1 AND t.state = 'review'
+               AND r.answered_at IS NULL AND r.request_message_id IS NOT NULL
+               AND r.request_worker_id = ?2
+               AND NOT ",
+            crate::task_waits::returned_review_replaced!("r"),
+            ")"
+        ),
+        params![task_id.to_string(), worker_id.to_string(), reply_to],
+        |row| row.get(0),
+    )?)
+}
+
 /// Fence automatic no-deployment settlement against an unanswered current request.
 pub(super) fn ensure_no_pending_request(
     tx: &rusqlite::Transaction<'_>,
@@ -168,9 +198,15 @@ impl TaskStore {
     /// Saves a scoped worker message and explicitly correlated review answer,
     /// or the managed Scout's answer to a second opinion Queen asked of it.
     ///
+    /// A `reply_to` naming one of Queen's other messages to the worker on this
+    /// task, while no request is open for it there, goes as an ordinary message
+    /// and answers no request (ADR 0299).
+    ///
     /// # Errors
-    /// Refuses other workers, stale/conflicting reply identities, invalid text,
-    /// and persistence failures. No partial answer is committed.
+    /// Refuses other workers, a reply identity that is not Queen's message to
+    /// this worker, one named while another request is open, a conflicting
+    /// answer, invalid text, and persistence failures. No partial answer is
+    /// committed.
     pub fn message_queen_from_worker(
         &self,
         task_id: TaskId,
@@ -221,6 +257,7 @@ impl TaskStore {
             tx.commit()?;
             return Ok(message);
         }
+        let mut reply_to = reply_to;
         if let Some(request_id) = reply_to {
             let marker: Option<(Option<String>, Option<i64>)> = tx
                 .query_row(
@@ -230,22 +267,26 @@ impl TaskStore {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            let Some((answer_id, answered_at)) = marker else {
-                return Err(TaskStoreError::InvalidReviewReply);
-            };
-            if let Some(answer_id) = answer_id {
-                let sql = format!(
-                    "SELECT {} FROM task_messages m WHERE m.id = ?1",
-                    crate::messages::MESSAGE_COLUMNS
-                );
-                let saved = tx.query_row(&sql, [answer_id], crate::messages::message_from_row)?;
-                if saved.body != body.trim() {
-                    return Err(TaskStoreError::InvalidReviewReply);
+            match marker {
+                Some((Some(answer_id), _)) => {
+                    let sql = format!(
+                        "SELECT {} FROM task_messages m WHERE m.id = ?1",
+                        crate::messages::MESSAGE_COLUMNS
+                    );
+                    let saved =
+                        tx.query_row(&sql, [answer_id], crate::messages::message_from_row)?;
+                    if saved.body != body.trim() {
+                        return Err(TaskStoreError::InvalidReviewReply);
+                    }
+                    return Ok(saved);
                 }
-                return Ok(saved);
-            }
-            if state != "review" || answered_at.is_some() {
-                return Err(TaskStoreError::InvalidReviewReply);
+                Some((None, None)) if state == "review" => {}
+                // A GO, or a request the task has left behind, could only be
+                // answered by sending the same words again without the id.
+                _ if names_no_open_request(&tx, task_id, worker_id, request_id)? => {
+                    reply_to = None;
+                }
+                _ => return Err(TaskStoreError::InvalidReviewReply),
             }
         }
         if reply_to.is_some() {
@@ -579,11 +620,111 @@ mod tests {
                 .all(|(id, open)| id == &go.id || !open),
             "an answered request is no longer open"
         );
+        let merged = store
+            .message_queen_from_worker(task, worker, "Merged.", Some(&go.id), 103)
+            .expect("ADR 0299: a GO named as reply_to goes as an ordinary message");
+        assert_ne!(
+            store
+                .returned_review_request(task)
+                .unwrap()
+                .unwrap()
+                .answer_message_id
+                .as_deref(),
+            Some(merged.id.as_str()),
+            "the GO is not a request, so naming it answers none"
+        );
+    }
+
+    /// ADR 0299: a `reply_to` that names no open request goes as an ordinary
+    /// message. These are the two refusals a Check of ADR 0292 found: a
+    /// hand-back named after its worker had moved the task out of Review, and
+    /// a GO named on a task never handed back. While a hand-back is open,
+    /// naming another message stays refused: the worker may have meant it.
+    ///
+    /// ABLATION: refuse every `reply_to` that is not the open request and the
+    /// two late answers fail; drop the open-request condition and the first
+    /// assertion fails.
+    #[test]
+    fn a_reply_to_that_names_no_open_request_goes_as_an_ordinary_message() {
+        let (store, task, worker, request) = fixture();
+        let go = store
+            .send_queen_worker_message(
+                task,
+                worker,
+                WorkerMessagePurpose::AssignedTask,
+                "GO to merge.",
+                Some(true),
+                101,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                store.message_queen_from_worker(task, worker, "Merged.", Some(&go.id), 102),
+                Err(TaskStoreError::InvalidReviewReply)
+            ),
+            "with the hand-back open, the worker may have meant it"
+        );
+
+        // The worker moves the task on, which supersedes the hand-back.
+        store.transition_task(task, TaskState::Active).unwrap();
+        store.transition_task(task, TaskState::Blocked).unwrap();
+        let late = store
+            .message_queen_from_worker(task, worker, "Blocked.", Some(&request), 103)
+            .unwrap();
+        store
+            .message_queen_from_worker(task, worker, "Merged.", Some(&go.id), 104)
+            .unwrap();
+        let marker = store.returned_review_request(task).unwrap().unwrap();
+        assert_eq!(marker.status, "superseded");
+        assert_eq!(marker.answer_message_id, None);
+        assert_eq!(
+            store
+                .task_messages(task)
+                .unwrap()
+                .into_iter()
+                .map(|message| message.body)
+                .collect::<Vec<_>>(),
+            ["Which SHA?", "GO to merge.", "Blocked.", "Merged."]
+        );
+        assert!(
+            matches!(
+                store.message_queen_from_worker(task, worker, "Mine.", Some(&late.id), 105),
+                Err(TaskStoreError::InvalidReviewReply)
+            ),
+            "only one of Queen's messages to this worker can be named"
+        );
+
+        let never_returned = store.create_task("Merge", "/workspace").unwrap();
+        store
+            .transition_task(never_returned.id, TaskState::Ready)
+            .unwrap();
+        store
+            .assign_task_to_worker(never_returned.id, worker)
+            .unwrap();
+        store
+            .transition_task(never_returned.id, TaskState::Active)
+            .unwrap();
+        store
+            .transition_task(never_returned.id, TaskState::Review)
+            .unwrap();
+        let go = store
+            .send_queen_worker_message(
+                never_returned.id,
+                worker,
+                WorkerMessagePurpose::AssignedTask,
+                "GO to merge.",
+                Some(true),
+                110,
+            )
+            .unwrap();
+        store
+            .message_queen_from_worker(never_returned.id, worker, "Merged.", Some(&go.id), 111)
+            .unwrap();
         assert!(
             store
-                .message_queen_from_worker(task, worker, "Merged.", Some(&go.id), 103)
-                .is_err(),
-            "the GO is not a request a reply_to can name"
+                .returned_review_request(never_returned.id)
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -663,12 +804,20 @@ mod tests {
             store.get_task(task).unwrap().next_move_owner,
             NextMoveOwner::Queen
         );
-        assert!(
-            store
-                .message_queen_from_worker(task, worker, "old answer", Some(&request), 102)
-                .is_err()
+        // ADR 0299: back on the task, the worker's answer naming the old
+        // request goes as an ordinary message and does not revive it.
+        store
+            .message_queen_from_worker(task, worker, "old answer", Some(&request), 102)
+            .unwrap();
+        assert_eq!(
+            store.returned_review_request(task).unwrap().unwrap().status,
+            "superseded"
         );
-        assert_eq!(store.task_messages(task).unwrap().len(), 1);
+        assert_eq!(
+            store.get_task(task).unwrap().next_move_owner,
+            NextMoveOwner::Queen
+        );
+        assert_eq!(store.task_messages(task).unwrap().len(), 2);
     }
 
     #[test]
@@ -696,10 +845,13 @@ mod tests {
                 store.returned_review_request(task).unwrap().unwrap().status,
                 "superseded"
             );
-            assert!(
-                store
-                    .message_queen_from_worker(task, worker, "old answer", Some(&request), 101)
-                    .is_err()
+            store
+                .message_queen_from_worker(task, worker, "old answer", Some(&request), 101)
+                .unwrap();
+            assert_eq!(
+                store.returned_review_request(task).unwrap().unwrap().status,
+                "superseded",
+                "an ordinary message does not resurrect the old request"
             );
             let next = store
                 .return_review_to_worker(task, "Which SHA now?", 102)
@@ -751,10 +903,13 @@ mod tests {
             store.get_task(task).unwrap().next_move_owner,
             NextMoveOwner::Queen
         );
-        assert!(
-            store
-                .message_queen_from_worker(task, worker, "abc123", Some(&request), 101)
-                .is_err()
+        store
+            .message_queen_from_worker(task, worker, "abc123", Some(&request), 101)
+            .unwrap();
+        assert_eq!(
+            store.returned_review_request(task).unwrap().unwrap().status,
+            "legacy_unlinked",
+            "an unlinked request is not answered by naming its message"
         );
         assert!(
             store

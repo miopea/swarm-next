@@ -6,6 +6,8 @@
   was asked: this makes Swarm's delivery text say what ADR 0066 already
   decided.
 - Amends: ADR 0066, the delivery of a returned-review request.
+- Amended by: ADR 0299. Point 3 no longer holds: an answer naming no open
+  request goes as an ordinary message.
 
 ## Context
 

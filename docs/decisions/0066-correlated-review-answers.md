@@ -8,6 +8,9 @@ for a reply_to answer.
 Amended by: ADR 0297. Queen's newer question, once the worker answers it,
 releases the hand-back before it.
 
+Amended by: ADR 0299. A `reply_to` naming one of Queen's other messages to the
+worker, while no request is open for it, goes as an ordinary message.
+
 ## Context
 
 Handing Review work back now commits its request and next-move owner atomically.

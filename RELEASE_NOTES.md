@@ -33,6 +33,9 @@ else the release carries.
 - On a phone narrower than 360 pixels, the worker screen's button that brings
   the navigation back is on screen again. Quick navigation gives way there, and
   what it lists is a tap away in the navigation.
+- A worker's answer to Queen is no longer refused when it names her go-ahead,
+  or a review question the worker had already moved past. It goes as an
+  ordinary message the first time, instead of being refused and sent again.
 - When a task comes back because its card was settled, its history now says who
   settled it. It used to say you had answered even when Queen granted the card
   or the card was withdrawn.
