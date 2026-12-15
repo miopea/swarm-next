@@ -121,3 +121,18 @@ operator's settings nor the worker startup settings have one.
   previous one.
 - The five-hour window was not observed: the account measured has none. Its
   shape comes from Claude's documentation, and the tests cover it.
+
+## Amendment: a phone shows the reading in its System panel (2026-12-15)
+
+The operator, writing from a phone, found nowhere on mobile to see the current
+usage. That was the consequence above: a phone layout hides the sidebar header
+that carries the chip, and a phone has no hover to open the chip's details.
+
+A phone now shows the reading in the panel its System button opens, beside the
+runtime line. It writes out what the chip's details hold: each window's
+percentage, when it resets and how long until then, the signed-in account and
+plan, and how old the reading is. A window at 75% or more is drawn in the
+warning colour, and one at 90% or more in the danger colour, as on the chip.
+The panel reads the clock once a minute, so a window leaves at its reset and
+the reading's age stays current without a new reading. Wider than a phone, the
+panel's copy is hidden and the chip is unchanged.

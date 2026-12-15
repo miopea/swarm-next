@@ -92,6 +92,43 @@ export default function PlanUsageIndicator({ reading }: Props) {
   );
 }
 
+/** How often the phone's summary reads the clock again, so its countdowns and age stay current. */
+const SUMMARY_TICK_MS = 60_000;
+
+/**
+ * The same reading written out for a phone, in its System panel. A phone
+ * hides the sidebar header that carries the chip, and it has no hover to
+ * reveal the chip's details, so here they are shown as text. Nothing is shown
+ * before any worker has read the plan.
+ */
+export function PlanUsageSummary({ reading }: Props) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), SUMMARY_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  const shown = currentWindows(reading, now);
+  if (!reading || shown.length === 0) return null;
+  return (
+    <section className="plan-usage-summary" aria-label="Plan usage">
+      <p className="plan-usage-summary-title">Plan usage</p>
+      {shown.map(({ key, name, window }) => (
+        <p key={key} className="plan-usage-detail" data-level={level(window.used_percent)}>
+          <strong>{name}: {window.used_percent}% used</strong>
+          <span>Resets {resetTime(window.resets_at, now)} · {untilReset(window.resets_at, now)}</span>
+        </p>
+      ))}
+      {reading.account || reading.plan ? (
+        <p className="plan-usage-detail">
+          <strong>Signed in{reading.account ? ` as ${reading.account}` : ""}</strong>
+          {reading.plan ? <span>{reading.plan} plan</span> : null}
+        </p>
+      ) : null}
+      <p className="plan-usage-age">Updated {age(reading.read_at, now)}</p>
+    </section>
+  );
+}
+
 /** The windows to show at `now`: the week first, and a window past its reset never. */
 export function currentWindows(reading: PlanReading | null | undefined, now: number): Shown[] {
   if (!reading) return [];

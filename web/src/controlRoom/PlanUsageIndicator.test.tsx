@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { normalizePlanUsage, type PlanReading } from "../api/usage";
-import PlanUsageIndicator, { age, currentWindows, untilReset } from "./PlanUsageIndicator";
+import PlanUsageIndicator, { PlanUsageSummary, age, currentWindows, untilReset } from "./PlanUsageIndicator";
 
 const NOW = Date.UTC(2026, 11, 8, 22, 0, 0);
 const seconds = (milliseconds: number) => Math.floor(milliseconds / 1000);
@@ -120,4 +120,39 @@ test("the reader keeps only what the header can draw", () => {
     seven_day: { used_percent: 18, resets_at: 10 },
     plan: "Ultra",
   });
+});
+
+/**
+ * A phone hides the header that carries the chip, and it has no hover, so its
+ * System panel writes the reading out. Operator, emailed from a phone: there
+ * was nowhere on mobile to see the current usage.
+ */
+test("the phone summary writes out each window, its reset, the account and the reading's age", () => {
+  render(<PlanUsageSummary reading={{ ...weekOnly, five_hour: { used_percent: 91, resets_at: seconds(NOW) + 7800 } }} />);
+  const summary = screen.getByRole("region", { name: "Plan usage" });
+  expect(summary).toHaveTextContent("Weekly limit: 19% used");
+  expect(summary).toHaveTextContent("in 6 d 1 h");
+  expect(summary).toHaveTextContent("5-hour limit: 91% used");
+  expect(summary).toHaveTextContent("in 2 h 10 min");
+  expect(summary).toHaveTextContent("Signed in as operator@example.com");
+  expect(summary).toHaveTextContent("Ultra plan");
+  expect(summary).toHaveTextContent("Updated 3 min ago");
+  const details = summary.querySelectorAll(".plan-usage-detail[data-level]");
+  expect(details[0]).toHaveAttribute("data-level", "normal");
+  expect(details[1]).toHaveAttribute("data-level", "high");
+});
+
+test("the phone summary keeps its clock: a spent window leaves and the age grows without a new reading", () => {
+  render(<PlanUsageSummary reading={{ ...weekOnly, five_hour: { used_percent: 91, resets_at: seconds(NOW) + 90 } }} />);
+  const summary = screen.getByRole("region", { name: "Plan usage" });
+  expect(summary).toHaveTextContent("5-hour limit");
+  act(() => { vi.advanceTimersByTime(2 * 60_000); });
+  expect(summary).not.toHaveTextContent("5-hour limit");
+  expect(summary).toHaveTextContent("Weekly limit: 19% used");
+  expect(summary).toHaveTextContent("Updated 5 min ago");
+});
+
+test("the phone summary shows nothing before any worker has read the plan", () => {
+  const { container } = render(<PlanUsageSummary reading={null} />);
+  expect(container).toBeEmptyDOMElement();
 });

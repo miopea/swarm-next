@@ -2461,6 +2461,40 @@ test("the phone navigation chevron points the way the navigation will move", asy
 });
 
 /**
+ * Operator, emailed from a phone: "Needs you" was not obvious without dropping
+ * the menu down. On the terminal screen the navigation starts tucked, and its
+ * count went with it, so the button that brings it back carries the count, in
+ * words for a screen reader and on its corner for the eye. Shown, the
+ * navigation's own Needs you carries it, so the button stops.
+ */
+test("the tucked phone navigation button carries Needs you's count", async () => {
+  window.sessionStorage.setItem("swarm-next.surface.v1", "workers");
+  const daisySession = "019fedfc-1c30-70e1-a5e2-9a3c94268082";
+  const base = bootFetch();
+  vi.stubGlobal("fetch", vi.fn((input: string | URL | Request) => {
+    const url = String(input);
+    if (url === "/health") return Promise.resolve(ok({ status: "degraded", version: "0.1.0", database_recovery_required: true }));
+    if (url === "/api/v1/workers") return Promise.resolve(ok([
+      { id: "daisy", hive_id: "hive-1", name: "Daisy", role: "worker", provider: "claude_code", workspace: "/daisy", autostart: false, position: 0, active_session_id: daisySession, running: true, attention_state: "resting", created_at: 1, updated_at: 1 },
+    ]));
+    if (url === "/api/v1/terminal/sessions") return Promise.resolve(ok({ type: "sessions", sessions: [{ session_id: daisySession, running: true }] }));
+    return base(input);
+  }));
+
+  render(<App />);
+
+  const tucked = await screen.findByRole("button", { name: "Show navigation, 1 waiting for you" });
+  expect(tucked).toHaveAttribute("aria-expanded", "false");
+  expect(tucked.querySelector(".nav-menu-waiting")).toHaveTextContent("1");
+
+  fireEvent.click(tucked);
+
+  const shown = await screen.findByRole("button", { name: "Hide navigation" });
+  expect(shown.querySelector(".nav-menu-waiting")).toBeNull();
+  expect(screen.getByRole("button", { name: /Needs you 1 waiting for you/ })).toBeInTheDocument();
+});
+
+/**
  * ⚠️ THE ONE DEVICE BRANCH, EXERCISED BOTH WAYS.
  *
  * A grep for device conditionals across this app — ontouchstart, matchMedia,

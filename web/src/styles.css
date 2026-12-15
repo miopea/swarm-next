@@ -242,6 +242,13 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .plan-usage-detail { display: grid; gap: 2px; }
 .plan-usage-detail strong { font-weight: 600; overflow-wrap: anywhere; }
 .plan-usage-detail span, .plan-usage-age { color: var(--muted); }
+/* The phone's copy, in its System panel. Wider, the chip beside the heading
+   carries the same reading, so this stays out of the way. */
+.plan-usage-summary { display: none; }
+.plan-usage-summary p { margin: 0; }
+.plan-usage-summary-title { color: var(--muted); font-size: .66rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.plan-usage-summary .plan-usage-detail[data-level="raised"] strong { color: var(--warn-strong); }
+.plan-usage-summary .plan-usage-detail[data-level="high"] strong { color: var(--bad-strong); }
 
 .surface-nav { display: grid; gap: 5px; padding-bottom: 17px; border-bottom: 1px solid var(--line); }
 /* Detaching sits beside the surface it detaches, in the list of surfaces. The
@@ -738,6 +745,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 /* Phone-only, and only on the terminal screen. A desktop shows the navigation
    permanently, so a control to reveal it would reveal something already there. */
 .header-actions .nav-menu-button { display: none; }
+.header-actions .nav-menu-button { position: relative; }
+/* Needs you's count, on the button that hides it: the same badge, on the corner. */
+.nav-menu-waiting { position: absolute; top: -7px; right: -2px; display: grid; min-width: 19px; height: 19px; padding: 0 4px; place-items: center; border-radius: 7px; color: var(--on-accent); background: var(--attention-badge); box-shadow: 0 0 0 1px var(--attention-badge-ring); font-size: .63rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+@media (forced-colors: active) { .nav-menu-waiting { outline: 2px solid currentColor; outline-offset: 1px; } }
 /* Nothing here shrinks. Letting the row squeeze took the icon buttons from
    44px to 15px wide — untappable, and a worse defect than the crowding it was
    meant to relieve. Room comes from carrying less, not from crushing what is
@@ -2760,6 +2771,9 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .rail-footer:has(.machine-pressure):not(.mobile-open) { display: flex; flex-direction: row; padding: 8px 12px; border-top: 0; }
   .rail-footer:has(.machine-pressure):not(.mobile-open) > *:not(.machine-pressure) { display: none; }
   .surface-nav .mobile-runtime-toggle { display: flex; }
+  /* The plan's usage, which a phone shows nowhere else: the header that holds
+     the chip is hidden at this width. */
+  .rail-footer .plan-usage-summary { display: grid; gap: 6px; width: 100%; font-size: .72rem; line-height: 1.35; }
   .rail-footer.mobile-open { display: flex; flex-wrap: nowrap; max-height: 40dvh; overflow-y: auto; padding-bottom: 10px; }
   .rail-footer.mobile-open > * { flex-shrink: 0; max-width: 100%; }
   /* A phone cannot usefully open a second window, so detaching is not offered

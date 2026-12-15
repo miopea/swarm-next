@@ -19,8 +19,17 @@ else the release carries.
 
 ## Next release
 
+### New features
+
+- On a phone, the System panel now shows your plan's usage: each limit's
+  percentage, when it resets, the signed-in account, and how old the reading
+  is. A phone hides the header where the usage sits on a computer.
+
 ### Fixes
 
+- On a phone's worker screen, the button that brings the navigation back now
+  shows how many things are waiting for you, so Needs you is visible without
+  opening the menu first.
 - When a task comes back because its card was settled, its history now says who
   settled it. It used to say you had answered even when Queen granted the card
   or the card was withdrawn.
