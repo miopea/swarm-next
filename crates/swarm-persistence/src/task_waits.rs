@@ -1443,9 +1443,7 @@ impl TaskStore {
                 continue;
             }
             let note = match kind.as_str() {
-                "task" => {
-                    "Came back by itself: every task it was waiting on is complete.".to_owned()
-                }
+                "task" => self.task_wait_note(id)?,
                 "decision" => self.settled_decisions(id)?.note(),
                 "operator_action" if answer.is_some() => {
                     format!("Came back by itself: {operator_move}. Go on from their answer.")
@@ -1547,6 +1545,56 @@ impl TaskStore {
             Err(TaskStoreError::Sql(error)) => Err(TaskStoreError::Sql(error)),
             Ok(_) | Err(_) => Ok(()),
         }
+    }
+
+    /// Why a wait on tasks is over. Every prerequisite left has finished, but
+    /// one removed during the block did not: it is named, since "every task it
+    /// was waiting on is complete" would be false for it.
+    fn task_wait_note(&self, id: TaskId) -> Result<String, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(&format!(
+            "SELECT removed.id, removed.title
+             FROM tasks t
+             JOIN task_activity line ON line.task_id = t.id AND line.kind = 'noted'
+               AND line.sequence > {BLOCK_ENTRY}
+               AND line.note LIKE '{REMOVED} %'
+             JOIN tasks removed
+               ON removed.id = substr(line.note, length('{REMOVED} ') + 1, 36)
+             WHERE t.id = ?1
+               AND NOT EXISTS(SELECT 1 FROM task_prerequisites p
+                   WHERE p.task_id = t.id AND p.prerequisite_id = removed.id)
+             GROUP BY removed.id
+             ORDER BY min(line.sequence)",
+            REMOVED = crate::task_prerequisites::REMOVED_LINE,
+        ))?;
+        let removed = statement
+            .query_map([id.to_string()], |row| {
+                let id: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let mut short: String = title.chars().take(80).collect();
+                if short.len() < title.len() {
+                    short.push('…');
+                }
+                Ok(format!("\"{short}\" ({id})"))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if removed.is_empty() {
+            return Ok("Came back by itself: every task it was waiting on is complete.".to_owned());
+        }
+        let kept: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_prerequisites WHERE task_id = ?1)",
+            [id.to_string()],
+            |row| row.get(0),
+        )?;
+        let lead = if kept {
+            "every task it still waited on is complete"
+        } else {
+            "nothing is left to wait on"
+        };
+        Ok(format!(
+            "Came back by itself: {lead}. Removed from what it waited on, not finished: {}.",
+            removed.join(", ")
+        ))
     }
 
     /// How the decisions holding a blocked task were settled since it blocked.
@@ -2855,6 +2903,136 @@ mod tests {
             [task]
         );
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
+        assert_eq!(
+            come_back_note(&store, task),
+            "Came back by itself: every task it was waiting on is complete."
+        );
+    }
+
+    /// The note a task came back with: its last move out of Blocked.
+    fn come_back_note(store: &TaskStore, task: TaskId) -> String {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1
+                   AND kind = 'state_changed' AND from_state = 'blocked'
+                 ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A wait whose prerequisite was removed, not finished, comes back saying
+    /// so. On 2026-12-15 a worker removed its task's only prerequisite to name
+    /// a narrower wait, and the task came back reading "every task it was
+    /// waiting on is complete" while that task was still Blocked.
+    ///
+    /// ABLATION: write the old note for every wait on tasks and the first
+    /// case fails; drop the "not put back" condition and the second does.
+    #[test]
+    fn a_wait_whose_prerequisite_was_removed_says_it_was_removed() {
+        let (store, task) = active_task("Open the cache PR");
+        let finished = store.create_task("Merge the fix", "/workspace").unwrap();
+        let upgrade = store
+            .create_task("Upgrade production PostgreSQL", "/workspace")
+            .unwrap();
+        for upstream in [finished.id, upgrade.id] {
+            store.transition_task(upstream, TaskState::Ready).unwrap();
+            store
+                .add_task_prerequisite(
+                    task,
+                    upstream,
+                    "after both",
+                    &TaskActivityActor::operator(),
+                    1,
+                )
+                .unwrap();
+        }
+        store
+            .transition_task_with_note(task, TaskState::Blocked, "Waiting for both.")
+            .unwrap();
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            store.transition_task(finished.id, state).unwrap();
+        }
+        store
+            .remove_task_prerequisite(
+                task,
+                upgrade.id,
+                "Broader than the real wait.",
+                &TaskActivityActor::operator(),
+                2,
+            )
+            .unwrap();
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap().resumed,
+            [task]
+        );
+        assert_eq!(
+            come_back_note(&store, task),
+            format!(
+                "Came back by itself: every task it still waited on is complete. Removed from \
+                 what it waited on, not finished: \"Upgrade production PostgreSQL\" ({}).",
+                upgrade.id
+            )
+        );
+
+        // Removed and put back before the block ended, it is waited on again.
+        let (store, task) = active_task("Open the cache PR");
+        let upgrade = store
+            .create_task("Upgrade production PostgreSQL", "/workspace")
+            .unwrap();
+        store.transition_task(upgrade.id, TaskState::Ready).unwrap();
+        let operator = TaskActivityActor::operator();
+        store
+            .add_task_prerequisite(task, upgrade.id, "after it", &operator, 1)
+            .unwrap();
+        store
+            .transition_task_with_note(task, TaskState::Blocked, "Waiting for it.")
+            .unwrap();
+        store
+            .remove_task_prerequisite(task, upgrade.id, "Too broad.", &operator, 2)
+            .unwrap();
+        store
+            .add_task_prerequisite(task, upgrade.id, "Needed after all.", &operator, 3)
+            .unwrap();
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            store.transition_task(upgrade.id, state).unwrap();
+        }
+        assert_eq!(
+            store.resume_cleared_waits(now(&store)).unwrap().resumed,
+            [task]
+        );
+        assert_eq!(
+            come_back_note(&store, task),
+            "Came back by itself: every task it was waiting on is complete."
+        );
+
+        // The case seen live: its only prerequisite removed, nothing left.
+        let (store, task) = active_task("Open the cache PR");
+        let upgrade = store
+            .create_task("Upgrade production PostgreSQL", "/workspace")
+            .unwrap();
+        store.transition_task(upgrade.id, TaskState::Ready).unwrap();
+        store
+            .add_task_prerequisite(task, upgrade.id, "after it", &operator, 1)
+            .unwrap();
+        store
+            .transition_task_with_note(task, TaskState::Blocked, "Waiting for it.")
+            .unwrap();
+        store
+            .remove_task_prerequisite(task, upgrade.id, "Too broad.", &operator, 2)
+            .unwrap();
+        store.resume_cleared_waits(now(&store)).unwrap();
+        assert_eq!(
+            come_back_note(&store, task),
+            format!(
+                "Came back by itself: nothing is left to wait on. Removed from what it waited \
+                 on, not finished: \"Upgrade production PostgreSQL\" ({}).",
+                upgrade.id
+            )
+        );
     }
 
     /// A task held only by a prerequisite that was abandoned goes to Queen,

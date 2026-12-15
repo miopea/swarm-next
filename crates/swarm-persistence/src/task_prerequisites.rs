@@ -91,6 +91,10 @@ pub(super) fn local_task(tx: &Connection, id: TaskId) -> Result<TaskState, TaskS
     TaskState::from_str(&state).map_err(|_| TaskStoreError::Sql(rusqlite::Error::InvalidQuery))
 }
 
+/// How a removal's history line starts, before the removed task's id. A task
+/// that comes back reads it to name what was removed rather than finished.
+pub(crate) const REMOVED_LINE: &str = "Prerequisite removed:";
+
 pub(super) fn audit(
     tx: &Transaction<'_>,
     task: TaskId,
