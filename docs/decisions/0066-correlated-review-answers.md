@@ -5,6 +5,9 @@ Status: Accepted implementation decision under approved QUEEN-01 and QUEUE-01.
 Amended by: ADR 0292. Only the open request is delivered with the words that ask
 for a reply_to answer.
 
+Amended by: ADR 0297. Queen's newer question, once the worker answers it,
+releases the hand-back before it.
+
 ## Context
 
 Handing Review work back now commits its request and next-move owner atomically.
