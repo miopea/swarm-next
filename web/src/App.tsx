@@ -180,7 +180,7 @@ import WhatsNewModal from "./runtime/WhatsNewModal";
 import { readSeenVersion, storeSeenVersion, whatsNewFor } from "./runtime/whatsNew";
 import type { RuntimeUpdateSummary } from "./runtime/runtimeUpdates";
 import HiveContextIndicator from "./controlRoom/HiveContextIndicator";
-import PlanUsageIndicator from "./controlRoom/PlanUsageIndicator";
+import PlanUsageIndicator, { PlanUsageSummary } from "./controlRoom/PlanUsageIndicator";
 import { useControlRoomModel } from "./controlRoom/useControlRoomModel";
 import { fetchNotices, markNoticeRead, type NoticeList } from "./api/notices";
 import NoticesPage from "./notices/NoticesPage";
@@ -2560,6 +2560,10 @@ export function App() {
             is mostly a misclick risk. */}
         {detached ? null : <div id="runtime-system-status" className={`rail-footer${showMobileRuntime ? " mobile-open" : ""}`} role="region" aria-label="Runtime and system status">
           <RuntimeStatus state={loadState} developmentMode={developmentMode} />
+          {/* Phone only (the CSS hides it wider): a phone hides the sidebar
+              header that carries the usage chip, so this panel is where a
+              phone reads the plan's usage. */}
+          {operatorToken ? <PlanUsageSummary reading={planUsage} /> : null}
           <StaleBundleNotice
             stale={bundleIsStale(serverVersion)}
             serverVersion={serverVersion}
@@ -2737,10 +2741,17 @@ export function App() {
                 className="icon-button nav-menu-button"
                 aria-expanded={!navTucked}
                 aria-controls="surface-navigation"
-                aria-label={navTucked ? "Show navigation" : "Hide navigation"}
-                title={navTucked ? "Show navigation" : "Hide navigation"}
+                aria-label={navTucked ? `Show navigation${attentionCount > 0 ? `, ${attentionCount} waiting for you` : ""}` : "Hide navigation"}
+                title={navTucked ? `Show navigation${attentionCount > 0 ? `, ${attentionCount} waiting for you` : ""}` : "Hide navigation"}
                 onClick={() => setNavTucked((tucked) => !tucked)}
-              ><NavMenuIcon tucked={navTucked} /></button>
+              >
+                <NavMenuIcon tucked={navTucked} />
+                {/* Tucked, this button hides Needs you's count with the rest of
+                    the navigation, so it carries the count itself. Operator,
+                    emailed from a phone: "Needs you" was not obvious without
+                    dropping the menu down. The label says it in words. */}
+                {navTucked && attentionCount > 0 ? <small className="nav-menu-waiting" aria-hidden="true">{attentionCount}</small> : null}
+              </button>
             )}
             <button className="icon-button theme-button" aria-label={`Switch to ${colorTheme === "light" ? "dark" : "light"} theme`} onClick={() => changeColorTheme(colorTheme === "light" ? "dark" : "light")}><ThemeIcon theme={colorTheme} /></button>
             {operatorToken && <button className="icon-button refresh-button" aria-label="Refresh control room" title="Refresh data and rebuild the visible terminal" onClick={() => void refreshControlRoom(true)} disabled={busy}><RefreshIcon /></button>}
