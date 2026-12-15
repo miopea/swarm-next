@@ -146,6 +146,9 @@ pub(super) async fn list_workers(
     let mut permission_prompts = task_store(&state)?
         .permission_prompts()
         .map_err(|error| task_store_error(&error))?;
+    let open_work = task_store(&state)?
+        .workers_with_open_work()
+        .map_err(|error| task_store_error(&error))?;
     let workers = profiles
         .into_iter()
         .map(|profile| {
@@ -208,6 +211,7 @@ pub(super) async fn list_workers(
                     turn_failure,
                     auto_mode_denial,
                     tools_disconnected,
+                    owns_open_work: open_work.contains(&profile_id),
                 },
             );
             view.return_attention = return_status;

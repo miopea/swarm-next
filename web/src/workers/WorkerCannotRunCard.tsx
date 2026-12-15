@@ -1,9 +1,23 @@
 import type { Worker } from "../api";
 
+type CannotRun = Pick<Worker, "id" | "name" | "runtime_error" | "idle_workspace_fault">;
+
 type Props = {
-  workers: Pick<Worker, "id" | "name" | "runtime_error">[];
+  workers: CannotRun[];
   onOpen: (workerId: string) => void;
 };
+
+/**
+ * The workers this card lists, and so the ones Needs you counts.
+ *
+ * A worker whose only fault is a missing or unwritable workspace, and that
+ * nothing needs to run, is left out: two workers the operator stood down on
+ * purpose had their checkouts removed, and this card then held them with
+ * nothing to clear it but opening them. The roster still marks them Blocked.
+ */
+export function workersThatCannotRun<T extends CannotRun>(workers: T[]): T[] {
+  return workers.filter((worker) => worker.runtime_error && !worker.idle_workspace_fault);
+}
 
 /**
  * Workers that cannot run, and why, where the operator will actually see it.
@@ -21,7 +35,7 @@ type Props = {
  * badge that disagrees teaches the operator to stop believing the badge.
  */
 export default function WorkerCannotRunCard({ workers, onOpen }: Props) {
-  const stopped = workers.filter((worker) => worker.runtime_error);
+  const stopped = workersThatCannotRun(workers);
   if (stopped.length === 0) return null;
   return <section className="queen-attention-card held-delivery-card" aria-label="A worker cannot run">
     <div>
