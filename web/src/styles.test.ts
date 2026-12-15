@@ -895,6 +895,23 @@ test("tucks the phone navigation only where a terminal is on screen", () => {
 });
 
 /**
+ * Below 360px the worker screen's header row measured 369px and nothing in it
+ * shrinks, so the chevron that brings the navigation back ended 37px past a
+ * 320px screen, with body overflow hidden. Quick navigation's 44px and its gap
+ * are the 49px over, and a phone reaches what it lists from the navigation and
+ * the switcher. Only where the chevron is: on every other screen it stays.
+ */
+test("below 360px the worker screen gives up quick navigation so the navigation chevron fits", () => {
+  const narrow = stylesheet.indexOf("@media (max-width: 359px) {");
+  expect(narrow).toBeGreaterThan(-1);
+  const block = stylesheet.slice(narrow, stylesheet.indexOf("}", stylesheet.indexOf("{", narrow) + 1) + 1);
+  expect(block).toContain(".header-actions:has(.nav-menu-button) .command-button { display: none; }");
+  // Never the chevron, and never the button on screens where it is the way in.
+  expect(block).not.toContain(".nav-menu-button { display: none; }");
+  expect(stylesheet).not.toMatch(/^\s*\.header-actions \.command-button \{ display: none; \}/m);
+});
+
+/**
  * Operator, 2026-09-13: "Can we fit the arrow keys where it says terminal
  * tools? Then we don't need to show extra keys."
  *
