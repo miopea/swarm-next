@@ -1265,6 +1265,12 @@ pub enum TaskStoreError {
         "Swarm moved this task to Active {seconds_ago}s ago, when its brief reached you, so it is already yours and in progress. Nothing is wrong. To leave a note on picking it up, use swarm_record_task_note."
     )]
     StartedOnDelivery { seconds_ago: i64 },
+    /// A worker moving to Active work Swarm started for it as the work came
+    /// back from its wait (ADR 0298). Not a fault, for the same reason.
+    #[error(
+        "Swarm moved this task to Active {seconds_ago}s ago, when it came back to you from its wait, so it is already yours and in progress. Nothing is wrong. To leave a note on picking it up, use swarm_record_task_note."
+    )]
+    StartedOnReturn { seconds_ago: i64 },
     #[error("completed tasks cannot be assigned")]
     CompletedTask,
     #[error("work in progress must be stopped or completed before it can be removed")]
@@ -3836,9 +3842,12 @@ impl TaskStore {
             }
             if current == TaskState::Active
                 && target == TaskState::Active
-                && let Some(seconds_ago) = started_on_delivery(&transaction, id)?
+                && let Some((seconds_ago, start)) = started_by_swarm(&transaction, id)?
             {
-                return Err(TaskStoreError::StartedOnDelivery { seconds_ago });
+                return Err(match start {
+                    SwarmStart::OnDelivery => TaskStoreError::StartedOnDelivery { seconds_ago },
+                    SwarmStart::OnReturn => TaskStoreError::StartedOnReturn { seconds_ago },
+                });
             }
             return Err(TaskStoreError::InvalidTransition {
                 from: current,
@@ -4235,29 +4244,49 @@ fn completion_provenance(
         .optional()?)
 }
 
-/// How long ago Swarm started this handed-over task on delivery, when that is
-/// how its current Active spell began (ADR 0287).
-fn started_on_delivery(
+/// How Swarm itself began a task's current Active spell, when it did.
+enum SwarmStart {
+    /// Its brief reached the worker it handed the task to (ADR 0287).
+    OnDelivery,
+    /// It came back from its wait to a worker free to take it (ADR 0298).
+    OnReturn,
+}
+
+/// How long ago Swarm started this task, and how, when that is how its
+/// current Active spell began (ADR 0287, ADR 0298).
+fn started_by_swarm(
     transaction: &rusqlite::Transaction<'_>,
     id: TaskId,
-) -> Result<Option<i64>, TaskStoreError> {
-    Ok(transaction
+) -> Result<Option<(i64, SwarmStart)>, TaskStoreError> {
+    let found: Option<(i64, bool, bool)> = transaction
         .query_row(
-            "SELECT MAX(0, unixepoch() - started.occurred_at)
+            "SELECT MAX(0, unixepoch() - started.occurred_at),
+                    EXISTS (SELECT 1 FROM task_routes route
+                        WHERE route.task_id = ?1 AND route.route = 'handed_over'
+                          AND route.worker_id = t.assigned_worker_id
+                          AND route.activity_sequence < started.sequence),
+                    COALESCE((SELECT returned.from_state = 'blocked'
+                                AND returned.to_state = 'ready'
+                                AND returned.actor_kind = 'system'
+                        FROM task_activity returned
+                        WHERE returned.task_id = ?1 AND returned.kind = 'state_changed'
+                          AND returned.sequence < started.sequence
+                        ORDER BY returned.sequence DESC LIMIT 1), 0)
              FROM task_activity started
              JOIN tasks t ON t.id = started.task_id
              WHERE started.task_id = ?1 AND started.kind = 'state_changed'
                AND started.to_state = 'active' AND started.actor_kind = 'system'
                AND started.sequence = (SELECT max(latest.sequence) FROM task_activity latest
-                   WHERE latest.task_id = ?1 AND latest.kind = 'state_changed')
-               AND EXISTS (SELECT 1 FROM task_routes route
-                   WHERE route.task_id = ?1 AND route.route = 'handed_over'
-                     AND route.worker_id = t.assigned_worker_id
-                     AND route.activity_sequence < started.sequence)",
+                   WHERE latest.task_id = ?1 AND latest.kind = 'state_changed')",
             [id.to_string()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .optional()?)
+        .optional()?;
+    Ok(match found {
+        Some((seconds_ago, true, _)) => Some((seconds_ago, SwarmStart::OnDelivery)),
+        Some((seconds_ago, false, true)) => Some((seconds_ago, SwarmStart::OnReturn)),
+        _ => None,
+    })
 }
 
 /// Who closed it, in words a reader can act on.

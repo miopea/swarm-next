@@ -12524,6 +12524,12 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "task_started_on_delivery",
             error.to_string(),
         ),
+        // And as it came back from its wait (ADR 0298).
+        TaskStoreError::StartedOnReturn { .. } => ApiError::new(
+            StatusCode::CONFLICT,
+            "task_started_on_return",
+            error.to_string(),
+        ),
         TaskStoreError::InvalidTransition { .. }
         | TaskStoreError::SharedTaskHasNoHolder { .. }
         | TaskStoreError::CompletedTask
@@ -23773,7 +23779,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answered.status(), StatusCode::OK);
-        assert_eq!(response_json(answered).await["state"], "ready");
+        // Its worker blocked it while Active and is free, so it starts again
+        // as it comes back (ADR 0298).
+        assert_eq!(response_json(answered).await["state"], "active");
         assert!(store.operator_waits(0).unwrap().is_empty());
 
         let again = app

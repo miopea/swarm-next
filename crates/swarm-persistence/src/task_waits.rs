@@ -1476,13 +1476,77 @@ impl TaskStore {
                 None,
                 &TaskActivityActor::system(),
             ) {
-                Ok(_) => outcome.resumed.push(id),
+                Ok(_) => {
+                    outcome.resumed.push(id);
+                    self.start_returned_work(id)?;
+                }
                 Err(error) => outcome.held.push((id, error.to_string())),
             }
         }
         // Held by work that will never finish, which this pass cannot move.
         outcome.to_queen = self.refer_abandoned_blockers(now)?;
         Ok(outcome)
+    }
+
+    /// Starts work its worker blocked while Active, now that it has come back
+    /// from its wait to a worker free to take it (ADR 0298). Work blocked
+    /// before anyone started it, a Check among it, comes back Ready as before,
+    /// to be handed out (ADR 0282).
+    ///
+    /// The brief queued as it came back reaches the worker only when its
+    /// terminal rests, and the move to Active waited on that brief. A worker
+    /// still in the turn that blocked the task went straight on with it, and
+    /// the board showed the work Ready with nothing Active. So Swarm starts it
+    /// here, while its worker has a session open and the brief is on its way,
+    /// so the task is never Active with nobody told. The ordinary transition
+    /// decides the rest: a worker Active on another task, or a start date to
+    /// come, leaves it Ready, as before.
+    ///
+    /// ⚠️ WORK RESUMED WHILE THE BOARD SAID READY. In the 24 hours to
+    /// 2026-12-15 03:12Z, 34 of 196 tasks that came back were worked from
+    /// Ready. 12 never went Active, and the rest went Active a median of 24
+    /// minutes later. Of the ones worked with a note or a message, 13 of 14
+    /// had been blocked from Active.
+    ///
+    /// # Errors
+    /// Returns database failures. A move the lifecycle refuses is not one.
+    fn start_returned_work(&self, id: TaskId) -> Result<(), TaskStoreError> {
+        let worker: Option<String> = self
+            .connection()?
+            .query_row(
+                "SELECT profile.name FROM tasks t
+                 JOIN worker_profiles profile ON profile.id = t.assigned_worker_id
+                 WHERE t.id = ?1 AND t.state = 'ready' AND t.removed_at IS NULL
+                   AND (SELECT entered.from_state FROM task_activity entered
+                        WHERE entered.task_id = t.id AND entered.kind = 'state_changed'
+                          AND entered.to_state = 'blocked'
+                        ORDER BY entered.sequence DESC LIMIT 1) = 'active'
+                   AND EXISTS (SELECT 1 FROM worker_sessions session
+                       WHERE session.worker_id = t.assigned_worker_id
+                         AND session.ended_at IS NULL)
+                   AND EXISTS (SELECT 1 FROM task_dispatches brief
+                       WHERE brief.task_id = t.id AND brief.worker_id = t.assigned_worker_id
+                         AND brief.state IN ('queued','dispatching'))",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(worker) = worker else {
+            return Ok(());
+        };
+        match self.transition_task_inner(
+            id,
+            TaskState::Active,
+            &format!(
+                "Swarm started this as it came back to {worker}, who holds no other Active task \
+                 and is being briefed on it (ADR 0298)."
+            ),
+            None,
+            &TaskActivityActor::system(),
+        ) {
+            Err(TaskStoreError::Sql(error)) => Err(TaskStoreError::Sql(error)),
+            Ok(_) | Err(_) => Ok(()),
+        }
     }
 
     /// How the decisions holding a blocked task were settled since it blocked.
@@ -1707,6 +1771,93 @@ mod tests {
             .unwrap()
     }
 
+    /// Blocks `task` on an outside wait due at `recheck`.
+    fn block_until_recheck(store: &TaskStore, task: TaskId, recheck: i64) {
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on: the card\nNeeds: its command run\nRecheck: {}",
+                    swarm_domain::format_rfc3339_seconds(recheck)
+                ),
+            )
+            .unwrap();
+    }
+
+    /// ADR 0298: work its worker blocked while Active starts again as it comes
+    /// back, though the worker is busy and its brief still queued. A worker
+    /// repeating the move is told Swarm made it.
+    #[test]
+    fn work_blocked_while_active_starts_as_it_comes_back_to_a_busy_worker() {
+        let (store, task) = active_task("Rotate the cache key");
+        let recheck = now(&store) + 2 * 3_600;
+        block_until_recheck(&store, task, recheck);
+
+        assert_eq!(store.resume_cleared_waits(recheck).unwrap().resumed, [task]);
+        let back = store.get_task(task).unwrap();
+        assert_eq!(back.state, TaskState::Active);
+        assert_eq!(
+            queued_briefings(&store, task),
+            1,
+            "its brief still reaches the worker when it rests"
+        );
+        let started: (String, String) = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT actor_kind, note FROM task_activity
+                 WHERE task_id = ?1 AND kind = 'state_changed'
+                 ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(started.0, "system");
+        assert!(started.1.contains("ADR 0298"), "{}", started.1);
+        assert!(matches!(
+            store.transition_task(task, TaskState::Active),
+            Err(TaskStoreError::StartedOnReturn { .. })
+        ));
+    }
+
+    /// ADR 0298: a worker Active on other work, or with no session open, gets
+    /// its returned work back Ready, as before.
+    #[test]
+    fn returned_work_stays_ready_for_a_worker_on_other_work_or_asleep() {
+        let (store, task) = active_task("Rotate the cache key");
+        let worker = store.get_task(task).unwrap().assigned_worker_id.unwrap();
+        let recheck = now(&store) + 2 * 3_600;
+        block_until_recheck(&store, task, recheck);
+        let other = store.create_task("Patch the router", "/workspace").unwrap();
+        store.transition_task(other.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(other.id, worker).unwrap();
+        store.transition_task(other.id, TaskState::Active).unwrap();
+        assert_eq!(store.resume_cleared_waits(recheck).unwrap().resumed, [task]);
+        assert_eq!(
+            store.get_task(task).unwrap().state,
+            TaskState::Ready,
+            "one Active task at a time"
+        );
+
+        let (store, task) = active_task("Rotate the cache key");
+        block_until_recheck(&store, task, recheck);
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE worker_sessions SET ended_at = unixepoch() WHERE ended_at IS NULL",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.resume_cleared_waits(recheck).unwrap().resumed, [task]);
+        assert_eq!(
+            store.get_task(task).unwrap().state,
+            TaskState::Ready,
+            "nobody would be told it started"
+        );
+    }
+
     /// The Spectrum outage was re-read by Queen every fifteen minutes for a
     /// day. Named as an outside wait, it rests until its recheck time and then
     /// comes back to its worker, briefed, to be checked.
@@ -1753,7 +1904,11 @@ mod tests {
         let outcome = store.resume_cleared_waits(recheck).unwrap();
         assert_eq!(outcome.resumed, [task]);
         let back = store.get_task(task).unwrap();
-        assert_eq!(back.state, TaskState::Ready);
+        assert_eq!(
+            back.state,
+            TaskState::Active,
+            "started for its worker, who holds nothing else (ADR 0298)"
+        );
         assert!(
             back.assigned_worker_id.is_some(),
             "it goes back to the same worker"
@@ -1768,7 +1923,8 @@ mod tests {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT note FROM task_activity WHERE task_id = ?1 ORDER BY sequence DESC LIMIT 1",
+                "SELECT note FROM task_activity WHERE task_id = ?1 AND to_state = 'ready'
+                 ORDER BY sequence DESC LIMIT 1",
                 [task.to_string()],
                 |row| row.get(0),
             )
@@ -1878,14 +2034,16 @@ mod tests {
         let outcome = store.resume_cleared_waits(now(&store)).unwrap();
         assert_eq!(outcome.resumed, [task]);
         let back = store.get_task(task).unwrap();
-        assert_eq!(back.state, TaskState::Ready);
+        assert_eq!(back.state, TaskState::Active, "started as it came back");
         assert_eq!(back.assigned_worker_id, Some(worker));
         let notes: Vec<(Option<String>, String)> = {
             let connection = store.connection().unwrap();
             let mut statement = connection
                 .prepare(
                     "SELECT actor_id, note FROM task_activity
-                     WHERE task_id = ?1 AND note != '' ORDER BY sequence DESC LIMIT 2",
+                     WHERE task_id = ?1 AND note != ''
+                       AND NOT (kind = 'state_changed' AND to_state = 'active')
+                     ORDER BY sequence DESC LIMIT 2",
                 )
                 .unwrap();
             statement
@@ -2010,7 +2168,7 @@ mod tests {
         assert_eq!(freed.next_move_owner, NextMoveOwner::Worker);
         let resumed = store.resume_cleared_waits(now(&store)).unwrap().resumed;
         assert_eq!(resumed, [task]);
-        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
     }
 
     /// Needs you carries what the worker wrote beyond the wait's own lines:
@@ -2099,7 +2257,7 @@ mod tests {
             ),
             "the history names the operator as who acted"
         );
-        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
         assert!(store.operator_waits(0).unwrap().is_empty());
         assert!(matches!(
             store.complete_operator_wait(task, now(&store)),
@@ -2147,7 +2305,8 @@ mod tests {
         let back: String = connection
             .query_row(
                 "SELECT note FROM task_activity
-                 WHERE task_id = ?1 AND kind = 'state_changed' ORDER BY sequence DESC LIMIT 1",
+                 WHERE task_id = ?1 AND kind = 'state_changed' AND to_state = 'ready'
+                 ORDER BY sequence DESC LIMIT 1",
                 [task.to_string()],
                 |row| row.get(0),
             )
@@ -2159,7 +2318,7 @@ mod tests {
              \"Drive a browser yourself.\". Go on from their answer."
         );
         drop(connection);
-        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
         assert_eq!(
             queued_briefings(&store, task),
             1,
@@ -2203,7 +2362,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store.get_task(task).unwrap().state,
-            TaskState::Ready,
+            TaskState::Active,
             "the longest answer still brings it back: the note points to it"
         );
         let back: String = store
@@ -2211,7 +2370,8 @@ mod tests {
             .unwrap()
             .query_row(
                 "SELECT note FROM task_activity
-                 WHERE task_id = ?1 AND kind = 'state_changed' ORDER BY sequence DESC LIMIT 1",
+                 WHERE task_id = ?1 AND kind = 'state_changed' AND to_state = 'ready'
+                 ORDER BY sequence DESC LIMIT 1",
                 [task.to_string()],
                 |row| row.get(0),
             )
@@ -2285,7 +2445,11 @@ mod tests {
                     .complete_task_dispatch(&claims[0].assignment_id, claims[0].generation, at)
                     .unwrap()
             );
-            store.transition_task(task, TaskState::Active).unwrap();
+            assert_eq!(
+                store.get_task(task).unwrap().state,
+                TaskState::Active,
+                "Swarm started it as it came back"
+            );
             answer
         };
         let start = now(&store);
@@ -2391,7 +2555,11 @@ mod tests {
     fn recheck_finds_nothing(store: &TaskStore, task: TaskId) {
         let back = store.resume_cleared_waits(i64::MAX / 2).unwrap();
         assert_eq!(back.resumed, vec![task], "{:?}", back.held);
-        store.transition_task(task, TaskState::Active).unwrap();
+        assert_eq!(
+            store.get_task(task).unwrap().state,
+            TaskState::Active,
+            "Swarm started it as it came back"
+        );
     }
 
     fn silences(store: &TaskStore) -> Vec<(TaskId, String, i64)> {
@@ -2471,12 +2639,13 @@ mod tests {
             .unwrap();
         assert!(silences(&store).is_empty());
         let back = store.get_task(task).unwrap();
-        assert_eq!(back.state, TaskState::Ready);
+        assert_eq!(back.state, TaskState::Active);
         let said: String = store
             .connection()
             .unwrap()
             .query_row(
                 "SELECT note FROM task_activity WHERE task_id = ?1 AND kind = 'state_changed'
+                   AND to_state = 'ready'
                  ORDER BY sequence DESC LIMIT 1",
                 [task.to_string()],
                 |row| row.get(0),
@@ -2685,7 +2854,7 @@ mod tests {
             store.resume_cleared_waits(now(&store)).unwrap().resumed,
             [task]
         );
-        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
     }
 
     /// A task held only by a prerequisite that was abandoned goes to Queen,
@@ -2783,7 +2952,7 @@ mod tests {
             store.resume_cleared_waits(now(&store)).unwrap().resumed,
             [task]
         );
-        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
     }
 
     /// A gate outlives the block it was for. A prerequisite finished last
