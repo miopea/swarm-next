@@ -3259,6 +3259,21 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
      it just makes one key wider than its neighbours for nothing. */
   .terminal-key-actions .mode-cycle-button { color: var(--text); background: var(--good-soft); }
 }
+/* ⚠️ BELOW 360px THE WORKER SCREEN'S HEADER ROW DID NOT FIT, AND THE BUTTON
+   THAT BRINGS THE NAVIGATION BACK WAS THE ONE PUSHED OFF. Nothing in the row
+   shrinks, and it measured 369px: 12px of padding each side, the switcher's
+   96px floor and 249px of actions. At 320px the chevron ended 37px past the
+   screen. With the navigation tucked that chevron is the only way back to
+   Needs you, Tasks and Settings, and body overflow is hidden, so it could not
+   be scrolled to.
+   Quick navigation gives way here, and only on this screen. Its 44px button
+   and its gap are exactly the 49px over. A phone reaches everything it lists
+   another way: the surfaces from the navigation this chevron brings back, and
+   workers from the switcher. The switcher keeps its floor, so the name stays
+   readable. */
+@media (max-width: 359px) {
+  .header-actions:has(.nav-menu-button) .command-button { display: none; }
+}
 
 .presence-settings label { display: grid; gap: .45rem; color: var(--text-muted); font-size: .78rem; font-weight: 700; }
 .presence-settings select { width: 100%; }
