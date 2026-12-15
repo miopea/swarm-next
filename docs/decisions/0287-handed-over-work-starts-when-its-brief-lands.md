@@ -11,6 +11,8 @@
     starts it.
   - ADR 0282: a hand-over the worker is "about to start" lasts only until its
     brief is delivered.
+- Amended by: ADR 0298. Work its worker blocked while Active starts again as
+  it comes back from its wait.
 
 ## Context
 

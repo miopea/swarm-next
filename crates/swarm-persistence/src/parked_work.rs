@@ -572,7 +572,7 @@ mod tests {
             )
             .unwrap();
         store.resume_cleared_waits(now(&store)).unwrap();
-        assert_eq!(store.get_task(unsourced).unwrap().state, TaskState::Ready);
+        assert_eq!(store.get_task(unsourced).unwrap().state, TaskState::Active);
     }
 
     /// What the pass recorded: each task, whether its date was unsourced, and
@@ -712,6 +712,6 @@ mod tests {
         assert_eq!(store.get_task(umbrella).unwrap().state, TaskState::Blocked);
         complete(&store, piece);
         store.resume_cleared_waits(now(&store)).unwrap();
-        assert_eq!(store.get_task(umbrella).unwrap().state, TaskState::Ready);
+        assert_eq!(store.get_task(umbrella).unwrap().state, TaskState::Active);
     }
 }
