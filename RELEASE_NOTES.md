@@ -30,6 +30,9 @@ else the release carries.
 - On a phone's worker screen, the button that brings the navigation back now
   shows how many things are waiting for you, so Needs you is visible without
   opening the menu first.
+- On a phone narrower than 360 pixels, the worker screen's button that brings
+  the navigation back is on screen again. Quick navigation gives way there, and
+  what it lists is a tap away in the navigation.
 - When a task comes back because its card was settled, its history now says who
   settled it. It used to say you had answered even when Queen granted the card
   or the card was withdrawn.
