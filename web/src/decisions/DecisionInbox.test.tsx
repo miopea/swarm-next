@@ -1301,3 +1301,61 @@ test("a long handoff note is summarised to one sentence, not dumped whole", () =
   // Markdown emphasis is stripped rather than shown raw.
   expect(screen.queryByText(/\*\*BLOCKED/)).not.toBeInTheDocument();
 });
+
+const titles = () => screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
+
+test("finds a pending or answered request by its text and says when nothing matches (ADR 0301)", () => {
+  const petal = { id: "worker-1", name: "Petal", workspace: "/home/bee/projects/orchard" } as Worker;
+  render(<DecisionInbox decisions={[pending, resolved]} tasks={[]} workers={[petal]} busy={false} onResolve={vi.fn()} />);
+  const find = screen.getByRole("searchbox", { name: "Find a request" });
+
+  fireEvent.change(find, { target: { value: "DURABLE" } });
+  expect(titles()).toEqual(["Choose the durable route"]);
+  expect(screen.getByRole("status", { name: "" })).toHaveTextContent("1 request matches");
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.change(find, { target: { value: "checks are green" } });
+  expect(titles()).toEqual(["Approve release"]);
+
+  fireEvent.change(find, { target: { value: "orchard" } });
+  expect(titles()).toEqual(["Choose the durable route", "Approve release"]);
+  expect(screen.getByText("2 requests match")).toBeInTheDocument();
+
+  fireEvent.change(find, { target: { value: "no request says this" } });
+  expect(screen.getByRole("heading", { name: "No matching requests" })).toBeInTheDocument();
+  expect(screen.queryAllByRole("heading", { level: 4 })).toEqual([]);
+
+  fireEvent.change(find, { target: { value: "" } });
+  expect(titles()).toEqual(["Choose the durable route", "Approve release"]);
+});
+
+test("searches all history on the server for answers the page does not hold (ADR 0301)", async () => {
+  const older = { ...resolved, id: "decision-old", title: "Rotate the orchard key", resolved_at: 1, created_at: 0 };
+  const newer = { ...resolved, id: "decision-new", title: "Orchard window", resolved_at: 5 };
+  const onSearchHistory = vi.fn().mockResolvedValue([pending, older]);
+  render(<DecisionInbox decisions={[pending, newer]} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} onSearchHistory={onSearchHistory} />);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find a request" }), { target: { value: " Orchard " } });
+
+  // What the page holds shows at once, while all history is searched.
+  expect(titles()).toEqual(["Orchard window"]);
+  expect(screen.getByText("Searching all history…")).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Rotate the orchard key" })).toBeInTheDocument();
+  expect(onSearchHistory).toHaveBeenCalledTimes(1);
+  expect(onSearchHistory).toHaveBeenCalledWith("Orchard", expect.any(AbortSignal));
+  // Newest answer first, the pending card the server also sent listed once.
+  expect(titles()).toEqual(["Orchard window", "Rotate the orchard key"]);
+  expect(screen.getByText("2 requests match")).toBeInTheDocument();
+});
+
+test("a filter never moves a pending card: cleared, the list is in its first order", () => {
+  const first = { ...pending, id: "decision-a", title: "Waiting longest", created_at: 1 };
+  const second = { ...pending, id: "decision-b", title: "Waiting since later", created_at: 2 };
+  render(<DecisionInbox decisions={[second, first]} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} />);
+  expect(titles()).toEqual(["Waiting longest", "Waiting since later"]);
+  const find = screen.getByRole("searchbox", { name: "Find a request" });
+  fireEvent.change(find, { target: { value: "since later" } });
+  expect(titles()).toEqual(["Waiting since later"]);
+  fireEvent.change(find, { target: { value: "" } });
+  expect(titles()).toEqual(["Waiting longest", "Waiting since later"]);
+});

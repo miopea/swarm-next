@@ -19,6 +19,13 @@ else the release carries.
 
 ## Next release
 
+### New features
+
+- Needs you has a search box, Find a request. Type a word and the list keeps
+  only the requests and waits that contain it: in the title, summary, answer,
+  requester, repository or linked task. With Show history on it searches
+  every answer Swarm has kept, not only the newest, and says how many match.
+
 ### Fixes
 
 - Needs you history now lists the card you answered or withdrew last at the

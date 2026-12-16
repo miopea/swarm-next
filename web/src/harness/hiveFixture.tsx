@@ -46,12 +46,19 @@ export const FIXTURE_ORDERS = [
 ];
 
 export function hiveFixture(path: string, query = new URLSearchParams()): unknown | undefined {
-  if (path === "/api/v1/decisions" && new URLSearchParams(window.location.search).get("decisionHistory") === "1") return [
-    { ...demoDecision, id: "fixture-pending", title: "Fixture decision pending" },
-    { ...demoDecision, id: "fixture-answered", title: "Fixture decision answered", state: "resolved", resolution_action: "Fixture answer", resolved_at: now },
-    { ...demoDecision, id: "fixture-withdrawn", title: "Fixture decision withdrawn", state: "withdrawn", resolved_at: now },
-    { ...demoDecision, id: "fixture-waiting", title: "Fixture decision awaiting explanation", clarification: { next_move: "requester" } },
-  ];
+  if (path === "/api/v1/decisions" && new URLSearchParams(window.location.search).get("decisionHistory") === "1") {
+    const decisions = [
+      { ...demoDecision, id: "fixture-pending", title: "Fixture decision pending" },
+      { ...demoDecision, id: "fixture-answered", title: "Fixture decision answered", state: "resolved", resolution_action: "Fixture answer", resolved_at: now },
+      { ...demoDecision, id: "fixture-withdrawn", title: "Fixture decision withdrawn", state: "withdrawn", resolved_at: now },
+      { ...demoDecision, id: "fixture-waiting", title: "Fixture decision awaiting explanation", clarification: { next_move: "requester" } },
+      // Older than the page holds, so only a history search finds it (ADR 0301).
+      ...(query.has("history_matching") ? [{ ...demoDecision, id: "fixture-archived", title: "Fixture decision answered last spring", state: "resolved", resolution_action: "Fixture answer", resolved_at: now - 200 * 86_400 }] : []),
+    ];
+    // The server's history search, by title alone here.
+    const matching = query.get("history_matching")?.toLowerCase();
+    return matching ? decisions.filter((decision) => decision.state === "pending" || decision.title.toLowerCase().includes(matching)) : decisions;
+  }
   // An empty task/attention board is valid even while terminals are in use.
   if (new URLSearchParams(window.location.search).get("emptyWork") === "1"
     && ["/api/v1/tasks", "/api/v1/decisions"].includes(path)) return [];
