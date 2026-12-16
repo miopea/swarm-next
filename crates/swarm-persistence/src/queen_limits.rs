@@ -50,14 +50,24 @@ pub(crate) struct LateQueenWork {
 
 /// Queen's drafts and reviews: the drafts and reviews on her list
 /// (`ACTIONABLE_TASKS`), less any a pending decision holds, since its card is
-/// the wait. `since` is when it was last hers afresh: its last change, the
-/// answer to a review she handed back or to a message of hers that needed one
-/// (ADR 0269), a prerequisite's finish, a decision's answer, or her own last
-/// activity or message on it. A review receipt she
-/// records writes activity, so it counts.
+/// the wait. `since` is when it was last hers afresh.
+///
+/// For a draft: its last change, a prerequisite's finish, a decision's
+/// answer, or her own last activity or message on it.
+///
+/// For a review, ONLY A MOVE RESTARTS HER CLOCK (ADR 0304): its entry into
+/// Review, a worker's answer to a hand-back or to a message of hers that
+/// needed one (ADR 0269), a prerequisite's finish or a decision's answer.
+/// Nothing of hers short of moving it counts. A message or a receipt let a
+/// review sit for days while each touch read as progress.
 const QUEEN_DRAFTS_AND_REVIEWS: &str = concat!(
     "SELECT task.id, task.title, task.state, worker.name,
-         MAX(task.updated_at,
+         MAX(CASE WHEN task.state = 'review'
+                  THEN COALESCE((SELECT entry.occurred_at FROM task_activity entry
+                                 WHERE entry.task_id = task.id AND entry.kind = 'state_changed'
+                                   AND entry.to_state = 'review'
+                                 ORDER BY entry.sequence DESC LIMIT 1), task.updated_at)
+                  ELSE task.updated_at END,
              COALESCE((SELECT MAX(returned.answered_at) FROM task_returned_reviews returned
                        WHERE returned.task_id = task.id), 0),
              COALESCE((SELECT MIN(report.created_at) FROM task_messages report
@@ -71,11 +81,13 @@ const QUEEN_DRAFTS_AND_REVIEWS: &str = concat!(
              COALESCE((SELECT MAX(decision.resolved_at) FROM task_decision_membership membership
                        JOIN decision_requests decision ON decision.id = membership.decision_id
                        WHERE membership.task_id = task.id), 0),
+             CASE WHEN task.state = 'review' THEN 0 ELSE
              COALESCE((SELECT MAX(activity.occurred_at) FROM task_activity activity
                        JOIN worker_profiles queen ON queen.id = activity.actor_id AND queen.role = 'queen'
-                       WHERE activity.task_id = task.id), 0),
+                       WHERE activity.task_id = task.id), 0) END,
+             CASE WHEN task.state = 'review' THEN 0 ELSE
              COALESCE((SELECT MAX(message.created_at) FROM task_messages message
-                       WHERE message.task_id = task.id AND message.sender = 'queen'), 0)
+                       WHERE message.task_id = task.id AND message.sender = 'queen'), 0) END
          ) AS since
      FROM tasks task
      LEFT JOIN worker_profiles worker ON worker.id = task.assigned_worker_id
@@ -129,6 +141,67 @@ pub(crate) fn late_queen_work(
         });
     }
     Ok(late)
+}
+
+/// How long before her limit Queen is reminded of a review (ADR 0304): half
+/// of it by day, and 07:00 at night, an hour before the 08:00 limit.
+const REMINDED_BEFORE_LIMIT_SECONDS: i64 = 3_600;
+
+/// A review of Queen's past half her limit, as her review names it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueenReviewNearLimit {
+    pub task_id: TaskId,
+    pub title: String,
+    /// When it last became hers afresh: only a move restarts it.
+    pub hers_since: i64,
+    /// When it goes to the operator's Needs you.
+    pub due_at: i64,
+}
+
+impl TaskStore {
+    /// Queen's reviews within an hour of her limit or past it, at `now`,
+    /// longest hers first (ADR 0304). Her review names each one, so she is
+    /// reminded before the operator is asked.
+    ///
+    /// # Errors
+    /// Returns persistence failures.
+    pub fn queen_reviews_near_limit(
+        &self,
+        now: i64,
+    ) -> Result<Vec<QueenReviewNearLimit>, TaskStoreError> {
+        let connection = self.connection()?;
+        let clock = crate::night_watch::read(&connection)?;
+        let clock = clock.as_ref().map(|clock| clock as &dyn QueenClock);
+        let mut statement = connection.prepare(QUEEN_DRAFTS_AND_REVIEWS)?;
+        let rows = statement.query_map([MAX_READ], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut near = Vec::new();
+        for row in rows {
+            let (id, title, state, since) = row?;
+            if state != "review" {
+                continue;
+            }
+            let due_at = queen_due(QueenWork::DraftOrReview, since, clock);
+            if due_at.saturating_sub(REMINDED_BEFORE_LIMIT_SECONDS) > now {
+                continue;
+            }
+            near.push(QueenReviewNearLimit {
+                task_id: id
+                    .parse()
+                    .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?,
+                title,
+                hers_since: since,
+                due_at,
+            });
+        }
+        Ok(near)
+    }
 }
 
 /// The words Needs you shows for one late draft or review.
@@ -270,7 +343,7 @@ mod tests {
     };
 
     use crate::night_watch::NightWatchConfiguration;
-    use crate::{MessageEnd, NewDecisionRequest, TaskStore, TaskStoreError};
+    use crate::{MessageEnd, NewDecisionRequest, QueenReviewNearLimit, TaskStore, TaskStoreError};
 
     const HOUR: i64 = 3600;
     const RELEASE: &str = "scripts/release.sh --sha 0123456789abcdef";
@@ -341,6 +414,21 @@ mod tests {
 
     fn changed_at(store: &TaskStore, task: TaskId) -> i64 {
         store.get_task(task).unwrap().updated_at
+    }
+
+    /// When the task last entered Review, as its history records it.
+    fn entered_review(store: &TaskStore, task: TaskId) -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT occurred_at FROM task_activity
+                 WHERE task_id = ?1 AND kind = 'state_changed' AND to_state = 'review'
+                 ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
     }
 
     /// Queen's late drafts and reviews at `now`, as Needs you lists them.
@@ -467,11 +555,14 @@ mod tests {
         );
     }
 
+    /// A review is late two hours after it became hers by a move, and
+    /// nothing of hers short of a move restarts that: not a message, not a
+    /// receipt (ADR 0304).
     #[test]
-    fn a_review_queen_leaves_untouched_is_in_needs_you_until_she_touches_it() {
+    fn a_review_queen_leaves_unmoved_is_in_needs_you_until_she_moves_it() {
         let hive = hive();
         let task = review(&hive, "Check the shop's copy");
-        let moved = changed_at(&hive.store, task);
+        let moved = entered_review(&hive.store, task);
 
         assert!(late(&hive.store, moved + 2 * HOUR - 1).is_empty());
         assert_eq!(
@@ -503,21 +594,21 @@ mod tests {
                 moved + HOUR,
             )
             .unwrap();
-        assert!(
-            late(&hive.store, moved + 2 * HOUR).is_empty(),
-            "her message on the task is a touch"
-        );
-        assert!(!needs_you(&hive.store, moved + 2 * HOUR).contains(&key));
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO task_activity (task_id, kind, to_state, note, actor_kind, actor_id, occurred_at)
+                 VALUES (?1, 'corrected', 'review', 'Queen review (receipt): read the handoff.', 'worker', ?2, ?3)",
+                rusqlite::params![task.to_string(), hive.queen.to_string(), moved + HOUR],
+            )
+            .unwrap();
         assert_eq!(
-            late(&hive.store, moved + 3 * HOUR),
-            vec![(task, "review".to_owned(), moved + 3 * HOUR)],
-            "and her limit runs again from it"
+            late(&hive.store, moved + 2 * HOUR),
+            vec![(task, "review".to_owned(), moved + 2 * HOUR)],
+            "her message and her receipt are not moves"
         );
-        assert!(
-            needs_you(&hive.store, moved + 3 * HOUR)
-                .contains(&format!("queen-late:{task}:{}", moved + HOUR)),
-            "a new stall is news again"
-        );
+        assert!(needs_you(&hive.store, moved + 2 * HOUR).contains(&key));
 
         hive.store
             .transition_task(task, TaskState::AwaitingRelease)
@@ -525,6 +616,62 @@ mod tests {
         assert!(
             late(&hive.store, moved + 9 * HOUR).is_empty(),
             "once it moves it is not hers"
+        );
+    }
+
+    /// Queen's review names a review of hers from half her limit, with when
+    /// it goes to the operator, until she moves it (ADR 0304).
+    #[test]
+    fn queen_is_reminded_of_a_review_at_half_her_limit() {
+        let hive = hive();
+        let task = review(&hive, "Check the shop's copy");
+        let moved = entered_review(&hive.store, task);
+        assert!(
+            hive.store
+                .queen_reviews_near_limit(moved + HOUR - 1)
+                .unwrap()
+                .is_empty()
+        );
+        let near = hive.store.queen_reviews_near_limit(moved + HOUR).unwrap();
+        assert_eq!(
+            near,
+            vec![QueenReviewNearLimit {
+                task_id: task,
+                title: "Check the shop's copy".to_owned(),
+                hers_since: moved,
+                due_at: moved + 2 * HOUR,
+            }]
+        );
+        assert_eq!(
+            hive.store
+                .queen_reviews_near_limit(moved + 3 * HOUR)
+                .unwrap()
+                .len(),
+            1,
+            "still named once it is the operator's too"
+        );
+        let draft = hive
+            .store
+            .create_task("Route the shop's ticket", "/workspace/shop")
+            .unwrap()
+            .id;
+        assert!(
+            !hive
+                .store
+                .queen_reviews_near_limit(moved + 3 * HOUR)
+                .unwrap()
+                .iter()
+                .any(|near| near.task_id == draft),
+            "drafts keep their own rule"
+        );
+        hive.store
+            .transition_task(task, TaskState::AwaitingRelease)
+            .unwrap();
+        assert!(
+            hive.store
+                .queen_reviews_near_limit(moved + 3 * HOUR)
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -607,7 +754,7 @@ mod tests {
     fn at_night_a_review_is_late_an_hour_after_the_night_ends() {
         let hive = hive();
         let task = review(&hive, "Check the shop's copy");
-        let moved = changed_at(&hive.store, task);
+        let moved = entered_review(&hive.store, task);
         let night_ends = night_around(&hive.store, moved, 3);
         assert!(
             late(&hive.store, night_ends + HOUR - 1).is_empty(),

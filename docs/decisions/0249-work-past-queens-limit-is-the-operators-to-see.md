@@ -5,6 +5,8 @@
 - Decided by: the operator, in the Queen scope interview of 2026-12-11
   (`docs/specs/queen-scope.md`, "Limits on Queen herself"). This ADR builds
   the second of that spec's parts.
+- Amended by: ADR 0304. Queen is reminded of a review at half her limit,
+  and only a move restarts her clock on a review.
 - Builds on: ADR 0158 and ADR 0203 (the command cards Queen answers),
   ADR 0243 (a card she hands on), ADR 0241 (what is on her list), ADR 0221
   (an item in Needs you that owes the operator nothing to press).

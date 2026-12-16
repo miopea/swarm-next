@@ -5,6 +5,8 @@
 - Decided by: Swarm Next, on the operator's report of 2026-12-16: "I don't
   [know] why we keep holding deployments when they are ready. Same with the
   queen not finishing reviews." Measured on one Hive.
+- Amended by: ADR 0304. A hand-back leaves Review, so none waits there to be
+  woken: the wake for one, and its delivery exception, are deleted.
 - Amends:
   - ADR 0166, which refuses a board worker named as a wait;
   - ADR 0248, a hand-back that waits on another task;

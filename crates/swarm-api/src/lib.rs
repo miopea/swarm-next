@@ -2551,17 +2551,17 @@ impl AppState {
                 tracing::warn!(message = %error, "cleared waits could not be read");
             }
         }
-        // A review handed back behind other tasks is its worker's again once
-        // the last of them finishes, and the worker is told, as a Blocked
-        // task is by coming back (ADR 0303).
-        match store.tell_hand_backs_their_wait_ended(unix_timestamp()) {
+        // Review holds only Queen's move (ADR 0304). A hand-back moves its
+        // task out as it is made; this moves any that was handed back before
+        // that rule, or that a path missed.
+        match store.move_hand_backs_out_of_review() {
             Ok(0) => {}
-            Ok(told) => {
-                tracing::info!(told, "returned reviews were told their wait ended");
+            Ok(moved) => {
+                tracing::info!(moved, "hand-backs were moved out of Review");
                 self.control_room_notify.notify_waiters();
             }
             Err(error) => {
-                tracing::warn!(message = %error, "returned reviews whose wait ended could not be read");
+                tracing::warn!(message = %error, "hand-backs in Review could not be moved out");
             }
         }
         self.run_deterministic_coordinator(store).await;
@@ -12028,6 +12028,11 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::InvalidReviewReply => ApiError::new(
             StatusCode::CONFLICT,
             "review_reply_conflict",
+            error.to_string(),
+        ),
+        TaskStoreError::HandBackStillWaits => ApiError::new(
+            StatusCode::CONFLICT,
+            "hand_back_still_waits",
             error.to_string(),
         ),
         TaskStoreError::TaskMessageQueueFull => ApiError::new(

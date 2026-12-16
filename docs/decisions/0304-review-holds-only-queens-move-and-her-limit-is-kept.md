@@ -78,8 +78,11 @@ It has two gaps:
      Review no longer withdraws it on this path: any other exit from Review
      still does.
    - The worker answers by bringing the task back to Review with what they
-     did, or by replying to the request. Re-entering Review makes the next
-     move Queen's.
+     did, or by replying to the request. A reply brings the task straight
+     back to Review from Ready or Active, so a worker busy on other work can
+     answer without setting it aside. A reply to a hand-back still Blocked
+     is refused: it comes back by itself. Re-entering Review answers the
+     request and makes the next move Queen's.
 2. **The hand-back's exit is a set-aside, not a restart.** As with
    Active to Ready (ADR 0270), the ticket and the Apiary's copy stay in
    progress and the task's evidence stays. A shared task stays with the
@@ -91,10 +94,15 @@ It has two gaps:
    word that a hand-back's wait ended is no longer needed. Its function, its
    delivery exception (PR #380) and their tests are deleted.
 4. **Queen is reminded first, at half her limit.** When a review has been
-   hers for an hour by day, Swarm messages her on the task once. The message
-   names the task, says how long it has been hers and when it goes to the
-   operator, and says that only a move restarts the clock, not a message. At
-   night the reminder comes at 07:00, an hour before the 08:00 limit.
+   hers for an hour by day, her next review names it, and so does every
+   review after until she moves it. Each line names the task, says how long
+   it has been hers and when it goes to the operator, and the section says
+   that only a move restarts the clock, not a message. At night the reminder
+   comes at the end of the night, an hour before the limit: 07:00 for a
+   night that ends then. It is not a message on the task: Swarm writes no
+   task message to Queen, and the schema refuses one. Her reviews run on
+   any change to her list and every 15 minutes while it holds work, so the
+   reminder reaches her within 15 minutes of the half mark.
 5. **Only a move restarts her clock on a review.** "Since" for a review takes
    its entry into Review, a worker's answer, a prerequisite's finish or a
    decision's answer, and nothing of hers short of moving it. Her messages
@@ -141,5 +149,22 @@ It has two gaps:
 
 ## Evidence
 
-To be filled in by the build: one test per decision, each shown to fail
-without its change.
+Each test below was run with its change taken out, and failed at the
+assertion named. The changes were then restored.
+
+| Decision | Test | Change taken out | Failed at |
+| --- | --- | --- | --- |
+| 1, waits | `hand_back_waits::a_hand_back_that_waits_links_it_and_names_who_moves_it` | the move out of Review | state Review, expected Blocked |
+| 1, work to do | `hand_back_waits::a_hand_back_with_work_to_do_goes_to_its_worker_and_comes_back_as_the_answer` | the move out of Review | state Review, expected Ready |
+| 1, reply | the same test | the reply's move back to Review | state Ready, expected Review |
+| 1, reply while waiting | `hand_back_waits::a_reply_to_a_hand_back_still_waiting_is_refused_and_moves_nothing` | the refusal | the reply was accepted |
+| 1, comes back started | `hand_back_waits::a_hand_back_that_waits_links_it_and_names_who_moves_it` | a hand-back's block counted as started work (ADR 0298) | state Ready, expected Active |
+| 2 | `jira::a_hand_back_leaves_its_ticket_where_it_was` | the set-aside's ticket skip | one ticket write to Ready, expected none |
+| 3 | `hand_back_waits::the_pass_moves_a_hand_back_still_in_review_out_of_it` | the pass | moved 0, expected 1 |
+| 4 | `queen_limits::queen_is_reminded_of_a_review_at_half_her_limit` | the hour before the limit | nothing named at the half mark |
+| 4, wording | `coordination_delivery::a_review_names_the_reviews_near_queens_limit_and_is_silent_without_one` | the section | no section in the review |
+| 5 | `queen_limits::a_review_queen_leaves_unmoved_is_in_needs_you_until_she_moves_it` | messages excluded from a review's clock | her message kept it off Needs you |
+
+The Apiary's copy is skipped by the same flag as the ticket and has no test
+of its own. Shared tasks needed no change: a task that has been in Review
+counts as started, and started work stays with its worker (ADR 0282).

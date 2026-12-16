@@ -1524,12 +1524,13 @@ impl TaskStore {
         self.completion_evidence(task_id)
     }
 
-    /// Hands reviewed work back to its worker with a named request.
+    /// Records a hand-back of reviewed work with a named request, and
+    /// leaves the task in Review.
     ///
-    /// THE TASK DOES NOT MOVE. Returning it to Ready is what invalidated a
-    /// valid evidence claim on 2026-09-01, because Ready means UNSTARTED to
-    /// everything that reads it; returning it to Active makes finished work
-    /// look unfinished. What changes is who owes the next move.
+    /// ⚠️ NOT QUEEN'S HAND-BACK. Hers is [`TaskStore::return_review_waiting_on`],
+    /// which also moves the task out of Review (ADR 0304). This writes the
+    /// hand-back as every one was written before that, so tests can stand up
+    /// the reviews the coordination pass moves out.
     ///
     /// The next-move marker and the request message commit together. The current
     /// assignee is read inside that transaction, never supplied by the caller.
