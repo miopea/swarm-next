@@ -123,6 +123,29 @@ pub(super) fn cancel_queued_review(
     Ok(())
 }
 
+/// Whether the message aliased `$message` was written after Queen handed back
+/// the task aliased `$task`, the latest time she did. Swarm's word that a
+/// hand-back's wait ended is written then, on a task in Review; its release
+/// reminders are written on a task in Awaiting release (ADR 0303).
+///
+/// ⚠️ THE CANCELLATION ABOVE TOOK THE WORD FOR A STALE RELEASE REMINDER. It was
+/// written when Swarm's only messages to workers were about releases, so it
+/// cancelled every one on a task outside Awaiting release. The first word sent
+/// on this Hive, on 2026-12-16, was cancelled four seconds after it was written,
+/// and its worker never heard it.
+macro_rules! written_during_a_hand_back {
+    ($message:literal, $task:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM task_returned_reviews during
+                 WHERE during.task_id = ",
+            $task,
+            ".id AND during.returned_at <= ",
+            $message,
+            ".created_at)"
+        )
+    };
+}
+
 /// Cancels queued messages to a worker that can never usefully arrive: the
 /// recipient was removed, or the task they are about was completed, abandoned
 /// or removed.
@@ -158,13 +181,23 @@ fn cancel_undeliverable_worker_messages(
         params![now, QUEEN_MESSAGE_TASK_CLOSED_REASON],
     )?;
     let cancelled = tx.execute(
-        "UPDATE task_message_deliveries SET state = 'cancelled', updated_at = ?1,
+        concat!(
+            "UPDATE task_message_deliveries SET state = 'cancelled', updated_at = ?1,
              resolution_reason = CASE
                  WHEN EXISTS(SELECT 1 FROM task_messages m
                      LEFT JOIN worker_profiles w ON w.id = m.recipient_worker_id
                      WHERE m.id = task_message_deliveries.message_id
                        AND (w.id IS NULL OR w.archived_at IS NOT NULL))
                  THEN 'its recipient was removed'
+                 WHEN EXISTS(SELECT 1 FROM task_messages m
+                     JOIN tasks t ON t.id = m.task_id
+                     WHERE m.id = task_message_deliveries.message_id AND m.sender = 'swarm'
+                       AND t.removed_at IS NULL
+                       AND t.state NOT IN ('awaiting_release','completed','abandoned')
+                       AND ",
+            written_during_a_hand_back!("m", "t"),
+            ")
+                 THEN 'the hand-back it was about was answered or moved on before it arrived'
                  WHEN EXISTS(SELECT 1 FROM task_messages m
                      JOIN tasks t ON t.id = m.task_id
                      WHERE m.id = task_message_deliveries.message_id AND m.sender = 'swarm'
@@ -181,8 +214,16 @@ fn cancel_undeliverable_worker_messages(
                  OR t.id IS NULL OR t.removed_at IS NOT NULL
                  OR t.state IN ('completed','abandoned')
                  -- Swarm's release reminder has nothing to say once the task
-                 -- has left Awaiting release (ADR 0180).
-                 OR (m.sender = 'swarm' AND t.state <> 'awaiting_release')))",
+                 -- has left Awaiting release (ADR 0180). Its word that a
+                 -- hand-back's wait ended stays while that hand-back is owed
+                 -- (ADR 0303).
+                 OR (m.sender = 'swarm' AND t.state <> 'awaiting_release'
+                     AND NOT (t.state = 'review' AND ",
+            crate::task_waits::returned_review_owed!("t"),
+            " AND ",
+            written_during_a_hand_back!("m", "t"),
+            "))))"
+        ),
         [now],
     )?;
     Ok(handed_back + cancelled)

@@ -17,6 +17,14 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### Fixes
+
+- When work Queen handed back was waiting on another task, and that task
+  finished, the message telling its worker was cancelled before it arrived,
+  as if it were an out-of-date release reminder. It now reaches the worker.
+
 ## 1.36.2
 
 Needs you gains a search box and lists its history newest first, the phone
