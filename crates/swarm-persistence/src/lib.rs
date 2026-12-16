@@ -151,6 +151,7 @@ mod task_prerequisites;
 mod task_read_links;
 mod task_splits;
 mod task_waits;
+mod turn_context_holds;
 mod worker_sleeps;
 pub use board_facts::TaskBoardFacts;
 pub use coordinator::{
@@ -267,6 +268,7 @@ pub use operator_statements::{OperatorStatementError, VerifiedOperatorStatement}
 pub use operator_submissions::{AuthoredOperatorSubmission, OperatorSubmissionIndexEntry};
 pub use review_answers::ReturnedReviewRequest;
 pub use spare_workers::{REFUSAL_SPARE_WAKE_HELD, SpareWorker};
+pub use turn_context_holds::{HeadsUpCandidate, TurnContextHold, TurnContextHoldEnd};
 pub use worker_sleeps::{DueStandDown, SleepBy, WorkerSleep};
 mod night_watch;
 pub use dogfood_evidence::{EvidenceError, EvidenceWrite};
@@ -719,7 +721,9 @@ const RELEASE_DATES_SCHEMA_MARKER: i64 = 269;
 const WORKER_SLEEPS_SCHEMA_MARKER: i64 = 270;
 /// The cards whose runs releases wait for (ADR 0296).
 const RELEASE_CARD_HOLDS_SCHEMA_MARKER: i64 = 271;
-const CURRENT_SCHEMA_VERSION: i64 = RELEASE_CARD_HOLDS_SCHEMA_MARKER;
+/// What the engine holds for a busy worker's next tool batch (ADR 0305).
+const TURN_CONTEXT_HOLDS_SCHEMA_MARKER: i64 = 272;
+const CURRENT_SCHEMA_VERSION: i64 = TURN_CONTEXT_HOLDS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5940,6 +5944,13 @@ fn migrate_daily_notice_schema_steps(
         crate::release_card_holds::migrate_release_card_holds(
             transaction,
             RELEASE_CARD_HOLDS_SCHEMA_MARKER,
+        )?;
+    }
+    if schema_version < TURN_CONTEXT_HOLDS_SCHEMA_MARKER {
+        // Empty: a busy worker's message only waited before this step.
+        crate::turn_context_holds::migrate_turn_context_holds(
+            transaction,
+            TURN_CONTEXT_HOLDS_SCHEMA_MARKER,
         )?;
     }
     Ok(())

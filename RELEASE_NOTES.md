@@ -21,6 +21,10 @@ else the release carries.
 
 ### New features
 
+- A busy worker hears from Queen after its current tool calls, not when it
+  next rests. A message about the task it is working on reaches it in full;
+  one about another task is named in a single line and still arrives in full
+  at its next break. (after the worker engine update)
 - Work Queen hands back leaves Review. It goes to its worker as Ready, or to
   Blocked behind the tasks it waits on and back by itself when they finish.
   It returns to Review with the worker's answer. Review now holds only

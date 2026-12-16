@@ -106,6 +106,7 @@ mod terminal_socket;
 mod test_executable;
 mod tool_reconnects;
 mod tunnel;
+mod turn_context_delivery;
 #[cfg(test)]
 mod undrawn_write_tests;
 mod unprompted_engine_updates;
@@ -3884,16 +3885,41 @@ impl AppState {
     }
 
     async fn deliver_task_messages(&self, store: &TaskStore, client: &HostClient) {
+        // HELD TEXT ENDS FIRST (ADR 0305). What a busy worker's hook took last
+        // pass is delivered; what it did not comes back to be decided again,
+        // so nothing the engine holds is typed as well.
+        let engine = turn_context_delivery::engine_holds(client).await;
+        let mut changed = turn_context_delivery::end_holds(store, client, engine).await;
         let pending = match store.claim_task_messages(unix_timestamp()) {
             Ok(pending) => pending,
             Err(error) => {
                 tracing::warn!(message = %error, "task message queue could not be claimed");
+                if changed {
+                    self.control_room_notify.notify_waiters();
+                }
                 return;
             }
         };
         let settled =
             coordination_delivery::submit_task_message_groups(store, client, pending).await;
-        let mut changed = false;
+        // Messages held behind each worker's Active task, to be named once in
+        // a heads-up (ADR 0305).
+        let mut heads_up = std::collections::HashMap::<_, Vec<_>>::new();
+        if engine == turn_context_delivery::EngineHolds::Text {
+            match store.heads_up_candidates() {
+                Ok(candidates) => {
+                    for candidate in candidates {
+                        heads_up
+                            .entry(candidate.session_id)
+                            .or_default()
+                            .push(candidate);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(message = %error, "messages held behind Active tasks could not be read");
+                }
+            }
+        }
         for (group, submission) in settled {
             use swarm_persistence::TaskMessageResult;
             // HELD MESSAGES SAY SO. Outcomes and reviews held at a prompt are
@@ -3919,6 +3945,27 @@ impl AppState {
                     _ => {}
                 }
             }
+            // A busy worker takes it after its next batch of tool calls, with
+            // a line for each message held behind its Active task. Its claims
+            // stay in flight until the next pass asks how the hold ended.
+            if engine == turn_context_delivery::EngineHolds::Text
+                && matches!(
+                    submission,
+                    Ok(TerminalSubmission::Deferred(
+                        coordination_delivery::DeferralReason::ProviderBusy
+                    ))
+                )
+            {
+                let session = group.first().map(|claim| claim.message.session_id);
+                let named = session
+                    .and_then(|session| heads_up.remove(&session))
+                    .unwrap_or_default();
+                if turn_context_delivery::hold_messages(store, client, &group, &named).await
+                    == turn_context_delivery::HoldOutcome::Held
+                {
+                    continue;
+                }
+            }
             let result = match submission {
                 Ok(TerminalSubmission::Acknowledged) => TaskMessageResult::Delivered,
                 Ok(TerminalSubmission::Deferred(_)) => TaskMessageResult::Deferred,
@@ -3932,6 +3979,12 @@ impl AppState {
             for claim in group {
                 changed |= settle_task_message(store, &claim, result, finished_at);
             }
+        }
+        // A worker whose messages all wait behind its Active task hears that
+        // they wait. A resting worker's hook runs at its next batch, so the
+        // line reaches it there.
+        for (session, named) in heads_up {
+            turn_context_delivery::hold_heads_up(store, client, session, &named).await;
         }
         if changed {
             self.control_room_notify.notify_waiters();

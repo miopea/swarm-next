@@ -57,7 +57,9 @@ the model reads next.
    refusing it. Nothing is typed.
 2. **The worker's next batch takes it.** The after-batch hook asks the
    engine for held text and prints it as `additionalContext`. The worker reads
-   it with the result of the tool calls it just made.
+   it with the result of the tool calls it just made. Held text is at most
+   8,000 characters, because Claude shows longer hook output only as a saved
+   file with its start. Messages that do not fit wait for rest, as today.
 3. **Only the worker's own batch.** A batch that carries `agent_id` is a
    subagent's, and its hook takes nothing. Handed to a subagent, a message
    would never reach the worker.
@@ -74,8 +76,10 @@ the model reads next.
 6. **Held text arrives with one instruction.** Finish the step you are on,
    then act on this, unless it changes what you are doing now.
 7. **Exactly once.** The engine settles held text one way only: taken by the
-   hook, or withdrawn by the API. The API withdraws it before it would type the
-   message at rest, and types only what came back withdrawn. Taken is
+   hook, or withdrawn by the API. Each delivery pass first ends every hold the
+   last pass made: it withdraws what the hook has not taken and decides those
+   messages again, typing them at rest or holding them again while the worker
+   is busy. It types only what came back withdrawn. Taken is
    delivered, and the delivery records that it was handed over mid-turn. If
    the engine no longer knows the text (it restarted), the message is queued
    again and marked as possibly repeated, as for a write whose arrival could
@@ -118,7 +122,8 @@ the model reads next.
 - A worker learns that something waits on another task without being handed
   it. Switching stays a deliberate set-aside, which the board shows.
 - `delivered` can now mean "taken by the worker's hook", with the time and
-  session, beside "typed at rest".
+  session, beside "typed at rest". While held, a message reads as being
+  delivered, for one pass at most.
 - The change is in the engine. A Hive takes it through the worker engine
   update, which applies once every worker rests. Until then nothing changes.
 - Codex workers have no such hook and are unchanged.
@@ -130,8 +135,8 @@ the model reads next.
 - **A slower batch.** The hook already makes one round trip to the engine per
   batch. Taking held text adds one more, on the same local socket.
 - **A held text the hook never takes.** The worker may finish its turn without
-  another batch. The API withdraws held text once the terminal is at rest, and
-  types it then.
+  another batch. The next pass withdraws it, and types it once the terminal
+  is at rest.
 - **The engine restarts with text held.** Recovery on the API side queues the
   message again as possibly repeated. It never assumes the text was taken.
 - **A heads-up every batch.** A held message is named once. A second heads-up
@@ -146,3 +151,6 @@ Probes on Claude Code 2.1.348, each one `claude -p` run with a stand-in hook:
 - A `PostToolUse` hook did the same.
 - A subagent's batch carried `agent_id` and `agent_type`. The main agent's
   two batches carried neither.
+- A `PostToolBatch` hook's `additionalContext` of 9,500 characters arrived
+  whole. At 10,500 characters and at 28.5 KB, Claude saved it to a file and
+  showed a preview without its end.
