@@ -17,7 +17,17 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.36.2
+
+Needs you gains a search box and lists its history newest first, the phone
+shows which mode the Hive is in, and waits that end now wake the work behind
+them: returned work starts as its worker is told, and a review handed back to
+wait hears when the wait is over. The morning notice also lists every release
+held back, and why.
+
+The worker engine build and engine protocol 19 are unchanged: install with
+`swarm-package update`, and running workers are not restarted. There is no
+database update.
 
 ### New features
 
