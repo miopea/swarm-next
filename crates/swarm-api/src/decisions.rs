@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{Path, State},
-    http::{HeaderMap, header},
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -13,6 +13,17 @@ use super::{
     ApiError, AppState, application_error, authorize, parse_decision_id, task_service, task_store,
     task_store_error, worker_runtime,
 };
+
+/// The longest history search the inbox accepts, in characters.
+const MAX_HISTORY_MATCH_CHARS: usize = 200;
+
+#[derive(Debug, Deserialize)]
+pub(super) struct DecisionListQuery {
+    /// Text a settled card must contain to be listed (ADR 0301). Blank lists
+    /// the newest history as before.
+    #[serde(default)]
+    history_matching: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ResolveDecisionRequest {
@@ -42,10 +53,23 @@ pub(super) struct ResolveDecisionRequest {
 pub(super) async fn list_decisions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(query): Query<DecisionListQuery>,
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers)?;
+    let matching = query
+        .history_matching
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    if matching.is_some_and(|text| text.chars().count() > MAX_HISTORY_MATCH_CHARS) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_history_match",
+            format!("A history search is at most {MAX_HISTORY_MATCH_CHARS} characters."),
+        ));
+    }
     let decisions = task_service(&state)?
-        .operator_decision_inbox()
+        .operator_decision_inbox(matching)
         .map_err(application_error)?;
     let ids: Vec<_> = decisions.iter().map(|entry| entry.decision.id).collect();
     let mut images = task_store(&state)?
@@ -287,6 +311,78 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    /// ADR 0301: the inbox lists only the settled requests a history search
+    /// names, a blank search lists them all, and an overlong one is refused.
+    #[tokio::test]
+    async fn the_inbox_lists_only_the_history_a_search_names() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/fictional/queen").unwrap();
+        let actions = vec!["Ship".to_owned()];
+        for title in ["Rotate the orchard key", "Pick a release window"] {
+            let id = store
+                .create_decision_request(&NewDecisionRequest {
+                    requesting_worker_id: queen.id,
+                    task_id: None,
+                    kind: swarm_domain::DecisionRequestKind::Approval,
+                    urgency: swarm_domain::DecisionUrgency::Normal,
+                    title,
+                    summary: "Fixture.",
+                    reason: "Fixture.",
+                    risk: "",
+                    evidence: "",
+                    suggested_action: "Ship",
+                    allowed_actions: &actions,
+                    operator_actions: &[],
+                    questions: &[],
+                    deadline: None,
+                    requested_command: None,
+                    requested_script: None,
+                })
+                .unwrap()
+                .id;
+            store
+                .resolve_decision_request(id, "Ship", "", "test")
+                .unwrap();
+        }
+        let app = crate::router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(store),
+        );
+        let titles = |listed: &Value| {
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["title"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let (status, listed) = send(
+            &app,
+            "GET",
+            "/api/v1/decisions?history_matching=ORCHARD",
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        assert_eq!(titles(&listed), ["Rotate the orchard key"]);
+        let (_, listed) = send(
+            &app,
+            "GET",
+            "/api/v1/decisions?history_matching=%20%20",
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(titles(&listed).len(), 2, "a blank search lists everything");
+        let overlong = format!("/api/v1/decisions?history_matching={}", "a".repeat(201));
+        let (status, refused) = send(&app, "GET", &overlong, None, true).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(refused["code"], "invalid_history_match", "{refused}");
     }
 
     /// ADR 0187 over the operator's routes: the card's script is read when

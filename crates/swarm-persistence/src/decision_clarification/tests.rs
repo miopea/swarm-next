@@ -484,7 +484,7 @@ fn clarification_summary_tracks_next_mover_without_resolving_permission() {
     );
     assert_eq!(waiting.next_move, ClarificationNextMove::Requester);
     assert_eq!(waiting.latest_reply_at, None);
-    let inbox = store.decision_inbox().unwrap();
+    let inbox = store.decision_inbox(None).unwrap();
     let entry = inbox
         .iter()
         .find(|entry| entry.decision.id == decision)

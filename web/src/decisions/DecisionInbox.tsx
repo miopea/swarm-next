@@ -23,6 +23,31 @@ type InboxItem =
   | { kind: "decision"; key: string; decision: DecisionRequest }
   | { kind: "wait"; key: string; wait: OperatorWait };
 
+/** A card still waiting on someone, or a wait; anything else is history. */
+function isPendingItem(item: InboxItem): boolean {
+  return item.kind === "wait" || item.decision.state === "pending";
+}
+
+/**
+ * The most settled requests one history search lists: the server's cap,
+ * `MAX_DECISION_RESULTS`. A search that fills it may have more behind it.
+ */
+const HISTORY_SEARCH_LIMIT = 256;
+
+/** What a history search found, for the text it searched (ADR 0301). */
+type HistorySearch = { text: string; settled: DecisionRequest[]; capped: boolean } | { text: string; failed: true };
+
+/** When a request was settled, as the server orders history by it. */
+function settledAt(decision: DecisionRequest): number {
+  return decision.resolved_at ?? decision.withdrawn_at ?? decision.updated_at;
+}
+
+/** Newest settlement first, then newest filed: the server's history order. */
+function bySettlement(first: DecisionRequest, second: DecisionRequest): number {
+  return settledAt(second) - settledAt(first) || second.created_at - first.created_at
+    || (second.id < first.id ? -1 : second.id > first.id ? 1 : 0);
+}
+
 /** Time-sensitive cards first; a wait has no deadline of its own. */
 function urgencyRank(item: InboxItem): number {
   return item.kind === "decision" && item.decision.urgency === "time_sensitive" ? 0 : 1;
@@ -85,9 +110,14 @@ type Props = {
   onFetchImage?: FetchDecisionImage;
   /** Reads a command card's script when the operator opens it (ADR 0187). */
   onFetchScript?: FetchDecisionScript;
+  /**
+   * Searches all settled requests for text (ADR 0301). The page holds only the
+   * newest of them, so without this a search finds only those.
+   */
+  onSearchHistory?: (text: string, signal: AbortSignal) => Promise<DecisionRequest[]>;
 };
 
-export default function DecisionInbox({ decisions, tasks, workers, busy, focusDecisionId, focusRequest, additionalPendingCount = 0, attentionCards, coordinatorUnavailable = false, trailingCards, waits = NO_WAITS, renderWait, onOpenTask, onFetchActivity, onResolve, onAnswer, onFetchClarifications, onAskClarification, onReconcileClarification, onFetchImage, onFetchScript }: Props) {
+export default function DecisionInbox({ decisions, tasks, workers, busy, focusDecisionId, focusRequest, additionalPendingCount = 0, attentionCards, coordinatorUnavailable = false, trailingCards, waits = NO_WAITS, renderWait, onOpenTask, onFetchActivity, onResolve, onAnswer, onFetchClarifications, onAskClarification, onReconcileClarification, onFetchImage, onFetchScript, onSearchHistory }: Props) {
   const [view, setView] = useState<"attention" | "activity" | "parked">("attention");
   const clarifications = useDecisionClarifications(decisions, view === "attention" ? onFetchClarifications : undefined);
   const tabId = useId();
@@ -96,6 +126,9 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
   const parkedTab = useRef<HTMLButtonElement>(null);
   const pendingNavigation = useRef(false);
   const [showResolved, setShowResolved] = useState(false);
+  const [filter, setFilter] = useState("");
+  const query = filter.trim().toLowerCase();
+  const [historySearch, setHistorySearch] = useState<HistorySearch>();
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [dismissConfirmId, setDismissConfirmId] = useState<string>();
   const [speakingId, setSpeakingId] = useState<string>();
@@ -149,17 +182,82 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
       ...waits.filter((wait) => !wait.queen_late && !wait.asked_on)
         .map((wait): InboxItem => ({ kind: "wait", key: `wait:${wait.task_id}`, wait })),
     ];
-    const isPending = (item: InboxItem) => item.kind === "wait" || item.decision.state === "pending";
-    const stillPending = new Set(shown.filter(isPending).map((item) => item.key));
+    const stillPending = new Set(shown.filter(isPendingItem).map((item) => item.key));
     pendingOrder.current = pendingOrder.current.filter((key) => stillPending.has(key));
     const ordered = new Set(pendingOrder.current);
-    const arrivals = shown.filter((item) => isPending(item) && !ordered.has(item.key))
+    const arrivals = shown.filter((item) => isPendingItem(item) && !ordered.has(item.key))
       .sort((first, second) => urgencyRank(first) - urgencyRank(second) || since(first) - since(second));
     for (const item of arrivals) pendingOrder.current.push(item.key);
     const positions = new Map(pendingOrder.current.map((key, index) => [key, index]));
-    const place = (item: InboxItem) => isPending(item) ? positions.get(item.key)! : Number.MAX_SAFE_INTEGER;
+    const place = (item: InboxItem) => isPendingItem(item) ? positions.get(item.key)! : Number.MAX_SAFE_INTEGER;
     return [...shown].sort((first, second) => place(first) - place(second));
   }, [decisions, waits, showResolved]);
+  // What a search reads on each item: what its card shows, its answer, and
+  // the requester and tasks behind it, as the server's history search does
+  // (HISTORY_MATCH in the store). Case is ignored.
+  const matches = useCallback((item: InboxItem) => {
+    if (item.kind === "wait") {
+      const { wait } = item;
+      return [wait.task_title, wait.worker_name ?? "", wait.needs, wait.details ?? "", taskRepos.get(wait.task_id) ?? ""]
+        .some((text) => text.toLowerCase().includes(query));
+    }
+    const { decision } = item;
+    const taskIds = [decision.task_id, ...(decision.linked_tasks ?? []).map((link) => link.task_id)]
+      .filter((id): id is string => Boolean(id));
+    return [
+      decision.title, decision.summary ?? "", decision.reason, decision.suggested_action,
+      decision.resolution_action ?? "", decision.resolution_note, decision.withdrawal_reason ?? "",
+      ...Object.entries(decision.resolution_answers ?? {}).flat(2),
+      workerNames.get(decision.requesting_worker_id) ?? "", workerRepos.get(decision.requesting_worker_id) ?? "",
+      ...taskIds.flatMap((id) => [taskNames.get(id) ?? "", taskRepos.get(id) ?? ""]),
+    ].some((text) => text.toLowerCase().includes(query));
+  }, [query, taskNames, taskRepos, workerNames, workerRepos]);
+  // ⚠️ FILTERED AFTER ORDERING, never before. The pending order above is
+  // remembered across renders, and an item filtered out of it would lose its
+  // place and come back at the bottom once the filter is cleared: a card
+  // would move while the operator reads it.
+  //
+  // History is searched on the server too, because the page holds only the
+  // newest settled requests (ADR 0301). Until that answer arrives, and for
+  // anything settled since it was read, the ones held here are searched.
+  const searchingHistory = showResolved && Boolean(query) && Boolean(onSearchHistory) && historySearch?.text !== query;
+  const listed = useMemo(() => {
+    if (!query) return visible;
+    const pendingMatches = visible.filter((item) => isPendingItem(item) && matches(item));
+    if (!showResolved) return pendingMatches;
+    const held = new Set(decisions.map((decision) => decision.id));
+    const found = historySearch?.text === query && "settled" in historySearch
+      ? historySearch.settled.filter((decision) => decision.state !== "pending" && !held.has(decision.id))
+      : [];
+    const settled = [
+      ...visible.flatMap((item) => !isPendingItem(item) && item.kind === "decision" && matches(item) ? [item.decision] : []),
+      ...found,
+    ].sort(bySettlement);
+    return [...pendingMatches, ...settled.map((decision): InboxItem => ({ kind: "decision", key: decision.id, decision }))];
+  }, [visible, query, showResolved, matches, decisions, historySearch]);
+
+  useEffect(() => {
+    if (!showResolved || !query || !onSearchHistory) {
+      setHistorySearch(undefined);
+      return;
+    }
+    // Once the operator stops typing: a search reads every settled request.
+    const controller = new AbortController();
+    const text = filter.trim();
+    const timer = window.setTimeout(() => {
+      onSearchHistory(text, controller.signal).then(
+        (found) => setHistorySearch({ text: query, settled: found, capped: found.length >= HISTORY_SEARCH_LIMIT }),
+        () => { if (!controller.signal.aborted) setHistorySearch({ text: query, failed: true }); },
+      );
+    }, 300);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [showResolved, query, filter, onSearchHistory]);
+  const matchCount = `${listed.length} ${listed.length === 1 ? "request matches" : "requests match"}`;
+  const filterStatus = !query ? ""
+    : searchingHistory ? "Searching all history…"
+    : historySearch && "failed" in historySearch ? `${matchCount} among the newest history. All history could not be searched.`
+    : historySearch?.capped ? `${matchCount}, the newest only. Add words to narrow it.`
+    : matchCount;
   const pending = decisions.filter(needsOperatorDecision).length;
   const waitingReplies = decisions.filter(waitingForClarification).length;
   const pendingTotal = pending + additionalPendingCount;
@@ -223,7 +321,8 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
   // Refreshes cannot create another request or pull the operator out of Activity.
   useEffect(() => {
     pendingNavigation.current = Boolean(focusDecisionId);
-    if (focusDecisionId) setView("attention");
+    // A filter could hide the card being opened.
+    if (focusDecisionId) { setView("attention"); setFilter(""); }
   }, [focusDecisionId, focusRequest]);
 
   useEffect(() => {
@@ -314,11 +413,19 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
       <div hidden={view !== "attention"}>
       <div className="decision-inbox-intro">
         {waitingReplies > 0 && <p className="muted">{waitingReplies} {waitingReplies === 1 ? "conversation is" : "conversations are"} waiting for a reply, not an answer from you. Your decision options remain available.</p>}
-        <label className="decision-history-toggle">
-          <input type="checkbox" checked={showResolved} onChange={(event) => setShowResolved(event.target.checked)} />
-          Show history
-        </label>
+        <div className="decision-inbox-controls">
+          <label className="decision-filter">
+            <span>Find a request</span>
+            <input type="search" value={filter} maxLength={200} placeholder="Title, worker, repository, or answer" onChange={(event) => setFilter(event.target.value)} />
+          </label>
+          <label className="decision-history-toggle">
+            <input type="checkbox" checked={showResolved} onChange={(event) => setShowResolved(event.target.checked)} />
+            Show history
+          </label>
+        </div>
       </div>
+      {/* Always in the page, so a screen reader hears each new count. */}
+      <p className="decision-filter-status" role="status">{filterStatus}</p>
 
       {/*
         * Reserving the cards' space, per the operator's ruling on item 48's
@@ -332,12 +439,20 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
         * worth of blank above "Nothing needs your attention" would be the
         * oddity the alternative layout was rejected for.
         */}
-      <div className={visible.length > 0 ? "decision-attention-cards reserved" : "decision-attention-cards"}>
+      <div className={listed.length > 0 ? "decision-attention-cards reserved" : "decision-attention-cards"}>
         {attentionCards}
         {coordinatorUnavailable && <p role="status">Coordination status could not refresh. Showing last known work; it may have changed.</p>}
       </div>
 
-      {visible.length === 0 && additionalPendingCount === 0 && !coordinatorUnavailable ? (
+      {query && listed.length === 0 ? (
+        // Said whatever else is on the page: the cards above are not filtered.
+        <div className="decision-empty">
+          <BeeMascot className="empty-bee" expression="focused" />
+          <p className="eyebrow">{searchingHistory ? "Searching" : "Filtered"}</p>
+          <h3>{searchingHistory ? "Searching all history…" : "No matching requests"}</h3>
+          <p>{showResolved ? "Nothing waiting or in history contains that." : "Nothing waiting contains that. Show history to search what was answered too."}</p>
+        </div>
+      ) : visible.length === 0 && additionalPendingCount === 0 && !coordinatorUnavailable ? (
         <div className="decision-empty">
           <BeeMascot className="empty-bee" expression="available" />
           <p className="eyebrow">All clear</p>
@@ -346,7 +461,7 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
         </div>
       ) : (
         <div className="decision-list">
-          {visible.map((item) => {
+          {listed.map((item) => {
             if (item.kind === "wait") {
               return (
                 <article className="decision-card urgency-normal state-pending operator-wait-item" data-wait-task-id={item.wait.task_id} key={item.key}>

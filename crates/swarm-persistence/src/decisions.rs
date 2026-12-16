@@ -1063,7 +1063,11 @@ impl TaskStore {
         read_decisions(
             &connection,
             &decision_inbox_sql(),
-            params![MAX_DECISION_RESULTS, worker_id.map(|id| id.to_string())],
+            params![
+                MAX_DECISION_RESULTS,
+                worker_id.map(|id| id.to_string()),
+                Option::<String>::None
+            ],
         )
         .map_err(Into::into)
     }
@@ -2599,8 +2603,30 @@ const DECISION_SCOPE: &str = "FROM decision_requests d
 const SETTLED_ORDER: &str =
     "COALESCE(d.resolved_at, d.withdrawn_at, d.updated_at) DESC, d.created_at DESC, d.id DESC";
 
+/// Which settled cards a history search keeps (`?3`, ADR 0301): those whose
+/// own text or answer, requester's name or workspace, or linked task's title
+/// or workspace contains it, ignoring ASCII case. NULL keeps every card, and
+/// a pending card is always kept: the page holds every one and filters them
+/// itself, over the same fields (`decisionMatches` in the web inbox).
+///
+/// ⚠️ ON THE SERVER, NOT THE PAGE. The page holds only the newest
+/// `MAX_DECISION_RESULTS` cards, and this Hive held 7,263 settled ones on
+/// 2026-12-16, so a filter on the page alone could never find most of them.
+/// Measured there, a search took about 110 ms against 18 ms for no search.
+const HISTORY_MATCH: &str = "(?3 IS NULL OR d.state = 'pending' OR instr(lower(
+    d.title || char(10) || d.summary || char(10) || d.reason || char(10)
+    || d.suggested_action || char(10) || COALESCE(d.resolution_action, '') || char(10)
+    || COALESCE(d.resolution_answers, '') || char(10) || d.resolution_note || char(10)
+    || COALESCE(d.withdrawal_reason, '') || char(10)
+    || COALESCE((SELECT w.name || char(10) || w.workspace FROM worker_profiles w
+        WHERE w.id = d.requesting_worker_id), '')
+    || char(10) || COALESCE((SELECT group_concat(t.title || char(10) || t.workspace, char(10))
+        FROM tasks t WHERE t.id = d.task_id OR t.id IN (
+            SELECT m.task_id FROM task_decision_membership m WHERE m.decision_id = d.id)), '')),
+    lower(?3)) > 0)";
+
 fn decision_inbox_scope() -> String {
-    format!("{DECISION_SCOPE} ORDER BY {DECISION_INBOX_ORDER} LIMIT ?1")
+    format!("{DECISION_SCOPE} AND {HISTORY_MATCH} ORDER BY {DECISION_INBOX_ORDER} LIMIT ?1")
 }
 
 /// Pending decisions in scope, in inbox order. `?1` caps them and `?2` scopes.
@@ -3178,6 +3204,72 @@ mod tests {
         assert_eq!(listed.len(), usize::try_from(MAX_DECISION_RESULTS).unwrap());
         assert_eq!(listed[..2], [waiting, early], "answered last, listed first");
         assert!(!listed.contains(&late), "the cap drops the oldest answers");
+    }
+
+    /// ADR 0301: a history search reaches settled cards past the inbox cap,
+    /// by their own text, their answer or their linked task, ignoring case.
+    /// Every pending card stays listed whatever the search, since the page
+    /// filters those itself.
+    #[test]
+    fn a_history_search_finds_settled_cards_past_the_inbox_cap() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap().id;
+        let waiting = card(&store, queen, "Still waiting", false);
+        let by_title = card(&store, queen, "Rotate the orchard key", true);
+        let by_answer = card(&store, queen, "Which window?", true);
+        let by_task = card(&store, queen, "Go ahead?", true);
+        let task = store
+            .create_task("Prune the hedgerow", "/workspace/garden")
+            .unwrap()
+            .id;
+        // One statement per connection: the store hands out its only one.
+        let update = |sql: &str, id: DecisionRequestId, value: String| {
+            store
+                .connection()
+                .unwrap()
+                .execute(sql, params![id.to_string(), value])
+                .unwrap();
+        };
+        let note = "UPDATE decision_requests SET resolution_note = ?2 WHERE id = ?1";
+        update(note, by_answer, "After the Orchard harvest.".to_owned());
+        update(
+            "UPDATE decision_requests SET task_id = ?2 WHERE id = ?1",
+            by_task,
+            task.to_string(),
+        );
+        for (old, settled_at) in [(by_title, 1_000), (by_answer, 1_001), (by_task, 1_002)] {
+            let settle =
+                "UPDATE decision_requests SET created_at = 1, resolved_at = ?2 WHERE id = ?1";
+            update(settle, old, settled_at.to_string());
+        }
+        for _ in 0..MAX_DECISION_RESULTS {
+            card(&store, queen, "Filed later, answered later", true);
+        }
+        let ids = |matching: Option<&str>| {
+            store
+                .decision_inbox(matching)
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.decision.id)
+                .collect::<Vec<_>>()
+        };
+        let unsearched = ids(None);
+        assert_eq!(
+            unsearched.len(),
+            usize::try_from(MAX_DECISION_RESULTS).unwrap()
+        );
+        assert!(
+            !unsearched.contains(&by_title),
+            "the cap hides the old answers"
+        );
+        assert_eq!(ids(Some("ORCHARD")), [waiting, by_answer, by_title]);
+        assert_eq!(ids(Some("hedgerow")), [waiting, by_task]);
+        assert_eq!(
+            ids(Some("garden")),
+            [waiting, by_task],
+            "the task's repository"
+        );
+        assert_eq!(ids(Some("no card says this")), [waiting]);
     }
 
     /// ⚠️ A RAISE IS FOUND HOWEVER MANY DECISIONS CAME AFTER IT. The fleet
@@ -5810,7 +5902,10 @@ mod tests {
             let read = |sql: &str| {
                 let mut statement = connection.prepare(sql).unwrap();
                 let rows = statement
-                    .query_map(params![MAX_DECISION_RESULTS, scope], decision_from_row)
+                    .query_map(
+                        params![MAX_DECISION_RESULTS, scope, Option::<String>::None],
+                        decision_from_row,
+                    )
                     .unwrap()
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap();
@@ -6171,7 +6266,7 @@ mod tests {
         let expected = fixture.cases();
         let store = &fixture.store;
         let listed = store.list_decision_requests().unwrap();
-        let inbox = store.decision_inbox().unwrap();
+        let inbox = store.decision_inbox(None).unwrap();
         let single = expected
             .iter()
             .map(|(id, _)| store.get_decision_request(*id).unwrap().discharge)

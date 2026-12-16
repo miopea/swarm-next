@@ -24,6 +24,10 @@ else the release carries.
 - On a phone, the System panel now shows your plan's usage: each limit's
   percentage, when it resets, the signed-in account, and how old the reading
   is. A phone hides the header where the usage sits on a computer.
+- Needs you has a search box, Find a request. Type a word and the list keeps
+  only the requests and waits that contain it: in the title, summary, answer,
+  requester, repository or linked task. With Show history on it searches
+  every answer Swarm has kept, not only the newest, and says how many match.
 
 ### Fixes
 

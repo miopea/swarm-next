@@ -1618,6 +1618,12 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
 .decision-inbox-intro h3 { margin: 0 0 7px; font-size: 1.25rem; }
 .decision-inbox-intro p:not(.eyebrow) { max-width: 690px; margin: 0; color: var(--muted); font-size: .84rem; line-height: 1.55; }
 .decision-history-toggle { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; color: var(--muted); font-size: .76rem; }
+.decision-inbox-controls { display: flex; flex: 0 1 auto; align-items: center; gap: 18px; }
+.decision-filter { display: grid; gap: 5px; color: var(--quiet); font-size: .7rem; font-weight: 650; }
+.decision-filter input { width: 300px; max-width: 100%; min-height: 38px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-raised); color: var(--text); font: inherit; font-size: .84rem; font-weight: 400; }
+/* Kept in the page while empty: a live region added later is not always heard. */
+.decision-filter-status { max-width: 1180px; margin: 0 auto; color: var(--muted); font-size: .78rem; }
+.decision-filter-status:not(:empty) { margin-bottom: 16px; }
 .decision-empty { display: grid; max-width: 620px; min-height: 420px; margin: 0 auto; place-items: center; align-content: center; color: var(--muted); text-align: center; }
 .decision-empty h3 { margin: 0 0 8px; color: var(--text); font-size: 1.16rem; }
 .decision-empty p:not(.eyebrow) { max-width: 500px; line-height: 1.6; }
@@ -3124,6 +3130,8 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .queen-attention-actions button { width: 100%; min-height: 44px; }
   .attention-tabs { margin-bottom: 16px; }
   .decision-inbox-intro { align-items: start; flex-direction: column; gap: 12px; }
+  .decision-inbox-controls { width: 100%; align-items: stretch; flex-direction: column; gap: 12px; }
+  .decision-filter input { width: 100%; min-height: 44px; }
   .work-activity-intro { grid-template-columns: 1fr; gap: 14px; }
   .work-activity-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .work-activity-controls > label:first-child { grid-column: 1 / -1; }

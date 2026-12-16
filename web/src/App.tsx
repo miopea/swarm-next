@@ -28,6 +28,7 @@ import {
   fetchDecisionScript,
   reconcileDecisionClarification,
   fetchDecisionClarifications,
+  fetchDecisions,
   resolveDecision,
   claimWorker,
   fetchEmailTasksAwaitingReply,
@@ -3049,6 +3050,7 @@ export function App() {
               onFetchImage={readDecisionImage}
               onFetchScript={readDecisionScript}
               onReconcileClarification={request => reconcileDecisionClarification(operatorToken, request)}
+              onSearchHistory={(text, signal) => fetchDecisions(operatorToken, signal, text)}
             />
           </div>
         ) : surface === "notices" ? (

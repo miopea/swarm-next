@@ -61,9 +61,14 @@ impl TaskStore {
     }
 
     /// Operator inbox and clarification facts share one database snapshot.
+    /// `history_matching` keeps only the settled cards whose text contains it
+    /// (ADR 0301); every pending card stays.
     /// # Errors
     /// Reports unreadable decision or clarification evidence.
-    pub fn decision_inbox(&self) -> Result<Vec<swarm_domain::DecisionInboxEntry>, TaskStoreError> {
+    pub fn decision_inbox(
+        &self,
+        history_matching: Option<&str>,
+    ) -> Result<Vec<swarm_domain::DecisionInboxEntry>, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let decisions = crate::decisions::read_decisions(
@@ -71,7 +76,8 @@ impl TaskStore {
             &crate::decisions::decision_inbox_sql(),
             rusqlite::params![
                 crate::decisions::MAX_DECISION_RESULTS,
-                Option::<String>::None
+                Option::<String>::None,
+                history_matching
             ],
         )?;
         let mut summaries = summaries_from(&transaction)?;

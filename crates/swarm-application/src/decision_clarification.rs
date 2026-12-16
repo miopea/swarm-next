@@ -31,6 +31,7 @@ impl TaskService {
     /// Propagates persistence failures without inventing an empty inbox.
     pub fn operator_decision_inbox(
         &self,
+        history_matching: Option<&str>,
     ) -> Result<Vec<swarm_domain::DecisionInboxEntry>, ApplicationError> {
         // ⚠️ THE SWITCH IS READ ONCE, FOR THE WHOLE INBOX, AND IT GATES EVERY
         // LABEL. With native answer resolution off, NOTHING is terminal
@@ -40,7 +41,7 @@ impl TaskService {
         // native_answer_resolution_enabled, because a label that guesses is
         // worse than one that sends them to the control room.
         let resolution_enabled = self.native_answer_resolution_enabled();
-        let mut inbox = self.store.decision_inbox()?;
+        let mut inbox = self.store.decision_inbox(history_matching)?;
         for entry in &mut inbox {
             entry.terminal_answerable =
                 resolution_enabled && entry.decision.questions_convert_for_a_terminal();
@@ -192,7 +193,7 @@ mod tests {
         let service = TaskService::new(store.clone());
         let labelled = |service: &TaskService, id| {
             service
-                .operator_decision_inbox()
+                .operator_decision_inbox(None)
                 .unwrap()
                 .into_iter()
                 .find(|entry| entry.decision.id == id)

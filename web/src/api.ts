@@ -2467,8 +2467,14 @@ export async function fetchSessions(operatorToken: string, signal?: AbortSignal)
   return payload.sessions;
 }
 
-export async function fetchDecisions(operatorToken: string, signal?: AbortSignal): Promise<DecisionRequest[]> {
-  const response = await authenticatedFetch(operatorToken, "/api/v1/decisions", { signal });
+/**
+ * The inbox: every pending request, and the newest settled ones up to the
+ * server's cap. `historyMatching` keeps only settled requests that contain it,
+ * searched across all of history rather than the newest (ADR 0301).
+ */
+export async function fetchDecisions(operatorToken: string, signal?: AbortSignal, historyMatching?: string): Promise<DecisionRequest[]> {
+  const query = historyMatching ? `?${new URLSearchParams({ history_matching: historyMatching })}` : "";
+  const response = await authenticatedFetch(operatorToken, `/api/v1/decisions${query}`, { signal });
   return response.json() as Promise<DecisionRequest[]>;
 }
 
