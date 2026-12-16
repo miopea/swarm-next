@@ -158,6 +158,164 @@ mod tests {
             .id
     }
 
+    const PARCEL: &str = "May I send the fictional parcel to the depot?";
+
+    /// A confirmed capture of a worker's own question offering `labels`,
+    /// answered `answer`, as a worker words an approval card's ask (ADR 0307).
+    fn terminal_choice(
+        store: &TaskStore,
+        labels: &[&str],
+        answer: &str,
+    ) -> NativeInterviewEvidence {
+        asked_again(&fixture(store), labels, answer)
+    }
+
+    /// Another confirmed capture in `earlier`'s session, offering `labels`.
+    fn asked_again(
+        earlier: &NativeInterviewEvidence,
+        labels: &[&str],
+        answer: &str,
+    ) -> NativeInterviewEvidence {
+        let mut source = earlier.clone();
+        source.id = OperatorSubmissionId::new();
+        source.tool_use_id = format!("toolu_fictional_{}", source.id).replace('-', "");
+        source.final_result = Some(swarm_domain::NativeInterviewFinalResult::ExactBatch);
+        source.questions = vec![NativeInterviewQuestion {
+            header: "Send".into(),
+            question: PARCEL.into(),
+            options: labels
+                .iter()
+                .map(|label| NativeInterviewOption {
+                    label: (*label).into(),
+                    description: "Worded in the terminal only.".into(),
+                })
+                .collect(),
+            multi_select: false,
+        }];
+        source.answers = [(PARCEL.to_owned(), answer.to_owned())].into();
+        source
+    }
+
+    /// A pending approval card with these buttons and no questions, by the
+    /// fixture's worker.
+    fn approval_card(store: &TaskStore, buttons: &[String]) -> swarm_domain::DecisionRequestId {
+        let worker = store.ensure_queen("/fictional").unwrap().id;
+        store
+            .create_decision_request(&swarm_persistence::NewDecisionRequest {
+                requesting_worker_id: worker,
+                task_id: None,
+                kind: swarm_domain::DecisionRequestKind::Approval,
+                urgency: swarm_domain::DecisionUrgency::Normal,
+                title: "Step 4 of 5: send the fictional parcel",
+                summary: "One send.",
+                reason: "The step needs it.",
+                risk: "",
+                evidence: "",
+                suggested_action: "",
+                allowed_actions: buttons,
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: None,
+                requested_script: None,
+            })
+            .unwrap()
+            .id
+    }
+
+    /// ADR 0307: a worker that files an approval card and asks it again in its
+    /// terminal offers the card's buttons as the options. Choosing one there
+    /// resolves the card with that button, and the worker, which already holds
+    /// the answer, is not sent it again.
+    #[test]
+    fn a_button_chosen_at_an_approval_cards_own_terminal_question_resolves_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let buttons = vec![
+            "Yes: send the fictional parcel".to_owned(),
+            "Not now".to_owned(),
+        ];
+        let source = terminal_choice(
+            &store,
+            &["Yes: send the fictional parcel", "Not now"],
+            "Not now",
+        );
+        let service = TaskService::new(store.clone());
+        let _ = service.retain_native_sources(std::slice::from_ref(&source), 100);
+        let card = approval_card(&store, &buttons);
+
+        assert_eq!(
+            service
+                .resolve_decision_from_native_answer(source.id, 101)
+                .unwrap(),
+            NativeAnswerLink::Resolved
+        );
+        let resolved = store.get_decision_request(card).unwrap();
+        assert_eq!(resolved.state, swarm_domain::DecisionRequestState::Resolved);
+        assert_eq!(resolved.resolution_action.as_deref(), Some("Not now"));
+        assert_eq!(resolved.resolution_surface, "verified_terminal");
+        assert_eq!(
+            resolved.delivery_state,
+            Some(swarm_domain::DecisionDeliveryState::Delivered)
+        );
+        assert!(store.claim_decision_deliveries(102).unwrap().is_empty());
+        assert_eq!(
+            service.link_native_answer(source.id, card, 103).unwrap(),
+            NativeAnswerLink::AlreadyLinked
+        );
+    }
+
+    /// Every doubt leaves the card for the operator: other buttons, and an
+    /// answer typed in place of a choice.
+    #[test]
+    fn a_terminal_answer_that_is_not_one_of_the_cards_buttons_resolves_nothing() {
+        let store = TaskStore::in_memory().unwrap();
+        let service = TaskService::new(store.clone());
+        let buttons = vec![
+            "Yes: send the fictional parcel".to_owned(),
+            "Not now".to_owned(),
+        ];
+        let pending = |card| {
+            store.get_decision_request(card).unwrap().state
+                == swarm_domain::DecisionRequestState::Pending
+        };
+
+        let card = approval_card(&store, &buttons);
+        let more = terminal_choice(
+            &store,
+            &["Yes: send the fictional parcel", "Not now", "Later"],
+            "Later",
+        );
+        let _ = service.retain_native_sources(std::slice::from_ref(&more), 100);
+        assert_eq!(
+            service
+                .resolve_decision_from_native_answer(more.id, 101)
+                .unwrap(),
+            NativeAnswerLink::NoLongerApplicable
+        );
+        assert!(pending(card));
+
+        let typed = asked_again(
+            &more,
+            &["Yes: send the fictional parcel", "Not now"],
+            "Send it on Tuesday",
+        );
+        let _ = service.retain_native_sources(std::slice::from_ref(&typed), 102);
+        assert_eq!(
+            service
+                .resolve_decision_from_native_answer(typed.id, 103)
+                .unwrap(),
+            NativeAnswerLink::NeverCompleted
+        );
+        assert!(pending(card));
+        assert!(
+            store
+                .get_decision_request(card)
+                .unwrap()
+                .refused_native_answer
+                .is_some()
+        );
+    }
+
     /// An answer the engine confirmed resolves the decision, and a replay of the
     /// same source does not resolve it a second time.
     #[test]
@@ -901,11 +1059,18 @@ impl TaskService {
                 // against this specific capture is not, and must not be, or the
                 // label would ask whether an answer that does not exist matches.
                 request.state == swarm_domain::DecisionRequestState::Pending
-                    && request.questions_convert_for_a_terminal()
-                    && swarm_domain::native_interview_answers_decision(
-                        &stored.source.questions,
-                        &request.questions,
-                    )
+                    && ((request.questions_convert_for_a_terminal()
+                        && swarm_domain::native_interview_answers_decision(
+                            &stored.source.questions,
+                            &request.questions,
+                        ))
+                        // An approval card has no question text: its own
+                        // question is known by its buttons (ADR 0307).
+                        || (request.takes_a_terminal_choice()
+                            && swarm_domain::native_interview_offers_actions(
+                                &stored.source.questions,
+                                &request.allowed_actions,
+                            )))
             })
             .map(|request| request.id)
             .collect())
@@ -997,6 +1162,9 @@ impl TaskService {
             }
             Err(error) => return Err(error),
         };
+        if card.questions.is_empty() {
+            return self.resolve_terminal_choice(stored, &card, worker, session);
+        }
         if !swarm_domain::native_interview_answers_decision(
             &stored.source.questions,
             &card.questions,
@@ -1051,6 +1219,68 @@ impl TaskService {
             // Invalid here means the decision moved, its questions changed, or
             // the set is not yet complete -- all "cannot be used", not a fault.
             Err(_) => Ok(NativeAnswerLink::Incomplete),
+        }
+    }
+}
+
+impl TaskService {
+    /// Resolves an approval card with the button the operator chose at its own
+    /// question in the worker's terminal (ADR 0307).
+    ///
+    /// The answer must be one of the card's buttons. Text typed in place of a
+    /// choice names none, so it resolves nothing, and the card says so with
+    /// the notice for an answer that was not a choice: choose an option there,
+    /// or answer here.
+    fn resolve_terminal_choice(
+        &self,
+        stored: &swarm_persistence::StoredNativeInterview,
+        card: &swarm_domain::DecisionRequest,
+        worker: swarm_domain::WorkerId,
+        session: swarm_domain::WorkerSessionId,
+    ) -> Result<NativeAnswerLink, swarm_persistence::TaskStoreError> {
+        if !card.takes_a_terminal_choice()
+            || !swarm_domain::native_interview_offers_actions(
+                &stored.source.questions,
+                &card.allowed_actions,
+            )
+        {
+            return Ok(NativeAnswerLink::NoLongerApplicable);
+        }
+        let Some(chosen) = stored
+            .source
+            .questions
+            .first()
+            .and_then(|question| stored.source.answers.get(&question.question))
+        else {
+            return Ok(NativeAnswerLink::Incomplete);
+        };
+        if !card.allowed_actions.contains(chosen) {
+            return Ok(NativeAnswerLink::NeverCompleted);
+        }
+        if card.state != swarm_domain::DecisionRequestState::Pending {
+            return Ok(
+                if card.resolution_surface == "verified_terminal"
+                    && card.resolution_action.as_deref() == Some(chosen.as_str())
+                {
+                    NativeAnswerLink::AlreadyLinked
+                } else {
+                    NativeAnswerLink::NoLongerApplicable
+                },
+            );
+        }
+        match self.store.resolve_decision_action_from_terminal(
+            card.id,
+            worker,
+            session,
+            chosen,
+            &terminal_answer_note(&stored.source),
+        ) {
+            Ok(_) => Ok(NativeAnswerLink::Resolved),
+            Err(
+                swarm_persistence::TaskStoreError::DecisionAlreadyResolved
+                | swarm_persistence::TaskStoreError::InvalidDecisionResolution,
+            ) => Ok(NativeAnswerLink::NoLongerApplicable),
+            Err(error) => Err(error),
         }
     }
 }

@@ -1230,6 +1230,49 @@ impl TaskStore {
         surface: &str,
         images: &[crate::NewDecisionImage],
     ) -> Result<DecisionRequest, TaskStoreError> {
+        self.resolve_with_action(id, action, note, surface, images, None)
+    }
+
+    /// Resolves a pending approval card with the button the operator chose at
+    /// its own question in the requesting worker's terminal (ADR 0307).
+    ///
+    /// The worker already holds the answer, so the delivery is recorded as
+    /// delivered into that session and nothing is typed into it later. Checked
+    /// in the same transaction: the card is this worker's, the session is its
+    /// live one, and the card is a plain approval card. A card that asks
+    /// questions settles through its answers (ADR 0134); a command or order
+    /// card is pressed on the card, never in a terminal.
+    ///
+    /// # Errors
+    /// Rejects what `resolve_decision_request` rejects, a card or session that
+    /// is not this worker's, and a card that is not a plain approval card.
+    pub fn resolve_decision_action_from_terminal(
+        &self,
+        id: DecisionRequestId,
+        worker: WorkerId,
+        session: WorkerSessionId,
+        action: &str,
+        note: &str,
+    ) -> Result<DecisionRequest, TaskStoreError> {
+        self.resolve_with_action(
+            id,
+            action,
+            note,
+            "verified_terminal",
+            &[],
+            Some((worker, session)),
+        )
+    }
+
+    fn resolve_with_action(
+        &self,
+        id: DecisionRequestId,
+        action: &str,
+        note: &str,
+        surface: &str,
+        images: &[crate::NewDecisionImage],
+        consumed: Option<(WorkerId, WorkerSessionId)>,
+    ) -> Result<DecisionRequest, TaskStoreError> {
         if action.is_empty()
             || action.len() > MAX_ACTION_BYTES
             || note.len() > MAX_RESOLUTION_NOTE_BYTES
@@ -1264,6 +1307,9 @@ impl TaskStore {
             if note.trim().is_empty() {
                 return Err(TaskStoreError::DismissedInterviewNeedsReason);
             }
+        }
+        if let Some((worker, session)) = consumed {
+            admit_terminal_choice(&transaction, id, worker, session, &questions, action)?;
         }
         let actions: Vec<String> = serde_json::from_str(&actions)
             .map_err(|error| TaskStoreError::IntegrityFailure(error.to_string()))?;
@@ -1350,10 +1396,15 @@ impl TaskStore {
             crate::decision_images::now(),
         )?;
         crate::decision_clarification::cancel_queued(&transaction, id)?;
+        // A choice made in the requesting worker's own terminal is already
+        // there: recorded as delivered, never typed in again (ADR 0307).
         transaction.execute(
-            "INSERT INTO decision_deliveries (decision_id, worker_id, state)
-             SELECT id, requesting_worker_id, 'queued' FROM decision_requests WHERE id = ?1",
-            [id.to_string()],
+            "INSERT INTO decision_deliveries (decision_id, worker_id, state, session_id, delivered_at)
+             SELECT id, requesting_worker_id,
+                    CASE WHEN ?2 IS NULL THEN 'queued' ELSE 'delivered' END,
+                    ?2, CASE WHEN ?2 IS NULL THEN NULL ELSE unixepoch() END
+             FROM decision_requests WHERE id = ?1",
+            params![id.to_string(), consumed.map(|value| value.1.to_string())],
         )?;
         insert_control_room_event(&transaction, ControlRoomEventKind::DecisionsChanged)?;
         settle_work_it_stops(&transaction, id, action, note)?;
@@ -1762,6 +1813,34 @@ fn record_answers(
     write_answer_resolution(&transaction, id, answers, note, surface, None)?;
     transaction.commit()?;
     Ok(())
+}
+
+/// ADR 0307: a choice made in a worker's terminal resolves only that worker's
+/// own card of buttons, from its live session. A command card's grant and an
+/// order card's record are pressed on the card, never in a terminal.
+fn admit_terminal_choice(
+    transaction: &rusqlite::Transaction<'_>,
+    id: DecisionRequestId,
+    worker: WorkerId,
+    session: WorkerSessionId,
+    questions: &str,
+    action: &str,
+) -> Result<(), TaskStoreError> {
+    let plain_and_its_own: bool = transaction.query_row(
+        "SELECT d.requesting_worker_id = ?2
+            AND d.requested_command IS NULL AND d.requested_script_path IS NULL
+            AND NOT EXISTS(SELECT 1 FROM operator_order_cards o WHERE o.decision_id = d.id)
+            AND EXISTS(SELECT 1 FROM worker_sessions s
+                WHERE s.session_id = ?3 AND s.worker_id = ?2 AND s.ended_at IS NULL)
+         FROM decision_requests d WHERE d.id = ?1",
+        params![id.to_string(), worker.to_string(), session.to_string()],
+        |row| row.get(0),
+    )?;
+    if plain_and_its_own && questions == "[]" && action != OPERATOR_DISMISS_ACTION {
+        Ok(())
+    } else {
+        Err(TaskStoreError::InvalidDecisionResolution)
+    }
 }
 
 /// Clears the operator waits Needs you showed this card in place of, with
@@ -4019,6 +4098,99 @@ mod tests {
     /// an Allow that grants nothing. Measured 2026-10-31: a session ended 70
     /// seconds before the operator pressed Allow on its card. The continuation
     /// handover is covered beside its own fixture in `conversation_recovery`.
+    /// ADR 0307: a button chosen at an approval card's own question in the
+    /// worker's terminal resolves that card, delivered, from that worker's live
+    /// session only, and only with one of its own buttons.
+    #[test]
+    fn a_terminal_choice_resolves_only_the_askers_own_card_from_its_live_session() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        let other = store
+            .create_worker(
+                "Other",
+                ProviderKind::ClaudeCode,
+                "/workspace/other",
+                false,
+                1,
+            )
+            .unwrap();
+        let (session, other_session) = (WorkerSessionId::new(), WorkerSessionId::new());
+        store.bind_worker_session(queen.id, session).unwrap();
+        store.bind_worker_session(other.id, other_session).unwrap();
+        let actions = vec!["Keep it".to_owned(), "Drop it".to_owned()];
+        let card = store
+            .create_decision_request(&request(queen.id, &actions))
+            .unwrap()
+            .id;
+        let refused = |worker, session, action: &str| {
+            matches!(
+                store.resolve_decision_action_from_terminal(card, worker, session, action, ""),
+                Err(TaskStoreError::InvalidDecisionResolution)
+            )
+        };
+        assert!(
+            refused(other.id, other_session, "Keep it"),
+            "another worker"
+        );
+        assert!(
+            refused(queen.id, other_session, "Keep it"),
+            "another session"
+        );
+        assert!(refused(queen.id, session, "Keep it later"), "not a button");
+        assert!(
+            refused(queen.id, session, OPERATOR_DISMISS_ACTION),
+            "a dismissal"
+        );
+        // A command card's grant and an order card's record are pressed on the
+        // card, never in a terminal. Each offers one button and a terminal
+        // question at least two, so no capture matches one; this holds anyway.
+        let task = task_in_review(&store, "Still open");
+        let command = store
+            .create_decision_request(&command_request(queen.id, task, FORMULA_COLUMN))
+            .unwrap()
+            .id;
+        let order = store
+            .file_operator_order_card(
+                queen.id,
+                None,
+                "Only fictional workers tonight",
+                swarm_domain::OrderEnd::UntilLifted,
+                None,
+                1_797_000_000,
+            )
+            .unwrap()
+            .id;
+        for (card, action) in [
+            (command, GRANT_COMMAND_ACTION),
+            (order, swarm_domain::RECORD_ORDER_ACTION),
+        ] {
+            assert!(matches!(
+                store.resolve_decision_action_from_terminal(card, queen.id, session, action, ""),
+                Err(TaskStoreError::InvalidDecisionResolution)
+            ));
+        }
+        assert_eq!(
+            store.get_decision_request(card).unwrap().state,
+            DecisionRequestState::Pending
+        );
+
+        let resolved = store
+            .resolve_decision_action_from_terminal(card, queen.id, session, "Drop it", "")
+            .unwrap();
+        assert_eq!(resolved.resolution_action.as_deref(), Some("Drop it"));
+        assert_eq!(resolved.resolution_surface, "verified_terminal");
+        assert_eq!(
+            resolved.delivery_state,
+            Some(DecisionDeliveryState::Delivered)
+        );
+        assert!(
+            store
+                .claim_decision_deliveries(i64::MAX)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[test]
     fn a_session_ending_takes_its_command_cards_down() {
         let store = TaskStore::in_memory().unwrap();

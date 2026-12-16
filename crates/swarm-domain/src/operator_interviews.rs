@@ -65,6 +65,66 @@ pub fn native_interview_answers_decision(
             .all(|(captured, decision)| answers_decision(captured, decision))
 }
 
+/// Whether a captured interview is an approval card's own question, asked in
+/// the worker's terminal (ADR 0307): one question, one choice, offering
+/// exactly the card's buttons in their order.
+///
+/// The wording is not compared, because an approval card has none: a worker
+/// that also asks it in its terminal words it its own way and copies the
+/// buttons as the options. The buttons are what an answer names.
+#[must_use]
+pub fn native_interview_offers_actions(
+    captured: &[NativeInterviewQuestion],
+    actions: &[String],
+) -> bool {
+    matches!(captured, [question] if !question.multi_select
+        && !actions.is_empty()
+        && question.options.iter().map(|option| &option.label).eq(actions))
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    fn asked(labels: &[&str], multi_select: bool) -> NativeInterviewQuestion {
+        NativeInterviewQuestion {
+            question: "May I send the fictional parcel?".into(),
+            header: "Send".into(),
+            options: labels
+                .iter()
+                .map(|label| NativeInterviewOption {
+                    label: (*label).into(),
+                    description: "Worded in the terminal only.".into(),
+                })
+                .collect(),
+            multi_select,
+        }
+    }
+
+    #[test]
+    fn only_one_single_choice_question_offering_exactly_the_buttons_is_the_cards() {
+        let buttons = vec!["Yes: send it".to_owned(), "Not now".to_owned()];
+        assert!(native_interview_offers_actions(
+            &[asked(&["Yes: send it", "Not now"], false)],
+            &buttons
+        ));
+        for other in [
+            vec![asked(&["Not now", "Yes: send it"], false)],
+            vec![asked(&["Yes: send it", "Not now", "Maybe"], false)],
+            vec![asked(&["Yes: send it"], false)],
+            vec![asked(&["Yes: send it", "Not now"], true)],
+            vec![
+                asked(&["Yes: send it", "Not now"], false),
+                asked(&["Yes: send it", "Not now"], false),
+            ],
+            vec![],
+        ] {
+            assert!(!native_interview_offers_actions(&other, &buttons));
+        }
+        assert!(!native_interview_offers_actions(&[asked(&[], false)], &[]));
+    }
+}
+
 #[cfg(test)]
 mod description_tests {
     use super::*;

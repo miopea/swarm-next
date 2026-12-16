@@ -1,6 +1,7 @@
 # 0134 — An answer in either place settles the other
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0307 (a card of buttons and a menu
+  offering exactly those buttons are the same question)
 - Date: 2026-10-31
 - Decided by: the operator, answering two questions on task 01a19279 (recorded
   on the task). Their report: "I answer in the worker and the needs you page

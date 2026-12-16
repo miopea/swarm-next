@@ -237,17 +237,20 @@ pub(super) struct ScreenReading {
     activity: ProviderActivity,
     background_work: swarm_terminal::BackgroundWork,
     turn_ended: bool,
+    menu: Option<swarm_terminal::ClaudeMenu>,
 }
 
 impl ScreenReading {
     fn read(provider: ProviderKind, snapshot: &TerminalSnapshot) -> Self {
+        let activity = classify_observed_activity(provider, snapshot);
         Self {
             provider,
             sequence: snapshot.sequence,
-            activity: classify_observed_activity(provider, snapshot),
+            activity,
             background_work: swarm_terminal::background_work(provider, snapshot),
             // Only a Claude turn report ever asks.
             turn_ended: provider == ProviderKind::ClaudeCode && turn_ended_on_screen(snapshot),
+            menu: open_menu(provider, activity, snapshot),
         }
     }
 
@@ -257,14 +260,17 @@ impl ScreenReading {
         last_output_at: Option<i64>,
         now: i64,
     ) -> ProviderSignals {
-        combined_signals(
-            self.provider,
-            self.activity,
-            self.background_work,
-            || self.turn_ended,
-            turn,
-            last_output_at,
-            now,
+        with_menu(
+            combined_signals(
+                self.provider,
+                self.activity,
+                self.background_work,
+                || self.turn_ended,
+                turn,
+                last_output_at,
+                now,
+            ),
+            self.menu.clone(),
         )
     }
 }
@@ -373,6 +379,10 @@ pub(super) struct PermissionPromptSeen {
     pub(super) tool: Option<String>,
     /// When Swarm answers it no, if nobody has by then (ADR 0275).
     pub(super) no_at: Option<i64>,
+    /// Claude's question menu on screen, when the dialog is one: compared with
+    /// the worker's pending cards, so a card's own question is not shown in
+    /// Needs you twice (ADR 0307).
+    pub(super) menu: Option<swarm_terminal::ClaudeMenu>,
 }
 
 impl ProviderSignals {
@@ -456,15 +466,41 @@ pub(super) fn observed_signals(
     last_output_at: Option<i64>,
     now: i64,
 ) -> ProviderSignals {
-    combined_signals(
-        provider,
-        classify_observed_activity(provider, snapshot),
-        swarm_terminal::background_work(provider, snapshot),
-        || turn_ended_on_screen(snapshot),
-        turn,
-        last_output_at,
-        now,
+    let activity = classify_observed_activity(provider, snapshot);
+    with_menu(
+        combined_signals(
+            provider,
+            activity,
+            swarm_terminal::background_work(provider, snapshot),
+            || turn_ended_on_screen(snapshot),
+            turn,
+            last_output_at,
+            now,
+        ),
+        open_menu(provider, activity, snapshot),
     )
+}
+
+/// The menu on screen, beside the permission dialog it may be (ADR 0307).
+fn with_menu(
+    mut signals: ProviderSignals,
+    menu: Option<swarm_terminal::ClaudeMenu>,
+) -> ProviderSignals {
+    if let Some(prompt) = signals.permission_prompt.as_mut() {
+        prompt.menu = menu;
+    }
+    signals
+}
+
+/// Claude's question menu, read only from a screen that shows one.
+fn open_menu(
+    provider: ProviderKind,
+    activity: ProviderActivity,
+    snapshot: &TerminalSnapshot,
+) -> Option<swarm_terminal::ClaudeMenu> {
+    (provider == ProviderKind::ClaudeCode && activity == ProviderActivity::AwaitingOperator)
+        .then(|| swarm_terminal::ClaudeMenu::read(snapshot))
+        .flatten()
 }
 
 /// The screen's answers and the turn report, combined. Whether the screen was
@@ -505,6 +541,7 @@ fn combined_signals(
         .then(|| PermissionPromptSeen {
             tool: turn.permission_tool.clone(),
             no_at: turn.permission_no_at,
+            menu: None,
         }),
     }
 }
@@ -888,19 +925,53 @@ fn record_permission_prompts(
     let Some(store) = &state.task_store else {
         return;
     };
-    let (waiting, cleared) = permission_prompt_rows(profiles, live, observed);
+    let (waiting, cleared) = permission_prompt_rows(profiles, live, observed, |worker, menu| {
+        is_own_cards_question(store, worker, menu)
+    });
     if let Err(error) = store.sync_permission_prompts(&waiting, &cleared, crate::unix_timestamp()) {
         tracing::warn!(%error, "workers at permission prompts could not be recorded");
     }
 }
 
+/// Whether this menu is the question of one of the worker's own pending cards
+/// (ADR 0307). A store that cannot be read says no, and the banner shows as it
+/// did before.
+fn is_own_cards_question(
+    store: &swarm_persistence::TaskStore,
+    worker: swarm_domain::WorkerId,
+    menu: &swarm_terminal::ClaudeMenu,
+) -> bool {
+    store
+        .decision_index_page(Some(worker), 0, 0)
+        .is_ok_and(|page| {
+            page.pending.iter().any(|card| {
+                let questions = card
+                    .questions
+                    .iter()
+                    .map(|question| question.question.as_str())
+                    .collect::<Vec<_>>();
+                card.requesting_worker_id == worker
+                    && crate::answered_question_close::is_cards_question(
+                        menu,
+                        &questions,
+                        &card.allowed_actions,
+                    )
+            })
+        })
+}
+
 /// Who this look saw at a permission dialog, and who it saw not waiting or
 /// with no live session. A worker whose live session it could not read is in
 /// neither.
+///
+/// A dialog that is one of the worker's own pending cards' question counts as
+/// not waiting (ADR 0307): the card is already in Needs you, and answering it
+/// there closes the dialog.
 fn permission_prompt_rows(
     profiles: &[WorkerProfile],
     live: &HashSet<WorkerSessionId>,
     observed: &HashMap<WorkerSessionId, ProviderSignals>,
+    own_question: impl Fn(swarm_domain::WorkerId, &swarm_terminal::ClaudeMenu) -> bool,
 ) -> (
     Vec<swarm_persistence::SeenPrompt>,
     Vec<swarm_domain::WorkerId>,
@@ -916,6 +987,14 @@ fn permission_prompt_rows(
             Some(session) => match observed.get(&session) {
                 None => {}
                 Some(signals) => match &signals.permission_prompt {
+                    Some(prompt)
+                        if prompt
+                            .menu
+                            .as_ref()
+                            .is_some_and(|menu| own_question(profile.id, menu)) =>
+                    {
+                        cleared.push(profile.id);
+                    }
                     Some(prompt) => waiting.push(swarm_persistence::SeenPrompt {
                         worker_id: profile.id,
                         tool: prompt.tool.clone(),
@@ -1246,6 +1325,7 @@ mod tests {
             Some(PermissionPromptSeen {
                 tool: Some("Artifact".into()),
                 no_at: Some(1_797_001_800),
+                menu: None,
             })
         );
         let busy = snapshot("✻ Brewing… (12s · esc to interrupt)\r\n");
@@ -1265,6 +1345,7 @@ mod tests {
             Some(PermissionPromptSeen {
                 tool: None,
                 no_at: None,
+                menu: None,
             }),
             "an engine that predates the hook still reports the wait"
         );
@@ -1308,11 +1389,12 @@ mod tests {
         asking.permission_prompt = Some(PermissionPromptSeen {
             tool: Some("Bash".into()),
             no_at: Some(1_797_001_800),
+            menu: None,
         });
         let observed = HashMap::from([(session(&waiting), asking), (session(&settled), quiet)]);
         let profiles = [waiting.clone(), settled.clone(), unread, gone.clone()];
 
-        let (rows, cleared) = permission_prompt_rows(&profiles, &live, &observed);
+        let (rows, cleared) = permission_prompt_rows(&profiles, &live, &observed, |_, _| true);
 
         assert_eq!(
             rows,
@@ -1323,6 +1405,129 @@ mod tests {
             }]
         );
         assert_eq!(cleared, vec![settled.id, gone.id]);
+    }
+
+    /// A live one-question menu in the worker's own words offering `labels`,
+    /// as a worker asks an approval card again in its terminal (ADR 0307).
+    fn menu_offering(labels: &[&str]) -> swarm_terminal::ClaudeMenu {
+        use std::fmt::Write as _;
+
+        let mut rows = String::new();
+        for (index, label) in labels.iter().enumerate() {
+            let cursor = if index == 0 { "❯ " } else { "  " };
+            let _ = write!(
+                rows,
+                "{cursor}{}. {label}\r\n     Worded in the terminal only.\r\n",
+                index + 1
+            );
+        }
+        let screen = format!(
+            "● Fictional work.\r\n\r\n──────────\r\n ☐ Send \r\n│ May I send the fictional parcel?\r\n\
+             {rows}  {}. Type something.\r\n──────────\r\n  {}. Chat about this\r\n\r\n\
+             Enter to select · ↑/↓ to navigate · Esc to cancel",
+            labels.len() + 1,
+            labels.len() + 2,
+        );
+        swarm_terminal::ClaudeMenu::read(&snapshot(&screen)).unwrap()
+    }
+
+    /// ADR 0307: a dialog that is the question of one of the worker's own
+    /// pending cards is not a second item in Needs you. Another worker's card,
+    /// other buttons, or a card already answered leave the banner as it was.
+    #[test]
+    fn a_dialog_that_is_the_workers_own_pending_cards_question_is_not_a_second_banner() {
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let create = |name: &str, position| {
+            store
+                .create_worker(
+                    name,
+                    ProviderKind::ClaudeCode,
+                    "/workspace/w",
+                    false,
+                    position,
+                )
+                .unwrap()
+                .id
+        };
+        let (asker, other) = (create("A", 1), create("B", 2));
+        let buttons = vec![
+            "Yes: send the fictional parcel".to_owned(),
+            "Not now".to_owned(),
+        ];
+        let card = |by| {
+            store
+                .create_decision_request(&swarm_persistence::NewDecisionRequest {
+                    requesting_worker_id: by,
+                    task_id: None,
+                    kind: swarm_domain::DecisionRequestKind::Approval,
+                    urgency: swarm_domain::DecisionUrgency::Normal,
+                    title: "Step 4 of 5: send the fictional parcel",
+                    summary: "One send.",
+                    reason: "The step needs it.",
+                    risk: "",
+                    evidence: "",
+                    suggested_action: "",
+                    allowed_actions: &buttons,
+                    operator_actions: &[],
+                    questions: &[],
+                    deadline: None,
+                    requested_command: None,
+                    requested_script: None,
+                })
+                .unwrap()
+                .id
+        };
+        let parcel = menu_offering(&["Yes: send the fictional parcel", "Not now"]);
+
+        assert!(!is_own_cards_question(&store, asker, &parcel), "no card");
+        card(other);
+        assert!(
+            !is_own_cards_question(&store, asker, &parcel),
+            "another worker's card"
+        );
+        let own = card(asker);
+        assert!(is_own_cards_question(&store, asker, &parcel));
+        let later = menu_offering(&["Yes: send the fictional parcel", "Not now", "Later"]);
+        assert!(!is_own_cards_question(&store, asker, &later));
+        store
+            .resolve_decision_request(own, "Not now", "", "inbox")
+            .unwrap();
+        assert!(
+            !is_own_cards_question(&store, asker, &parcel),
+            "answered, the dialog is the worker's own again"
+        );
+    }
+
+    /// The look leaves a card's own question out of the banner rows and keeps
+    /// every other dialog.
+    #[test]
+    fn a_look_shows_no_banner_for_a_cards_own_question() {
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let mut profile = store
+            .create_worker("A", ProviderKind::ClaudeCode, "/workspace/w", false, 1)
+            .unwrap();
+        let session = WorkerSessionId::new();
+        profile.active_session_id = Some(session);
+        let mut asking = ProviderSignals::from_screen(
+            ProviderActivity::AwaitingOperator,
+            swarm_terminal::BackgroundWork::default(),
+        );
+        asking.permission_prompt = Some(PermissionPromptSeen {
+            tool: Some("AskUserQuestion".into()),
+            no_at: None,
+            menu: Some(menu_offering(&["Yes", "Not now"])),
+        });
+        let live = HashSet::from([session]);
+        let observed = HashMap::from([(session, asking)]);
+        let profiles = [profile.clone()];
+
+        let (rows, cleared) = permission_prompt_rows(&profiles, &live, &observed, |_, _| true);
+        assert!(rows.is_empty());
+        assert_eq!(cleared, vec![profile.id]);
+
+        let (rows, cleared) = permission_prompt_rows(&profiles, &live, &observed, |_, _| false);
+        assert_eq!(rows.len(), 1);
+        assert!(cleared.is_empty());
     }
 
     /// An ended turn adds nothing to the screen: a queued message starts its

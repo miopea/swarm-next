@@ -1218,7 +1218,11 @@ struct AgentMcp {
 /// 81: `swarm_hold_release_for_card`, for Queen (ADR 0296). A session holding
 /// the older list can still hold a release on the card's whole task, and
 /// cannot hold one on the card's run alone.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 81;
+/// 82: wording only (ADR 0307). `swarm_request_decision` says the card is the
+/// question, so a worker does not also ask it with `AskUserQuestion`. A
+/// session holding the older text may still ask twice, and Swarm links the
+/// two when the menu offers exactly the card's buttons.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 82;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -7512,7 +7516,7 @@ fn list_decisions_tool() -> Tool {
 fn request_decision_tool() -> Tool {
     tool(
         "swarm_request_decision",
-        "Request one concrete operator judgment without interrupting another terminal. Missing facts are not automatically missing operator authority: first obtain task-scoped evidence through the owning worker when existing access and authority permit it. Do not ask the operator to approve an already-authorized investigation just to prepare the real decision. If access, permission, scope or judgment is genuinely missing, name that exact boundary and why the evidence cannot be gathered without it. During Queen automation, create a separate request for each task; never combine a fleet review or unrelated tasks into one approval. Button actions must describe only that linked task, with one unambiguous outcome per button rather than combining operator execution and worker authorization. IF A PERMISSION CHECK OR THE AUTO-MODE CLASSIFIER DENIED A COMMAND YOU NEED, ask with `command`: that is the only way an approval lets a command run, and a button you write never grants anything.",
+        "Request one concrete operator judgment without interrupting another terminal. Missing facts are not automatically missing operator authority: first obtain task-scoped evidence through the owning worker when existing access and authority permit it. Do not ask the operator to approve an already-authorized investigation just to prepare the real decision. If access, permission, scope or judgment is genuinely missing, name that exact boundary and why the evidence cannot be gathered without it. During Queen automation, create a separate request for each task; never combine a fleet review or unrelated tasks into one approval. Button actions must describe only that linked task, with one unambiguous outcome per button rather than combining operator execution and worker authorization. IF A PERMISSION CHECK OR THE AUTO-MODE CLASSIFIER DENIED A COMMAND YOU NEED, ask with `command`: that is the only way an approval lets a command run, and a button you write never grants anything. THE CARD IS YOUR QUESTION: do not also ask it with AskUserQuestion, or the operator sees it twice in Needs you and answers it twice. Its answer reaches you when they give it.",
         &json!({
             "type": "object",
             "properties": {
