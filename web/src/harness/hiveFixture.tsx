@@ -254,6 +254,15 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
         : { patterns: ["migrations/**"], commits_compared: 1, commits_not_compared: 0, crossings: [], more_commits: 0 },
     };
   }
+  // The operator's presence, which the header chip and the phone's System panel
+  // name. ?presence=night_watch is a Night Watch set by hand, =away is
+  // Reachable after the computer locked, and otherwise the Hive is At Hive.
+  if (path === "/api/v1/presence" || path.startsWith("/api/v1/presence/devices/")) {
+    const presence = new URLSearchParams(window.location.search).get("presence");
+    if (presence === "night_watch") return { mode: "night_watch", manual_mode: "night_watch", source: "manual" };
+    if (presence === "away") return { mode: "away", manual_mode: null, source: "screen_locked" };
+    return { mode: "at_hive", manual_mode: null, source: "active_device" };
+  }
   if (path === "/api/v1/presence/night-watch") {
     // ?apiaryHours=1 is a member whose Apiary sets its hours; =nozone is one
     // that has never chosen a time zone to run them in (ADR 0113).

@@ -246,9 +246,19 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
    carries the same reading, so this stays out of the way. */
 .plan-usage-summary { display: none; }
 .plan-usage-summary p { margin: 0; }
-.plan-usage-summary-title { color: var(--muted); font-size: .66rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.plan-usage-summary-title, .presence-mode-summary-title { color: var(--muted); font-size: .66rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
 .plan-usage-summary .plan-usage-detail[data-level="raised"] strong { color: var(--warn-strong); }
 .plan-usage-summary .plan-usage-detail[data-level="high"] strong { color: var(--bad-strong); }
+/* The mode, written out for a phone in the same panel. Wider, the chip in the
+   header names it, so this stays out of the way too. The dot keeps the chip's
+   colours; the words stay in the body colour so they read at this size. */
+.presence-mode-summary { display: none; }
+.presence-mode-summary p { margin: 0; }
+.presence-mode-detail { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 7px; }
+.presence-mode-detail strong { font-weight: 600; }
+.presence-mode-detail > span:last-child { grid-column: 2; color: var(--muted); }
+.presence-mode-summary.at_hive .state-dot { background: var(--good); }
+.presence-mode-summary.night_watch .state-dot { background: var(--blocked); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 18%, transparent); }
 
 .surface-nav { display: grid; gap: 5px; padding-bottom: 17px; border-bottom: 1px solid var(--line); }
 /* Detaching sits beside the surface it detaches, in the list of surfaces. The
@@ -2777,9 +2787,10 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .rail-footer:has(.machine-pressure):not(.mobile-open) { display: flex; flex-direction: row; padding: 8px 12px; border-top: 0; }
   .rail-footer:has(.machine-pressure):not(.mobile-open) > *:not(.machine-pressure) { display: none; }
   .surface-nav .mobile-runtime-toggle { display: flex; }
-  /* The plan's usage, which a phone shows nowhere else: the header that holds
-     the chip is hidden at this width. */
-  .rail-footer .plan-usage-summary { display: grid; gap: 6px; width: 100%; font-size: .72rem; line-height: 1.35; }
+  /* The plan's usage and the mode, which a phone cannot read anywhere else:
+     the header that holds the usage chip is hidden at this width, and the mode
+     chip is a bare dot. */
+  .rail-footer :is(.plan-usage-summary, .presence-mode-summary) { display: grid; gap: 6px; width: 100%; font-size: .72rem; line-height: 1.35; }
   .rail-footer.mobile-open { display: flex; flex-wrap: nowrap; max-height: 40dvh; overflow-y: auto; padding-bottom: 10px; }
   .rail-footer.mobile-open > * { flex-shrink: 0; max-width: 100%; }
   /* A phone cannot usefully open a second window, so detaching is not offered

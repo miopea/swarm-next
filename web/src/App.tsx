@@ -189,6 +189,7 @@ import { visibleSettingsSections, clearSettingsSection, navigateToSettingsSectio
 import { useSettingsDeepLinks } from "./settings/useSettingsDeepLinks";
 import { isSurface, readSavedSurface, saveSurface, surfaceWasRequested, type Surface } from "./navigation/startSurface";
 import { PresenceController, deviceClass, presenceDeviceId, type LockDetectionState } from "./presence/PresenceController";
+import { PresenceModeSummary, presenceModeLabel } from "./presence/PresenceModeSummary";
 import { NotificationController, type NotificationCapabilityState } from "./notifications/NotificationController";
 import TaskBoardControls from "./tasks/TaskBoardControls";
 import { countParts, partsLine } from "./tasks/openParts";
@@ -2562,6 +2563,9 @@ export function App() {
             is mostly a misclick risk. */}
         {detached ? null : <div id="runtime-system-status" className={`rail-footer${showMobileRuntime ? " mobile-open" : ""}`} role="region" aria-label="Runtime and system status">
           <RuntimeStatus state={loadState} developmentMode={developmentMode} />
+          {/* Phone only (the CSS hides it wider): a phone draws the header's
+              mode chip as a bare dot, so the mode is written out here. */}
+          {operatorToken ? <PresenceModeSummary presence={presence} /> : null}
           {/* Phone only (the CSS hides it wider): a phone hides the sidebar
               header that carries the usage chip, so this panel is where a
               phone reads the plan's usage. */}
@@ -3244,12 +3248,6 @@ function taskStateLabel(task: Task): string {
   if (task.state === "active") return "In progress";
   if (task.state === "awaiting_release") return "Awaiting release";
   return task.state[0].toUpperCase() + task.state.slice(1);
-}
-
-function presenceModeLabel(mode: PresenceMode) {
-  if (mode === "at_hive") return "At Hive";
-  if (mode === "night_watch") return "Night Watch";
-  return "Reachable";
 }
 
 function RuntimeStatus({ state, developmentMode }: { state: LoadState; developmentMode?: boolean }) {

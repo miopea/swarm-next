@@ -25,6 +25,9 @@ else the release carries.
   only the requests and waits that contain it: in the title, summary, answer,
   requester, repository or linked task. With Show history on it searches
   every answer Swarm has kept, not only the newest, and says how many match.
+- On a phone, the System panel now says which mode the Hive is in (At Hive,
+  Reachable or Night Watch) and why, such as Manual override or the Night
+  Watch schedule. The header shows the mode there only as a coloured dot.
 
 ### Fixes
 
