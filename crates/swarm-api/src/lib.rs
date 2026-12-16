@@ -191,19 +191,77 @@ fn message_delivery_hold_subject(session: WorkerSessionId) -> String {
     format!("message-delivery:{session}")
 }
 
-/// Starts shared work Swarm handed over, now that its brief has landed
-/// (ADR 0287). A refused move leaves the task Ready, as it was before.
-fn start_delivered_hand_over(store: &TaskStore, delivery: &swarm_persistence::TaskDispatch) {
-    match store.start_delivered_hand_over(&delivery.assignment_id, delivery.generation) {
-        Ok(swarm_persistence::HandOverStart::Started(task_id)) => {
-            tracing::info!(%task_id, worker_id = %delivery.worker_id, "handed-over work started on delivery");
+/// Starts work its brief has landed on: shared work Swarm handed over
+/// (ADR 0287), or work back from a wait set while it was Active (ADR 0302).
+/// A refused move leaves the task Ready, as it was before.
+fn start_delivered_brief(store: &TaskStore, delivery: &swarm_persistence::TaskDispatch) {
+    let started = match store
+        .start_delivered_hand_over(&delivery.assignment_id, delivery.generation)
+    {
+        Ok(swarm_persistence::DeliveryStart::Ineligible) => store.start_returned_work_on_delivery(
+            delivery.task_id,
+            delivery.worker_id,
+            swarm_persistence::DeliveredWord::Brief,
+        ),
+        other => other,
+    };
+    log_delivery_start(started, delivery.task_id, delivery.worker_id, "brief");
+}
+
+/// Settles one claimed message with its write's result, and says whether that
+/// changed what the queue shows. A message delivered on work back from a wait
+/// set while it was Active starts that work for its worker, when the worker
+/// holds nothing else Active (ADR 0302).
+fn settle_task_message(
+    store: &TaskStore,
+    claim: &swarm_persistence::ClaimedTaskMessage,
+    result: swarm_persistence::TaskMessageResult,
+    finished_at: i64,
+) -> bool {
+    use swarm_persistence::TaskMessageResult;
+    match store.finish_task_message(claim, result, finished_at) {
+        Ok(true) => {
+            if matches!(result, TaskMessageResult::Delivered) {
+                let message = &claim.message;
+                let started = store.start_returned_work_on_delivery(
+                    message.task_id,
+                    message.recipient_worker_id,
+                    swarm_persistence::DeliveredWord::Message,
+                );
+                log_delivery_start(
+                    started,
+                    message.task_id,
+                    message.recipient_worker_id,
+                    "message",
+                );
+            }
+            !matches!(result, TaskMessageResult::Deferred)
         }
-        Ok(swarm_persistence::HandOverStart::Refused { task_id, reason }) => {
-            tracing::warn!(%task_id, worker_id = %delivery.worker_id, %reason, "handed-over work stays Ready: its start was refused");
-        }
-        Ok(swarm_persistence::HandOverStart::NotAHandOver) => {}
+        Ok(false) => false,
         Err(error) => {
-            tracing::warn!(task_id = %delivery.task_id, message = %error, "handed-over work could not be started");
+            tracing::warn!(message = %error, message_id = %claim.message.message_id,
+            "task message claim could not be settled; it must not be replayed");
+            false
+        }
+    }
+}
+
+fn log_delivery_start(
+    started: Result<swarm_persistence::DeliveryStart, swarm_persistence::TaskStoreError>,
+    task_id: TaskId,
+    worker_id: WorkerId,
+    word: &str,
+) {
+    match started {
+        Ok(swarm_persistence::DeliveryStart::Started(task_id)) => {
+            tracing::info!(%task_id, %worker_id, word, "work started on delivery");
+        }
+        Ok(swarm_persistence::DeliveryStart::Refused { task_id, reason }) => {
+            tracing::warn!(%task_id, %worker_id, word, %reason, "delivered work stays Ready: its start was refused");
+        }
+        Ok(swarm_persistence::DeliveryStart::Ineligible) => {}
+        Err(error) => {
+            tracing::warn!(%task_id, %worker_id, word, message = %error, "delivered work could not be started");
         }
     }
 }
@@ -3645,7 +3703,7 @@ impl AppState {
                         unix_timestamp(),
                     );
                     if matches!(completed, Ok(true)) {
-                        start_delivered_hand_over(store, &delivery);
+                        start_delivered_brief(store, &delivery);
                     }
                     completed
                 }
@@ -3859,14 +3917,7 @@ impl AppState {
             // a second boundary would come back as two writes.
             let finished_at = unix_timestamp();
             for claim in group {
-                match store.finish_task_message(&claim, result, finished_at) {
-                    Ok(true) => changed |= !matches!(result, TaskMessageResult::Deferred),
-                    Ok(false) => {}
-                    Err(error) => {
-                        tracing::warn!(message = %error, message_id = %claim.message.message_id,
-                        "task message claim could not be settled; it must not be replayed");
-                    }
-                }
+                changed |= settle_task_message(store, &claim, result, finished_at);
             }
         }
         if changed {
@@ -13272,12 +13323,13 @@ mod tests {
         assert!(!message[..message.len() - 1].contains(&b'\n'));
         assert!(!message.contains(&0x1b));
     }
-    /// ADR 0287. Swarm starts shared work it handed over as the brief lands, so
-    /// the brief says so: a worker told to go Active on pickup would otherwise
-    /// repeat a move already made.
+    /// ADR 0287, ADR 0302. Swarm starts a hand-over, or work back from a wait
+    /// set while it was Active, as the brief lands, so the brief says so: a
+    /// worker told to go Active on pickup would otherwise repeat a move already
+    /// made.
     #[test]
-    fn a_hand_over_brief_says_swarm_starts_it_and_another_brief_does_not() {
-        let dispatch = |handed_over: bool| TaskDispatch {
+    fn a_brief_swarm_starts_on_delivery_says_so_and_another_brief_does_not() {
+        let dispatch = |starts_on_delivery: bool| TaskDispatch {
             generation: 0,
             assignment_id: "assignment-3".into(),
             task_id: TaskId::new(),
@@ -13293,7 +13345,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
-            handed_over,
+            starts_on_delivery,
         };
         let line = "Swarm moves it to Active as this reaches you; if it still reads Ready, move it yourself.";
 
@@ -13334,7 +13386,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
 
         let rendered =
@@ -13407,7 +13459,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
 
         let rendered =
@@ -13460,7 +13512,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
 
         let rendered =
@@ -13499,7 +13551,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
 
         let rendered =
@@ -13537,7 +13589,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: Some(answer.into()),
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
         let render = |dispatch: &TaskDispatch| {
             String::from_utf8_lossy(&task_dispatch_message(dispatch).bytes).into_owned()
@@ -13611,7 +13663,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
 
         let message = task_dispatch_message(&dispatch).bytes;
@@ -13649,7 +13701,7 @@ mod tests {
             jira_issue_key: Some("IS-1\u{1b}[31m0".into()),
             operator_wait_answer: None,
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
 
         let message = task_dispatch_message(&dispatch).bytes;
@@ -13682,7 +13734,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
 
         let rendered =
@@ -13713,7 +13765,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
-            handed_over: false,
+            starts_on_delivery: false,
         };
         let message = task_dispatch_message(&dispatch).bytes;
         // The operator's instruction governs how the work is approached, so a

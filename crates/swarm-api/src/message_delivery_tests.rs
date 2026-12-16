@@ -940,3 +940,84 @@ async fn a_card_is_not_sent_past_text_typed_after_it_or_while_the_operator_is_th
         server.abort();
     }
 }
+
+/// ADR 0302. Work its worker blocked while Active came back Ready because the
+/// worker was busy. Queen's answer on it reaching that worker, free by then,
+/// starts it: before, the worker went on with it while the board said Ready.
+#[test]
+fn a_message_on_returned_work_starts_it_for_its_free_worker() {
+    use swarm_domain::TaskState;
+    use swarm_persistence::TaskMessageResult;
+    let store = TaskStore::in_memory().unwrap();
+    let worker = store
+        .create_worker("Petal", ProviderKind::ClaudeCode, "/workspace", false, 1)
+        .unwrap();
+    store
+        .bind_worker_session(worker.id, WorkerSessionId::new())
+        .unwrap();
+    let task = store.create_task("Run card A", "/workspace").unwrap();
+    store.transition_task(task.id, TaskState::Ready).unwrap();
+    store.assign_task_to_worker(task.id, worker.id).unwrap();
+    store.transition_task(task.id, TaskState::Active).unwrap();
+    let recheck = crate::unix_timestamp() + 3_600;
+    let wait = |until: i64| {
+        format!(
+            "Waiting on: the card\nNeeds: its command run\nRecheck: {}",
+            swarm_domain::format_rfc3339_seconds(until)
+        )
+    };
+    store
+        .transition_task_with_note(task.id, TaskState::Blocked, &wait(recheck))
+        .unwrap();
+    let other = store.create_task("Run card B", "/workspace").unwrap();
+    store.transition_task(other.id, TaskState::Ready).unwrap();
+    store.assign_task_to_worker(other.id, worker.id).unwrap();
+    store.transition_task(other.id, TaskState::Active).unwrap();
+    store.resume_cleared_waits(recheck).unwrap();
+    assert_eq!(
+        store.get_task(task.id).unwrap().state,
+        TaskState::Ready,
+        "back to a busy worker"
+    );
+    store
+        .transition_task_with_note(other.id, TaskState::Blocked, &wait(recheck + 3_600))
+        .unwrap();
+    let now = crate::unix_timestamp();
+    let send = |body: &str| {
+        store
+            .send_task_message(
+                task.id,
+                MessageEnd::queen(),
+                MessageEnd::worker(worker.id),
+                body,
+                now,
+            )
+            .unwrap();
+        store.claim_task_messages(now).unwrap().remove(0)
+    };
+
+    let held = send("Granted. Run it once.");
+    assert!(!super::settle_task_message(
+        &store,
+        &held,
+        TaskMessageResult::Deferred,
+        now
+    ));
+    assert_eq!(
+        store.get_task(task.id).unwrap().state,
+        TaskState::Ready,
+        "a message held at the prompt has told nobody anything"
+    );
+    let delivered = store.claim_task_messages(now).unwrap().remove(0);
+    assert!(super::settle_task_message(
+        &store,
+        &delivered,
+        TaskMessageResult::Delivered,
+        now
+    ));
+    assert_eq!(
+        store.get_task(task.id).unwrap().state,
+        TaskState::Active,
+        "the answer it waited on starts it"
+    );
+}

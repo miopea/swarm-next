@@ -164,14 +164,14 @@ pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind
 pub use ready_routing::ReadyRouting;
 pub use set_aside::ComesBack;
 pub use shared_tasks::{
-    HandOverStart, MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker,
+    DeliveryStart, MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker,
     SharedWorkPass, TaskPin, TaskRouteMarks, TaskRouting, repository_label,
 };
 pub use task_dispatches::{DispatchHold, HeldTaskDispatch};
 pub use task_outcomes::{
     CompletionEvidence, CompletionExemptionRecord, ReviewedSettlementPage, TaskEvidenceRecord,
 };
-pub use task_waits::{OperatorWait, QueenLate, ResumedWaits};
+pub use task_waits::{DeliveredWord, OperatorWait, QueenLate, ResumedWaits};
 mod apiary_enrollment;
 mod decisions;
 mod email;
@@ -1265,10 +1265,11 @@ pub enum TaskStoreError {
         "Swarm moved this task to Active {seconds_ago}s ago, when its brief reached you, so it is already yours and in progress. Nothing is wrong. To leave a note on picking it up, use swarm_record_task_note."
     )]
     StartedOnDelivery { seconds_ago: i64 },
-    /// A worker moving to Active work Swarm started for it as the work came
-    /// back from its wait (ADR 0298). Not a fault, for the same reason.
+    /// A worker moving to Active work Swarm started for it after the work came
+    /// back from its wait: as it came back (ADR 0298), or when word of it
+    /// reached the worker (ADR 0302). Not a fault, for the same reason.
     #[error(
-        "Swarm moved this task to Active {seconds_ago}s ago, when it came back to you from its wait, so it is already yours and in progress. Nothing is wrong. To leave a note on picking it up, use swarm_record_task_note."
+        "Swarm moved this task to Active {seconds_ago}s ago, after it came back to you from its wait, so it is already yours and in progress. Nothing is wrong. To leave a note on picking it up, use swarm_record_task_note."
     )]
     StartedOnReturn { seconds_ago: i64 },
     #[error("completed tasks cannot be assigned")]

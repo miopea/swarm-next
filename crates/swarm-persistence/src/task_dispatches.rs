@@ -154,9 +154,10 @@ pub struct TaskDispatch {
     pub operator_wait_answer: Option<String>,
     /// Why the task was set aside after it started, when it was (ADR 0270).
     pub set_aside: Option<String>,
-    /// Swarm handed this shared work to the worker, and starts it Active as
-    /// the brief lands (ADR 0287), so the brief says the worker need not.
-    pub handed_over: bool,
+    /// Swarm starts this work Active as the brief lands, so the brief says the
+    /// worker need not: shared work Swarm handed to the worker (ADR 0287), or
+    /// work that came back from a wait set while it was Active (ADR 0302).
+    pub starts_on_delivery: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -809,8 +810,9 @@ fn deliverable_briefings(
             operator_wait_answer(transaction, &briefing.task_id.to_string())?;
         briefing.set_aside =
             crate::set_aside::set_aside(transaction, briefing.task_id)?.map(|aside| aside.why);
-        briefing.handed_over =
-            crate::shared_tasks::is_fresh_hand_over(transaction, briefing.task_id)?;
+        briefing.starts_on_delivery =
+            crate::shared_tasks::is_fresh_hand_over(transaction, briefing.task_id)?
+                || crate::task_waits::is_returned_unmoved(transaction, briefing.task_id)?;
     }
     Ok(briefings)
 }
@@ -851,7 +853,7 @@ fn task_dispatch_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskDispa
         // Loaded separately, with the rulings.
         operator_wait_answer: None,
         set_aside: None,
-        handed_over: false,
+        starts_on_delivery: false,
     })
 }
 

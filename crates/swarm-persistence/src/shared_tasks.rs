@@ -691,7 +691,7 @@ impl TaskStore {
         &self,
         assignment_id: &str,
         generation: i64,
-    ) -> Result<HandOverStart, TaskStoreError> {
+    ) -> Result<DeliveryStart, TaskStoreError> {
         let found: Option<(String, String)> = self
             .connection()?
             .query_row(
@@ -711,7 +711,7 @@ impl TaskStore {
             )
             .optional()?;
         let Some((task_id, worker)) = found else {
-            return Ok(HandOverStart::NotAHandOver);
+            return Ok(DeliveryStart::Ineligible);
         };
         let id = parse_task_id(&task_id)?;
         match self.transition_task_inner(
@@ -724,9 +724,9 @@ impl TaskStore {
             None,
             &TaskActivityActor::system(),
         ) {
-            Ok(_) => Ok(HandOverStart::Started(id)),
+            Ok(_) => Ok(DeliveryStart::Started(id)),
             Err(TaskStoreError::Sql(error)) => Err(TaskStoreError::Sql(error)),
-            Err(refused) => Ok(HandOverStart::Refused {
+            Err(refused) => Ok(DeliveryStart::Refused {
                 task_id: id,
                 reason: refused.to_string(),
             }),
@@ -734,13 +734,14 @@ impl TaskStore {
     }
 }
 
-/// What a delivered brief did to the work it briefed (ADR 0287).
+/// What a delivery did to the work it was about: a hand-over's brief
+/// (ADR 0287), or the brief or a message on work that came back from its wait
+/// (ADR 0302).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HandOverStart {
-    /// The brief was not for a hand-over its worker had yet to move, or it
-    /// was not delivered.
-    NotAHandOver,
-    /// Swarm moved the handed-over task to Active.
+pub enum DeliveryStart {
+    /// It was not work a delivery starts, or it was not delivered.
+    Ineligible,
+    /// Swarm moved the task to Active.
     Started(TaskId),
     /// The lifecycle refused the move, so the task stays Ready.
     Refused { task_id: TaskId, reason: String },
@@ -2192,7 +2193,10 @@ mod tests {
         assert_eq!(pass.handed_over, vec![(task.id, family.first.id)]);
         let briefed = store.claim_task_dispatches(now, &HashSet::new()).unwrap();
         assert_eq!(briefed.len(), 1);
-        assert!(briefed[0].handed_over, "the brief says Swarm starts it");
+        assert!(
+            briefed[0].starts_on_delivery,
+            "the brief says Swarm starts it"
+        );
         assert_eq!(
             store.get_task(task.id).unwrap().state,
             TaskState::Ready,
@@ -2208,7 +2212,7 @@ mod tests {
             .start_delivered_hand_over(&briefed[0].assignment_id, briefed[0].generation)
             .unwrap();
 
-        assert_eq!(started, super::HandOverStart::Started(task.id));
+        assert_eq!(started, super::DeliveryStart::Started(task.id));
         let after = store.get_task(task.id).unwrap();
         assert_eq!(after.state, TaskState::Active);
         assert_eq!(after.assigned_worker_id, Some(family.first.id));
@@ -2221,7 +2225,7 @@ mod tests {
             store
                 .start_delivered_hand_over(&briefed[0].assignment_id, briefed[0].generation)
                 .unwrap(),
-            super::HandOverStart::NotAHandOver,
+            super::DeliveryStart::Ineligible,
             "a second confirmation starts nothing again"
         );
         let repeated = store
@@ -2276,7 +2280,7 @@ mod tests {
                 store
                     .start_delivered_hand_over(&brief.assignment_id, brief.generation)
                     .unwrap(),
-                super::HandOverStart::NotAHandOver,
+                super::DeliveryStart::Ineligible,
                 "{failure:?} starts nothing"
             );
         }
@@ -2294,7 +2298,7 @@ mod tests {
         let now = now(&store);
         let briefed = store.claim_task_dispatches(now, &HashSet::new()).unwrap();
         assert_eq!(briefed.len(), 1);
-        assert!(!briefed[0].handed_over);
+        assert!(!briefed[0].starts_on_delivery);
         assert!(
             store
                 .complete_task_dispatch(&briefed[0].assignment_id, briefed[0].generation, now)
@@ -2305,7 +2309,7 @@ mod tests {
             store
                 .start_delivered_hand_over(&briefed[0].assignment_id, briefed[0].generation)
                 .unwrap(),
-            super::HandOverStart::NotAHandOver
+            super::DeliveryStart::Ineligible
         );
         assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Ready);
     }
@@ -2333,7 +2337,7 @@ mod tests {
             .start_delivered_hand_over(&briefed[0].assignment_id, briefed[0].generation)
             .unwrap();
 
-        let super::HandOverStart::Refused { task_id, reason } = refused else {
+        let super::DeliveryStart::Refused { task_id, reason } = refused else {
             panic!("expected a refusal, got {refused:?}");
         };
         assert_eq!(task_id, task.id);
