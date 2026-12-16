@@ -2985,7 +2985,7 @@ fn reviews_near_limit_section(
         )
     };
     let mut section = String::from(
-        "REVIEWS NEAR YOUR LIMIT. Each of these has been yours, untouched by a move, for at least half your limit. Move it: accept it, hand it back, park it for release, or ask the operator. Only a move restarts the clock, not a message or a receipt (ADR 0304).",
+        "REVIEWS NEAR YOUR LIMIT. Each of these has been yours, untouched by a move, for at least half your limit. Move it: accept it, hand it back, park it for release, or ask the operator. Only a move restarts the clock, not a message or a receipt.",
     );
     for review in near.iter().take(NEAR_LIMIT_REVIEWS_NAMED) {
         let minutes = now.saturating_sub(review.hers_since) / 60;

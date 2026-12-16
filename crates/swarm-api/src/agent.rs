@@ -3585,9 +3585,9 @@ impl AgentMcp {
         self.changed.notify_waiters();
         let returned = store.get_task(task_id)?;
         let next = if returned.state == TaskState::Blocked {
-            "The task left Review for Blocked, waiting on the tasks linked from waits_on (ADR 0304). The board names who moves each. When they finish it comes back to Ready for its worker by itself; the request has been sent to them already, and the task coming back to Review hands the move back to you."
+            "The task left Review for Blocked, waiting on the tasks linked from waits_on. The board names who moves each. When they finish it comes back to Ready for its worker by itself; the request has been sent to them already, and the task coming back to Review hands the move back to you."
         } else {
-            "The task left Review for Ready, still its worker's (ADR 0304). They are told when their terminal is resting; the task coming back to Review with their answer hands the move back to you."
+            "The task left Review for Ready, still its worker's. They are told when their terminal is resting; the task coming back to Review with their answer hands the move back to you."
         };
         structured(json!({
             "task_id": input.task_id,
@@ -7860,7 +7860,7 @@ fn message_worker_tool() -> Tool {
 fn return_reviewed_work_tool() -> Tool {
     tool(
         "swarm_return_reviewed_work",
-        "Queen only: hand a task in Review back to its worker because something is missing, naming what. THE TASK LEAVES REVIEW (ADR 0304), because Review holds only your move: it goes to Ready, still its worker's, and the worker is briefed again. It keeps its evidence and its ticket stays in progress, so it is set aside, not restarted. Use this rather than transitioning the task to Ready or Active yourself. The request is delivered to the worker when its terminal is resting and is recorded on the task. When the worker brings the task back to Review, or replies to the request, the next move returns to you. WHEN THE WORKER MUST WAIT FOR ANOTHER TASK FIRST, put that task's full id in waits_on: Swarm links it as a prerequisite in the same write, the task goes to Blocked behind it instead of Ready, the board names who moves that task, and it comes back to Ready for its worker by itself when that task finishes. Work you accept that waits only to ship is not a hand-back: move it to awaiting_release. File the task first if it does not exist yet. A request that names, by id, a task that can still finish and is neither in waits_on, already linked, nor in not_waiting_on is refused, and nothing is handed back; the refusal names each one.",
+        "Queen only: hand a task in Review back to its worker because something is missing, naming what. THE TASK LEAVES REVIEW, because Review holds only your move: it goes to Ready, still its worker's, and the worker is briefed again. It keeps its evidence and its ticket stays in progress, so it is set aside, not restarted. Use this rather than transitioning the task to Ready or Active yourself. The request is delivered to the worker when its terminal is resting and is recorded on the task. When the worker brings the task back to Review, or replies to the request, the next move returns to you. WHEN THE WORKER MUST WAIT FOR ANOTHER TASK FIRST, put that task's full id in waits_on: Swarm links it as a prerequisite in the same write, the task goes to Blocked behind it instead of Ready, the board names who moves that task, and it comes back to Ready for its worker by itself when that task finishes. Work you accept that waits only to ship is not a hand-back: move it to awaiting_release. File the task first if it does not exist yet. A request that names, by id, a task that can still finish and is neither in waits_on, already linked, nor in not_waiting_on is refused, and nothing is handed back; the refusal names each one.",
         &json!({
             "type": "object",
             "properties": {

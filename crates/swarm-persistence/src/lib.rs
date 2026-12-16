@@ -804,7 +804,7 @@ pub enum TaskStoreError {
     #[error("review reply does not match the current request, worker, or saved answer")]
     InvalidReviewReply,
     #[error(
-        "Queen's hand-back put this task in Blocked behind the tasks it waits on (ADR 0304). It comes back to Ready for you by itself when they finish; answer it then. If the wait is wrong, tell Queen with a message that does not reply to the request."
+        "Queen's hand-back put this task in Blocked behind the tasks it waits on. It comes back to Ready for you by itself when they finish; answer it then. If the wait is wrong, tell Queen with a message that does not reply to the request."
     )]
     HandBackStillWaits,
     #[error("automatic settlement is waiting for the worker's exact review answer")]
