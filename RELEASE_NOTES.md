@@ -17,7 +17,15 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.36.1
+
+Merged work whose releasing worker is idle now reaches Queen after four hours
+instead of a day, and work coming back from a wait starts again as it
+returns.
+
+The worker engine build and engine protocol 19 are unchanged: install with
+`swarm-package update`, and running workers are not restarted. There is no
+database update.
 
 ### New features
 
@@ -51,6 +59,15 @@ else the release carries.
   release when the worker who releases it is working on nothing. After four
   hours it goes to Queen, who tells that worker to ship it or records what it
   waits for. A worker busy with other work still has the day.
+- Work a worker blocked on a wait now starts again as Active when the wait
+  clears, if that worker is still in session. It used to come back as Ready
+  while the worker carried on with it, so the board showed it Ready and the
+  worker busy with nothing Active.
+- A review Queen handed back no longer stays stuck with its worker once Queen
+  has asked a newer question and the worker has answered it. It used to keep
+  the task off Queen's list and out of Awaiting release, even after it merged.
+- A cryptography library Swarm uses to sign phone notifications is updated
+  for a published advisory. Swarm did not use the affected part.
 
 ## 1.36.0
 
