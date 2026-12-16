@@ -3584,14 +3584,14 @@ impl AgentMcp {
         )?;
         self.changed.notify_waiters();
         let returned = store.get_task(task_id)?;
-        let next = if returned.next_move_owner == swarm_domain::NextMoveOwner::Blocked {
-            "The task stays in Review, waiting on the tasks linked from waits_on. The board names who moves each. When they finish, the next move is the worker's; the request has been sent to them already, and answering hands the move back to you."
+        let next = if returned.state == TaskState::Blocked {
+            "The task left Review for Blocked, waiting on the tasks linked from waits_on. The board names who moves each. When they finish it comes back to Ready for its worker by itself; the request has been sent to them already, and the task coming back to Review hands the move back to you."
         } else {
-            "The task stays in Review and the next move is the worker's. They are told when their terminal is resting; answering hands the move back to you."
+            "The task left Review for Ready, still its worker's. They are told when their terminal is resting; the task coming back to Review with their answer hands the move back to you."
         };
         structured(json!({
             "task_id": input.task_id,
-            "state": TaskState::Review.to_string(),
+            "state": returned.state.to_string(),
             "next_move_owner": returned.next_move_owner,
             "waits_on": returned.lane_through,
             "request_message_id": request.id,
@@ -7860,7 +7860,7 @@ fn message_worker_tool() -> Tool {
 fn return_reviewed_work_tool() -> Tool {
     tool(
         "swarm_return_reviewed_work",
-        "Queen only: hand a task in Review back to its worker because something is missing, naming what. THE TASK DOES NOT MOVE — it stays in Review and the next move becomes the worker's, so finished work keeps looking finished and the queues view can tell work waiting on you from work waiting on them. Use this rather than transitioning the task to Ready or Active: Ready means unstarted to everything that reads it and has already invalidated a valid evidence claim, and Active makes finished work look unfinished. The request is delivered to the worker when its terminal is resting and is recorded on the task. When they answer, the next move returns to you. WHEN THE WORKER MUST WAIT FOR ANOTHER TASK FIRST, put that task's full id in waits_on: Swarm links it as a prerequisite in the same write, the review waits for it instead of reading as the worker's move, the board names who moves that task, and the move is the worker's again when it finishes. File the task first if it does not exist yet. A request that names, by id, a task that can still finish and is neither in waits_on, already linked, nor in not_waiting_on is refused, and nothing is handed back; the refusal names each one.",
+        "Queen only: hand a task in Review back to its worker because something is missing, naming what. THE TASK LEAVES REVIEW, because Review holds only your move: it goes to Ready, still its worker's, and the worker is briefed again. It keeps its evidence and its ticket stays in progress, so it is set aside, not restarted. Use this rather than transitioning the task to Ready or Active yourself. The request is delivered to the worker when its terminal is resting and is recorded on the task. When the worker brings the task back to Review, or replies to the request, the next move returns to you. WHEN THE WORKER MUST WAIT FOR ANOTHER TASK FIRST, put that task's full id in waits_on: Swarm links it as a prerequisite in the same write, the task goes to Blocked behind it instead of Ready, the board names who moves that task, and it comes back to Ready for its worker by itself when that task finishes. Work you accept that waits only to ship is not a hand-back: move it to awaiting_release. File the task first if it does not exist yet. A request that names, by id, a task that can still finish and is neither in waits_on, already linked, nor in not_waiting_on is refused, and nothing is handed back; the refusal names each one.",
         &json!({
             "type": "object",
             "properties": {
@@ -7978,7 +7978,7 @@ fn list_workers_tool() -> Tool {
 fn list_coordination_attention_tool() -> Tool {
     tool(
         "swarm_list_coordination_attention",
-        "Queen only: list current deterministic coordination attention, including Ready work whose delivered brief did not start, Active work that is durably unchanged while its loaded worker is resting, and Active work whose worker exited. Recheck the current task, session, and next-move owner before acting. A queued briefing held for operator engagement or existing Active work is working as intended; do not interrupt it. blocked_by names earlier work holding up a queue, not permission to bypass it. Age alone is not a reason to escalate. Also lists finished work nothing has settled. The coordinator settles supported routine evidence without another Queen approval; you own remaining exceptions and judgments. Read task history, completion evidence, and messages before deciding. If a no-deployment claim needs judgment, use swarm_approve_no_deployment only after checking its basis. If evidence or an answer is missing, use swarm_return_reviewed_work with a specific request: the task stays in Review and the next move becomes the assigned worker's. Do not move reviewed work to Ready or Active to get attention. Work finished but waiting only to ship belongs in awaiting_release; you may create and assign a task to the owning worker to ship it, but this tool grants no deployment authority. Also lists merged work waiting for its release, one row per repository, naming who releases it, the merge commit, why it was raised and what waits on it; Swarm has already reminded that worker once, and the row clears itself when the task leaves awaiting_release. Use swarm_message_worker for task-scoped questions to a running worker; delivery waits for a safe prompt. Try safe scoped recovery first and request operator judgment only when you cannot move the work within existing authority. COMPACT BY DEFAULT: one short row per item across every section (section, task_id, ref, title, state, owner, age_seconds, why), the board counts, and per section what was shown, what the filters left out and what limit_per_section left out. Filter with state, owner, workspace (exact path) and min_age_seconds; a row with no task is left out by a task filter, and counted. Read a section in full with detail \"full\" and sections [name] before acting on its rows: its guidance and every field are there. sections also narrows the compact answer.",
+        "Queen only: list current deterministic coordination attention, including Ready work whose delivered brief did not start, Active work that is durably unchanged while its loaded worker is resting, and Active work whose worker exited. Recheck the current task, session, and next-move owner before acting. A queued briefing held for operator engagement or existing Active work is working as intended; do not interrupt it. blocked_by names earlier work holding up a queue, not permission to bypass it. Age alone is not a reason to escalate. Also lists finished work nothing has settled. The coordinator settles supported routine evidence without another Queen approval; you own remaining exceptions and judgments. Read task history, completion evidence, and messages before deciding. If a no-deployment claim needs judgment, use swarm_approve_no_deployment only after checking its basis. If evidence or an answer is missing, use swarm_return_reviewed_work with a specific request: the task leaves Review for the assigned worker, and comes back to Review with their answer. Do not move reviewed work to Ready or Active yourself to get attention. Work finished but waiting only to ship belongs in awaiting_release; you may create and assign a task to the owning worker to ship it, but this tool grants no deployment authority. Also lists merged work waiting for its release, one row per repository, naming who releases it, the merge commit, why it was raised and what waits on it; Swarm has already reminded that worker once, and the row clears itself when the task leaves awaiting_release. Use swarm_message_worker for task-scoped questions to a running worker; delivery waits for a safe prompt. Try safe scoped recovery first and request operator judgment only when you cannot move the work within existing authority. COMPACT BY DEFAULT: one short row per item across every section (section, task_id, ref, title, state, owner, age_seconds, why), the board counts, and per section what was shown, what the filters left out and what limit_per_section left out. Filter with state, owner, workspace (exact path) and min_age_seconds; a row with no task is left out by a task filter, and counted. Read a section in full with detail \"full\" and sections [name] before acting on its rows: its guidance and every field are there. sections also narrows the compact answer.",
         &json!({ "type": "object", "properties": {
             "detail": { "type": "string", "enum": ["compact", "full"] },
             "sections": { "type": "array", "maxItems": crate::coordination_attention_compact::section_keys().len(), "items": { "type": "string", "enum": crate::coordination_attention_compact::section_keys() } },
@@ -18056,7 +18056,7 @@ prefix"
         let again = return_it("Build the import, then resubmit.").await;
         assert_eq!(again["result"]["isError"], false, "{again}");
         let current = store.get_task(task.id).unwrap();
-        assert_eq!(current.state, TaskState::Review);
+        assert_eq!(current.state, TaskState::Ready, "out of Review (ADR 0304)");
         assert_eq!(current.next_move_owner, swarm_domain::NextMoveOwner::Worker);
     }
 
@@ -18492,14 +18492,15 @@ prefix"
             answer["waits_on"]["moved_by"]["workspace"],
             "/workspace/platform"
         );
+        assert_eq!(answer["state"], "blocked", "{answer}");
         let held = store.get_task(task.id).unwrap();
-        assert_eq!(held.state, TaskState::Review);
+        assert_eq!(held.state, TaskState::Blocked, "behind the seed (ADR 0304)");
         assert_eq!(held.prerequisites[0].prerequisite_id, seed.id);
         assert_eq!(store.task_messages(task.id).unwrap().len(), 1, "sent once");
     }
 
     #[tokio::test]
-    async fn review_handback_commits_one_request_without_losing_review_state() {
+    async fn review_handback_commits_one_request_and_the_reply_brings_it_back() {
         let (bridge, store, queen_id, worker_id, _) = setup();
         let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
         let worker_token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
@@ -18541,8 +18542,9 @@ prefix"
         )
         .await;
         assert_eq!(returned["result"]["isError"], false, "{returned}");
+        assert_eq!(returned["result"]["structuredContent"]["state"], "ready");
         let current = store.get_task(task.id).unwrap();
-        assert_eq!(current.state, TaskState::Review);
+        assert_eq!(current.state, TaskState::Ready, "out of Review (ADR 0304)");
         assert_eq!(current.next_move_owner, swarm_domain::NextMoveOwner::Worker);
         let messages = store.task_messages(task.id).unwrap();
         assert_eq!(messages.len(), 1, "the adapter must not send a second copy");
@@ -19588,8 +19590,8 @@ prefix"
         );
         assert!(
             description.contains("swarm_return_reviewed_work")
-                && description.contains("task stays in Review")
-                && description.contains("next move becomes the assigned worker's"),
+                && description.contains("task leaves Review for the assigned worker")
+                && description.contains("comes back to Review with their answer"),
             "missing evidence must change the next mover, not erase finished work: {description}"
         );
         assert!(

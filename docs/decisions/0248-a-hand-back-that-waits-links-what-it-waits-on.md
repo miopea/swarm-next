@@ -9,6 +9,8 @@
 - Amended by: ADR 0280. Merged work names the task its release waits for.
 - Amended by: ADR 0303. When the last task a hand-back waits on finishes, its
   worker is told.
+- Amended by: ADR 0304. A hand-back that waits goes to Blocked behind what it
+  waits on, instead of staying in Review, and comes back by itself.
 - Amends:
   - ADR 0135, what a Review behind a prerequisite shows;
   - ADR 0240, the task a wait names;

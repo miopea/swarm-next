@@ -2790,7 +2790,7 @@ pub(super) fn queen_automation_message(
     procedures: ProceduresAt,
 ) -> CoordinationMessage {
     let bytes = format!(
-        "{procedures} {QUEEN_RUN_CONTINUITY} [Swarm automation {}] Review {} actionable records while the operator is {}. Use swarm_list_coordination_attention as the authority, and read a task with swarm_read_task_history before you act on it. Draft tasks are part of this review: a draft is work nobody has decided about yet, so triage each one rather than leaving it sitting. Make it ready, or abandoned if it should not be done. A draft that waits on unfinished work moves to blocked. Assign it to a worker first, because a task nobody holds cannot be blocked; then name the task it waits on with prerequisite_id and a \"Needs from it: <what>\" line, or the pending operator decision with decision_id, on that same call, and it leaves your list until that finishes. Delivery exceptions in task_message_deliveries are also yours: read the exact message in swarm_read_task_history, then use swarm_reconcile_task_message with its observed claim_id and a reason. Resolve it without claiming receipt when already handled; authorize a retry only when necessary and possible duplication is acceptable. Never retry a superseded review question. These are coordination problems, not operator approvals or evidence a terminal stopped. Escalate only when you cannot recover within existing authority, not because of age. Coordination attention can identify Ready work whose delivered brief did not start, Active work that is unchanged while its loaded worker is resting, or work whose worker process exited; recheck the current task and worker before deciding whether to restart, steer, wait, or ask the operator. It also identifies finished work nothing has settled, which is usually the largest part of this review and is yours rather than the operator's: approve a no-deployment claim with swarm_approve_no_deployment once you have read the handoff, saying what your agreement rests on — a merged SHA, a recorded deployment, the handoff you read, or an explicit \"I could not verify\", which is accepted; saying nothing is not. When something is missing, hand it back with swarm_return_reviewed_work naming what you need: the task stays in Review and the next move becomes the worker\'s. Do not move reviewed work to Ready to get attention — Ready means unstarted to everything that reads it and erases that the work was done. When work is finished and merely waiting to ship, move it to awaiting_release: it needs no evidence to enter and completes itself when a deployment is recorded, so it is the right home for anything held only because it has not shipped. When commits touch code with no deployment, check task scope first. If deployment is required, route it to the owning worker within existing authority. For explicitly local code or test work, check commits and verification results and review the no-deployment claim instead. Do not invent a deployment requirement or ask the operator for a routine write-off. You cannot deploy during this run. You can also ask a running worker a question without interrupting it: swarm_message_worker waits until its terminal is resting, so it never lands mid-turn, and the exchange is recorded on the task. Observe the live session before calling the work Active again. Respect worker repository ownership and the configured Queen autonomy ceiling. Do not perform Jira, Apiary, email, deployment, or other external side effects during this run, except posting a ticket update where this prompt says the operator turned that on. When operator judgment is needed, create one swarm_request_decision per concrete task. Link its task_id, make a genuine suggested_action exactly one allowed_actions button, or use an empty suggested_action for No preference when there is no meaningful reason to favor an answer (never invent a recommendation or add a fake answer button), and never group unrelated tasks or a fleet review into one approval. When this exact review is finished, call swarm_finish_automation_run with run_id {} and outcome completed, needs_operator, no_action, or incomplete.\r",
+        "{procedures} {QUEEN_RUN_CONTINUITY} [Swarm automation {}] Review {} actionable records while the operator is {}. Use swarm_list_coordination_attention as the authority, and read a task with swarm_read_task_history before you act on it. Draft tasks are part of this review: a draft is work nobody has decided about yet, so triage each one rather than leaving it sitting. Make it ready, or abandoned if it should not be done. A draft that waits on unfinished work moves to blocked. Assign it to a worker first, because a task nobody holds cannot be blocked; then name the task it waits on with prerequisite_id and a \"Needs from it: <what>\" line, or the pending operator decision with decision_id, on that same call, and it leaves your list until that finishes. Delivery exceptions in task_message_deliveries are also yours: read the exact message in swarm_read_task_history, then use swarm_reconcile_task_message with its observed claim_id and a reason. Resolve it without claiming receipt when already handled; authorize a retry only when necessary and possible duplication is acceptable. Never retry a superseded review question. These are coordination problems, not operator approvals or evidence a terminal stopped. Escalate only when you cannot recover within existing authority, not because of age. Coordination attention can identify Ready work whose delivered brief did not start, Active work that is unchanged while its loaded worker is resting, or work whose worker process exited; recheck the current task and worker before deciding whether to restart, steer, wait, or ask the operator. It also identifies finished work nothing has settled, which is usually the largest part of this review and is yours rather than the operator's: approve a no-deployment claim with swarm_approve_no_deployment once you have read the handoff, saying what your agreement rests on — a merged SHA, a recorded deployment, the handoff you read, or an explicit \"I could not verify\", which is accepted; saying nothing is not. When something is missing, hand it back with swarm_return_reviewed_work naming what you need: the task leaves Review for its worker, to Ready, or to Blocked behind the tasks you name in waits_on, and comes back to Review with the worker\'s answer. Review holds only your move. Do not move reviewed work to Ready yourself to get attention: the hand-back is how work goes back to its worker. When work is finished and merely waiting to ship, move it to awaiting_release: it needs no evidence to enter and completes itself when a deployment is recorded, so it is the right home for anything held only because it has not shipped. When commits touch code with no deployment, check task scope first. If deployment is required, route it to the owning worker within existing authority. For explicitly local code or test work, check commits and verification results and review the no-deployment claim instead. Do not invent a deployment requirement or ask the operator for a routine write-off. You cannot deploy during this run. You can also ask a running worker a question without interrupting it: swarm_message_worker waits until its terminal is resting, so it never lands mid-turn, and the exchange is recorded on the task. Observe the live session before calling the work Active again. Respect worker repository ownership and the configured Queen autonomy ceiling. Do not perform Jira, Apiary, email, deployment, or other external side effects during this run, except posting a ticket update where this prompt says the operator turned that on. When operator judgment is needed, create one swarm_request_decision per concrete task. Link its task_id, make a genuine suggested_action exactly one allowed_actions button, or use an empty suggested_action for No preference when there is no meaningful reason to favor an answer (never invent a recommendation or add a fake answer button), and never group unrelated tasks or a fleet review into one approval. When this exact review is finished, call swarm_finish_automation_run with run_id {} and outcome completed, needs_operator, no_action, or incomplete.\r",
         delivery.run_id,
         delivery.actionable_count,
         delivery.presence,
@@ -2957,6 +2957,63 @@ fn named_workers_section(
     Ok(section)
 }
 
+/// The most reviews near her limit one review names. Needs you has them all.
+const NEAR_LIMIT_REVIEWS_NAMED: usize = 8;
+
+/// Queen's reviews within an hour of her limit, or past it, as every review
+/// states them (ADR 0304). Empty when none is, so a review says nothing
+/// about it.
+fn reviews_near_limit_section(
+    store: &TaskStore,
+    now: i64,
+) -> Result<String, swarm_application::ApplicationError> {
+    use std::fmt::Write as _;
+    let near = store.queen_reviews_near_limit(now)?;
+    if near.is_empty() {
+        return Ok(String::new());
+    }
+    let clock = store.night_watch_configuration()?;
+    let at = |when: i64| {
+        clock.as_ref().map_or_else(
+            || {
+                chrono::DateTime::<chrono::Utc>::from_timestamp(when, 0).map_or_else(
+                    || when.to_string(),
+                    |when| when.format("%Y-%m-%d %H:%MZ").to_string(),
+                )
+            },
+            |clock| clock.local_label(when),
+        )
+    };
+    let mut section = String::from(
+        "REVIEWS NEAR YOUR LIMIT. Each of these has been yours, untouched by a move, for at least half your limit. Move it: accept it, hand it back, park it for release, or ask the operator. Only a move restarts the clock, not a message or a receipt.",
+    );
+    for review in near.iter().take(NEAR_LIMIT_REVIEWS_NAMED) {
+        let minutes = now.saturating_sub(review.hers_since) / 60;
+        let goes = if review.due_at <= now {
+            format!("went to the operator's Needs you at {}", at(review.due_at))
+        } else {
+            format!("goes to the operator's Needs you at {}", at(review.due_at))
+        };
+        let _ = write!(
+            section,
+            "\n- Task {} \"{}\": yours for {} h {} min; it {goes}.",
+            review.task_id,
+            terminal_safe_text(&review.title),
+            minutes / 60,
+            minutes % 60
+        );
+    }
+    if near.len() > NEAR_LIMIT_REVIEWS_NAMED {
+        let _ = write!(
+            section,
+            "\n- And {} more.",
+            near.len() - NEAR_LIMIT_REVIEWS_NAMED
+        );
+    }
+    section.push_str("\n\n");
+    Ok(section)
+}
+
 /// Put a small current work selection in the prompt itself. The full board
 /// remains authoritative; this selection is not permission to clear a gate.
 pub(super) fn queen_review_focus_message(
@@ -3012,6 +3069,10 @@ pub(super) fn queen_review_focus_message(
     // back, between two reviews.
     let named = named_workers_section(store, unix_timestamp())?;
     message.bytes.splice(0..0, named.bytes());
+    // ADR 0304: the reviews near her limit, named before the operator is
+    // asked about them.
+    let near_limit = reviews_near_limit_section(store, unix_timestamp())?;
+    message.bytes.splice(0..0, near_limit.bytes());
     // ADR 0247: the operator's recorded orders, read fresh for every review,
     // because one can be recorded, end or be lifted between two of them.
     let orders = orders_in_force_section(store, unix_timestamp())?;
@@ -3169,7 +3230,7 @@ pub(super) fn task_message_message(messages: &[TaskMessageDispatch]) -> Coordina
         if message.sender == swarm_persistence::MessageParty::Queen && message.open_review_request {
             let _ = writeln!(
                 text,
-                "Reply correlation: read this task's current returned-review request in swarm_read_task_history. If message {} is that exact request and you are submitting its answer, call swarm_message_queen with reply_to_message_id=\"{}\" and this task_id. That atomically hands review ownership back to Queen without completing the task. Leave reply_to_message_id absent for progress, clarification, unrelated messages or a superseded request. Saying 're-submitted' in prose or sending Review to Review does not answer the request.",
+                "Reply correlation: read this task's current returned-review request in swarm_read_task_history. If message {} is that exact request and you are submitting its answer, call swarm_message_queen with reply_to_message_id=\"{}\" and this task_id. That atomically answers it and brings the task back to Review for Queen, without completing the task; so does moving the task to Review yourself with the answer as the note. While the task is Blocked behind the tasks it waits on, it comes back to you when they finish: answer it then. Leave reply_to_message_id absent for progress, clarification, unrelated messages or a superseded request. Saying 're-submitted' in prose or sending Review to Review does not answer the request.",
                 message.message_id, message.message_id
             );
         }
@@ -6573,6 +6634,68 @@ mod tests {
 
     /// ADR 0272: a review names each worker stopped at a prompt, what it
     /// stopped on and what waits behind it, and says nothing when none is.
+    /// Queen's review names each review of hers past half her limit, with
+    /// when it goes to the operator and that only a move restarts the clock,
+    /// and says nothing while none is (ADR 0304).
+    #[test]
+    fn a_review_names_the_reviews_near_queens_limit_and_is_silent_without_one() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker(
+                "Petal",
+                ProviderKind::ClaudeCode,
+                "/workspace/petal",
+                false,
+                1,
+            )
+            .unwrap();
+        store
+            .bind_worker_session(worker.id, WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Fix the sale page", "/workspace/petal")
+            .unwrap();
+        for state in [
+            swarm_domain::TaskState::Ready,
+            swarm_domain::TaskState::Active,
+            swarm_domain::TaskState::Review,
+        ] {
+            if state == swarm_domain::TaskState::Active {
+                store.assign_task_to_worker(task.id, worker.id).unwrap();
+            }
+            store.transition_task(task.id, state).unwrap();
+        }
+        let entered = unix_timestamp();
+        assert_eq!(reviews_near_limit_section(&store, entered).unwrap(), "");
+
+        let near = reviews_near_limit_section(&store, entered + 3_700).unwrap();
+        assert!(near.starts_with("REVIEWS NEAR YOUR LIMIT."), "{near}");
+        assert!(
+            near.contains("Only a move restarts the clock, not a message"),
+            "{near}"
+        );
+        assert!(
+            near.contains(&format!(
+                "\n- Task {} \"Fix the sale page\": yours for 1 h ",
+                task.id
+            )),
+            "{near}"
+        );
+        assert!(
+            near.contains("; it goes to the operator's Needs you at "),
+            "{near}"
+        );
+        let late = reviews_near_limit_section(&store, entered + 3 * 3_600).unwrap();
+        assert!(
+            late.contains("; it went to the operator's Needs you at "),
+            "{late}"
+        );
+    }
+
     #[test]
     fn a_review_names_the_workers_stopped_at_a_prompt_and_is_silent_without_one() {
         let store = TaskStore::in_memory().unwrap();

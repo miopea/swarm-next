@@ -69,6 +69,7 @@ pub use github_reviews::{
 };
 pub use independent_checks::{IndependentCheckRecording, IndependentCheckResult};
 pub use must_not_touch::{MustNotTouchChange, TaskFiling};
+pub use queen_limits::QueenReviewNearLimit;
 pub use workspace_correction::WorkspaceCorrection;
 mod permission_prompts;
 mod prompt_passes;
@@ -353,6 +354,22 @@ pub(crate) const MAX_TASK_TITLE_BYTES: usize = 240;
 /// the mail successfully and then fails to import it, which no operator sees.
 pub const MAX_TASK_DESCRIPTION_BYTES: usize = 100_000;
 const MAX_PUBLIC_IDENTITY_NAME_BYTES: usize = 120;
+/// Which exit a transition is (ADR 0304).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TransitionPath {
+    /// Every move but the one below.
+    Ordinary,
+    /// Queen's hand-back taking a task out of Review, to Ready for its
+    /// worker or to Blocked behind what it waits on. It is a set-aside, not
+    /// a restart: the request stays owed and deliverable, and the ticket and
+    /// the Apiary's copy stay in progress.
+    HandBack,
+    /// A worker's reply to that hand-back, bringing its task back to Review
+    /// from Ready or Active: the reply is the answer, so it needs no other
+    /// move first, and a worker busy on other work can give it.
+    HandBackAnswer,
+}
+
 pub const MAX_TASK_ACTIVITY_NOTE_BYTES: usize = 4_000;
 /// One line of operator direction. Long enough for "interview me before acting"
 /// and short enough that it cannot quietly become a second description.
@@ -786,6 +803,10 @@ pub enum TaskStoreError {
     DatabaseRecoveryRequired,
     #[error("review reply does not match the current request, worker, or saved answer")]
     InvalidReviewReply,
+    #[error(
+        "Queen's hand-back put this task in Blocked behind the tasks it waits on. It comes back to Ready for you by itself when they finish; answer it then. If the wait is wrong, tell Queen with a message that does not reply to the request."
+    )]
+    HandBackStillWaits,
     #[error("automatic settlement is waiting for the worker's exact review answer")]
     ReviewAnswerRequired,
     #[error("automatic settlement is waiting for a message to this task's worker to arrive")]
@@ -3783,7 +3804,6 @@ impl TaskStore {
     }
 
     #[allow(
-        clippy::too_many_lines,
         clippy::too_many_arguments,
         reason = "Lifecycle guards and event write share one transaction"
     )]
@@ -3797,14 +3817,53 @@ impl TaskStore {
         automatic_settlement: bool,
         parking: Parking<'_>,
     ) -> Result<Task, TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        Self::transition_in(
+            &transaction,
+            id,
+            target,
+            note,
+            reporting_session_id,
+            actor,
+            automatic_settlement,
+            parking,
+            TransitionPath::Ordinary,
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        self.get_task(id)
+    }
+
+    /// The transition itself, inside the caller's transaction: every guard
+    /// and every write [`TaskStore::transition_task_releasing`] makes, short
+    /// of the commit. `path` says whether this is a hand-back's exit from
+    /// Review (ADR 0304).
+    ///
+    /// # Errors
+    /// Refuses as the transition refuses. Nothing is committed here.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "Lifecycle guards and event write share one transaction"
+    )]
+    pub(crate) fn transition_in(
+        transaction: &rusqlite::Transaction<'_>,
+        id: TaskId,
+        target: TaskState,
+        note: &str,
+        reporting_session_id: Option<WorkerSessionId>,
+        actor: &TaskActivityActor,
+        automatic_settlement: bool,
+        parking: Parking<'_>,
+        path: TransitionPath,
+    ) -> Result<(), TaskStoreError> {
         if note.len() > MAX_TASK_ACTIVITY_NOTE_BYTES {
             return Err(TaskStoreError::InvalidTaskActivityNote);
         }
         if parking != Parking::default() && target != TaskState::AwaitingRelease {
             return Err(TaskStoreError::ReleaserOnlyWhenParking);
         }
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction()?;
         let now: i64 = transaction.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
         // The wait a block names in its note (ADR 0119), read before anything is
         // written so a wait named wrongly refuses the whole transition.
@@ -3814,19 +3873,19 @@ impl TaskStore {
         } else {
             None
         };
-        let current = reportable_task_state(&transaction, id, reporting_session_id)?;
+        let current = reportable_task_state(transaction, id, reporting_session_id)?;
         // A handoff's Check line files a Check task, and a Check task's own
         // handoff closes it on its result (ADR 0222). Both are read before
         // anything is written, so one written wrongly refuses the whole move.
-        let carried = task_checks::carried_check(&transaction, id)?;
+        let carried = task_checks::carried_check(transaction, id)?;
         let mut checks = task_checks::read_handoff(target, note, carried.as_ref(), now)?;
         // An early pass rests on the operator's answer on a card on the Check
         // (ADR 0235), confirmed before anything is written as well.
-        task_checks::confirm_early_pass(&transaction, id, &mut checks)?;
+        task_checks::confirm_early_pass(transaction, id, &mut checks)?;
         // A Split line closes an umbrella with links to its pieces (ADR 0227),
         // read before anything is written for the same reason.
         let split = task_splits::read_handoff(
-            &transaction,
+            transaction,
             id,
             target,
             note,
@@ -3836,7 +3895,7 @@ impl TaskStore {
         // Ready means it can start now (ADR 0286): work its own words date
         // later is held until then, not started.
         if current == TaskState::Ready && target == TaskState::Active {
-            date_sources::ensure_start_date_reached(&transaction, id, actor, now)?;
+            date_sources::ensure_start_date_reached(transaction, id, actor, now)?;
         }
         // A park's "Held until:" line is read before anything is written, so
         // one written wrongly refuses the whole move (ADR 0293).
@@ -3849,7 +3908,7 @@ impl TaskStore {
         // A worker's date hold says who set the date (ADR 0223).
         if target == TaskState::Blocked {
             date_sources::ensure_date_source(
-                &transaction,
+                transaction,
                 id,
                 note,
                 actor,
@@ -3859,10 +3918,36 @@ impl TaskStore {
         // What automatic settlement waits for (ADR 0066, ADR 0150), checked
         // again here because the sweep selected this task earlier.
         if automatic_settlement {
-            review_answers::ensure_no_pending_request(&transaction, id)?;
-            message_delivery::ensure_no_message_owed_to_assignee(&transaction, id)?;
+            review_answers::ensure_no_pending_request(transaction, id)?;
+            message_delivery::ensure_no_message_owed_to_assignee(transaction, id)?;
         }
-        if !current.can_transition_to(target) {
+        let hand_back = path == TransitionPath::HandBack;
+        let answered_from_ready = path == TransitionPath::HandBackAnswer
+            && current == TaskState::Ready
+            && target == TaskState::Review;
+        let allowed_on_path = match path {
+            TransitionPath::Ordinary => true,
+            TransitionPath::HandBack => {
+                current == TaskState::Review
+                    && matches!(target, TaskState::Ready | TaskState::Blocked)
+            }
+            TransitionPath::HandBackAnswer => {
+                matches!(current, TaskState::Ready | TaskState::Active)
+                    && target == TaskState::Review
+            }
+        };
+        if !allowed_on_path {
+            return Err(TaskStoreError::InvalidTransition {
+                from: current,
+                to: target,
+            });
+        }
+        // REVIEW HAS NO BLOCKED EXIT, AND READY NO REVIEW ONE, EXCEPT ON A
+        // HAND-BACK (ADR 0304). Queen's hand-back that waits on a task goes
+        // straight to Blocked behind it, and a worker's reply to one brings
+        // it straight back. Neither is open to anyone otherwise.
+        let hand_back_only = (hand_back && target == TaskState::Blocked) || answered_from_ready;
+        if !hand_back_only && !current.can_transition_to(target) {
             // ONLY the completed-to-completed case gets the richer answer.
             // ready to ready and blocked to blocked are ordinary mistakes, and
             // the plain rule is the right thing to tell someone who made one —
@@ -3870,7 +3955,7 @@ impl TaskStore {
             // case that actually is one.
             if current == TaskState::Completed
                 && target == TaskState::Completed
-                && let Some((seconds_ago, closed_by)) = completion_provenance(&transaction, id)?
+                && let Some((seconds_ago, closed_by)) = completion_provenance(transaction, id)?
             {
                 return Err(TaskStoreError::TaskAlreadyCompleted {
                     seconds_ago,
@@ -3879,7 +3964,7 @@ impl TaskStore {
             }
             if current == TaskState::Active
                 && target == TaskState::Active
-                && let Some((seconds_ago, start)) = started_by_swarm(&transaction, id)?
+                && let Some((seconds_ago, start)) = started_by_swarm(transaction, id)?
             {
                 return Err(match start {
                     SwarmStart::OnDelivery => TaskStoreError::StartedOnDelivery { seconds_ago },
@@ -3894,14 +3979,14 @@ impl TaskStore {
         // A draft blocks only behind work that can still finish, and waits as
         // Blocked rather than Ready while it does (ADR 0152).
         if current == TaskState::Draft {
-            task_prerequisites::ensure_draft_move_matches_its_wait(&transaction, id, target)?;
+            task_prerequisites::ensure_draft_move_matches_its_wait(transaction, id, target)?;
         }
-        shared_tasks::ensure_holder_for(&transaction, id, target)?;
+        shared_tasks::ensure_holder_for(transaction, id, target)?;
         if target == TaskState::Abandoned {
-            queen_sources::confirm_closing(&transaction, id, note, actor)?;
+            queen_sources::confirm_closing(transaction, id, note, actor)?;
         }
         if target == TaskState::Active {
-            ensure_worker_has_no_other_active_task(&transaction, id)?;
+            ensure_worker_has_no_other_active_task(transaction, id)?;
         }
         if matches!(
             target,
@@ -3910,13 +3995,13 @@ impl TaskStore {
                 | TaskState::Completed
                 | TaskState::AwaitingRelease
         ) {
-            task_prerequisites::ensure_satisfied(&transaction, id)?;
+            task_prerequisites::ensure_satisfied(transaction, id)?;
         }
         // ⚠️ THE CHECK GATE, WHERE EVERY CLOSE BUT THE RELEASE SETTLE PASSES
         // (ADR 0115): the operator's screen, Queen and both coordinator sweeps.
         // The release settle in `record_deployment_delivering` asks the same.
         let unchecked = if target == TaskState::Completed {
-            match check_gate::verdict(&transaction, id)? {
+            match check_gate::verdict(transaction, id)? {
                 swarm_domain::GateVerdict::Allow => None,
                 swarm_domain::GateVerdict::AllowUnchecked { why } => Some(why),
                 swarm_domain::GateVerdict::Hold { why } => {
@@ -3930,11 +4015,20 @@ impl TaskStore {
         // ticket and the Apiary's copy stay in progress, its placing holds, and
         // its worker is briefed on it again.
         let set_aside = current == TaskState::Active && target == TaskState::Ready;
-        if !set_aside {
-            jira::queue_jira_transition(&transaction, id, target, actor)?;
+        // A hand-back's exit is a set-aside too (ADR 0304): its ticket stays
+        // in progress, and its request stays owed and deliverable.
+        // A reply that brings a task straight back from Ready leaves its
+        // ticket where the hand-back left it, in review.
+        if !set_aside && !hand_back && !answered_from_ready {
+            jira::queue_jira_transition(transaction, id, target, actor)?;
         }
-        if current == TaskState::Review && target != TaskState::Review {
-            review_answers::invalidate_pending_request(&transaction, id, None)?;
+        if current == TaskState::Review && target != TaskState::Review && !hand_back {
+            review_answers::invalidate_pending_request(transaction, id, None)?;
+        }
+        // Coming back to Review answers a hand-back that moved the task out
+        // (ADR 0304), so the next move is Queen's again.
+        if target == TaskState::Review && current != TaskState::Review {
+            review_answers::answer_by_returning(transaction, id, now)?;
         }
         transaction.execute(
             "DELETE FROM task_outcome_deliveries WHERE task_id = ?1 AND state = 'queued'",
@@ -3946,22 +4040,22 @@ impl TaskStore {
              WHERE id = ?1",
             params![id.to_string(), target.to_string(), block_deadline],
         )?;
-        ready_order::end_placing(&transaction, id, current, target)?;
+        ready_order::end_placing(transaction, id, current, target)?;
         if current == TaskState::Draft
             && matches!(
                 target,
                 TaskState::Ready | TaskState::Active | TaskState::Blocked
             )
         {
-            task_importance::confirm_with_the_draft(&transaction, id, actor)?;
+            task_importance::confirm_with_the_draft(transaction, id, actor)?;
         }
         if matches!(target, TaskState::Completed | TaskState::Abandoned) {
-            decisions::withdraw_command_requests_of_closed_task(&transaction, id)?;
+            decisions::withdraw_command_requests_of_closed_task(transaction, id)?;
         }
         // A releaser is named for one stay: entering Awaiting Release sets or
         // clears it, and leaving clears it.
         if current == TaskState::AwaitingRelease || target == TaskState::AwaitingRelease {
-            release_waits::name_releaser(&transaction, id, parking.releaser, now)?;
+            release_waits::name_releaser(transaction, id, parking.releaser, now)?;
         }
         // Work sent back to a worker owes it a briefing again. Queen's only
         // non-completing exit from Review used to be Active, and that
@@ -3982,9 +4076,10 @@ impl TaskStore {
         let returning_to_a_worker = (target == TaskState::Active
             && matches!(current, TaskState::Review | TaskState::Blocked))
             || (current == TaskState::Blocked && target == TaskState::Ready)
+            || (hand_back && target == TaskState::Ready)
             || set_aside;
         if returning_to_a_worker {
-            rearm_briefing_for_returned_work(&transaction, id)?;
+            rearm_briefing_for_returned_work(transaction, id)?;
         }
         if target == TaskState::Ready || returning_to_a_worker {
             let queued: i64 = transaction.query_row(
@@ -4016,10 +4111,10 @@ impl TaskStore {
         // setting the task aside acknowledges nothing: the briefing just
         // queued is how the task comes back.
         if reporting_session_id.is_some() && !set_aside {
-            acknowledge_task_dispatch(&transaction, id)?;
+            acknowledge_task_dispatch(transaction, id)?;
         }
-        if !set_aside {
-            federation_tasks::record_local_apiary_task_lifecycle_intent(&transaction, id, target)?;
+        if !set_aside && !hand_back {
+            federation_tasks::record_local_apiary_task_lifecycle_intent(transaction, id, target)?;
         }
         transaction.execute(
             "INSERT INTO task_activity (
@@ -4036,14 +4131,14 @@ impl TaskStore {
         )?;
         let activity_sequence = transaction.last_insert_rowid();
         if target == TaskState::AwaitingRelease {
-            release_holds::begin_stay(&transaction, id)?;
+            release_holds::begin_stay(transaction, id)?;
         }
         if let Some(hold) = &parking.ships_after {
-            release_holds::hold_in(&transaction, id, hold, actor, now)?;
+            release_holds::hold_in(transaction, id, hold, actor, now)?;
         }
         if let Some(date) = &release_date {
             release_holds::hold_until(
-                &transaction,
+                transaction,
                 id,
                 date.until,
                 date.source
@@ -4054,38 +4149,30 @@ impl TaskStore {
             )?;
         }
         if target == TaskState::Blocked {
-            task_waits::record_note_wait(
-                &transaction,
-                id,
-                activity_sequence,
-                wait.as_ref(),
-                actor,
-            )?;
+            task_waits::record_note_wait(transaction, id, activity_sequence, wait.as_ref(), actor)?;
         }
         if let Some(request) = &checks.line {
-            task_checks::file(&transaction, id, request)?;
+            task_checks::file(transaction, id, request)?;
         }
         if matches!(target, TaskState::Completed | TaskState::Abandoned) {
-            task_checks::settle_closed(&transaction, id, target, now)?;
+            task_checks::settle_closed(transaction, id, target, now)?;
         }
         if let Some(result) = checks.result {
-            task_checks::record_result(&transaction, id, result, note, checks.early.as_ref())?;
+            task_checks::record_result(transaction, id, result, note, checks.early.as_ref())?;
         }
         if let Some(pieces) = &split {
-            task_splits::record(&transaction, id, pieces)?;
+            task_splits::record(transaction, id, pieces)?;
         }
         if let Some(why) = unchecked {
-            check_gate::note_unchecked_close(&transaction, id, &why)?;
+            check_gate::note_unchecked_close(transaction, id, &why)?;
         }
         if let Some(session_id) = reporting_session_id
             && matches!(target, TaskState::Blocked | TaskState::Review)
         {
-            insert_task_outcome(&transaction, id, target, session_id, activity_sequence)?;
+            insert_task_outcome(transaction, id, target, session_id, activity_sequence)?;
         }
-        insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
-        transaction.commit()?;
-        drop(connection);
-        self.get_task(id)
+        insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
+        Ok(())
     }
     /// Replaces the current durable worker owner and binds its active session when available.
     ///
@@ -6435,12 +6522,12 @@ fn migrate_task_messages(transaction: &rusqlite::Transaction<'_>) -> rusqlite::R
 /// missing is the whole point, and a boolean would record that something was
 /// asked while losing what it was.
 ///
-/// The work stays in Review. Returning it to Ready is what invalidated a valid
-/// evidence claim on 2026-09-01 — Ready means UNSTARTED to everything that
-/// reads it — and returning it to Active makes finished work look unfinished.
-/// Industry practice agrees: a pull request with changes requested stays open
-/// and gains a state, and Kanban guidance is explicit that backward column
-/// moves disguise rework as new work.
+/// The work stayed in Review. Returning it to Ready is what invalidated a valid
+/// evidence claim on 2026-09-01 — Ready meant UNSTARTED to everything that
+/// read it — and returning it to Active makes finished work look unfinished.
+/// ADR 0304 later moved a hand-back out of Review, as a set-aside: evidence
+/// is read from deployments and exemptions by then, not from state, and a
+/// Review that held the worker's move read to the operator as Queen's.
 fn migrate_returned_reviews(transaction: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS task_returned_reviews (

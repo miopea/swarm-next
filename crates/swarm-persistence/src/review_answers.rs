@@ -112,6 +112,53 @@ pub(super) fn invalidate_pending_request(
     Ok(())
 }
 
+/// Answers a hand-back by the task coming back to Review (ADR 0304): the
+/// assignee's owed request is answered now, and the trip back is the answer,
+/// so it carries no message of its own. A request owed by anyone else is
+/// withdrawn, as leaving Review withdraws one.
+pub(super) fn answer_by_returning(
+    tx: &rusqlite::Transaction<'_>,
+    task_id: TaskId,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let answered: Option<String> = tx
+        .query_row(
+            "UPDATE task_returned_reviews SET answered_at = ?2
+             WHERE task_id = ?1 AND answered_at IS NULL AND request_message_id IS NOT NULL
+               AND request_worker_id = (SELECT assigned_worker_id FROM tasks WHERE id = ?1)
+             RETURNING request_message_id",
+            params![task_id.to_string(), now],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(request) = answered {
+        crate::message_delivery::cancel_queued_review(tx, task_id)?;
+        crate::review_return_history::record_answer(tx, &request, now)?;
+    }
+    invalidate_pending_request(tx, task_id, None)
+}
+
+/// Brings a task a hand-back moved out of Review back to it, for the
+/// worker's reply that answered the hand-back (ADR 0304).
+fn bring_back_to_review(
+    tx: &rusqlite::Transaction<'_>,
+    task_id: TaskId,
+    worker_id: WorkerId,
+    answer_id: &str,
+) -> Result<(), TaskStoreError> {
+    TaskStore::transition_in(
+        tx,
+        task_id,
+        swarm_domain::TaskState::Review,
+        &format!("Answered Queen's hand-back in message {answer_id}."),
+        None,
+        &swarm_domain::TaskActivityActor::worker(worker_id),
+        false,
+        crate::Parking::default(),
+        crate::TransitionPath::HandBackAnswer,
+    )
+}
+
 /// Fixtures that model pre-133 databases must remove these columns as well.
 #[cfg(test)]
 pub(super) fn remove_schema_for_test(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
@@ -174,7 +221,9 @@ impl TaskStore {
                     let status = if request_message_id.is_none() {
                         "legacy_unlinked"
                     } else if request_worker_id.is_none()
-                        || state != "review"
+                        // A hand-back takes its task out of Review and stays
+                        // owed until the task comes back (ADR 0304).
+                        || !matches!(state.as_str(), "review" | "ready" | "blocked" | "active")
                         || request_worker_id != assigned
                     {
                         "superseded"
@@ -258,6 +307,7 @@ impl TaskStore {
             return Ok(message);
         }
         let mut reply_to = reply_to;
+        let mut returning = false;
         if let Some(request_id) = reply_to {
             let marker: Option<(Option<String>, Option<i64>)> = tx
                 .query_row(
@@ -281,6 +331,15 @@ impl TaskStore {
                     return Ok(saved);
                 }
                 Some((None, None)) if state == "review" => {}
+                // A hand-back took its task out of Review (ADR 0304). The reply
+                // answers it and brings the task back, below.
+                Some((None, None)) if matches!(state.as_str(), "ready" | "active") => {
+                    returning = true;
+                }
+                // Still waiting behind other work: it comes back by itself.
+                Some((None, None)) if state == "blocked" => {
+                    return Err(TaskStoreError::HandBackStillWaits);
+                }
                 // A GO, or a request the task has left behind, could only be
                 // answered by sending the same words again without the id.
                 _ if names_no_open_request(&tx, task_id, worker_id, request_id)? => {
@@ -306,6 +365,9 @@ impl TaskStore {
                 params![task_id.to_string(), now, message.id],
             )?;
             crate::review_return_history::record_answer(&tx, request_id, now)?;
+            if returning {
+                bring_back_to_review(&tx, task_id, worker_id, &message.id)?;
+            }
         }
         crate::queen_undos::record_report(&tx, task_id, worker_id, body, now)?;
         insert_control_room_event(&tx, ControlRoomEventKind::TasksChanged)?;

@@ -2468,6 +2468,95 @@ pub(crate) mod tests {
         assert_eq!(sync("4", "In Review").state, TaskState::Active);
     }
 
+    /// A hand-back takes its task out of Review as a set-aside, not a
+    /// restart (ADR 0304), so its ticket is not sent back to the queue.
+    #[test]
+    fn a_hand_back_leaves_its_ticket_where_it_was() {
+        let store = TaskStore::in_memory().unwrap();
+        let binding = store
+            .upsert_jira_project_binding(&JiraProjectBindingInput {
+                project_id: "10005",
+                project_key: "WEB",
+                project_name: "Website Services",
+                scope: JiraProjectScope::Hive,
+                apiary_id: None,
+            })
+            .unwrap();
+        store
+            .replace_jira_status_mappings(
+                binding.id,
+                &[
+                    JiraStatusMapping {
+                        jira_status_id: "1".into(),
+                        jira_status_name: "To Do".into(),
+                        task_state: TaskState::Ready,
+                    },
+                    JiraStatusMapping {
+                        jira_status_id: "3".into(),
+                        jira_status_name: "In Progress".into(),
+                        task_state: TaskState::Active,
+                    },
+                ],
+            )
+            .unwrap();
+        let task = store
+            .sync_jira_issues(
+                binding.id,
+                &[JiraIssueSnapshot {
+                    issue_id: "20010",
+                    issue_key: "WEB-50",
+                    summary: "Proof the launch page",
+                    description: "Every launch condition, read back.",
+                    status_id: "3",
+                    status_name: "In Progress",
+                    assignee_account_id: None,
+                    assignee_name: None,
+                    reporter_name: None,
+                    remote_updated_at: "2026-08-18T12:00:00.000+0000",
+                    priority: TaskPriority::Normal,
+                }],
+            )
+            .unwrap()
+            .remove(0)
+            .id;
+        let worker = store
+            .create_worker("Web", ProviderKind::ClaudeCode, "/workspace/web", false, 1)
+            .unwrap();
+        let session = swarm_domain::WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        store.assign_task(task, session).unwrap();
+        if store.get_task(task).unwrap().state != TaskState::Active {
+            store.transition_task(task, TaskState::Active).unwrap();
+        }
+        store.transition_task(task, TaskState::Review).unwrap();
+        // A queued write is superseded by the next, so what counts is where
+        // the ticket is sent, not how many writes there are.
+        let sent_back = || -> i64 {
+            store
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM jira_transition_deliveries
+                     WHERE task_id = ?1 AND target_task_state = 'ready'",
+                    [task.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        store
+            .return_review_waiting_on(
+                task,
+                "Read the launch page back on staging.",
+                &swarm_domain::HandBackWaits::new(Vec::new(), Vec::new()).unwrap(),
+                &TaskActivityActor::operator(),
+                1_000,
+                None,
+            )
+            .unwrap();
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        assert_eq!(sent_back(), 0, "the ticket is not sent back to the queue");
+    }
+
     #[test]
     // Keep removal, replay, and atomic rejection in one shared-store regression.
     #[allow(clippy::too_many_lines)]

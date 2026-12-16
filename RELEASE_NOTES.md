@@ -19,11 +19,17 @@ else the release carries.
 
 ## Next release
 
-### Fixes
+### New features
 
-- When work Queen handed back was waiting on another task, and that task
-  finished, the message telling its worker was cancelled before it arrived,
-  as if it were an out-of-date release reminder. It now reaches the worker.
+- Work Queen hands back leaves Review. It goes to its worker as Ready, or to
+  Blocked behind the tasks it waits on and back by itself when they finish.
+  It returns to Review with the worker's answer. Review now holds only
+  reviews Queen owes, so a review sitting there is one she has not done.
+  Reviews handed back before this release move out on the first pass.
+- Queen hears about a review before you do. From an hour after it became
+  hers (by day), each of her reviews names it and says when it goes to your
+  Needs you. Only moving a review restarts her clock now: a message or a
+  note on it no longer keeps it off your list.
 
 ## 1.36.2
 

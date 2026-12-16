@@ -778,7 +778,9 @@ impl TaskStore {
                         WHERE returned.task_id = m.task_id AND returned.request_message_id = m.id
                           AND returned.request_worker_id = recipient.id
                           AND returned.answered_at IS NULL AND returned.answer_message_id IS NULL
-                          AND task.state = 'review')
+                          -- A hand-back takes its task out of Review and stays
+                          -- open until it comes back (ADR 0304).
+                          AND task.state IN ('review','ready','blocked','active'))
              FROM task_messages m
              JOIN task_message_deliveries delivery ON delivery.message_id = m.id
              JOIN tasks task ON task.id = m.task_id AND task.removed_at IS NULL

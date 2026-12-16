@@ -1,8 +1,10 @@
-//! A hand-back that waits links what it waits on (ADR 0248).
+//! A hand-back that waits links what it waits on (ADR 0248), and a hand-back
+//! leaves Review (ADR 0304).
 //!
-//! The hand-back, its links and the refusal of a wait named only in prose
-//! are one transaction: a refused hand-back writes nothing, and an accepted
-//! one never exists without the links it named.
+//! The hand-back, its links, the refusal of a wait named only in prose and
+//! the move out of Review are one transaction: a refused hand-back writes
+//! nothing, and an accepted one never exists without the links it named or
+//! sits in Review as the worker's move.
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use swarm_domain::{
@@ -10,11 +12,16 @@ use swarm_domain::{
     TaskState, task_references,
 };
 
-use crate::{TaskMessage, TaskStore, TaskStoreError, parse_domain_id};
+use crate::{
+    Parking, TaskMessage, TaskStore, TaskStoreError, TransitionPath, parse_domain_id,
+    task_waits::{returned_review_owed, unfinished_prerequisite_holds},
+};
 
 impl TaskStore {
     /// Hands reviewed work back to its worker, linking each task in `waits`
-    /// as a prerequisite in the same transaction (ADR 0248).
+    /// as a prerequisite in the same transaction (ADR 0248), and moves the
+    /// task out of Review: to Blocked behind a linked task that can still
+    /// finish, or else to Ready for its worker (ADR 0304).
     ///
     /// The request is read for task ids first. One that can still finish,
     /// is not this task, and that `waits` neither links nor lists as only
@@ -58,9 +65,115 @@ impl TaskStore {
             }
         }
         let message = Self::return_review_in(&transaction, task_id, request, now, build)?;
+        move_out_of_review(&transaction, task_id, &message.id, actor)?;
         transaction.commit()?;
         Ok(message)
     }
+
+    /// Moves out of Review every task there whose hand-back is still owed
+    /// (ADR 0304). A hand-back moves its task as it is made, so this finds
+    /// the ones handed back before that rule, and any a path misses. Each
+    /// moves in its own transaction, read again inside it.
+    ///
+    /// # Errors
+    /// Returns persistence failures. A task that cannot move is left, and
+    /// the next pass tries it again.
+    pub fn move_hand_backs_out_of_review(&self) -> Result<usize, TaskStoreError> {
+        let owed = concat!(
+            "SELECT t.id, returned.request_message_id
+             FROM tasks t JOIN task_returned_reviews returned ON returned.task_id = t.id
+             WHERE t.state = 'review' AND t.removed_at IS NULL AND ",
+            returned_review_owed!("t"),
+            " ORDER BY t.id"
+        );
+        let candidates: Vec<(String, String)> = {
+            let connection = self.connection()?;
+            let mut statement = connection.prepare(owed)?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        let mut moved = 0;
+        for (task, request) in candidates {
+            let task = parse_domain_id::<TaskId>(&task)?;
+            let mut connection = self.connection()?;
+            let transaction = connection.transaction()?;
+            let still_owed: bool = transaction.query_row(
+                concat!(
+                    "SELECT EXISTS(SELECT 1 FROM tasks t WHERE t.id = ?1 AND t.state = 'review' AND ",
+                    returned_review_owed!("t"),
+                    ")"
+                ),
+                [task.to_string()],
+                |row| row.get(0),
+            )?;
+            if !still_owed {
+                continue;
+            }
+            match move_out_of_review(&transaction, task, &request, &TaskActivityActor::system()) {
+                Ok(_) => {
+                    transaction.commit()?;
+                    moved += 1;
+                }
+                Err(error @ TaskStoreError::Sql(_)) => return Err(error),
+                // Refused as a move, such as a shared task's holder rule:
+                // it stays, and the next pass tries again.
+                Err(_) => {}
+            }
+        }
+        Ok(moved)
+    }
+}
+
+/// Takes a review Queen has handed back out of Review (ADR 0304): to Blocked
+/// while a task it is linked to can still finish, so it comes back by itself
+/// when that task does, and otherwise to Ready for its worker. Returns where
+/// it went.
+pub(crate) fn move_out_of_review(
+    transaction: &Transaction<'_>,
+    task: TaskId,
+    request_message_id: &str,
+    actor: &TaskActivityActor,
+) -> Result<TaskState, TaskStoreError> {
+    let waits: bool = transaction.query_row(
+        concat!(
+            "SELECT ",
+            unfinished_prerequisite_holds!("t"),
+            " FROM tasks t WHERE t.id = ?1"
+        ),
+        [task.to_string()],
+        |row| row.get(0),
+    )?;
+    let (target, note) = if waits {
+        (
+            TaskState::Blocked,
+            format!(
+                "Handed back to wait for the tasks it is linked to (ADR 0304). It comes \
+                 back by itself when they finish. Queen's request is message \
+                 {request_message_id}."
+            ),
+        )
+    } else {
+        (
+            TaskState::Ready,
+            format!(
+                "Handed back with work to do (ADR 0304). Queen's request is message \
+                 {request_message_id}. Bring it back to Review with what you did."
+            ),
+        )
+    };
+    TaskStore::transition_in(
+        transaction,
+        task,
+        target,
+        &note,
+        None,
+        actor,
+        false,
+        Parking::default(),
+        TransitionPath::HandBack,
+    )?;
+    Ok(target)
 }
 
 /// Whether `prerequisite` is linked to `task` already, whatever its reason.
@@ -205,6 +318,25 @@ mod tests {
         HandBackWaits::new(on.to_vec(), mentions.to_vec()).unwrap()
     }
 
+    fn now() -> i64 {
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+            + 1
+    }
+
+    fn finish(store: &TaskStore, task: TaskId) {
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            store.transition_task(task, state).unwrap();
+        }
+    }
+
+    /// A hand-back that waits on a task leaves Review for Blocked, linked to
+    /// it, and comes back by itself when it finishes (ADR 0248, ADR 0304).
     #[test]
     fn a_hand_back_that_waits_links_it_and_names_who_moves_it() {
         let store = TaskStore::in_memory().unwrap();
@@ -225,191 +357,175 @@ mod tests {
             )
             .unwrap();
         let held = store.get_task(review).unwrap();
-        assert_eq!(held.state, TaskState::Review, "the task does not move");
         assert_eq!(
-            held.next_move_owner,
-            NextMoveOwner::Blocked,
-            "held behind the seed, not the worker's"
+            held.state,
+            TaskState::Blocked,
+            "out of Review, behind the seed (ADR 0304)"
         );
+        assert_eq!(held.next_move_owner, NextMoveOwner::Blocked);
         assert_eq!(held.prerequisites.len(), 1);
         assert_eq!(held.prerequisites[0].prerequisite_id, seed.id);
         assert_eq!(held.prerequisites[0].reason, HAND_BACK_LINK_REASON);
         let through = held.lane_through.expect("names what it waits on");
         assert_eq!(through.task_id, seed.id);
         assert_eq!(through.title, "Write the af seed");
-        let mover = through.moved_by.expect("and who moves it");
-        assert_eq!(
-            (mover.owner, mover.worker_id, mover.workspace.as_str()),
-            (
-                store.get_task(seed.id).unwrap().next_move_owner,
-                None,
-                "/platform"
-            ),
-            "the seed's own next move, read from its own row"
-        );
-        assert_eq!(held.lane, None, "a Review has no lane");
         assert_eq!(
             store.task_messages(review).unwrap().len(),
             1,
             "the request still reaches the worker"
         );
+        assert!(
+            store
+                .returned_review_request(review)
+                .unwrap()
+                .is_some_and(|request| request.status == "awaiting_answer"),
+            "and stays owed while the task is out of Review"
+        );
 
-        // RECOVERY: the seed finishes, and the move is the worker's again.
-        store.transition_task(seed.id, TaskState::Active).unwrap();
-        store.transition_task(seed.id, TaskState::Review).unwrap();
-        store
-            .transition_task(seed.id, TaskState::Completed)
-            .unwrap();
+        // RECOVERY: the seed finishes, and the task comes back by itself.
+        assert!(
+            store
+                .resume_cleared_waits(now())
+                .unwrap()
+                .resumed
+                .is_empty()
+        );
+        finish(&store, seed.id);
+        let resumed = store.resume_cleared_waits(now()).unwrap();
+        assert_eq!(resumed.resumed, vec![review]);
         let back = store.get_task(review).unwrap();
+        assert_eq!(
+            back.state,
+            TaskState::Active,
+            "started for its worker, who holds nothing else (ADR 0298)"
+        );
         assert_eq!(back.next_move_owner, NextMoveOwner::Worker);
-        assert_eq!(back.lane_through, None, "nothing left to wait on");
-
-        // Handed back again, naming the same task already linked: kept.
-        store
-            .return_review_waiting_on(
-                review,
-                &request,
-                &waits(&[seed.id], &[]),
-                &TaskActivityActor::operator(),
-                2_000,
-                None,
-            )
-            .unwrap();
-        assert_eq!(store.get_task(review).unwrap().prerequisites.len(), 1);
     }
 
-    /// ⚠️ A hand-back behind a task was its worker's again when that task
-    /// finished, and nobody told the worker: it sat idle two hours until
-    /// Queen asked (ADR 0303). The worker is told once, when the last of the
-    /// tasks it waits on finishes, and not before.
+    /// A hand-back with work to do leaves Review for Ready, still its
+    /// worker's, with its request delivered. The worker answers by replying,
+    /// which brings it straight back to Review, or by taking it back up and
+    /// moving it to Review. Either way the next move is Queen's (ADR 0304).
     #[test]
-    fn a_hand_back_is_told_once_when_the_last_task_it_waits_on_finishes() {
+    fn a_hand_back_with_work_to_do_goes_to_its_worker_and_comes_back_as_the_answer() {
         let store = TaskStore::in_memory().unwrap();
         let review = reviewed(&store, "Preview links in Admin");
-        let route = platform(&store, "Preview links route");
-        let seed = platform(&store, "Seed the preview keys");
-        let request = format!(
-            "GO once tasks {} and {} are released; message me then.",
-            route.id, seed.id
-        );
-        let asked = store
-            .return_review_waiting_on(
-                review,
-                &request,
-                &waits(&[route.id, seed.id], &[]),
-                &TaskActivityActor::operator(),
-                1_000,
-                None,
-            )
-            .unwrap();
-        let now = || {
-            i64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs(),
-            )
-            .unwrap()
-                + 1
+        let worker = store.get_task(review).unwrap().assigned_worker_id.unwrap();
+        let hand_back = |request: &str, at: i64| {
+            store
+                .return_review_waiting_on(
+                    review,
+                    request,
+                    &waits(&[], &[]),
+                    &TaskActivityActor::operator(),
+                    at,
+                    None,
+                )
+                .unwrap()
         };
-        let finish = |task: TaskId| {
-            for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
-                store.transition_task(task, state).unwrap();
-            }
+        let status = || {
+            store
+                .returned_review_request(review)
+                .unwrap()
+                .unwrap()
+                .status
         };
-        assert_eq!(store.tell_hand_backs_their_wait_ended(now()).unwrap(), 0);
-        finish(route.id);
-        assert_eq!(
-            store.tell_hand_backs_their_wait_ended(now()).unwrap(),
-            0,
-            "the seed still holds it"
-        );
 
-        finish(seed.id);
-        assert_eq!(store.tell_hand_backs_their_wait_ended(now()).unwrap(), 1);
-        let messages = store.task_messages(review).unwrap();
-        assert_eq!(messages.len(), 2, "the request, then the word");
-        let told = &messages[1];
-        assert_eq!(told.sender, crate::MessageParty::Swarm);
-        assert!(
-            told.body.contains("\"Seed the preview keys\" has finished"),
-            "{}",
-            told.body
+        let asked = hand_back("Say which SHA this shipped as.", 1_000);
+        let handed = store.get_task(review).unwrap();
+        assert_eq!(handed.state, TaskState::Ready, "out of Review (ADR 0304)");
+        assert_eq!(handed.next_move_owner, NextMoveOwner::Worker);
+        assert_eq!(
+            handed.assigned_worker_id,
+            Some(worker),
+            "still its worker's"
         );
-        assert!(told.body.contains(&asked.id), "{}", told.body);
+        assert_eq!(status(), "awaiting_answer");
         let claimed = store.claim_task_messages(now()).unwrap();
         assert!(
             claimed
                 .iter()
-                .any(|claim| claim.message.message_id == told.id),
-            "the word is claimed for its worker's terminal, not cancelled as a stale release reminder"
+                .any(|claim| claim.message.message_id == asked.id),
+            "the request is delivered, not withdrawn by leaving Review"
         );
+
+        // The reply answers it and brings it straight back.
+        store
+            .message_queen_from_worker(
+                review,
+                worker,
+                "It shipped as abc123.",
+                Some(&asked.id),
+                now(),
+            )
+            .unwrap();
+        let answered = store.get_task(review).unwrap();
+        assert_eq!(answered.state, TaskState::Review);
+        assert_eq!(answered.next_move_owner, NextMoveOwner::Queen);
+        assert_eq!(status(), "answered");
+
+        // Handed back again, it comes back with the worker's own move too.
+        hand_back("Merge main and send me the head.", 2_000);
+        assert_eq!(store.get_task(review).unwrap().state, TaskState::Ready);
+        store.transition_task(review, TaskState::Active).unwrap();
+        store
+            .transition_task_with_note(review, TaskState::Review, "Merged; head abc124.")
+            .unwrap();
         assert_eq!(
-            store.tell_hand_backs_their_wait_ended(now()).unwrap(),
+            store.get_task(review).unwrap().next_move_owner,
+            NextMoveOwner::Queen
+        );
+        assert_eq!(status(), "answered", "the trip back is the answer");
+        assert_eq!(
+            store.move_hand_backs_out_of_review().unwrap(),
             0,
-            "told once"
-        );
-        assert_eq!(
-            store.get_task(review).unwrap().state,
-            TaskState::Review,
-            "it moves nothing"
+            "and nothing moves it out again"
         );
     }
 
-    /// The word is kept only while the hand-back it is about is owed. Once the
-    /// worker takes the review back up, it has nothing to say, and it is
-    /// cancelled for that reason, not as a release reminder (ADR 0303).
+    /// A hand-back still waiting behind another task is not answered by a
+    /// reply: it comes back by itself when that task finishes.
     #[test]
-    fn the_word_that_a_wait_ended_is_dropped_once_its_hand_back_moves_on() {
+    fn a_reply_to_a_hand_back_still_waiting_is_refused_and_moves_nothing() {
         let store = TaskStore::in_memory().unwrap();
-        let review = reviewed(&store, "Preview links in Admin");
-        let route = platform(&store, "Preview links route");
-        let request = format!("GO once task {} is released.", route.id);
-        store
+        let review = reviewed(&store, "Proof page v2");
+        let worker = store.get_task(review).unwrap().assigned_worker_id.unwrap();
+        let seed = platform(&store, "Write the seed");
+        let asked = store
             .return_review_waiting_on(
                 review,
-                &request,
-                &waits(&[route.id], &[]),
+                &format!("After task {} lands, run the read-back.", seed.id),
+                &waits(&[seed.id], &[]),
                 &TaskActivityActor::operator(),
                 1_000,
                 None,
             )
             .unwrap();
-        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
-            store.transition_task(route.id, state).unwrap();
-        }
-        let now = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        )
-        .unwrap()
-            + 1;
-        assert_eq!(store.tell_hand_backs_their_wait_ended(now).unwrap(), 1);
-        let told = store.task_messages(review).unwrap().pop().unwrap();
-        store.transition_task(review, TaskState::Active).unwrap();
-
-        let claimed = store.claim_task_messages(now).unwrap();
+        let refused = store
+            .message_queen_from_worker(review, worker, "Done already.", Some(&asked.id), now())
+            .unwrap_err();
         assert!(
-            !claimed
-                .iter()
-                .any(|claim| claim.message.message_id == told.id)
+            matches!(refused, TaskStoreError::HandBackStillWaits),
+            "{refused:?}"
         );
-        let (state, reason): (String, String) = store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT state, resolution_reason FROM task_message_deliveries WHERE message_id = ?1",
-                [&told.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+        assert_eq!(store.get_task(review).unwrap().state, TaskState::Blocked);
+    }
+
+    /// A review handed back before ADR 0304, or by a path that kept it in
+    /// Review, is moved out by the coordination pass, once.
+    #[test]
+    fn the_pass_moves_a_hand_back_still_in_review_out_of_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let review = reviewed(&store, "Proof page v3");
+        store
+            .return_review_to_worker(review, "Merge main and send me the head.", 1_000)
             .unwrap();
-        assert_eq!(state, "cancelled");
-        assert_eq!(
-            reason,
-            "the hand-back it was about was answered or moved on before it arrived"
-        );
+        assert_eq!(store.get_task(review).unwrap().state, TaskState::Review);
+        assert_eq!(store.move_hand_backs_out_of_review().unwrap(), 1);
+        let moved = store.get_task(review).unwrap();
+        assert_eq!(moved.state, TaskState::Ready);
+        assert_eq!(moved.next_move_owner, NextMoveOwner::Worker);
+        assert_eq!(store.move_hand_backs_out_of_review().unwrap(), 0, "once");
     }
 
     #[test]
