@@ -1050,6 +1050,31 @@ impl TaskStore {
             .flatten())
     }
 
+    /// The workers that hold open work: a task assigned to them that is not
+    /// closed or removed, the same test that keeps a worker from being removed.
+    /// Read once for the roster, which tells a worker its work waits on apart
+    /// from one nothing needs.
+    ///
+    /// # Errors
+    /// Returns an error when the tasks cannot be read.
+    pub fn workers_with_open_work(&self) -> Result<HashSet<WorkerId>, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT assigned_worker_id FROM tasks
+             WHERE assigned_worker_id IS NOT NULL
+               AND state NOT IN ('completed','abandoned') AND removed_at IS NULL",
+        )?;
+        statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|result| -> Result<WorkerId, TaskStoreError> {
+                let id = result?;
+                WorkerId::from_str(&id).map_err(|_| {
+                    TaskStoreError::IntegrityFailure("invalid task assignee identity".into())
+                })
+            })
+            .collect()
+    }
+
     /// # Errors
     /// Returns `WorkerNotFound` when the identity is unknown.
     pub fn get_worker_profile(&self, id: WorkerId) -> Result<WorkerProfile, TaskStoreError> {
@@ -3536,6 +3561,7 @@ mod tests {
             store.archive_worker_profile(queen.id),
             Err(TaskStoreError::QueenProfileImmutable)
         ));
+        assert!(store.workers_with_open_work().unwrap().is_empty());
         let task = store
             .create_task("Owned work", worker.workspace.as_str())
             .unwrap();
@@ -3544,6 +3570,11 @@ mod tests {
             store.archive_worker_profile(worker.id),
             Err(TaskStoreError::WorkerOwnsOpenTasks)
         ));
+        // The roster reads the same test: open work keeps a worker needed.
+        assert_eq!(
+            store.workers_with_open_work().unwrap(),
+            HashSet::from([worker.id])
+        );
         store
             .transition_task(task.id, swarm_domain::TaskState::Ready)
             .unwrap();
@@ -3556,6 +3587,7 @@ mod tests {
         store
             .transition_task(task.id, swarm_domain::TaskState::Completed)
             .unwrap();
+        assert!(store.workers_with_open_work().unwrap().is_empty());
 
         store.archive_worker_profile(worker.id).unwrap();
         assert!(matches!(

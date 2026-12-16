@@ -150,7 +150,7 @@ import GithubReviewAttentionCard, { type GithubReviewResult } from "./tasks/Gith
 import OperatorWaitCard, { OperatorWaitItem } from "./decisions/OperatorWaitCard";
 import HeldDeliveryAttentionCard from "./orchestration/HeldDeliveryAttentionCard";
 import PermissionPromptCard, { type PermissionPromptWorker } from "./workers/PermissionPromptCard";
-import WorkerCannotRunCard from "./workers/WorkerCannotRunCard";
+import WorkerCannotRunCard, { workersThatCannotRun } from "./workers/WorkerCannotRunCard";
 import WorkerReturnAttentionCard from "./workers/WorkerReturnAttentionCard";
 import { isQueuedDeliveryObservation, isRuntimeStartHold } from "./orchestration/deliveryAttention";
 import WorkerStartNotice from "./runtime/WorkerStartNotice";
@@ -2002,7 +2002,8 @@ export function App() {
   // A worker whose automatic recovery gave up is stopped until a person acts,
   // and used to say so only on a roster chip and in the journal. Queen was down
   // for ten minutes that way, with the coordination layer stopped behind her.
-  const workerCannotRunCount = workers.some((worker) => worker.runtime_error) ? 1 : 0;
+  // Counted from the card's own list, so the badge and the card agree.
+  const workerCannotRunCount = workersThatCannotRun(workers).length > 0 ? 1 : 0;
   // ONE CARD, ONE COUNT, like held deliveries and blocked escalations above.
   // The card carries the number itself, so the operator sees how much without
   // opening anything; the badge counts things to deal with, not rows.

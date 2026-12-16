@@ -6,6 +6,7 @@ import { MobileTerminalComposer } from "../terminal/MobileTerminalComposer";
 import DeveloperDogfoodWorkspace from "../settings/DeveloperDogfoodWorkspace";
 import DatabaseRecoveryCard from "../runtime/DatabaseRecoveryCard";
 import WorkerReturnAttentionCard from "../workers/WorkerReturnAttentionCard";
+import WorkerCannotRunCard from "../workers/WorkerCannotRunCard";
 import NightWatchSettings from "../settings/NightWatchSettings";
 import QueenAutonomyLockFixture from "./QueenAutonomyLockFixture";
 import CheckGateSettings from "../settings/CheckGateSettings";
@@ -1128,6 +1129,17 @@ export const SURFACES: Surface[] = [
       { id: "poppy", name: "Poppy", return_attention: "failed" },
       { id: "clover", name: "Clover", return_attention: "unconfirmed" },
     ]} onReview={() => {}} />,
+  },
+  {
+    id: "worker-cannot-run",
+    title: "Worker that cannot run",
+    why: "Fictional workers with removed checkouts: the one whose work waits on it is listed, the one stood down with nothing assigned is left out.",
+    render: () => <WorkerCannotRunCard workers={[
+      { id: "orchard-2", name: "Orchard 2", idle_workspace_fault: true,
+        runtime_error: "Workspace /projects/fictional-orchard-2 does not exist, so this worker cannot start. Fix the path in its settings, or create the directory." },
+      { id: "orchard-3", name: "Orchard 3",
+        runtime_error: "Workspace /projects/fictional-orchard-3 does not exist, so this worker cannot start. Fix the path in its settings, or create the directory." },
+    ]} onOpen={() => {}} />,
   },
   {
     id: "worker-return-recovery-phone",

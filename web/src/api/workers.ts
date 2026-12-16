@@ -111,6 +111,12 @@ export type Worker = {
   engaged_device_class?: "desktop" | "mobile";
   engagement_expires_at?: number;
   runtime_error?: string;
+  /**
+   * Its runtime_error is only its workspace, and nothing needs it to run: not
+   * running, not starting by itself, no wake queued, no open task. The roster
+   * still shows it Blocked; Needs you leaves it out.
+   */
+  idle_workspace_fault?: boolean;
   /** Durable post-maintenance return outcome; absent means no unresolved outcome. */
   return_attention?: "failed" | "unconfirmed";
   /**

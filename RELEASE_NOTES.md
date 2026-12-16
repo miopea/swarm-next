@@ -42,6 +42,11 @@ else the release carries.
 - When a blocked task comes back because a task it waited on was taken off its
   list, its history now names that task as removed, not finished. It used to
   say every task it waited on was complete.
+- A worker you stood down no longer sits in Needs you as "cannot run" after its
+  folder is removed. With nothing assigned to it and automatic start off, the
+  workers list still shows it Blocked and why, and Needs you leaves it out. It
+  comes back to Needs you once work is assigned to it, it is set to start by
+  itself, or something wakes it.
 
 ## 1.36.0
 

@@ -4394,6 +4394,12 @@ struct WorkerView {
     engagement_expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     runtime_error: Option<String>,
+    /// Its `runtime_error` is only that its workspace is missing or cannot be
+    /// written, and nothing needs it to run: it is not running, does not start
+    /// by itself, has no wake queued and holds no open task. The roster still
+    /// shows it Blocked with the reason; Needs you leaves it out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    idle_workspace_fault: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     return_attention: Option<swarm_domain::WorkerReturnAttention>,
     /// Why this worker is resting, when somebody said. NOT `runtime_error`: a
@@ -4647,6 +4653,8 @@ struct WorkerViewFacts {
     turn_failure: Option<swarm_terminal::ProviderTurnFailure>,
     auto_mode_denial: Option<swarm_terminal::ProviderDenial>,
     tools_disconnected: bool,
+    /// A task assigned to this worker is still open, so its work waits on it.
+    owns_open_work: bool,
 }
 
 impl Default for WorkerViewFacts {
@@ -4667,6 +4675,7 @@ impl Default for WorkerViewFacts {
             turn_failure: None,
             auto_mode_denial: None,
             tools_disconnected: false,
+            owns_open_work: false,
         }
     }
 }
@@ -4743,6 +4752,7 @@ fn worker_view(profile: WorkerProfile, facts: WorkerViewFacts) -> WorkerView {
         turn_failure,
         auto_mode_denial,
         tools_disconnected,
+        owns_open_work,
     } = facts;
     let (engaged_device_id, engaged_device_class) = match engaged_device {
         Some((device_id, device_class)) => (Some(device_id), Some(device_class)),
@@ -4763,7 +4773,23 @@ fn worker_view(profile: WorkerProfile, facts: WorkerViewFacts) -> WorkerView {
     //
     // One stat per worker per read. The alternative is a stored flag that goes
     // stale the moment somebody clones the directory.
-    let runtime_error = runtime_error.or_else(|| workspace_fault(&profile.workspace));
+    let workspace = if runtime_error.is_none() {
+        workspace_fault(&profile.workspace)
+    } else {
+        None
+    };
+    // NOT FOR NEEDS YOU WHILE NOTHING NEEDS THE WORKER. Two workers the
+    // operator stood down on purpose had their checkouts removed afterwards,
+    // and Needs you then held them as "cannot run" with nothing to clear it
+    // but opening them, which nobody wanted. The roster still says Blocked and
+    // why, so a wake is not spent on a path that is not there. Work assigned to
+    // it, starting by itself, or a wake makes it Needs you's again.
+    let idle_workspace_fault = workspace.is_some()
+        && !running
+        && !profile.autostart
+        && waking_since.is_none()
+        && !owns_open_work;
+    let runtime_error = runtime_error.or(workspace);
     let attention_state = if runtime_error.is_some() {
         WorkerAttentionState::Blocked
     } else if !running {
@@ -4791,6 +4817,7 @@ fn worker_view(profile: WorkerProfile, facts: WorkerViewFacts) -> WorkerView {
         waking_since,
         engagement_expires_at,
         runtime_error,
+        idle_workspace_fault,
         return_attention: None,
         rest_reason,
         system_role,
@@ -21678,6 +21705,7 @@ mod tests {
             turn_failure: None,
             auto_mode_denial: None,
             tools_disconnected: false,
+            owns_open_work: false,
         };
 
         let at_rest = worker_view(resting, facts());
@@ -21709,6 +21737,76 @@ mod tests {
         assert_eq!(now_fine.attention_state, WorkerAttentionState::Sleeping);
         assert!(now_fine.runtime_error.is_none());
         std::fs::remove_dir_all(&gone).ok();
+    }
+
+    /// Two workers the operator stood down on purpose had their checkouts
+    /// removed, and Needs you then held them as "cannot run" with nothing to
+    /// clear it but opening them. Nothing needed them to run. The roster still
+    /// says Blocked; anything that needs the worker makes it Needs you's again.
+    #[test]
+    fn a_stood_down_worker_whose_workspace_is_missing_is_not_for_needs_you() {
+        let store = TaskStore::in_memory().unwrap();
+        let missing = tempfile::tempdir().unwrap();
+        let gone = missing.path().join("removed-checkout");
+        let profile = store
+            .create_worker(
+                "Stood down",
+                swarm_domain::ProviderKind::ClaudeCode,
+                gone.to_str().unwrap(),
+                false,
+                1,
+            )
+            .unwrap();
+        let view = |facts: WorkerViewFacts| worker_view(profile.clone(), facts);
+
+        let idle = view(WorkerViewFacts::default());
+        assert_eq!(idle.attention_state, WorkerAttentionState::Blocked);
+        assert!(
+            idle.runtime_error
+                .is_some_and(|reason| reason.contains("does not exist"))
+        );
+        assert!(idle.idle_workspace_fault);
+
+        for (case, needed) in [
+            (
+                "work assigned to it",
+                view(WorkerViewFacts {
+                    owns_open_work: true,
+                    ..WorkerViewFacts::default()
+                }),
+            ),
+            (
+                "a wake queued",
+                view(WorkerViewFacts {
+                    waking_since: Some(1),
+                    ..WorkerViewFacts::default()
+                }),
+            ),
+            (
+                "a recorded failure",
+                view(WorkerViewFacts {
+                    runtime_error: Some("Worker exited again before recovery was stable.".into()),
+                    ..WorkerViewFacts::default()
+                }),
+            ),
+            (
+                "starting by itself",
+                worker_view(
+                    WorkerProfile {
+                        autostart: true,
+                        ..profile.clone()
+                    },
+                    WorkerViewFacts::default(),
+                ),
+            ),
+        ] {
+            assert_eq!(
+                needed.attention_state,
+                WorkerAttentionState::Blocked,
+                "{case}"
+            );
+            assert!(!needed.idle_workspace_fault, "{case} makes it Needs you's");
+        }
     }
 
     #[test]
