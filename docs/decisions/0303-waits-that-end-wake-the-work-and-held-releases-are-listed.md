@@ -82,6 +82,15 @@ on 2026-12-16.
    finished and Queen's request message. It moves nothing: the worker's
    answer still returns the review to Queen. It runs in the coordination
    pass, after cleared waits come back.
+
+   The message stays deliverable while the hand-back it is about is owed.
+   Swarm's other messages to workers are release reminders, which are
+   cancelled once their task leaves Awaiting release (ADR 0180). That rule
+   at first took this message for one, and cancelled the first one sent four
+   seconds after it was written. A Swarm message on a Review task now
+   survives while that task's hand-back, returned before the message was
+   written, is unanswered. Once the hand-back is answered or the task leaves
+   Review, it is cancelled, and the reason says so.
 3. **The morning lists held releases.** The operator's morning notice
    (ADR 0256) gains a fourth list: every hold standing on work in Awaiting
    release, whether on a task, a date or a card. It is ordered oldest first,
@@ -131,7 +140,16 @@ on 2026-12-16.
 - `a_hand_back_is_told_once_when_the_last_task_it_waits_on_finishes` (store):
   - nothing is sent while either of two tasks is open;
   - one message is sent when the second finishes, naming it and the request;
+  - the message is claimed for the worker's terminal, not cancelled;
   - nothing is sent on the next pass, and the review stays in Review.
+- `the_word_that_a_wait_ended_is_dropped_once_its_hand_back_moves_on`
+  (store): once the worker takes the review back up, the queued message is
+  cancelled with the hand-back's reason, not the release reminder's.
+- On this Hive, the first message was written at 12:57:05Z on 2026-12-16 and
+  cancelled at 12:57:09Z as "its task left Awaiting release before the
+  reminder arrived". It was the only one of 71 Swarm messages to workers
+  that week cancelled for that reason. With the old rule restored, the first
+  test above fails at the claim.
 - `each_morning_lists_every_release_held_with_its_reason` (store):
   - a date hold and a task hold are listed oldest first, with age and reason;
   - a hold on shipped work is not listed, and neither is one made after the

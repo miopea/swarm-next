@@ -337,6 +337,13 @@ mod tests {
             told.body
         );
         assert!(told.body.contains(&asked.id), "{}", told.body);
+        let claimed = store.claim_task_messages(now()).unwrap();
+        assert!(
+            claimed
+                .iter()
+                .any(|claim| claim.message.message_id == told.id),
+            "the word is claimed for its worker's terminal, not cancelled as a stale release reminder"
+        );
         assert_eq!(
             store.tell_hand_backs_their_wait_ended(now()).unwrap(),
             0,
@@ -346,6 +353,62 @@ mod tests {
             store.get_task(review).unwrap().state,
             TaskState::Review,
             "it moves nothing"
+        );
+    }
+
+    /// The word is kept only while the hand-back it is about is owed. Once the
+    /// worker takes the review back up, it has nothing to say, and it is
+    /// cancelled for that reason, not as a release reminder (ADR 0303).
+    #[test]
+    fn the_word_that_a_wait_ended_is_dropped_once_its_hand_back_moves_on() {
+        let store = TaskStore::in_memory().unwrap();
+        let review = reviewed(&store, "Preview links in Admin");
+        let route = platform(&store, "Preview links route");
+        let request = format!("GO once task {} is released.", route.id);
+        store
+            .return_review_waiting_on(
+                review,
+                &request,
+                &waits(&[route.id], &[]),
+                &TaskActivityActor::operator(),
+                1_000,
+                None,
+            )
+            .unwrap();
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            store.transition_task(route.id, state).unwrap();
+        }
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+            + 1;
+        assert_eq!(store.tell_hand_backs_their_wait_ended(now).unwrap(), 1);
+        let told = store.task_messages(review).unwrap().pop().unwrap();
+        store.transition_task(review, TaskState::Active).unwrap();
+
+        let claimed = store.claim_task_messages(now).unwrap();
+        assert!(
+            !claimed
+                .iter()
+                .any(|claim| claim.message.message_id == told.id)
+        );
+        let (state, reason): (String, String) = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state, resolution_reason FROM task_message_deliveries WHERE message_id = ?1",
+                [&told.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, "cancelled");
+        assert_eq!(
+            reason,
+            "the hand-back it was about was answered or moved on before it arrived"
         );
     }
 
