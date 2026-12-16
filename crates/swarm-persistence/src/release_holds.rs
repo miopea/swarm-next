@@ -27,7 +27,7 @@ use swarm_domain::{
 use crate::messages::MessageEnd;
 use crate::release_cards::{excerpt, repository};
 use crate::release_waits::{MAX_NAMED_TASKS, RELEASE_WAIT_WINDOW_SECONDS};
-use crate::shared_tasks::{parse_task_id, parse_worker_id, sharer};
+use crate::shared_tasks::{parse_task_id, parse_worker_id};
 use crate::spare_workers::{main_of, spare};
 use crate::{TaskStore, TaskStoreError, insert_control_room_event, task_prerequisites};
 

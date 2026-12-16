@@ -47,6 +47,10 @@ else the release carries.
   workers list still shows it Blocked and why, and Needs you leaves it out. It
   comes back to Needs you once work is assigned to it, it is set to start by
   itself, or something wakes it.
+- Merged work no longer waits a whole day before anyone asks about its
+  release when the worker who releases it is working on nothing. After four
+  hours it goes to Queen, who tells that worker to ship it or records what it
+  waits for. A worker busy with other work still has the day.
 
 ## 1.36.0
 

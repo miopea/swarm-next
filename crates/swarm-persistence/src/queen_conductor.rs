@@ -1037,7 +1037,9 @@ const ACTIONABLE_TASKS: &str = concat!("task.removed_at IS NULL
                  -- (ADR 0198, 0244, 0273).
                  OR ", crate::shared_tasks::shared_work_for_queen!("task", ":now"), "
                  -- Awaiting release whose longest stay in its workspace has
-                 -- waited past a day names nobody else who will act (ADR 0246).
+                 -- waited past a day, or four hours while whoever releases it
+                 -- has nothing Active, names nobody else who will act (ADR
+                 -- 0246, ADR 0300).
                  OR ", crate::release_waits::awaiting_release_for_queen!("task", ":now"), "
                  -- A command card that is Queen's to grant waits on nobody else
                  -- (ADR 0158), whatever state its task is in.
