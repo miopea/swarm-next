@@ -1,6 +1,6 @@
 # 0304 — Review holds only Queen's move, and her limit on it is kept
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
 - Decided by: the operator, in a worker's session on 2026-12-16 at about
   15:45Z. They chose "Build it" on this proposal: "Work she sends back leaves
@@ -8,7 +8,8 @@
   work to do), so Review only holds reviews she owes. Any review she hasn't
   moved within a set time is pushed to her again, and shown to you if she
   still doesn't move." Their reason: "If I trusted the system this would be
-  fine but we have issues with the queen doing her job".
+  fine but we have issues with the queen doing her job". Queen read it and
+  asked for two things, both in decisions 1 and 4.
 - Amends:
   - ADR 0248, a hand-back that waits links what it waits on;
   - ADR 0249, work past Queen's limit is the operator's to see;
@@ -62,12 +63,17 @@ It has two gaps:
 
 1. **A hand-back moves its task out of Review.** This happens in the same
    transaction as Queen's request.
-   - A hand-back that waits on tasks or a decision (ADR 0248) goes to
-     Blocked, linked to them. It comes back by itself when they finish, the
-     way any linked wait does, and starts when word reaches a free worker
-     (ADR 0298, ADR 0302).
-   - A hand-back with work to do goes to Ready, still assigned to its worker,
-     and its worker is briefed again.
+   - A hand-back that waits on tasks goes to Blocked, linked to them as
+     prerequisites as today (ADR 0248). It comes back by itself when they
+     finish, the way any linked wait does, and starts when word reaches a free
+     worker (ADR 0298, ADR 0302).
+   - A hand-back with no task in `waits_on` goes to Ready, still assigned to
+     its worker, and its worker is briefed again. It never becomes Blocked:
+     a wait the board cannot follow is not recorded by a hand-back.
+   - Work Queen accepted that waits only to ship is not handed back. It goes
+     to Awaiting release with a release hold, and the refusal for a wait
+     recorded on a Review (`REVIEW_IS_NOT_A_WAIT`) keeps naming that as its
+     home.
    - In both cases the request message stays deliverable and owed. Leaving
      Review no longer withdraws it on this path: any other exit from Review
      still does.
@@ -85,9 +91,10 @@ It has two gaps:
    word that a hand-back's wait ended is no longer needed. Its function, its
    delivery exception (PR #380) and their tests are deleted.
 4. **Queen is reminded first, at half her limit.** When a review has been
-   hers for an hour by day, Swarm messages her on the task once: how long it
-   has been hers, and that it goes to the operator at the limit. At night the
-   reminder comes at 07:00, an hour before the 08:00 limit.
+   hers for an hour by day, Swarm messages her on the task once. The message
+   names the task, says how long it has been hers and when it goes to the
+   operator, and says that only a move restarts the clock, not a message. At
+   night the reminder comes at 07:00, an hour before the 08:00 limit.
 5. **Only a move restarts her clock on a review.** "Since" for a review takes
    its entry into Review, a worker's answer, a prerequisite's finish or a
    decision's answer, and nothing of hers short of moving it. Her messages
