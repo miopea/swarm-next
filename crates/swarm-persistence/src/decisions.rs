@@ -2570,8 +2570,20 @@ fn validate_questions(questions: &[DecisionQuestion]) -> Result<(), TaskStoreErr
 /// normalised, so one list loses nothing. Each caller supplies its own FROM and
 /// WHERE; the columns are alias-qualified `d.` and every caller aliases the table
 /// `d` so the list is portable between them.
-const DECISION_INBOX_ORDER: &str = "state = 'pending' DESC, urgency = 'time_sensitive' DESC,
-    deadline IS NULL, deadline, created_at DESC, id DESC";
+///
+/// ⚠️ SETTLED CARDS BY WHEN THEY SETTLED, NOT WHEN THEY WERE FILED. Pending
+/// cards come first, time-sensitive and soonest deadline first. Settled ones
+/// follow, the one answered or withdrawn last first: the operator, on
+/// 2026-12-16, history "should always show most recent first, otherwise you
+/// cannot ever find what you are looking for". Filed order put a card answered
+/// a minute ago below hundreds filed after it, and past the cap out of the
+/// list, on a Hive holding 7,262 settled cards.
+const DECISION_INBOX_ORDER: &str = "state = 'pending' DESC,
+    CASE WHEN state = 'pending' THEN urgency = 'time_sensitive' END DESC,
+    CASE WHEN state = 'pending' THEN deadline IS NULL END,
+    CASE WHEN state = 'pending' THEN deadline END,
+    CASE WHEN state <> 'pending' THEN COALESCE(resolved_at, withdrawn_at, updated_at) END DESC,
+    created_at DESC, id DESC";
 
 /// The decisions a reader may list: every one in this Hive when `?2` is NULL
 /// (Queen), otherwise a worker's own raises and rulings on its assigned work.
@@ -3115,6 +3127,57 @@ mod tests {
                 .settled
                 .is_empty()
         );
+    }
+
+    /// The inbox, which Needs you reads, lists pending cards first and then
+    /// settled ones by when they were answered or withdrawn, the latest first,
+    /// whenever they were filed, and its cap keeps the ones settled last.
+    #[test]
+    fn the_inbox_lists_history_by_when_each_card_settled() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap().id;
+        let waiting = card(&store, queen, "Still waiting", false);
+        let early = card(&store, queen, "Filed first, answered last", true);
+        let late = card(&store, queen, "Filed last, answered first", true);
+        let withdrawn = card(&store, queen, "Withdrawn in between", false);
+        store
+            .withdraw_decision_request(withdrawn, queen, "Asked twice.")
+            .unwrap();
+        let settle = |id: DecisionRequestId, created_at: i64, settled_at: i64| {
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE decision_requests SET created_at = ?2,
+                         resolved_at = CASE WHEN resolved_at IS NOT NULL THEN ?3 END,
+                         withdrawn_at = CASE WHEN withdrawn_at IS NOT NULL THEN ?3 END
+                     WHERE id = ?1",
+                    params![id.to_string(), created_at, settled_at],
+                )
+                .unwrap();
+        };
+        settle(early, 1_000, 9_000);
+        settle(withdrawn, 2_000, 5_000);
+        settle(late, 3_000, 4_000);
+        let ids = || {
+            store
+                .list_decision_requests()
+                .unwrap()
+                .into_iter()
+                .map(|decision| decision.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(), [waiting, early, withdrawn, late]);
+
+        // A full inbox of cards filed after it, all answered before it.
+        for index in 0..MAX_DECISION_RESULTS {
+            let newer = card(&store, queen, "Filed later, answered sooner", true);
+            settle(newer, 4_000 + index, 6_000 + index);
+        }
+        let listed = ids();
+        assert_eq!(listed.len(), usize::try_from(MAX_DECISION_RESULTS).unwrap());
+        assert_eq!(listed[..2], [waiting, early], "answered last, listed first");
+        assert!(!listed.contains(&late), "the cap drops the oldest answers");
     }
 
     /// ⚠️ A RAISE IS FOUND HOWEVER MANY DECISIONS CAME AFTER IT. The fleet

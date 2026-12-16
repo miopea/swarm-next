@@ -128,7 +128,8 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
   // and focus were held still earlier; the list itself was still reflowing.
   //
   // New arrivals land at the bottom and announce themselves through the count.
-  // Resolved history keeps the server's order, which is the useful one there.
+  // Resolved history keeps the server's order: the card answered or withdrawn
+  // last comes first, whenever it was filed.
   //
   // ⚠️ ONE LIST (ADR 0255). What a blocked task waits on the operator to do
   // is an item here beside the cards, not a block above them: the operator

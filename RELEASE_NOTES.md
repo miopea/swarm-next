@@ -51,6 +51,10 @@ else the release carries.
   release when the worker who releases it is working on nothing. After four
   hours it goes to Queen, who tells that worker to ship it or records what it
   waits for. A worker busy with other work still has the day.
+- Needs you history now lists the card you answered or withdrew last at the
+  top, whenever it was filed. It used to list cards by when they were filed,
+  with anything once time-sensitive first, so a card you had just answered
+  could sit far down the list or not be in it at all.
 
 ## 1.36.0
 
