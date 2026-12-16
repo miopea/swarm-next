@@ -1059,6 +1059,15 @@ impl DecisionRequest {
     /// Copying it whole would compare against a capture that does not exist and
     /// mark every item un-answerable. So the CONVERSION is shared and the
     /// comparison is not, which is the only part that was ever common.
+    /// Whether an answer given at this card's own question in the worker's
+    /// terminal may resolve it with one of its buttons (ADR 0307): a card of
+    /// buttons with no questions. A card that asks questions is matched by
+    /// them instead (ADR 0134).
+    #[must_use]
+    pub fn takes_a_terminal_choice(&self) -> bool {
+        self.questions.is_empty() && !self.allowed_actions.is_empty()
+    }
+
     #[must_use]
     pub fn questions_convert_for_a_terminal(&self) -> bool {
         !self.questions.is_empty()

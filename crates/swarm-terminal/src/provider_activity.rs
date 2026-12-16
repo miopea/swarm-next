@@ -242,29 +242,136 @@ fn claude_menu_is_open(visible: &str) -> bool {
     footer_is_last && lines.take(12).any(is_numbered_choice)
 }
 
-/// Whether the Claude choice menu open on screen asks exactly `question`.
+/// Claude's choice menu as one read of the screen showed it, kept so it can be
+/// compared with a card (ADR 0134, ADR 0307).
 ///
-/// THE WORDS, NOT THE LAYOUT (ADR 0134). Claude draws an `AskUserQuestion`
-/// question as a bordered block of "│ text" rows above its options, wrapped to
-/// the terminal's width, and wrapping drops the space at each break. The rows
-/// are rejoined and compared word for word, so the same question matches at
-/// any width and a reworded one never does.
-///
-/// Swarm presses Esc on the strength of this answer, so every doubt reads as
-/// no: a menu that is not live, a question scrolled off the screen or taller
-/// than it, and a block that is not this menu's own all return false. The
-/// cost of a false no is an answer that waits, which is what happened before.
-#[must_use]
-pub fn claude_menu_asks(snapshot: &TerminalSnapshot, question: &str) -> bool {
-    let mut parser = vt100::Parser::new(snapshot.rows, snapshot.columns, 0);
-    parser.process(&snapshot.bytes);
-    menu_asks(&parser.screen().contents(), question)
+/// Swarm presses Esc on the strength of a match, and hides a worker's
+/// permission banner on it, so every doubt reads as no: a menu that is not
+/// live, a question or an option scrolled off the screen, and a block that is
+/// not this menu's own all fail to match. The cost of a false no is an answer
+/// that waits and a banner that shows, which is what happened before.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaudeMenu {
+    visible: String,
 }
 
-fn menu_asks(visible: &str, question: &str) -> bool {
-    claude_menu_is_open(visible)
-        && open_menu_question(visible)
+impl ClaudeMenu {
+    /// The live Claude choice menu on this screen, or nothing.
+    #[must_use]
+    pub fn read(snapshot: &TerminalSnapshot) -> Option<Self> {
+        let mut parser = vt100::Parser::new(snapshot.rows, snapshot.columns, 0);
+        parser.process(&snapshot.bytes);
+        let visible = parser.screen().contents();
+        claude_menu_is_open(&visible).then_some(Self { visible })
+    }
+
+    /// Whether the menu asks exactly `question`.
+    ///
+    /// THE WORDS, NOT THE LAYOUT (ADR 0134). Claude draws an `AskUserQuestion`
+    /// question as a bordered block of "│ text" rows above its options, wrapped
+    /// to the terminal's width, and wrapping drops the space at each break. The
+    /// rows are rejoined and compared word for word, so the same question
+    /// matches at any width and a reworded one never does.
+    #[must_use]
+    pub fn asks(&self, question: &str) -> bool {
+        open_menu_question(&self.visible)
             .is_some_and(|shown| shown.split_whitespace().eq(question.split_whitespace()))
+    }
+
+    /// Whether the menu offers exactly `labels`, in their order, and nothing
+    /// else but Claude's own "Type something" row (ADR 0307).
+    ///
+    /// An approval card has buttons and no question text. A worker that also
+    /// asks it in its terminal words the question its own way and copies the
+    /// buttons as the options, so the buttons are what identify it. Each
+    /// option's words must be exactly its label's: a label that is only the
+    /// start of an option, an option missing, one more, or the same ones in
+    /// another order is a different question. A label wrapped over several
+    /// rows is read across them; the text Claude draws under it starts on a
+    /// row of its own.
+    #[must_use]
+    pub fn offers(&self, labels: &[String]) -> bool {
+        let Some(options) = open_menu_options(&self.visible) else {
+            return false;
+        };
+        if labels.is_empty() || options.len() < labels.len() {
+            return false;
+        }
+        let (offered, rest) = options.split_at(labels.len());
+        offered
+            .iter()
+            .zip(labels)
+            .all(|(rows, label)| option_reads(rows, label))
+            && match rest {
+                [] => true,
+                [free] => free
+                    .first()
+                    .is_some_and(|row| row.starts_with("Type something")),
+                _ => false,
+            }
+    }
+}
+
+/// The live menu's options, each as its rows, numbered from 1 with none
+/// missing, and only when the menu asks one question.
+///
+/// Read upward from the rule above "Chat about this" to the question's
+/// bordered block. A menu of several questions draws a tab for each, and its
+/// options are only the one tab's, so it is not read at all.
+fn open_menu_options(visible: &str) -> Option<Vec<Vec<&str>>> {
+    let lines = visible.lines().map(str::trim).collect::<Vec<_>>();
+    let rule = lines.iter().rposition(|line| is_rule(line))?;
+    let chat = lines[rule + 1..].iter().find(|line| !line.is_empty())?;
+    if !(is_numbered_choice(chat) && chat.ends_with("Chat about this")) {
+        return None;
+    }
+    let question = lines[..rule]
+        .iter()
+        .rposition(|line| line.starts_with('│'))?;
+    let first_row = lines[..=question]
+        .iter()
+        .rposition(|line| !line.starts_with('│'))?;
+    let tabs = lines[first_row];
+    if tabs.matches(['☐', '☒', '✔']).count() > 1 || tabs.contains("Submit") {
+        return None;
+    }
+    let mut options: Vec<Vec<&str>> = Vec::new();
+    for line in &lines[question + 1..rule] {
+        let line = line.strip_prefix('❯').map_or(*line, str::trim_start);
+        if line.is_empty() {
+            continue;
+        }
+        if is_numbered_choice(line) {
+            let (number, text) = line.split_once('.')?;
+            if number.parse::<usize>().ok()? != options.len() + 1 {
+                return None;
+            }
+            options.push(vec![text.trim()]);
+        } else {
+            options.last_mut()?.push(line);
+        }
+    }
+    Some(options)
+}
+
+fn is_rule(line: &str) -> bool {
+    !line.is_empty() && line.chars().all(|glyph| glyph == '─')
+}
+
+/// Whether an option's first rows say exactly `label`, word for word.
+fn option_reads(rows: &[&str], label: &str) -> bool {
+    let label = label.split_whitespace().collect::<Vec<_>>();
+    let mut read = Vec::new();
+    for row in rows {
+        read.extend(row.split_whitespace());
+        if read == label {
+            return true;
+        }
+        if read.len() >= label.len() {
+            return false;
+        }
+    }
+    false
 }
 
 /// The bordered question block nearest above the menu's footer, rejoined.
@@ -803,12 +910,12 @@ mod tests {
     fn an_open_menu_is_recognised_by_its_question_at_any_width() {
         for width in [80, 30, 12] {
             let screen = snapshot(&claude_menu(&drawn_question(JAR, width)));
-            assert!(super::claude_menu_asks(&screen, JAR), "width {width}");
-            assert!(!super::claude_menu_asks(
+            assert!(asks(&screen, JAR), "width {width}");
+            assert!(!asks(
                 &screen,
                 "Which fictional jar should hold the spare buttons today?"
             ));
-            assert!(!super::claude_menu_asks(
+            assert!(!asks(
                 &screen,
                 "Which fictional jar should hold the spare buttons"
             ));
@@ -821,10 +928,10 @@ mod tests {
         let menu = claude_menu(&drawn_question(JAR, 30));
         // Answered: Claude draws its composer below, so the footer is not last.
         let answered = format!("{menu}\r\n● Answered.\r\n────\r\n❯ \r\n────");
-        assert!(!super::claude_menu_asks(&snapshot(&answered), JAR));
+        assert!(!asks(&snapshot(&answered), JAR));
         // No footer: not a live menu.
         let cut = menu.rsplit_once("\r\n\r\nEnter").unwrap().0;
-        assert!(!super::claude_menu_asks(&snapshot(cut), JAR));
+        assert!(!asks(&snapshot(cut), JAR));
         // A different live question, with ours still in the transcript above.
         let lid = "Which fictional lid fits?";
         let other = format!(
@@ -832,14 +939,110 @@ mod tests {
             drawn_question(JAR, 80),
             claude_menu(&drawn_question(lid, 30))
         );
-        assert!(super::claude_menu_asks(&snapshot(&other), lid));
-        assert!(!super::claude_menu_asks(&snapshot(&other), JAR));
+        assert!(asks(&snapshot(&other), lid));
+        assert!(!asks(&snapshot(&other), JAR));
         // The live menu's own question scrolled away: the search stops at the
         // menu's top border instead of reading ours out of the transcript.
         let scrolled = format!("{}{}", drawn_question(JAR, 80), claude_menu(""));
-        assert!(!super::claude_menu_asks(&snapshot(&scrolled), JAR));
+        assert!(!asks(&snapshot(&scrolled), JAR));
         // An empty screen asks nothing.
-        assert!(!super::claude_menu_asks(&snapshot(""), JAR));
+        assert!(!asks(&snapshot(""), JAR));
+    }
+
+    fn asks(screen: &TerminalSnapshot, question: &str) -> bool {
+        ClaudeMenu::read(screen).is_some_and(|menu| menu.asks(question))
+    }
+
+    fn offers(screen: &str, labels: &[&str]) -> bool {
+        let labels = labels
+            .iter()
+            .map(|label| (*label).to_owned())
+            .collect::<Vec<_>>();
+        ClaudeMenu::read(&snapshot(screen)).is_some_and(|menu| menu.offers(&labels))
+    }
+
+    const PARCEL: &str = "May I send the fictional parcel to the depot?";
+
+    /// A live one-question menu offering `options` under `tabs`, drawn as
+    /// Claude draws them. An option's later lines are drawn under it, as its
+    /// description or the rest of a wrapped label.
+    fn menu_offering(tabs: &str, options: &[&str]) -> String {
+        use std::fmt::Write as _;
+
+        let mut rows = String::new();
+        for (index, option) in options.iter().enumerate() {
+            let cursor = if index == 0 { "❯ " } else { "  " };
+            let mut lines = option.split('\n');
+            let _ = write!(rows, "{cursor}{}. {}\r\n", index + 1, lines.next().unwrap());
+            for line in lines {
+                let _ = write!(rows, "     {line}\r\n");
+            }
+        }
+        format!(
+            "● Fictional earlier work.\r\n\r\n────────────────────\r\n {tabs} \r\n{}{rows}  {}. Type something.\r\n\
+             ────────────────────\r\n  {}. Chat about this\r\n\r\n\
+             Enter to select · ↑/↓ to navigate · Esc to cancel",
+            drawn_question(PARCEL, 60),
+            options.len() + 1,
+            options.len() + 2,
+        )
+    }
+
+    /// ADR 0307: an approval card has no question text, so the worker's own
+    /// menu for it is known by its options, which are the card's buttons.
+    #[test]
+    fn a_menu_offering_exactly_a_cards_buttons_is_recognised() {
+        let card = [
+            "Yes: send the fictional parcel, then mark it sent",
+            "Not now",
+        ];
+        let described = menu_offering(
+            "☐ Send",
+            &[
+                "Yes: send the fictional parcel, then mark it sent\nOne send, then marked done.",
+                "Not now\nNothing is written.",
+            ],
+        );
+        assert!(offers(&described, &card));
+        // A label wrapped over two rows is read across them.
+        let wrapped = menu_offering(
+            "☐ Send",
+            &[
+                "Yes: send the fictional parcel,\nthen mark it sent",
+                "Not now",
+            ],
+        );
+        assert!(offers(&wrapped, &card));
+        // The same menu still answers to its question's words.
+        assert!(asks(&snapshot(&described), PARCEL));
+    }
+
+    /// Every doubt reads as no, because a yes presses Esc on a worker's screen
+    /// and hides its banner.
+    #[test]
+    fn a_menu_offering_anything_but_exactly_a_cards_buttons_is_not_recognised() {
+        let card = ["Yes", "Not now"];
+        let menu = |options: &[&str]| menu_offering("☐ Send", options);
+        // A label that only starts an option.
+        assert!(!offers(&menu(&["Yes, and more", "Not now"]), &card));
+        assert!(!offers(&menu(&["Yes", "Not now"]), &["Ye", "Not now"]));
+        // One more option of the worker's own, one fewer, another order.
+        assert!(!offers(&menu(&["Yes", "Not now", "Maybe"]), &card));
+        assert!(!offers(&menu(&["Yes"]), &card));
+        assert!(!offers(&menu(&["Not now", "Yes"]), &card));
+        // No buttons at all.
+        assert!(!offers(&menu(&["Yes", "Not now"]), &[]));
+        // A menu of several questions shows one tab's options only.
+        let tabs = menu_offering("←  ☐ Send  ☐ Where  ✔ Submit  →", &["Yes", "Not now"]);
+        assert!(!offers(&tabs, &card));
+        // The first option scrolled off the screen.
+        let whole = menu(&["Yes", "Not now"]);
+        let cropped = whole.replace("❯ 1. Yes\r\n", "");
+        assert!(!offers(&cropped, &card));
+        // Answered: Claude draws its composer below, so the menu is not live.
+        let answered = format!("{whole}\r\n● Answered.\r\n────\r\n❯ \r\n────");
+        assert!(!offers(&answered, &card));
+        assert!(offers(&whole, &card));
     }
 
     /// ⚠️ THE REPORTED SCREEN, read off this Hive at the moment the roster

@@ -37,6 +37,11 @@ else the release carries.
 
 ### Fixes
 
+- A worker that files a card and then asks the same thing in its terminal
+  shows once in Needs you, not as the card plus a red permission banner.
+  Answering the card closes the worker's question, and answering in the
+  terminal settles the card, so no answer is typed in minutes later. Workers
+  are also told not to ask twice.
 - A command card a worker runs in the background shows as over on the card
   runs list when its command ends, not at that worker's next rest. Peers
   waiting to run their own write no longer read a finished release or swap

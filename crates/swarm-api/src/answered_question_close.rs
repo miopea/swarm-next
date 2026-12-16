@@ -11,7 +11,8 @@
 //!
 //! So Swarm presses Esc on that question, once, and then delivers the answer.
 //! It does this only when the live menu asks one of the decision's questions in
-//! the same words; any other question is left alone.
+//! the same words, or, for a card of buttons with no questions, offers exactly
+//! its buttons (ADR 0307); any other question is left alone.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use swarm_domain::{DecisionRequestId, ProviderKind, WorkerSessionId};
 use swarm_persistence::{DecisionDispatch, TaskStore};
-use swarm_terminal::{HostRequest, HostResponse, ProviderActivity, TerminalSnapshot};
+use swarm_terminal::{ClaudeMenu, HostRequest, HostResponse, ProviderActivity, TerminalSnapshot};
 
 use crate::coordination_delivery::coordination_request;
 use crate::{HostClient, TerminalWriteProvenance, provider_activity, unix_timestamp};
@@ -107,6 +108,7 @@ pub(super) async fn close_answered_question(
         delivery.session_id,
         provider,
         &questions,
+        &decision.allowed_actions,
         delivery.decision_id,
         answered,
     )
@@ -124,22 +126,34 @@ pub(super) async fn close_answered_question(
     }
 }
 
+/// Whether the menu on a worker's screen is a card's own question: it asks one
+/// of the card's `questions` in the same words (ADR 0134), or the card has no
+/// questions and the menu offers exactly its `buttons` (ADR 0307).
+pub(super) fn is_cards_question(menu: &ClaudeMenu, questions: &[&str], buttons: &[String]) -> bool {
+    if questions.is_empty() {
+        menu.offers(buttons)
+    } else {
+        questions.iter().any(|question| menu.asks(question))
+    }
+}
+
 async fn close_matching_menu(
     client: &HostClient,
     session_id: WorkerSessionId,
     provider: ProviderKind,
     questions: &[&str],
+    buttons: &[String],
     decision: DecisionRequestId,
     answered: &AnsweredQuestions,
 ) -> Closing {
     // Claude's menu is the only one this build can read a question from.
-    if provider != ProviderKind::ClaudeCode || questions.is_empty() {
+    if provider != ProviderKind::ClaudeCode || (questions.is_empty() && buttons.is_empty()) {
         return Closing::LeftAlone;
     }
     let Some(snapshot) = awaiting_snapshot(client, session_id, provider).await else {
         return Closing::LeftAlone;
     };
-    if !asks_any(&snapshot, questions) || answered.already_pressed(decision) {
+    if !shows_cards_question(&snapshot, questions, buttons) || answered.already_pressed(decision) {
         return Closing::LeftAlone;
     }
     let pressed = coordination_request(
@@ -166,7 +180,7 @@ async fn close_matching_menu(
     while Instant::now() < deadline {
         tokio::time::sleep(MENU_CLOSE_POLL).await;
         if let Some(snapshot) = current_snapshot(client, session_id).await
-            && !asks_any(&snapshot, questions)
+            && !shows_cards_question(&snapshot, questions, buttons)
         {
             return Closing::Closed;
         }
@@ -174,10 +188,12 @@ async fn close_matching_menu(
     Closing::StillOpen
 }
 
-fn asks_any(snapshot: &TerminalSnapshot, questions: &[&str]) -> bool {
-    questions
-        .iter()
-        .any(|question| swarm_terminal::claude_menu_asks(snapshot, question))
+fn shows_cards_question(
+    snapshot: &TerminalSnapshot,
+    questions: &[&str],
+    buttons: &[String],
+) -> bool {
+    ClaudeMenu::read(snapshot).is_some_and(|menu| is_cards_question(&menu, questions, buttons))
 }
 
 /// The screen, only while this running session is waiting on the operator.
@@ -345,6 +361,7 @@ mod tests {
             session,
             ProviderKind::ClaudeCode,
             &[JAR],
+            &[],
             decision,
             &answered,
         )
@@ -360,6 +377,7 @@ mod tests {
             session,
             ProviderKind::ClaudeCode,
             &[JAR],
+            &[],
             decision,
             &answered,
         )
@@ -381,6 +399,7 @@ mod tests {
             session,
             ProviderKind::ClaudeCode,
             &[JAR],
+            &[],
             DecisionRequestId::new(),
             &answered,
         )
@@ -395,6 +414,7 @@ mod tests {
             session,
             ProviderKind::ClaudeCode,
             &[JAR],
+            &[],
             DecisionRequestId::new(),
             &answered,
         )
@@ -409,12 +429,74 @@ mod tests {
             session,
             ProviderKind::Codex,
             &[JAR],
+            &[],
             DecisionRequestId::new(),
             &answered,
         )
         .await;
         assert_eq!(closing, Closing::LeftAlone);
         assert!(server.await.unwrap().is_empty());
+    }
+
+    /// A live menu in the worker's own words offering `labels`, as a worker
+    /// asks an approval card again in its terminal (ADR 0307).
+    fn menu_offering(labels: &[&str]) -> String {
+        let mut rows = String::new();
+        for (index, label) in labels.iter().enumerate() {
+            let cursor = if index == 0 { "❯ " } else { "  " };
+            let _ = write!(rows, "{cursor}{}. {label}\r\n", index + 1);
+        }
+        format!(
+            "● Fictional work.\r\n\r\n──────────\r\n ☐ Send \r\n│ May I send it?\r\n\
+             {rows}  {}. Type something.\r\n──────────\r\n  {}. Chat about this\r\n\r\n\
+             Enter to select · ↑/↓ to navigate · Esc to cancel",
+            labels.len() + 1,
+            labels.len() + 2,
+        )
+    }
+
+    /// ADR 0307: an approval card has no question text, so its own menu is
+    /// the one offering exactly its buttons. Answered in Needs you, that menu
+    /// is closed; a menu offering anything else is left alone.
+    #[tokio::test]
+    async fn an_approval_cards_own_menu_is_known_by_its_buttons_and_closed() {
+        let session = WorkerSessionId::new();
+        let answered = AnsweredQuestions::default();
+        let buttons = ["Yes: send it".to_owned(), "Not now".to_owned()];
+        let (_directory, client, server) = host(vec![
+            screen(session, &menu_offering(&["Yes: send it", "Not now"])),
+            HostResponse::Acknowledged,
+            screen(session, CLOSED),
+        ]);
+        let closing = close_matching_menu(
+            &client,
+            session,
+            ProviderKind::ClaudeCode,
+            &[],
+            &buttons,
+            DecisionRequestId::new(),
+            &answered,
+        )
+        .await;
+        assert_eq!(closing, Closing::Closed);
+        assert_eq!(escapes(&server.await.unwrap()), 1);
+
+        let (_directory, client, server) = host(vec![screen(
+            session,
+            &menu_offering(&["Yes: send it", "Not now", "Later"]),
+        )]);
+        let closing = close_matching_menu(
+            &client,
+            session,
+            ProviderKind::ClaudeCode,
+            &[],
+            &buttons,
+            DecisionRequestId::new(),
+            &answered,
+        )
+        .await;
+        assert_eq!(closing, Closing::LeftAlone);
+        assert_eq!(escapes(&server.await.unwrap()), 0);
     }
 
     /// Refused while someone holds the terminal: nothing was pressed, so the
@@ -436,6 +518,7 @@ mod tests {
             session,
             ProviderKind::ClaudeCode,
             &[JAR],
+            &[],
             decision,
             &answered,
         )

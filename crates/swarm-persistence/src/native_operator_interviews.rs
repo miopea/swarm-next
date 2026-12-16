@@ -109,7 +109,7 @@ impl TaskStore {
         if !source.is_valid() || source.id != source_id || source.session_id != session_id {
             return Err(NativeInterviewStoreError::Invalid);
         }
-        let questions: Option<String> = tx
+        let card: Option<(String, String)> = tx
             .query_row(
                 // ⚠️ d.requesting_worker_id=?3 IS LOAD-BEARING, not belt-and-braces.
                 // Without it this checked only that the session belonged to the
@@ -119,7 +119,7 @@ impl TaskStore {
                 // question is not a rare shape; it is the normal one.
                 // Found 2026-09-11 by the wrong-session negative this bridge was
                 // required to prove, which resolved the decision instead.
-                "SELECT d.questions FROM decision_requests d
+                "SELECT d.questions, d.allowed_actions FROM decision_requests d
              JOIN local_hive_identity l ON l.hive_id=d.hive_id AND l.singleton=1
              WHERE d.id=?1 AND d.state='pending' AND d.requesting_worker_id=?3
              AND EXISTS(SELECT 1 FROM worker_sessions s
@@ -129,13 +129,21 @@ impl TaskStore {
                     session_id.to_string(),
                     worker_id.to_string()
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        let (questions, actions) = card.ok_or(NativeInterviewStoreError::Invalid)?;
         let questions: Vec<swarm_domain::DecisionQuestion> =
-            serde_json::from_str(&questions.ok_or(NativeInterviewStoreError::Invalid)?)
-                .map_err(|_| NativeInterviewStoreError::Invalid)?;
-        if !swarm_domain::native_interview_answers_decision(&source.questions, &questions) {
+            serde_json::from_str(&questions).map_err(|_| NativeInterviewStoreError::Invalid)?;
+        let actions: Vec<String> =
+            serde_json::from_str(&actions).map_err(|_| NativeInterviewStoreError::Invalid)?;
+        // A card of buttons has no question text: its own question is known
+        // by its buttons (ADR 0307).
+        let its_buttons = questions.is_empty()
+            && swarm_domain::native_interview_offers_actions(&source.questions, &actions);
+        if !its_buttons
+            && !swarm_domain::native_interview_answers_decision(&source.questions, &questions)
+        {
             return Err(NativeInterviewStoreError::Invalid);
         }
         tx.execute(
