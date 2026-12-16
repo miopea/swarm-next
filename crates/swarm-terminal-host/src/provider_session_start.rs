@@ -1,7 +1,10 @@
-//! Silent, bounded command-hook transport. This does not reconcile durable state.
+//! Bounded command-hook transport. This does not reconcile durable state.
+//!
+//! Silent, with one exception: the worker's own after-batch hook prints the
+//! text the engine held for it (ADR 0305).
 use std::{
     env,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::fd::AsFd,
     path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,7 +18,7 @@ use swarm_terminal::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(3);
-const STARTUP_PROTOCOL: u16 = 19;
+const STARTUP_PROTOCOL: u16 = 20;
 
 fn unavailable() -> io::Error {
     io::Error::other("provider startup evidence unavailable")
@@ -117,7 +120,9 @@ pub async fn run_turn() -> io::Result<()> {
         ticket: None,
         payload: swarm_terminal::NativeInterviewPayload(payload),
     };
-    send_until(&HostClient::new(socket), &request, deadline).await
+    send_until(&HostClient::new(socket), &request, deadline)
+        .await
+        .map(|_| ())
 }
 
 /// Forwards the plan's usage from Claude's status line (ADR 0238).
@@ -160,7 +165,9 @@ pub async fn run_status_line() -> io::Result<()> {
         ticket: None,
         payload: swarm_terminal::NativeInterviewPayload(payload),
     };
-    send_until(&HostClient::new(socket), &request, deadline).await
+    send_until(&HostClient::new(socket), &request, deadline)
+        .await
+        .map(|_| ())
 }
 
 /// The account Claude is signed in to, from Claude's own config file where
@@ -212,6 +219,10 @@ async fn run_mode(resume_end: bool, interview: bool) -> io::Result<()> {
     let socket = env::var_os("SWARM_TERMINAL_SOCKET")
         .map_or_else(default_terminal_socket_path, PathBuf::from);
     let client = HostClient::new(socket);
+    // Only the worker's own batch takes held text: a subagent's carries
+    // `agent_id`, and text handed to it would never reach the worker.
+    let taker = (interview && swarm_terminal::is_worker_tool_batch(&input))
+        .then(|| (session_id, capability.clone()));
     let request = if interview {
         HostRequest::ProviderInterview {
             session_id,
@@ -234,27 +245,72 @@ async fn run_mode(resume_end: bool, interview: bool) -> io::Result<()> {
             observation: read_claude_session_start(&input).ok_or_else(unavailable)?,
         }
     };
-    send_until(&client, &request, deadline).await
+    if let Some(output) = forward_and_take(&client, &request, taker, deadline).await? {
+        // Claude reads what a hook prints once it exits 0, and attaches it to
+        // the batch's results. The text is taken: failing to print it now is
+        // this hook's own failure, so it says so.
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(output.as_bytes())?;
+        stdout.flush()?;
+    }
+    Ok(())
 }
 
+/// Forwards the hook, then, for the worker's own batch on an engine that holds
+/// text (protocol 20), takes what is held and returns what to print (ADR
+/// 0305).
+///
+/// Taking comes after a delivered forward, never before: a hook that fails
+/// exits non-zero, and Claude ignores what such a hook prints. A take that
+/// fails or finds nothing prints nothing, and the forward still succeeded.
+async fn forward_and_take(
+    client: &HostClient,
+    request: &HostRequest,
+    taker: Option<(WorkerSessionId, ProviderLifecycleCapability)>,
+    deadline: Instant,
+) -> io::Result<Option<String>> {
+    let protocol = send_until(client, request, deadline).await?;
+    let Some((session_id, capability)) =
+        taker.filter(|_| swarm_terminal::supports_turn_context(protocol))
+    else {
+        return Ok(None);
+    };
+    let take = HostRequest::TakeTurnContext {
+        session_id,
+        capability,
+    };
+    Ok(
+        match tokio::time::timeout_at(deadline.into(), client.request(&take)).await {
+            Ok(Ok(HostResponse::TurnContext { text: Some(text) })) => {
+                Some(swarm_terminal::turn_context_hook_output(&text))
+            }
+            _ => None,
+        },
+    )
+}
+
+/// Delivers `request`, and says which protocol the engine speaks.
 async fn send_until(
     client: &HostClient,
     request: &HostRequest,
     deadline: Instant,
-) -> io::Result<()> {
+) -> io::Result<u16> {
     tokio::time::timeout_at(deadline.into(), send(client, request))
         .await
         .map_err(|_| unavailable())?
 }
 
-async fn send(client: &HostClient, request: &HostRequest) -> io::Result<()> {
+async fn send(client: &HostClient, request: &HostRequest) -> io::Result<u16> {
     // Unknown newer protocols are not presumed compatible. Never send secrets
     // in a speculative request to an older host during a rolling update.
-    if !matches!(client.request(&HostRequest::Ping).await,
-        Ok(HostResponse::Pong { protocol_version }) if supports_request(protocol_version, request))
-    {
-        return Err(unavailable());
-    }
+    let protocol = match client.request(&HostRequest::Ping).await {
+        Ok(HostResponse::Pong { protocol_version })
+            if supports_request(protocol_version, request) =>
+        {
+            protocol_version
+        }
+        _ => return Err(unavailable()),
+    };
     // PreToolUse admission requires a round trip before the input window opens.
     // If a timed-out helper never receives its ticket it cannot admit a delayed
     // callback after the provider has already accepted input.
@@ -308,7 +364,7 @@ async fn send(client: &HostClient, request: &HostRequest) -> io::Result<()> {
     client
         .request(request)
         .await
-        .map(|_| ())
+        .map(|_| protocol)
         .map_err(|_| unavailable())
 }
 
@@ -321,6 +377,9 @@ async fn send(client: &HostClient, request: &HostRequest) -> io::Result<()> {
 // Protocol 19 changed nothing a helper sends either: a fork was already
 // reported as one. What changed is that the engine launches a fork and takes
 // that report as its startup (ADR 0160).
+// Protocol 20 changed nothing an older engine is sent either. A helper asks for
+// held text only after a worker's own batch, and only of an engine that says
+// 20 (ADR 0305).
 fn supports_request(protocol: u16, request: &HostRequest) -> bool {
     (17..=STARTUP_PROTOCOL).contains(&protocol)
         || (protocol == 16
@@ -562,6 +621,131 @@ mod tests {
         .await
         .unwrap();
         assert!(result.is_ok());
+    }
+
+    /// A stand-in engine: answers each connection with the next response, and
+    /// returns every request it was sent. Accepts nothing past the list.
+    async fn engine_answering(
+        listener: &tokio::net::UnixListener,
+        responses: Vec<HostResponse>,
+    ) -> Vec<HostRequest> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut received = Vec::new();
+        for response in responses {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            received.push(serde_json::from_str(&line).unwrap());
+            let mut bytes = serde_json::to_vec(&response).unwrap();
+            bytes.push(b'\n');
+            reader.get_mut().write_all(&bytes).await.unwrap();
+        }
+        received
+    }
+
+    fn worker_batch(
+        session_id: WorkerSessionId,
+        capability: &ProviderLifecycleCapability,
+    ) -> HostRequest {
+        HostRequest::ProviderInterview {
+            session_id,
+            capability: capability.clone(),
+            payload: swarm_terminal::NativeInterviewPayload(
+                r#"{"hook_event_name":"PostToolBatch","tool_calls":[]}"#.into(),
+            ),
+            ticket: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workers_own_batch_takes_held_text_and_prints_it_for_claude() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("engine.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let session_id = WorkerSessionId::new();
+        let capability = ProviderLifecycleCapability([173; 32]);
+        let request = worker_batch(session_id, &capability);
+        let client = HostClient::new(socket);
+        let (received, output) = tokio::time::timeout(DEADLINE, async {
+            tokio::join!(
+                engine_answering(
+                    &listener,
+                    vec![
+                        HostResponse::Pong {
+                            protocol_version: 20
+                        },
+                        HostResponse::Acknowledged,
+                        HostResponse::TurnContext {
+                            text: Some("Queen: go on #12".into())
+                        },
+                    ]
+                ),
+                forward_and_take(
+                    &client,
+                    &request,
+                    Some((session_id, capability.clone())),
+                    Instant::now() + DEADLINE
+                )
+            )
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(&received[2], HostRequest::TakeTurnContext { session_id: taken, capability: proof }
+                if *taken == session_id && proof.0 == capability.0),
+            "the take names its session and proves it with the hook's capability: {:?}",
+            received.get(2).map(serde_json::to_string)
+        );
+        let printed: serde_json::Value = serde_json::from_str(&output.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            printed["hookSpecificOutput"]["additionalContext"],
+            "Queen: go on #12"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_older_engine_or_another_batch_is_never_asked_for_held_text() {
+        for (protocol_version, takes) in [(19, true), (20, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let socket = directory.path().join("engine.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let session_id = WorkerSessionId::new();
+            let capability = ProviderLifecycleCapability([173; 32]);
+            let request = worker_batch(session_id, &capability);
+            let client = HostClient::new(socket);
+            let (received, output) = tokio::time::timeout(DEADLINE, async {
+                tokio::join!(
+                    engine_answering(
+                        &listener,
+                        vec![
+                            HostResponse::Pong { protocol_version },
+                            HostResponse::Acknowledged
+                        ]
+                    ),
+                    forward_and_take(
+                        &client,
+                        &request,
+                        takes.then(|| (session_id, capability.clone())),
+                        Instant::now() + DEADLINE
+                    )
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(received.len(), 2);
+            assert_eq!(
+                output.unwrap(),
+                None,
+                "protocol {protocol_version}, taker {takes}"
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), listener.accept())
+                    .await
+                    .is_err(),
+                "no take request was sent"
+            );
+        }
     }
 
     #[tokio::test]

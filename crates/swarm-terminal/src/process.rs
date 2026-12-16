@@ -314,6 +314,8 @@ pub struct ProcessTerminalSession {
     /// Claude's own report of its current turn (ADR 0123). `None` until the
     /// first hook lands, which is what an older engine's sessions always say.
     provider_turn: Mutex<Option<crate::ProviderTurn>>,
+    /// Text held for the worker's next tool batch (ADR 0305).
+    turn_context: Mutex<crate::turn_context::TurnContextSlot>,
     /// What maintenance admission may believe about this session's turns and
     /// the input written since them (ADR 0156). Taken after `provider_turn`,
     /// and after `input`; never before either.
@@ -526,6 +528,7 @@ impl ProcessTerminalSession {
             recovery_successor: OnceLock::new(),
             provider_lifecycle: Mutex::new(provider_lifecycle),
             provider_turn: Mutex::new(None),
+            turn_context: Mutex::new(crate::turn_context::TurnContextSlot::default()),
             turn_ledger: Mutex::new(crate::turn_ledger::TurnLedger::default()),
             control_changes: watch::channel(()).0,
             child: Mutex::new(child),
@@ -673,6 +676,54 @@ impl ProcessTerminalSession {
             return Ok(None);
         }
         Ok(gate.fence_selection())
+    }
+
+    /// Holds `text` for this session's next tool batch (ADR 0305).
+    /// # Errors
+    /// Returns an error when the lock is poisoned.
+    pub fn hold_turn_context(
+        &self,
+        hold_id: &str,
+        text: &str,
+    ) -> Result<Result<(), crate::TurnContextRefusal>, SessionRegistryError> {
+        Ok(lock(&self.turn_context)?.hold(hold_id, text))
+    }
+
+    /// Hands what is held to the hook of this incarnation, once. `None` when
+    /// the capability does not authenticate, the provider has exited, or
+    /// nothing is held.
+    /// # Errors
+    /// Returns lock or process-status errors without exposing the capability.
+    pub fn take_turn_context(
+        &self,
+        capability: &[u8; 32],
+    ) -> Result<Option<String>, SessionRegistryError> {
+        let mut child = lock(&self.child)?;
+        let mut gate = lock(&self.provider_lifecycle)?;
+        let Some(gate) = gate.as_mut() else {
+            return Ok(None);
+        };
+        if !gate.authenticates(self.id, capability) {
+            tracing::warn!(session_id = %self.id, "held text refused: capability did not authenticate");
+            return Ok(None);
+        }
+        if child.try_wait().map_err(terminal_error)?.is_some() {
+            gate.revoke();
+            return Ok(None);
+        }
+        Ok(lock(&self.turn_context)?.take(unix_seconds()))
+    }
+
+    /// How the hold `hold_id` stands; ends it unless it is still held and
+    /// `withdraw` is false (ADR 0305).
+    /// # Errors
+    /// Returns an error when the lock is poisoned.
+    pub fn settle_turn_context(
+        &self,
+        hold_id: &str,
+        withdraw: bool,
+    ) -> Result<crate::TurnContextSettlement, SessionRegistryError> {
+        Ok(lock(&self.turn_context)?.settle(hold_id, withdraw))
     }
 
     /// The latest turn report Claude's hooks delivered, if any.

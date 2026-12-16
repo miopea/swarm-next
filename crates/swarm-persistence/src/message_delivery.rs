@@ -520,6 +520,10 @@ impl TaskStore {
     /// Call only at startup or while holding the exclusive delivery-owner lock,
     /// before a new pass submits anything. Never recover a live owner's claim.
     ///
+    /// A claim the engine holds for a busy worker's next batch is not an
+    /// interrupted write: the engine still has it, and the next pass asks it
+    /// whether the worker took it (ADR 0305).
+    ///
     /// # Errors
     /// Returns database errors; no age-based retry is performed.
     pub fn recover_task_message_claims(&self, now: i64) -> Result<usize, TaskStoreError> {
@@ -527,7 +531,8 @@ impl TaskStore {
         let tx = connection.transaction()?;
         let changed = tx.execute(
             "UPDATE task_message_deliveries SET state = 'uncertain', updated_at = ?1
-             WHERE state = 'dispatching'",
+             WHERE state = 'dispatching'
+               AND claim_id NOT IN (SELECT hold_id FROM turn_context_holds)",
             [now],
         )?;
         if changed > 0 {

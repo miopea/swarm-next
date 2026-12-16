@@ -678,6 +678,48 @@ fn dispatch_blocking(
                 _ => provider_interview(registry, session_id, &capability, &payload, ticket),
             }
         }
+        // ADR 0305. Three requests for one hold: the API holds text for a busy
+        // session, the worker's own after-batch hook takes it, and the API
+        // settles it. The session's lock decides take against withdraw, so a
+        // text is never both shown and typed.
+        HostRequest::HoldTurnContext {
+            session_id,
+            hold_id,
+            text,
+        } => registry
+            .get(session_id)
+            .and_then(|session| session.hold_turn_context(&hold_id, &text))
+            .map_err(|_| "held text unavailable".to_owned())
+            .and_then(|held| match held {
+                Ok(()) => Ok(HostResponse::Acknowledged),
+                Err(swarm_terminal::TurnContextRefusal::Occupied) => {
+                    Err("another held text is unsettled".to_owned())
+                }
+                Err(swarm_terminal::TurnContextRefusal::Size) => {
+                    Err("held text is empty or too long".to_owned())
+                }
+            }),
+        HostRequest::TakeTurnContext {
+            session_id,
+            capability,
+        } => registry
+            .get(session_id)
+            .and_then(|session| session.take_turn_context(&capability.0))
+            .map(|text| HostResponse::TurnContext { text })
+            .map_err(|_| "held text unavailable".to_owned()),
+        HostRequest::SettleTurnContext {
+            session_id,
+            hold_id,
+            withdraw,
+        } => Ok(HostResponse::TurnContextSettled {
+            // A session the engine no longer has holds nothing: whether its
+            // text was taken before it went is unknown, and the API treats it
+            // so.
+            settlement: registry
+                .get(session_id)
+                .and_then(|session| session.settle_turn_context(&hold_id, withdraw))
+                .unwrap_or(swarm_terminal::TurnContextSettlement::Unknown),
+        }),
         HostRequest::ReadNativeInterviews => registry
             .native_interview_evidence()
             .map(|entries| HostResponse::NativeInterviews { entries })

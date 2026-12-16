@@ -294,6 +294,12 @@ fn serve_terminal(
                         takeover_relay: false,
                     },
                 },
+                // A busy worker's messages are held for its next batch, and
+                // nobody here takes them (ADR 0305).
+                HostRequest::HoldTurnContext { .. } => HostResponse::Acknowledged,
+                HostRequest::SettleTurnContext { .. } => HostResponse::TurnContextSettled {
+                    settlement: swarm_terminal::TurnContextSettlement::Withdrawn,
+                },
                 other => panic!("unexpected host request {other:?}"),
             };
             let mut bytes = serde_json::to_vec(&response).unwrap();
@@ -1019,5 +1025,236 @@ fn a_message_on_returned_work_starts_it_for_its_free_worker() {
         store.get_task(task.id).unwrap().state,
         TaskState::Active,
         "the answer it waited on starts it"
+    );
+}
+
+/// A fake engine on protocol 20 for held text (ADR 0305). It shows a busy or a
+/// resting worker as the test says, a write starting a turn, records every
+/// write and every hold, and
+/// settles a hold as taken once the test says the worker's hook took it.
+#[cfg(unix)]
+#[derive(Clone, Default)]
+struct HoldingEngine {
+    resting: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    taken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    writes: RecordedWrites,
+    holds: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[cfg(unix)]
+impl HoldingEngine {
+    fn serve(&self, listener: tokio::net::UnixListener, session: WorkerSessionId) {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let engine = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let response = match serde_json::from_str::<HostRequest>(&line).unwrap() {
+                    // Resting until something is typed, which starts a turn.
+                    HostRequest::Read { .. }
+                        if engine.resting.load(Ordering::SeqCst)
+                            && engine.writes.lock().unwrap().is_empty() =>
+                    {
+                        screen(
+                            session,
+                            "● Done.\r\n\r\n❯ \r\n  ? for shortcuts",
+                            Some(crate::unix_timestamp()),
+                        )
+                    }
+                    // A write draws: the turn it started is a new frame.
+                    HostRequest::Read { .. } if !engine.writes.lock().unwrap().is_empty() => {
+                        let mut state = CanonicalTerminalState::new(
+                            JournalLimits::new(64 * 1024, 64),
+                            TerminalSize::new(24, 100),
+                        );
+                        state.push(b"\x1b[2J".to_vec());
+                        state.push(b"\xe2\x9c\xbb Thinking\xe2\x80\xa6 (esc to interrupt)\r\n\xe2\x9d\xaf ".to_vec());
+                        HostResponse::Output {
+                            session_id: session,
+                            running: true,
+                            resume: swarm_terminal::Resume::Snapshot {
+                                snapshot: state.snapshot(),
+                            },
+                            provider_turn: None,
+                            last_output_at: Some(crate::unix_timestamp()),
+                        }
+                    }
+                    HostRequest::Read { .. } => {
+                        screen(session, "✻ Thinking… (esc to interrupt)\r\n❯ ", Some(1))
+                    }
+                    HostRequest::Write { bytes, .. } => {
+                        engine.writes.lock().unwrap().push(bytes);
+                        HostResponse::Acknowledged
+                    }
+                    HostRequest::HoldTurnContext { text, .. } => {
+                        engine.holds.lock().unwrap().push(text);
+                        HostResponse::Acknowledged
+                    }
+                    HostRequest::SettleTurnContext { .. } => HostResponse::TurnContextSettled {
+                        settlement: if engine.taken.swap(false, Ordering::SeqCst) {
+                            swarm_terminal::TurnContextSettlement::Taken { at: 77 }
+                        } else {
+                            swarm_terminal::TurnContextSettlement::Withdrawn
+                        },
+                    },
+                    HostRequest::HostStatus => HostResponse::HostStatus {
+                        status: swarm_terminal::TerminalHostStatus {
+                            protocol_version: swarm_terminal::PROTOCOL_VERSION,
+                            host_version: "fixture".into(),
+                            host_build_id: None,
+                            draining: false,
+                            running_sessions: 1,
+                            retained_sessions: 1,
+                            busy_sessions: None,
+                            unreadable_sessions: None,
+                            resources: None,
+                            takeover_relay: false,
+                        },
+                    },
+                    other => panic!("unexpected host request {other:?}"),
+                };
+                let mut bytes = serde_json::to_vec(&response).unwrap();
+                bytes.push(b'\n');
+                reader.get_mut().write_all(&bytes).await.unwrap();
+            }
+        });
+    }
+}
+
+/// A worker with one task Active and one waiting, a message from Queen on
+/// each, and a pass against `engine`. Returns the store, the state, the two
+/// messages and the tasks they are on.
+#[cfg(unix)]
+fn busy_worker_with_two_messages(
+    engine: &HoldingEngine,
+    socket: &std::path::Path,
+) -> (TaskStore, AppState, [(swarm_domain::TaskId, String); 2]) {
+    use swarm_domain::TaskState;
+    let store = TaskStore::in_memory().unwrap();
+    let worker = store
+        .create_worker("Petal", ProviderKind::ClaudeCode, "/workspace", false, 1)
+        .unwrap()
+        .id;
+    let session = WorkerSessionId::new();
+    store.bind_worker_session(worker, session).unwrap();
+    let message = |title: &str| {
+        let task = store.create_task(title, "/workspace").unwrap().id;
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task, worker).unwrap();
+        let id = store
+            .send_task_message(
+                task,
+                MessageEnd::queen(),
+                MessageEnd::worker(worker),
+                &format!("Ruling on {title}"),
+                10,
+            )
+            .unwrap()
+            .id;
+        (task, id)
+    };
+    let (now, later) = (message("Build"), message("Later"));
+    store.transition_task(now.0, TaskState::Active).unwrap();
+    engine.serve(tokio::net::UnixListener::bind(socket).unwrap(), session);
+    let state = AppState::default()
+        .with_task_store(store.clone())
+        .with_terminal_host(HostClient::new(socket.to_path_buf()), "test-only");
+    (store, state, [now, later])
+}
+
+/// ⚠️ THE WAIT THIS ENDS (ADR 0305). A message about a worker's Active task
+/// waited 4.4 minutes on average for the worker to rest, and up to 22. Now the
+/// engine holds it, the worker's hook takes it after its next batch of tool
+/// calls, and it is delivered then, never typed. The message held behind the
+/// Active task is named in one line and still waits to be typed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_busy_worker_takes_its_message_after_its_next_batch() {
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let engine = HoldingEngine::default();
+    let (store, state, [(active, now), (waiting, later)]) =
+        busy_worker_with_two_messages(&engine, &directory.path().join("host.sock"));
+
+    state.deliver_coordination().await;
+    let holds = engine.holds.lock().unwrap().clone();
+    assert_eq!(holds.len(), 1, "one hold for the busy worker: {holds:?}");
+    assert!(holds[0].starts_with(crate::turn_context_delivery::TURN_CONTEXT_INSTRUCTION));
+    assert!(holds[0].contains("Ruling on Build"));
+    assert!(
+        !holds[0].contains("Ruling on Later"),
+        "held behind: named, not sent"
+    );
+    assert!(holds[0].contains(&format!("(message {later})")));
+    assert!(engine.writes.lock().unwrap().is_empty(), "nothing typed");
+    assert_eq!(
+        store.task_messages(active).unwrap()[0].delivery_state,
+        "dispatching"
+    );
+
+    engine.taken.store(true, Ordering::SeqCst);
+    state.deliver_coordination().await;
+    let delivered = &store.task_messages(active).unwrap()[0];
+    assert_eq!(delivered.id, now);
+    assert_eq!(
+        (delivered.delivery_state.as_str(), delivered.delivered_at),
+        ("delivered", Some(77))
+    );
+    let waiting_message = &store.task_messages(waiting).unwrap()[0];
+    assert_eq!(waiting_message.delivery_state, "queued");
+    assert_eq!(
+        engine.holds.lock().unwrap().len(),
+        1,
+        "the held message was named once, and nothing new was held"
+    );
+    assert!(engine.writes.lock().unwrap().is_empty());
+}
+
+/// Exactly once. A held message the worker did not take is withdrawn before
+/// it is typed at rest, and typed once.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_nobody_took_is_withdrawn_and_typed_at_rest() {
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let engine = HoldingEngine::default();
+    let socket = directory.path().join("host.sock");
+    let (store, state, [(active, _), _]) = busy_worker_with_two_messages(&engine, &socket);
+
+    state.deliver_coordination().await;
+    assert_eq!(engine.holds.lock().unwrap().len(), 1);
+    engine.resting.store(true, Ordering::SeqCst);
+    // The message pass alone: a whole pass would brief the Active task first.
+    state
+        .deliver_task_messages(&store, &HostClient::new(socket))
+        .await;
+    let writes = engine.writes.lock().unwrap().clone();
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|bytes| String::from_utf8_lossy(bytes).contains("Ruling on Build"))
+            .count(),
+        1,
+        "typed once at rest"
+    );
+    let holds = engine.holds.lock().unwrap().clone();
+    assert!(
+        holds[1..]
+            .iter()
+            .all(|text| !text.contains("Ruling on Build")),
+        "and not held again: {holds:?}"
+    );
+    // Written, so no longer waiting; this fake never draws the text itself,
+    // so its arrival stays unconfirmed (ADR 0173).
+    let typed = store.task_messages(active).unwrap()[0]
+        .delivery_state
+        .clone();
+    assert!(
+        !["queued", "dispatching"].contains(&typed.as_str()),
+        "{typed}"
     );
 }

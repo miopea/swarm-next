@@ -35,7 +35,9 @@ use crate::{
 // Protocol 18 lets the API ask the engine to stop a resting set for an engine
 // update, which the engine admits only on its own evidence (ADR 0156).
 // Protocol 19 starts Claude as a fork of an existing conversation (ADR 0160).
-pub const PROTOCOL_VERSION: u16 = 19;
+// Protocol 20 holds text for a busy Claude session until the worker's own
+// after-batch hook takes it (ADR 0305).
+pub const PROTOCOL_VERSION: u16 = 20;
 /// The oldest engine protocol this build's API can drive (ADR 0157).
 ///
 /// When the installed engine speaks anything from here up to
@@ -72,6 +74,13 @@ pub fn supports_maintenance_admission(protocol: u16) -> bool {
 #[must_use]
 pub fn supports_conversation_fork(protocol: u16) -> bool {
     (19..=PROTOCOL_VERSION).contains(&protocol)
+}
+
+/// Whether the engine holds text for a busy session's hook (ADR 0305). An
+/// older engine is never asked: a message to it waits for rest, as before.
+#[must_use]
+pub fn supports_turn_context(protocol: u16) -> bool {
+    (20..=PROTOCOL_VERSION).contains(&protocol)
 }
 pub const MAX_CONTROL_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_REQUEST_BYTES: u64 = 256 * 1024;
@@ -370,6 +379,25 @@ pub enum HostRequest {
         capability: ProviderLifecycleCapability,
         payload: NativeInterviewPayload,
     },
+    /// The API: hold this text for the session's next tool batch (ADR 0305).
+    /// Refused while another hold for the session is unsettled.
+    HoldTurnContext {
+        session_id: WorkerSessionId,
+        hold_id: String,
+        text: String,
+    },
+    /// The worker's after-batch hook: hand over what is held, once.
+    TakeTurnContext {
+        session_id: WorkerSessionId,
+        capability: ProviderLifecycleCapability,
+    },
+    /// The API: how does this hold stand? With `withdraw`, a hold nobody took
+    /// ends, and its text may then be typed.
+    SettleTurnContext {
+        session_id: WorkerSessionId,
+        hold_id: String,
+        withdraw: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -593,6 +621,13 @@ pub enum HostResponse {
         control: TerminalControlStatus,
     },
     Acknowledged,
+    /// What a hook may print. `None` when nothing is held, or it was taken.
+    TurnContext {
+        text: Option<String>,
+    },
+    TurnContextSettled {
+        settlement: crate::TurnContextSettlement,
+    },
     Error {
         code: String,
         message: String,
@@ -749,6 +784,9 @@ mod tests {
             "read_native_interviews",
             "acknowledge_native_interview",
             "prepare_native_interview",
+            "hold_turn_context",
+            "take_turn_context",
+            "settle_turn_context",
         ];
         let error = serde_json::from_value::<HostRequest>(serde_json::json!({
             "type": "a_request_that_does_not_exist"
@@ -770,8 +808,8 @@ mod tests {
              anyone -- bump it, then update this list."
         );
         assert_eq!(
-            PROTOCOL_VERSION, 19,
-            "the pinned surface above belongs to protocol 19; if you changed \
+            PROTOCOL_VERSION, 20,
+            "the pinned surface above belongs to protocol 20; if you changed \
              the requests, this number moves with them"
         );
     }
@@ -823,8 +861,12 @@ mod tests {
             "prepare_native_interview",
         ];
         type Gate = fn(u16) -> bool;
-        const ADDED_SINCE_OLDEST: &[(&str, Gate)] =
-            &[("admit_maintenance", supports_maintenance_admission)];
+        const ADDED_SINCE_OLDEST: &[(&str, Gate)] = &[
+            ("admit_maintenance", supports_maintenance_admission),
+            ("hold_turn_context", supports_turn_context),
+            ("take_turn_context", supports_turn_context),
+            ("settle_turn_context", supports_turn_context),
+        ];
         assert_eq!(
             OLDEST_ENGINE_PROTOCOL, 17,
             "AT_OLDEST is protocol 17's surface; move it with this number"
@@ -972,7 +1014,7 @@ mod tests {
             variants,
             ["status", "claim", "renew", "release", "input", "resize"]
         );
-        assert_eq!(PROTOCOL_VERSION, 19);
+        assert_eq!(PROTOCOL_VERSION, 20);
     }
 
     /// A start mode is wire surface too. An engine before 19 cannot parse a
@@ -992,7 +1034,10 @@ mod tests {
             .map(|name| name.trim().trim_matches('`'))
             .collect();
         assert_eq!(modes, ["new", "resume", "continue", "fork"]);
-        assert_eq!(PROTOCOL_VERSION, 19, "fork arrived in protocol 19");
+        assert_eq!(
+            PROTOCOL_VERSION, 20,
+            "these are protocol 20's modes; fork arrived in protocol 19"
+        );
     }
 
     /// An engine before 19 is never sent a fork; the worker resumes instead.
