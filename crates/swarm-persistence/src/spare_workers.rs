@@ -70,12 +70,12 @@ macro_rules! spare {
     ($worker:literal) => {
         concat!(
             "(",
-            sharer!($worker),
+            $crate::shared_tasks::sharer!($worker),
             " AND EXISTS (SELECT 1 FROM worker_profiles elder
                  WHERE elder.repository = ",
             $worker,
             ".repository AND ",
-            sharer!("elder"),
+            $crate::shared_tasks::sharer!("elder"),
             " AND (elder.created_at < ",
             $worker,
             ".created_at OR (elder.created_at = ",
@@ -97,7 +97,7 @@ macro_rules! main_of {
                WHERE main.repository = ",
             $worker,
             ".repository AND ",
-            sharer!("main"),
+            $crate::shared_tasks::sharer!("main"),
             " ORDER BY main.created_at, main.id LIMIT 1)"
         )
     };

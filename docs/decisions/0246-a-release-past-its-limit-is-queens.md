@@ -8,6 +8,8 @@
   at once, not after a day.
 - Amended by: ADR 0280. Work whose release waits for a task she named is not
   hers while it waits.
+- Amended by: ADR 0300. When whoever releases it has no Active task, the
+  limit is four hours, not a day.
 - Decided by: the operator, 2026-12-11 (UTC), in the same approval as ADR
   0244: every task's next move names someone who will act, with a time limit;
   anything past its limit is Queen's; start with shared Ready and Awaiting

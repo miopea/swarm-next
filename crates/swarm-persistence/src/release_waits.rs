@@ -28,7 +28,6 @@ use uuid::Uuid;
 
 use crate::messages::MessageEnd;
 use crate::release_holds::release_is_held;
-use crate::shared_tasks::sharer;
 use crate::spare_workers::{main_of, spare};
 use crate::{TaskStore, TaskStoreError};
 
@@ -125,6 +124,14 @@ pub(crate) use merged_row_stands;
 /// head (ADR 0280): that task has limits of its own, and the wait starts again
 /// when it is done.
 ///
+/// ⚠️ FOUR HOURS, NOT A DAY, WHEN WHOEVER RELEASES IT HAS NOTHING ACTIVE (ADR
+/// 0300). Measured, not chosen: of the 1,418 stays that ended in the 30 days
+/// to 2026-12-16, half ended within 2.5 hours and 59% within four. Past that,
+/// a releaser working on nothing is not about to ship it, and nobody tells
+/// them to: on 2026-12-15 four public-website stays waited three hours past
+/// the swap they rode on while their worker rested. A releaser busy with
+/// other work keeps the day.
+///
 /// The task projection reads this for the next move's owner, and Queen's wake
 /// reads it for her list, so the two cannot disagree.
 macro_rules! awaiting_release_for_queen {
@@ -149,7 +156,15 @@ macro_rules! awaiting_release_for_queen {
             $crate::release_waits::release_wait_since!($task),
             " <= ",
             $now,
+            " - 14400
+              AND (",
+            $crate::release_waits::release_wait_since!($task),
+            " <= ",
+            $now,
             " - 86400
+                OR ",
+            $crate::release_waits::releaser_has_nothing_active!($task),
+            ")
               AND NOT ",
             $crate::release_holds::release_is_held!($task),
             "
@@ -183,6 +198,39 @@ macro_rules! awaiting_release_for_queen {
     };
 }
 pub(crate) use awaiting_release_for_queen;
+
+/// Whether whoever releases the Awaiting Release task aliased `$task` has no
+/// Active task (ADR 0300): the worker Queen named, else its assignee, with a
+/// spare worker's repository's main worker in its place, as Swarm's reminder
+/// picks them (ADR 0252). Whether a session is resting is not stored, so
+/// nothing Active is the board's own word for a worker free to release. A
+/// task nobody releases has nobody working towards its release either.
+macro_rules! releaser_has_nothing_active {
+    ($task:literal) => {
+        concat!(
+            "NOT EXISTS(SELECT 1 FROM tasks busy
+                WHERE busy.state = 'active' AND busy.removed_at IS NULL
+                  AND busy.assigned_worker_id = (
+                      SELECT CASE WHEN ",
+            $crate::spare_workers::spare!("chosen"),
+            " THEN ",
+            $crate::spare_workers::main_of!("chosen"),
+            " ELSE chosen.id END
+                      FROM worker_profiles chosen
+                      WHERE chosen.id = COALESCE(
+                          (SELECT named.worker_id FROM task_releasers named
+                           JOIN worker_profiles named_worker
+                             ON named_worker.id = named.worker_id
+                            AND named_worker.archived_at IS NULL
+                           WHERE named.task_id = ",
+            $task,
+            ".id), ",
+            $task,
+            ".assigned_worker_id)))"
+        )
+    };
+}
+pub(crate) use releaser_has_nothing_active;
 
 /// Whether Queen holds the task aliased `$task` herself: her review receipt on
 /// it, an operator deferral or an external condition, recorded in the state it
@@ -2799,6 +2847,9 @@ pub(crate) mod tests {
         let hour = 3_600;
         let older = park(&hive, "Squashed and parked longest", now - 23 * hour);
         let newer = park(&hive, "Squashed and parked later", now - 22 * hour);
+        // Its releaser works on something else, so its limit is the day
+        // (ADR 0300).
+        busy_with(&hive, hive.session, "Petal's own work");
         let actionable = || {
             crate::queen_conductor::actionable_count(&hive.store.connection().unwrap(), now)
                 .unwrap()
@@ -2838,5 +2889,95 @@ pub(crate) mod tests {
             "its clock started again"
         );
         assert_eq!(owner(newer), NextMoveOwner::Queen);
+    }
+
+    /// Puts the worker on `session` to work on a task of its own.
+    fn busy_with(hive: &Hive, session: WorkerSessionId, title: &str) -> TaskId {
+        let task = hive.store.create_task(title, WORKSPACE).unwrap();
+        hive.store
+            .transition_task(task.id, TaskState::Ready)
+            .unwrap();
+        hive.store.assign_task(task.id, session).unwrap();
+        hive.store
+            .transition_task(task.id, TaskState::Active)
+            .unwrap();
+        task.id
+    }
+
+    /// ADR 0300: when whoever releases it has nothing Active, a workspace's
+    /// longest stay is Queen's after four hours, not a day. A releaser busy
+    /// with other work keeps the day, the worker she named is the one read,
+    /// and a release that waits for a task she named is still not hers.
+    #[test]
+    fn an_idle_releasers_wait_is_queens_after_four_hours() {
+        let hive = hive();
+        let now: i64 = hive
+            .store
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap();
+        let hour = 3_600;
+        let stay = park(&hive, "Merged while its worker rests", now - 4 * hour + 60);
+        let actionable = || {
+            crate::queen_conductor::actionable_count(&hive.store.connection().unwrap(), now)
+                .unwrap()
+        };
+        let owner = |task: TaskId| hive.store.get_task(task).unwrap().next_move_owner;
+        let within = actionable();
+        assert_eq!(owner(stay), NextMoveOwner::Release, "under four hours");
+
+        at(&hive, stay, now - 4 * hour - 60);
+        assert_eq!(owner(stay), NextMoveOwner::Queen, "nothing Active");
+        assert_eq!(actionable(), within + 1);
+
+        busy_with(&hive, hive.session, "Petal's own work");
+        assert_eq!(owner(stay), NextMoveOwner::Release, "its releaser is busy");
+        assert_eq!(actionable(), within);
+        at(&hive, stay, now - 24 * hour - 60);
+        assert_eq!(owner(stay), NextMoveOwner::Queen, "busy keeps the day");
+
+        let (_, fern) = another_worker(&hive, "Fern", "/workspace/fern");
+        let (lark, lark_session) = another_worker(&hive, "Lark", "/workspace/lark");
+        let named = reviewed_task_by(&hive, fern, "Lark releases this one");
+        hive.store
+            .transition_task_parking(
+                named,
+                TaskState::AwaitingRelease,
+                "Lark releases it",
+                crate::Parking {
+                    releaser: Some(lark),
+                    ships_after: None,
+                },
+                &TaskActivityActor::system(),
+            )
+            .unwrap();
+        at(&hive, named, now - 5 * hour);
+        busy_with(&hive, fern, "Fern's own work");
+        assert_eq!(owner(named), NextMoveOwner::Queen, "Lark, not Fern");
+        let larks = busy_with(&hive, lark_session, "Lark's own work");
+        assert_eq!(owner(named), NextMoveOwner::Release, "Lark is busy");
+        hive.store
+            .transition_task(larks, TaskState::Review)
+            .unwrap();
+        assert_eq!(owner(named), NextMoveOwner::Queen);
+
+        let needed = hive
+            .store
+            .create_task("What it ships after", WORKSPACE)
+            .unwrap();
+        hive.store
+            .hold_release(
+                named,
+                &crate::ReleaseHold {
+                    needed: needed.id,
+                    whole_release: false,
+                    reason: "its strings",
+                },
+                &TaskActivityActor::operator(),
+                now,
+            )
+            .unwrap();
+        assert_eq!(owner(named), NextMoveOwner::Release, "a linked wait");
     }
 }
