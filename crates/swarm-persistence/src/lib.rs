@@ -13031,6 +13031,17 @@ mod tests {
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'release_card_holds')",
         },
+        // What the engine holds for a busy worker's next tool batch (ADR 0305).
+        SchemaStep {
+            table: "turn_context_holds",
+            artifact: "",
+            undo_sql: "DROP TABLE turn_context_heads_up;
+                       DROP TABLE turn_context_holds;
+                       ALTER TABLE task_message_deliveries DROP COLUMN heads_up_at;
+                       ALTER TABLE task_message_deliveries DROP COLUMN handed_over_at;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'turn_context_holds')",
+        },
     ];
 
     /// The step that introduced a named artifact, rather than whichever is newest.
