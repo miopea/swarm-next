@@ -4733,7 +4733,7 @@ impl TaskService {
             )));
         }
         // ⚠️ A RELEASE ON THE BOARD, WAITED ON AS AN OUTSIDER. Three built
-        // branches waited on "the #1648 production release's AFTER" with a
+        // branches waited on another repository's production release with a
         // Recheck at 12:00Z. The task carrying that release completed at
         // 06:06Z, and they sat six more hours: nothing linked the two (ADR 0303).
         // A wait that names the task by its id is told the link that works.

@@ -2551,6 +2551,19 @@ impl AppState {
                 tracing::warn!(message = %error, "cleared waits could not be read");
             }
         }
+        // A review handed back behind other tasks is its worker's again once
+        // the last of them finishes, and the worker is told, as a Blocked
+        // task is by coming back (ADR 0303).
+        match store.tell_hand_backs_their_wait_ended(unix_timestamp()) {
+            Ok(0) => {}
+            Ok(told) => {
+                tracing::info!(told, "returned reviews were told their wait ended");
+                self.control_room_notify.notify_waiters();
+            }
+            Err(error) => {
+                tracing::warn!(message = %error, "returned reviews whose wait ended could not be read");
+            }
+        }
         self.run_deterministic_coordinator(store).await;
         // A review may yield once to notifications, but a continuing stream
         // must not take Queen's next pause ahead of it forever. Her pauses

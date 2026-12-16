@@ -7,6 +7,8 @@
   limit, and anything past its limit is Queen's. This ADR applies that ruling
   to reviews that wait on another task. Queen split it out of ADR 0243's task.
 - Amended by: ADR 0280. Merged work names the task its release waits for.
+- Amended by: ADR 0303. When the last task a hand-back waits on finishes, its
+  worker is told.
 - Amends:
   - ADR 0135, what a Review behind a prerequisite shows;
   - ADR 0240, the task a wait names;

@@ -1432,36 +1432,41 @@ impl TaskStore {
     /// Returns database failures. A full message queue is not one: that
     /// worker is told on a later pass.
     pub fn tell_hand_backs_their_wait_ended(&self, now: i64) -> Result<usize, TaskStoreError> {
+        // When each prerequisite stopped being able to finish, and the order
+        // of the record that says so, which breaks a tie within a second.
         let finished = "COALESCE(upstream.removed_at,
                  (SELECT MAX(done.occurred_at) FROM task_activity done
                   WHERE done.task_id = upstream.id AND done.kind = 'state_changed'
                     AND done.to_state IN ('completed','abandoned')),
                  upstream.updated_at)";
+        let order = "(SELECT MAX(done.sequence) FROM task_activity done
+                  WHERE done.task_id = upstream.id AND done.kind = 'state_changed'
+                    AND done.to_state IN ('completed','abandoned'))";
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let due: Vec<(String, String, String, String)> = transaction
             .prepare(&format!(
-                "SELECT t.id, returned.request_worker_id, returned.request_message_id, last.title
-                 FROM tasks t
-                 JOIN task_returned_reviews returned ON returned.task_id = t.id
-                 JOIN (SELECT gate.task_id, upstream.title, {finished} AS at
-                       FROM task_prerequisites gate
-                       JOIN tasks upstream ON upstream.id = gate.prerequisite_id) last
-                   ON last.task_id = t.id
-                 WHERE t.state = 'review' AND t.removed_at IS NULL
-                   AND {owed}
-                   AND NOT {held}
-                   AND last.at = (SELECT MAX({finished}) FROM task_prerequisites gate
-                                  JOIN tasks upstream ON upstream.id = gate.prerequisite_id
-                                  WHERE gate.task_id = t.id)
-                   AND last.at > returned.returned_at
+                "SELECT due.id, due.worker, due.request, due.title FROM (
+                     SELECT t.id, t.position, returned.request_worker_id AS worker,
+                            returned.request_message_id AS request, returned.returned_at,
+                            (SELECT upstream.title FROM task_prerequisites gate
+                             JOIN tasks upstream ON upstream.id = gate.prerequisite_id
+                             WHERE gate.task_id = t.id
+                             ORDER BY {finished} DESC, {order} DESC LIMIT 1) AS title,
+                            (SELECT MAX({finished}) FROM task_prerequisites gate
+                             JOIN tasks upstream ON upstream.id = gate.prerequisite_id
+                             WHERE gate.task_id = t.id) AS at
+                     FROM tasks t
+                     JOIN task_returned_reviews returned ON returned.task_id = t.id
+                     WHERE t.state = 'review' AND t.removed_at IS NULL
+                       AND {owed}
+                       AND NOT {held}) due
+                 WHERE due.at > due.returned_at
                    AND NOT EXISTS(SELECT 1 FROM task_messages told
-                       WHERE told.task_id = t.id AND told.sender = 'swarm'
-                         AND told.recipient_worker_id = returned.request_worker_id
-                         AND told.created_at >= last.at
-                         AND told.id > returned.request_message_id)
-                 GROUP BY t.id
-                 ORDER BY t.position, t.id LIMIT 64",
+                       WHERE told.task_id = due.id AND told.sender = 'swarm'
+                         AND told.recipient_worker_id = due.worker
+                         AND told.created_at >= due.at AND told.id > due.request)
+                 ORDER BY due.position, due.id LIMIT 64",
                 owed = returned_review_owed!("t"),
                 held = unfinished_prerequisite_holds!("t"),
             ))?

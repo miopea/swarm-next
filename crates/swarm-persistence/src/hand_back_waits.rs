@@ -278,6 +278,77 @@ mod tests {
         assert_eq!(store.get_task(review).unwrap().prerequisites.len(), 1);
     }
 
+    /// ⚠️ A hand-back behind a task was its worker's again when that task
+    /// finished, and nobody told the worker: it sat idle two hours until
+    /// Queen asked (ADR 0303). The worker is told once, when the last of the
+    /// tasks it waits on finishes, and not before.
+    #[test]
+    fn a_hand_back_is_told_once_when_the_last_task_it_waits_on_finishes() {
+        let store = TaskStore::in_memory().unwrap();
+        let review = reviewed(&store, "Preview links in Admin");
+        let route = platform(&store, "Preview links route");
+        let seed = platform(&store, "Seed the preview keys");
+        let request = format!(
+            "GO once tasks {} and {} are released; message me then.",
+            route.id, seed.id
+        );
+        let asked = store
+            .return_review_waiting_on(
+                review,
+                &request,
+                &waits(&[route.id, seed.id], &[]),
+                &TaskActivityActor::operator(),
+                1_000,
+                None,
+            )
+            .unwrap();
+        let now = || {
+            i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            )
+            .unwrap()
+                + 1
+        };
+        let finish = |task: TaskId| {
+            for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+                store.transition_task(task, state).unwrap();
+            }
+        };
+        assert_eq!(store.tell_hand_backs_their_wait_ended(now()).unwrap(), 0);
+        finish(route.id);
+        assert_eq!(
+            store.tell_hand_backs_their_wait_ended(now()).unwrap(),
+            0,
+            "the seed still holds it"
+        );
+
+        finish(seed.id);
+        assert_eq!(store.tell_hand_backs_their_wait_ended(now()).unwrap(), 1);
+        let messages = store.task_messages(review).unwrap();
+        assert_eq!(messages.len(), 2, "the request, then the word");
+        let told = &messages[1];
+        assert_eq!(told.sender, crate::MessageParty::Swarm);
+        assert!(
+            told.body.contains("\"Seed the preview keys\" has finished"),
+            "{}",
+            told.body
+        );
+        assert!(told.body.contains(&asked.id), "{}", told.body);
+        assert_eq!(
+            store.tell_hand_backs_their_wait_ended(now()).unwrap(),
+            0,
+            "told once"
+        );
+        assert_eq!(
+            store.get_task(review).unwrap().state,
+            TaskState::Review,
+            "it moves nothing"
+        );
+    }
+
     #[test]
     fn a_wait_written_only_in_prose_is_refused_and_writes_nothing() {
         let store = TaskStore::in_memory().unwrap();
