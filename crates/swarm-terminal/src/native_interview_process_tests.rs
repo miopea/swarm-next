@@ -694,3 +694,37 @@ fn a_plan_reading_never_starts_a_turn_report_and_rides_an_existing_one() {
     assert_eq!(report.phase, crate::ProviderTurnPhase::Working);
     assert_eq!(report.plan_usage, Some(reading));
 }
+
+/// Held text goes to the hook of this incarnation only, and once; a withdraw
+/// after the take reports the take, so the text is never also typed (ADR 0305).
+#[test]
+fn held_text_goes_only_to_the_live_capability_and_settles_once() {
+    let (_registry, session, _conversation, _grant) = fixture();
+    session
+        .hold_turn_context("h1", "Queen: go on #12")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        session.take_turn_context(&[7; 32]).unwrap(),
+        None,
+        "another capability takes nothing"
+    );
+    assert_eq!(
+        session.settle_turn_context("h1", false).unwrap(),
+        crate::TurnContextSettlement::Held,
+        "and leaves it held"
+    );
+    assert_eq!(
+        session.take_turn_context(&CAPABILITY).unwrap().as_deref(),
+        Some("Queen: go on #12")
+    );
+    assert_eq!(session.take_turn_context(&CAPABILITY).unwrap(), None);
+    assert!(matches!(
+        session.settle_turn_context("h1", true).unwrap(),
+        crate::TurnContextSettlement::Taken { .. }
+    ));
+    assert_eq!(
+        session.settle_turn_context("h1", true).unwrap(),
+        crate::TurnContextSettlement::Unknown
+    );
+}

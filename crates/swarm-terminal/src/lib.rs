@@ -51,6 +51,7 @@ mod resources;
 mod session_input;
 mod startup_failure;
 mod state;
+mod turn_context;
 mod turn_ledger;
 
 pub use control_protocol::dispatch_terminal_control;
@@ -71,7 +72,7 @@ pub use ipc::{
     ProviderLifecycleCapability, TerminalHostStatus, TerminalInputKind, TerminalTakeoverLease,
     TerminalWriteActor, TerminalWriteAuditEntry, TerminalWriteProvenance, TerminalWriteResult,
     default_terminal_socket_path, drives_engine, supports_continuation_recovery,
-    supports_conversation_fork, supports_maintenance_admission,
+    supports_conversation_fork, supports_maintenance_admission, supports_turn_context,
 };
 pub use ipc::{
     MAX_CONTROL_INPUT_BYTES, TERMINAL_CONTROL_PROTOCOL_VERSION, TerminalControlCommand,
@@ -120,4 +121,8 @@ pub use state::{
     CANONICAL_COMPACTION_INPUT_BYTES, CANONICAL_SCROLLBACK_ROWS, CanonicalTerminalState,
     MAX_CANONICAL_SNAPSHOT_BYTES, Resume, TerminalSnapshot, snapshot_bracketed_paste,
     snapshot_plain_text,
+};
+pub use turn_context::{
+    MAX_TURN_CONTEXT_CHARS, TurnContextRefusal, TurnContextSettlement, is_worker_tool_batch,
+    turn_context_hook_output,
 };

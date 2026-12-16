@@ -35,7 +35,9 @@ use crate::{
 // Protocol 18 lets the API ask the engine to stop a resting set for an engine
 // update, which the engine admits only on its own evidence (ADR 0156).
 // Protocol 19 starts Claude as a fork of an existing conversation (ADR 0160).
-pub const PROTOCOL_VERSION: u16 = 19;
+// Protocol 20 holds text for a busy Claude session until the worker's own
+// after-batch hook takes it (ADR 0305).
+pub const PROTOCOL_VERSION: u16 = 20;
 /// The oldest engine protocol this build's API can drive (ADR 0157).
 ///
 /// When the installed engine speaks anything from here up to
@@ -72,6 +74,13 @@ pub fn supports_maintenance_admission(protocol: u16) -> bool {
 #[must_use]
 pub fn supports_conversation_fork(protocol: u16) -> bool {
     (19..=PROTOCOL_VERSION).contains(&protocol)
+}
+
+/// Whether the engine holds text for a busy session's hook (ADR 0305). An
+/// older engine is never asked: a message to it waits for rest, as before.
+#[must_use]
+pub fn supports_turn_context(protocol: u16) -> bool {
+    (20..=PROTOCOL_VERSION).contains(&protocol)
 }
 pub const MAX_CONTROL_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_REQUEST_BYTES: u64 = 256 * 1024;
@@ -370,6 +379,25 @@ pub enum HostRequest {
         capability: ProviderLifecycleCapability,
         payload: NativeInterviewPayload,
     },
+    /// The API: hold this text for the session's next tool batch (ADR 0305).
+    /// Refused while another hold for the session is unsettled.
+    HoldTurnContext {
+        session_id: WorkerSessionId,
+        hold_id: String,
+        text: String,
+    },
+    /// The worker's after-batch hook: hand over what is held, once.
+    TakeTurnContext {
+        session_id: WorkerSessionId,
+        capability: ProviderLifecycleCapability,
+    },
+    /// The API: how does this hold stand? With `withdraw`, a hold nobody took
+    /// ends, and its text may then be typed.
+    SettleTurnContext {
+        session_id: WorkerSessionId,
+        hold_id: String,
+        withdraw: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -593,6 +621,13 @@ pub enum HostResponse {
         control: TerminalControlStatus,
     },
     Acknowledged,
+    /// What a hook may print. `None` when nothing is held, or it was taken.
+    TurnContext {
+        text: Option<String>,
+    },
+    TurnContextSettled {
+        settlement: crate::TurnContextSettlement,
+    },
     Error {
         code: String,
         message: String,

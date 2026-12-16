@@ -89,9 +89,14 @@ the model reads next.
 
 ## Alternatives considered
 
-- **Type into the busy terminal.** Claude queues input typed while it
-  works, but the text can land in a permission prompt. ADR 0067's reason
-  stands.
+- **Type into the busy terminal.** It would be the smallest change: Swarm
+  already does it for a broadcast (`BusyPolicy::WriteThrough`), and Claude
+  queues what is typed while it works. The API reads the screen first and
+  does not write while a question or permission prompt is showing. But
+  nothing closes the gap between that read and the Enter. A prompt that
+  opens in between takes the Enter as its default answer, and nothing in the
+  engine refuses the write at that moment. Broadcasts are rare. Swarm wrote
+  112 task messages to workers in the three hours measured above.
 - **A hook after every single tool call (`PostToolUse`).** It also works,
   and a probe proved it. It runs more often and needs a new hook entry. The
   after-batch hook already runs once per batch.
