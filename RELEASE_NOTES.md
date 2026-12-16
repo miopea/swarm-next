@@ -35,6 +35,13 @@ else the release carries.
   Needs you. Only moving a review restarts her clock now: a message or a
   note on it no longer keeps it off your list.
 
+### Fixes
+
+- A command card a worker runs in the background shows as over on the card
+  runs list when its command ends, not at that worker's next rest. Peers
+  waiting to run their own write no longer read a finished release or swap
+  as still running for an hour. (after the worker engine update)
+
 ## 1.36.2
 
 Needs you gains a search box and lists its history newest first, the phone

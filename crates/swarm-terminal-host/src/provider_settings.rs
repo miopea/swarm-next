@@ -762,6 +762,42 @@ console.log(JSON.stringify(results))
         );
     }
 
+    /// ADR 0306: a command card sent to the background is over when the
+    /// engine's notification says its task ended, and Swarm is told once,
+    /// naming the card. Another task's end, a person's typed text, and a
+    /// notification that names no end tell nothing, and the prompt enters
+    /// as it was.
+    #[test]
+    fn the_grant_mod_tells_swarm_when_a_background_card_ends() {
+        let ends = prompts_through_the_grant_mod();
+        let ways = &ends["card_runs"];
+        let told = |way: &str| -> Vec<Value> {
+            ways[way]["ran"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|ran| ran["helper"] == "provider-run-over")
+                .map(|ran| ran["input"].clone())
+                .collect()
+        };
+        assert_eq!(
+            told("background_ended"),
+            [json!({"decision_id": "0199aaaa-0000-7000-8000-000000000003"})]
+        );
+        for way in [
+            "other_task_ended",
+            "typed_by_a_person",
+            "not_an_end",
+            "ended_again",
+        ] {
+            assert!(told(way).is_empty(), "{way}: {:?}", ways[way]["ran"]);
+        }
+        let text = ways["background_ended"]["entered"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("<task-id>b1</task-id>"), "{text}");
+    }
+
     /// ADR 0275: whoever answers first is who answered. A call that may run
     /// is never refused, however long it then takes.
     #[test]
