@@ -278,8 +278,17 @@ const NOT_TAKEN =
   '[Swarm] The operator lets artifact reads pass, and Swarm answered this prompt yes, but ' +
   'the read did not go through. If Claude says above that only the operator\'s own approval ' +
   'allows it, ask for it once more: this time the prompt goes to the operator, and Swarm ' +
-  `answers it no after ${Math.round(PROMPT_WAIT_SECONDS / 60)} minutes if nobody does. Do ` +
-  'not look for another way to read it.'
+  `answers it no after ${Math.round(PROMPT_WAIT_SECONDS / 60)} minutes if nobody does. ` +
+  'Claude\'s words assume Swarm would answer again; for this page it will not. Do not look ' +
+  'for another way to read it.'
+
+// Claude's words when it will not take a hook's yes for a read. It says so in
+// an ordinary answer, not as an error, so the words are what show it.
+const ONLY_A_PERSON =
+  /only the user's own approval|answered the permission prompt in the user's place/i
+// Whether a read Swarm answered yes came back without the page.
+const wasNotTaken = (out: { deny?: string; isError?: true; text?: string }): boolean =>
+  out.deny !== undefined || out.isError === true || ONLY_A_PERSON.test(out.text ?? '')
 
 // What the worker reads when Swarm could not be told. Otherwise Swarm's own
 // words come back, with the task they are on.
@@ -369,8 +378,7 @@ export const register: Register = on => {
     try {
       const out = await Promise.race([next(e), unanswered])
       // Only Claude's own answer after Swarm's yes, not Swarm's timed no.
-      const refused = out.deny !== undefined || out.isError === true
-      if (!wasPassed || saidNo || e.tool !== 'Artifact' || !refused) {
+      if (!wasPassed || saidNo || e.tool !== 'Artifact' || !wasNotTaken(out)) {
         return out
       }
       remember(readOf(e))

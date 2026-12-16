@@ -37,6 +37,10 @@ else the release carries.
 
 ### Fixes
 
+- A worker reading an artifact from outside your organization no longer fails
+  over and over when artifact reads are set to pass. Claude takes only your own
+  approval for those, so after the first refusal the worker asks again and that
+  prompt comes to you to approve. (after the worker engine update)
 - A worker that files a card and then asks the same thing in its terminal
   shows once in Needs you, not as the card plus a red permission banner.
   Answering the card closes the worker's question, and answering in the
