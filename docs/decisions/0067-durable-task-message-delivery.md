@@ -5,6 +5,11 @@ Status: Accepted implementation decision under QUEEN-01 and QUEUE-01.
 Amended by ADR 0271: a message still waiting is also delivered when its
 recipient reads it in the task's history, and is then not typed.
 
+Amended by ADR 0305: a message a busy Claude worker's terminal cannot take is
+held by the engine and handed to the worker after its next batch of tool
+calls. A message held behind other Active work is named there in one line,
+and still typed at the break.
+
 ## Decision
 
 Keep immutable task-message history separate from its delivery lifecycle. A
