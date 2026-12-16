@@ -3588,6 +3588,42 @@ impl TaskStore {
         )?)
     }
 
+    /// The first unfinished task on this board, other than `except` if given, that
+    /// `text` names by its full id, with its title (ADR 0303). Only a whole id
+    /// counts: a short one could name a decision as easily as a task.
+    ///
+    /// # Errors
+    /// Returns database failures.
+    pub fn open_board_task_named(
+        &self,
+        text: &str,
+        except: Option<TaskId>,
+    ) -> Result<Option<(TaskId, String)>, TaskStoreError> {
+        let connection = self.connection()?;
+        for word in
+            text.split(|character: char| !(character.is_ascii_hexdigit() || character == '-'))
+        {
+            let Ok(id) = word.parse::<TaskId>() else {
+                continue;
+            };
+            if Some(id) == except {
+                continue;
+            }
+            let title: Option<String> = connection
+                .query_row(
+                    "SELECT title FROM tasks WHERE id = ?1 AND removed_at IS NULL
+                       AND state NOT IN ('completed','abandoned')",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(title) = title {
+                return Ok(Some((id, title)));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether a decision linked to this task is still unanswered, which a
     /// block naming an operator action then waits on instead (ADR 0119).
     ///

@@ -201,9 +201,19 @@ pub const TASK_WAIT_FORMAT: &str = "Name the wait with marker lines in the Block
      text \"<the task's words naming the date>\"\n  A worker does not give itself a date: work \
      that can go on stays Ready, and finished work that needs watching takes a Check line.\n\
      Another worker on the board is not a wait: link the task it must finish with \
-     prerequisite_id. Times are UTC with a Z, between one hour and 30 days ahead. The task \
+     prerequisite_id. So is a release, merge or deploy that a task on the board carries, \
+     your own task included: link that task, and the work comes back when it completes, \
+     not at a Recheck. Times are UTC with a Z, between one hour and 30 days ahead. The task \
      comes back to you by itself when the time arrives, the operator presses Done, or Queen \
      answers.";
+
+/// Why a wait naming a task on the board is refused (ADR 0303). Its full id
+/// and title come first.
+pub const BOARD_TASK_NAMED_AS_A_WAIT: &str = "is a task on this board, not someone off it. \
+     A wait on it rests until its Recheck, however soon the task is done. Link it with \
+     prerequisite_id on this call instead, with a line \"Needs from it: <what it makes that \
+     this one cannot go on without>\" and no Waiting on or Recheck lines, and the work comes \
+     back when that task completes.";
 
 /// Why a wait naming another worker on the board is refused (ADR 0166).
 pub const BOARD_WORKER_NAMED_AS_A_WAIT: &str = "is a worker on this board, not someone off \

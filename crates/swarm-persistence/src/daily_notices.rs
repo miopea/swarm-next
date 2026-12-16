@@ -1,5 +1,6 @@
 //! The operator's two daily notices (ADR 0256): what has waited on them a
-//! day or more, with the prompts nobody answered (ADR 0275), and what Queen did on her own since the morning before.
+//! day or more, with the prompts nobody answered (ADR 0275) and the releases
+//! held (ADR 0303), and what Queen did on her own since the morning before.
 //!
 //! Both are ordinary read-later notices (ADR 0209), posted once each morning
 //! at the end of Night Watch (07:00 New York on this Hive), and each is
@@ -103,9 +104,10 @@ fn waiting_notice(
     let waiting = waiting_lines(tx, waits, morning)?;
     let (unanswered, prompts) = crate::unanswered_prompts::summary_lines(tx, previous, morning)?;
     let returned = crate::parked_answers::summary_lines(tx, previous, morning)?;
+    let held = held_release_lines(tx, morning)?;
     // Each list that is there gets an equal share of what a notice holds, so
     // one long list cannot leave the others out.
-    let lists = [&waiting, &prompts, &returned];
+    let lists = [&waiting, &prompts, &returned, &held];
     let share = NOTICE_BODY_MAX_BYTES / lists.iter().filter(|list| !list.is_empty()).count().max(1);
     let mut heading: Vec<String> = Vec::new();
     let mut sections: Vec<String> = Vec::new();
@@ -152,12 +154,98 @@ fn waiting_notice(
             share,
         ));
     }
+    if !held.is_empty() {
+        heading.push(match held.len() {
+            1 => "1 release is held".to_owned(),
+            count => format!("{count} releases are held"),
+        });
+        sections.push(body(
+            "Merged work held back from its release as of this morning, oldest first, each with \
+             what it waits for and the reason it was given. A hold ends by itself when that \
+             happens. One whose reason no longer stands is Queen's to lift: tell her on its \
+             task (ADR 0303).\n",
+            &held,
+            "on the board, in Awaiting release",
+            share,
+        ));
+    }
     let heading = match heading.as_slice() {
         [] => return Ok(None),
         [only] => only.clone(),
         [first @ .., last] => format!("{}, and {last}", first.join(", ")),
     };
     Ok(Some((title(&heading), sections.join("\n\n"))))
+}
+
+/// Every hold standing on merged work in Awaiting release at `morning`,
+/// oldest first: what it waits for, for how long, and the reason given
+/// (ADR 0303).
+///
+/// ⚠️ A HOLD'S REASON WAS READ BY NOBODY ONCE IT WAS WRITTEN. A release held
+/// until a date on an operator's budget ruling stood after they raised the
+/// budget, until someone happened to look. Only holds on parked work are
+/// listed: a row on a task that has since shipped holds nothing, and is kept
+/// only for the release-wait measure.
+fn held_release_lines(tx: &Transaction<'_>, morning: i64) -> Result<Vec<String>, TaskStoreError> {
+    let parked = "JOIN tasks parked ON parked.id = hold.task_id
+         AND parked.state = 'awaiting_release' AND parked.removed_at IS NULL";
+    let mut items: Vec<(i64, String)> = Vec::new();
+    let mut add = |sql: String, what: &dyn Fn(&str, Option<i64>) -> String| {
+        let rows = tx
+            .prepare(&sql)?
+            .query_map([morning], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (created_at, task, waits_for, until, reason) in rows {
+            items.push((
+                created_at,
+                format!(
+                    "- \"{task}\" waits for {}, held {}: {}",
+                    what(&waits_for, until),
+                    days(created_at, morning),
+                    reason.trim()
+                ),
+            ));
+        }
+        Ok::<_, TaskStoreError>(())
+    };
+    add(
+        format!(
+            "SELECT hold.created_at, parked.title,
+                    '\"' || needed.title || '\" (' || replace(needed.state, '_', ' ') || ')',
+                    NULL, hold.reason
+             FROM release_holds hold {parked}
+             JOIN tasks needed ON needed.id = hold.needed_id
+             WHERE hold.ended_at IS NULL AND hold.created_at <= ?1"
+        ),
+        &|needed, _| needed.to_owned(),
+    )?;
+    add(
+        format!(
+            "SELECT hold.created_at, parked.title, '', hold.held_until, hold.reason
+             FROM release_dates hold {parked}
+             WHERE hold.ended_at IS NULL AND hold.created_at <= ?1"
+        ),
+        &|_, until| until.map_or_else(|| "a date".to_owned(), swarm_domain::format_rfc3339_seconds),
+    )?;
+    add(
+        format!(
+            "SELECT hold.created_at, parked.title, card.title, NULL, hold.reason
+             FROM release_card_holds hold {parked}
+             JOIN decision_requests card ON card.id = hold.decision_id
+             WHERE hold.ended_at IS NULL AND hold.created_at <= ?1"
+        ),
+        &|card, _| format!("the card \"{card}\" to run"),
+    )?;
+    items.sort_by_key(|(since, _)| *since);
+    Ok(items.into_iter().map(|(_, line)| line).collect())
 }
 
 /// Every card of the operator's, and every operator wait, that had waited a
@@ -830,6 +918,77 @@ mod tests {
 
     /// ADR 0275: each no Swarm gave since the morning before is in the notice,
     /// on a day nothing else waited too.
+    /// ⚠️ A release held until a date on an operator's budget ruling stood
+    /// after they raised the budget, until someone happened to look (ADR
+    /// 0303). Each morning lists every hold standing on parked work, with what
+    /// it waits for, its age and its reason. A hold on work that has shipped
+    /// holds nothing and is not listed, nor one made after the morning.
+    #[test]
+    fn each_morning_lists_every_release_held_with_its_reason() {
+        let hive = hive(true);
+        let parked = |title: &str| {
+            let task = working(&hive, title);
+            for state in [TaskState::Review, TaskState::AwaitingRelease] {
+                hive.store.transition_task(task, state).unwrap();
+            }
+            task
+        };
+        let pins = parked("Pin the actions");
+        let links = parked("Admin preview links");
+        let shipped = parked("Shipped work");
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            hive.store.transition_task(shipped, state).unwrap();
+        }
+        let late = parked("Late hold");
+        let route = hive
+            .store
+            .create_task("Platform route", "/workspace/platform")
+            .unwrap()
+            .id;
+        hive.store.transition_task(route, TaskState::Ready).unwrap();
+        let hold = |task: TaskId, reason: &str, made: i64| {
+            sql(
+                &hive.store,
+                "INSERT INTO release_holds (task_id, needed_id, whole_release, reason,
+                     actor_kind, created_at) VALUES (?1, ?2, 0, ?3, 'operator', ?4)",
+                rusqlite::params![task.to_string(), route.to_string(), reason, made],
+            );
+        };
+        hold(links, "Its button calls the route.", morning() - 2 * DAY);
+        hold(shipped, "Shipped since.", morning() - 5 * DAY);
+        hold(late, "Made after the morning.", morning() + 60);
+        sql(
+            &hive.store,
+            "INSERT INTO release_dates (task_id, held_until, reason, actor_kind, created_at)
+             VALUES (?1, ?2, 'Actions budget stays $500.', 'operator', ?3)",
+            rusqlite::params![
+                pins.to_string(),
+                at("2026-12-23T00:00:00Z"),
+                morning() - 3 * DAY
+            ],
+        );
+
+        assert_eq!(hive.store.post_daily_notices(morning() + 120).unwrap(), 1);
+        let posted = notices(&hive.store);
+        let (title, body) = &posted[0];
+        assert_eq!(title, "2 releases are held");
+        let pinned = body
+            .find(
+                "- \"Pin the actions\" waits for 2026-12-23T00:00:00Z, held 3 days: \
+                 Actions budget stays $500.",
+            )
+            .expect(body);
+        let linked = body
+            .find(
+                "- \"Admin preview links\" waits for \"Platform route\" (ready), held 2 days: \
+                 Its button calls the route.",
+            )
+            .expect(body);
+        assert!(pinned < linked, "oldest first: {body}");
+        assert!(!body.contains("Shipped"), "{body}");
+        assert!(!body.contains("Late hold"), "{body}");
+    }
+
     #[test]
     fn each_morning_lists_the_prompts_swarm_answered_no() {
         let hive = hive(true);
