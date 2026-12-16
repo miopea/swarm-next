@@ -17,6 +17,8 @@
   which says that a yes is always a person's.
 - Amended: 2026-12-12, by the section on the reads Claude takes only from a
   person.
+- Amended: 2026-12-16, by the section on Claude answering that refusal rather
+  than raising it.
 
 ## Context
 
@@ -176,11 +178,45 @@ page still passes. A yes that Claude ignores, with its dialog left standing,
 still ends in the timed no alone. `claude plugin validate` and `tsc` against
 the plugin API's types pass on the changed mod.
 
+## Amendment, 2026-12-16: Claude answers the refusal
+
+The section above rested on an assumption listed under Not proven: that the
+refusal reaches the mod as an error or a deny. It does not. On 2026-12-16 a
+worker read a public artifact from outside the organization twice, and both
+reads were refused after Swarm's yes. The operator saw it in the worker's
+terminal. A second worker read the same page and got Claude's refusal as an
+ordinary answer: "this turned out to be a public artifact from outside your
+organization, and a PermissionRequest hook answered the permission prompt in
+the user's place; only the user's own approval allows this read — nothing was
+returned; do not retry it here". Its mod carried the refused-read memory, and
+no Swarm words followed the refusal. So the mod saw a read that went through,
+remembered nothing, and answered the next prompt for that page yes as well.
+Every try ended the same way, and the operator was never asked.
+
+The operator chose to have the mod know the refusal by its words:
+
+- After Swarm's yes, a read counts as not taken when Claude refuses it, raises
+  an error, or answers with its words that only the user's own approval allows
+  the read, or that a hook answered in the user's place.
+- Such a read is remembered, as before, and the worker reads Swarm's words
+  after Claude's. They now also say that Claude's "do not retry" assumes Swarm
+  would answer again, which it will not for that page. The next prompt for it
+  waits for the operator.
+
+Matching Claude's words fails quietly if Claude rewords the refusal. Then the
+mod behaves as before this amendment. A page that went through and happens to
+hold those words costs one prompt to the operator next time.
+
+Evidence: `the_grant_mod_asks_the_operator_next_time_for_a_read_whose_yes_did_not_go_through`
+now also drives a refusal Claude answers rather than raises, in its words. The
+read is not taken, and the next prompt for that page waits for a person. With
+the words check removed, it fails. `tsc` against the plugin API's types passes
+on the changed mod and fails on a wrong type in the new check.
+
 ## Not proven
 
 - Whether Claude takes a yes from Swarm for any artifact read. The one yes given
   so far was refused. The next read of a page inside the signed-in organization
   is the first trial.
-- That the refusal reaches the mod as an error or a deny on the call, as the
-  test assumes. Claude's own words say it refused the call. Seeing it would take
-  a yes from an agent, which an agent may not give.
+- That the operator's own yes at the second prompt lets the read through. Claude
+  says only the user's own approval allows it; no one has given it yet.

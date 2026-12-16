@@ -899,6 +899,26 @@ console.log(JSON.stringify(results))
             .collect();
         assert_eq!(helpers, ["provider-turn", "provider-unanswered"]);
         assert_eq!(ways["another_page"]["answer"], json!({"result": "ran"}));
+        // Claude answers this refusal without calling it an error, and the
+        // read is not taken all the same: the next prompt waits for the
+        // operator.
+        let said = ways["answered_not_taken"]["answer"]["deny"]
+            .as_str()
+            .unwrap();
+        assert!(said.contains("only the user's own approval"), "{said}");
+        assert!(
+            said.contains("Claude's words assume Swarm would answer again"),
+            "{said}"
+        );
+        let again = &ways["after_answered_not_taken"];
+        assert_eq!(again["answer"], json!({"deny": "Swarm answered no."}));
+        let helpers: Vec<&str> = again["ran"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|ran| ran["helper"].as_str().unwrap())
+            .collect();
+        assert_eq!(helpers, ["provider-turn", "provider-unanswered"]);
         // A command that only reads fails whenever it finds nothing.
         assert_eq!(ways["command_fails"]["answer"]["deny"], json!(null));
         assert_eq!(ways["command_again"]["answer"], json!({"result": "ran"}));

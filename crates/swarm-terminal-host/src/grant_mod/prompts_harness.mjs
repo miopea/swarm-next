@@ -70,6 +70,10 @@ async function prompt({
     const asked = { hook_event_name: 'PermissionRequest', session_id: 's', tool_name: tool, tool_input }
     const settled = await say('classic.PermissionRequest', asked, async () => other)
     if (settled.decision?.behavior === 'deny') return { deny: 'by another hook' }
+    if (settled.decision?.behavior === 'allow' && refusesYes === 'answered') {
+      await run()
+      return { result: 'refused', text: ANSWERED_REFUSAL }
+    }
     if (settled.decision?.behavior === 'allow' && refusesYes) {
       await run()
       return { isError: true, result: 'refused', text: 'Only the user can approve this read.' }
@@ -80,10 +84,17 @@ async function prompt({
   return { answer, ran, timers: timers.map(({ ms, cancelled }) => ({ ms, cancelled })) }
 }
 
+// Claude's refusal of a hook's yes for a public artifact from outside the
+// organization, as it answers it: an ordinary result, not an error.
+const ANSWERED_REFUSAL =
+  'Artifact 0f: this turned out to be a public artifact from outside your organization, and ' +
+  "a PermissionRequest hook answered the permission prompt in the user's place; only the " +
+  "user's own approval allows this read — nothing was returned; do not retry it here."
 const never = new Promise(() => {})
 const recorded = async () => ({ exitCode: 0, stdout: 'Swarm answered no.\n' })
 const input = { tool: 'Artifact', action: 'read', url: 'https://private.example/a' }
 const outside = { tool: 'Artifact', action: 'read', url: 'https://outside.example/a' }
+const answered = { ...outside, url: 'https://outside.example/c' }
 const nobody = async ({ pass }) => {
   pass()
   return never
@@ -219,6 +230,8 @@ console.log(
       not_taken: await on(outside, { refusesYes: true }),
       after_not_taken: await on(outside, { person: nobody }),
       another_page: await on({ ...outside, url: 'https://outside.example/b' }),
+      answered_not_taken: await on(answered, { refusesYes: 'answered' }),
+      after_answered_not_taken: await on(answered, { person: nobody }),
       command_fails: await command('ls /srv/none', { refusesYes: true }),
       command_again: await command('ls /srv/none'),
     },
