@@ -129,6 +129,30 @@ const card = (outcome, granting = `granted\n${CARD}\n`) =>
     swarm: recorded,
   })
 const shell = { stdout: '', stderr: '', interrupted: false }
+// A prompt reaching the session (ADR 0306): `origin` is the kind the engine
+// stamped, and `text` what it says.
+async function submit(kind, text) {
+  const ran = []
+  const $ = {
+    process: {
+      run: async (argv, { stdin }) => {
+        ran.push({ helper: argv[1], input: JSON.parse(stdin) })
+        return { exitCode: 0, stdout: '' }
+      },
+    },
+  }
+  const e = { text, origin: { kind }, wait: false }
+  const entered = await hooks
+    .filter(each => each.event === 'prompt.submit')
+    .reduceRight((next, { hook }) => e => hook($, e, next), async e => ({ text: e.text }))(e)
+  return { entered, ran }
+}
+// How the engine tells a background task's end, as Claude Code 2.1.350 wrote
+// it in a probe.
+const ended = (task, status = 'completed') =>
+  `<task-notification>\n<task-id>${task}</task-id>\n<tool-use-id>call-1</tool-use-id>\n` +
+  `<output-file>/tmp/tasks/${task}.output</output-file>\n<status>${status}</status>\n` +
+  `<summary>Background command "write rows" ${status} (exit code 0)</summary>\n</task-notification>`
 // Which of the commands it is given pass, where Claude says each only reads.
 const passes = []
 for (const each of JSON.parse(process.env.COMMANDS ?? '[]')) {
@@ -206,6 +230,12 @@ console.log(
       unread: await card({ deny: 'withheld by another hook' }),
       not_a_card: await card({ result: shell }, 'granted\n'),
       not_granted: await card({ result: shell }, 'not granted\n'),
+      // In order: what is said of the backgrounded card's task b1.
+      other_task_ended: await submit('task-notification', ended('b9')),
+      typed_by_a_person: await submit('composer', ended('b1')),
+      not_an_end: await submit('task-notification', ended('b1', 'running')),
+      background_ended: await submit('task-notification', `${ended('b8')}\n${ended('b1', 'killed')}`),
+      ended_again: await submit('task-notification', ended('b1')),
     },
     passes,
   }),

@@ -22,12 +22,34 @@ const notes = new Map<string, string>()
 // back (ADR 0294). One that never does goes with the oldest.
 const MAX_RUNS = 16
 const runs = new Map<string, string>()
+// The card each call sent to the background started, by its background
+// task, until that task ends (ADR 0306). One that never does goes with the
+// oldest.
+const backgrounded = new Map<string, string>()
+
+const keepRun = (map: Map<string, string>, key: string, run: string): void => {
+  map.set(key, run)
+  for (const oldest of map.keys()) {
+    if (map.size <= MAX_RUNS) break
+    map.delete(oldest)
+  }
+}
+
+async function tellOver($: Parameters<Hook<'tool.call'>>[0], run: string): Promise<void> {
+  await $.process
+    .run([HOST, 'provider-run-over', CONFIG], {
+      stdin: JSON.stringify({ decision_id: run }),
+      timeoutMs: 5_000,
+    })
+    .catch(() => undefined)
+}
 
 // Tells Swarm a card's run is over once its call came back with the command
 // ended: a result that names no background task, or an error. A command
-// moved to the background goes on after its call returns, and one whose
-// result this cannot read may too, so Swarm sees those over when the worker
-// rests (ADR 0289).
+// moved to the background goes on after its call returns, so it is kept by
+// its task until that task's end arrives (ADR 0306). One whose result this
+// cannot read may go on too, and Swarm sees it over when the worker rests
+// (ADR 0289).
 async function runOver(
   $: Parameters<Hook<'tool.call'>>[0],
   id: string,
@@ -37,19 +59,30 @@ async function runOver(
   if (run === undefined) return
   runs.delete(id)
   const result = out.result
-  const ended =
-    out.isError === true ||
-    (typeof result === 'object' &&
-      result !== null &&
-      (result as { backgroundTaskId?: unknown }).backgroundTaskId === undefined)
-  if (!ended) return
-  await $.process
-    .run([HOST, 'provider-run-over', CONFIG], {
-      stdin: JSON.stringify({ decision_id: run }),
-      timeoutMs: 5_000,
-    })
-    .catch(() => undefined)
+  const task =
+    typeof result === 'object' && result !== null
+      ? (result as { backgroundTaskId?: unknown }).backgroundTaskId
+      : null
+  if (out.isError === true || task === undefined) {
+    await tellOver($, run)
+  } else if (typeof task === 'string' && task !== '') {
+    keepRun(backgrounded, task, run)
+  }
 }
+
+// The background tasks a notification says have ended. Claude's engine
+// writes one block for each: the task, how it ended, and the call that
+// started it. Only an end it names counts.
+const NOTIFICATION = /<task-notification>([\s\S]*?)<\/task-notification>/g
+const ENDINGS = new Set(['completed', 'failed', 'killed'])
+const tag = (block: string, name: string): string =>
+  block.match(new RegExp(`<${name}>([^<]*)</${name}>`))?.[1]?.trim() ?? ''
+const endedTasks = (text: string): string[] =>
+  [...text.matchAll(NOTIFICATION)]
+    .map(match => match[1] ?? '')
+    .filter(block => ENDINGS.has(tag(block, 'status')))
+    .map(block => tag(block, 'task-id'))
+    .filter(task => task !== '')
 
 // A command that may merge a pull request (ADR 0179). It only picks which
 // commands Swarm reads closely; Swarm decides which of them merge, and this
@@ -449,13 +482,7 @@ export const register: Register = on => {
     // A card's grant names the card on the next line, so its end can be told.
     const [word = '', run = ''] = asked.exitCode === 0 ? asked.stdout.split('\n') : []
     if (word.trim() !== 'granted') return verdict
-    if (run.trim() && e.tool_use_id !== undefined) {
-      runs.set(e.tool_use_id, run.trim())
-      for (const id of runs.keys()) {
-        if (runs.size <= MAX_RUNS) break
-        runs.delete(id)
-      }
-    }
+    if (run.trim() && e.tool_use_id !== undefined) keepRun(runs, e.tool_use_id, run.trim())
     return { decision: 'allow', reason: 'The operator granted this exact command in Swarm.' }
   }).catch(($, e, next) =>
     // A grant that fails leaves the worker's own checks to decide. A merge
@@ -497,5 +524,20 @@ export const register: Register = on => {
     if (e.tool_use_id === undefined || note === undefined) return out
     notes.delete(e.tool_use_id)
     return out.isError && typeof out.text === 'string' ? { deny: `${out.text}\n\n${note}` } : out
+  }).catch(($, e, next) => next(e))
+
+  // A card sent to the background is over when its task's end reaches the
+  // worker (ADR 0306). The engine raises that as a prompt of its own origin,
+  // which no hook may set, so typed text naming a task tells nothing.
+  on('prompt.submit', async ($, e, next) => {
+    const entered = await next(e)
+    if (e.origin.kind !== 'task-notification') return entered
+    for (const task of endedTasks(e.text)) {
+      const run = backgrounded.get(task)
+      if (run === undefined) continue
+      backgrounded.delete(task)
+      await tellOver($, run)
+    }
+    return entered
   }).catch(($, e, next) => next(e))
 }

@@ -1,6 +1,7 @@
 # 0294 — A card run is over when its call comes back
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0306 (a card run in the background is
+  over when its task ends)
 - Date: 2026-12-13
 - Decided by: Swarm Next, on a task filed after a worker read the card runs
   list and found none of them over. No operator ruling was asked. The
