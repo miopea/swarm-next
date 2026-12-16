@@ -22,6 +22,7 @@ import QueenTicketUpdatesSettings from "./QueenTicketUpdatesSettings";
 import WorkerRemoteControlSettings from "./WorkerRemoteControlSettings";
 import TerminalHistorySettings from "./TerminalHistorySettings";
 import { deviceClass } from "../presence/PresenceController";
+import { presenceSourceLabel } from "../presence/PresenceModeSummary";
 import type { NotificationCapabilityState } from "../notifications/NotificationController";
 import { queenAutomationStateDetail, queenAutomationStateLabel, queenAutomationStateTone } from "../orchestration/queenAutomationPresentation";
 import { queenAutonomyDetail, queenAutonomyLabel } from "../orchestration/queenAutonomyPresentation";
@@ -882,16 +883,6 @@ function presenceLabel(mode: PresenceMode | undefined) {
   if (mode === "at_hive") return "At the Hive";
   if (mode === "night_watch") return "Night Watch";
   return mode === "away" ? "Reachable" : "Connecting…";
-}
-
-function presenceSourceLabel(presence: OperatorPresence | undefined) {
-  if (!presence) return "Waiting for the first device observation";
-  if (presence.source === "manual") return "Manual override";
-  if (presence.source === "scheduled") return "Night Watch schedule";
-  if (presence.source === "active_device") return "Active device detected";
-  if (presence.source === "screen_locked") return "Computer lock detected";
-  if (presence.source === "inactive_device") return "No active visible device";
-  return "Device heartbeat expired safely";
 }
 
 function lockDetectionLabel(state: LockDetectionState) {
