@@ -6,6 +6,8 @@
   were working with no task Active, "even if they are working on the new
   ready one". Measured on one Hive.
 - Amends: ADR 0287, which started only shared hand-overs, on delivery.
+- Amended by: ADR 0302. Work that came back to a busy worker starts when
+  its brief, or a message on it, reaches that worker free of other work.
 - Relates to: ADR 0282, which hands out Ready work that nobody has started.
 
 ## Context

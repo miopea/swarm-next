@@ -9,9 +9,11 @@
 use std::str::FromStr;
 
 use rusqlite::{OptionalExtension, params};
-use swarm_domain::{Task, TaskActivityActor, TaskId, TaskState, TaskWait, TaskWaitKind};
+use swarm_domain::{Task, TaskActivityActor, TaskId, TaskState, TaskWait, TaskWaitKind, WorkerId};
 
-use crate::{ControlRoomEventKind, TaskStore, TaskStoreError, insert_control_room_event};
+use crate::{
+    ControlRoomEventKind, DeliveryStart, TaskStore, TaskStoreError, insert_control_room_event,
+};
 
 /// How many tasks one pass brings back. The rest come back on the next pass.
 const MAX_RESUMED_PER_PASS: i64 = 64;
@@ -510,6 +512,57 @@ macro_rules! review_owed_by_worker {
     };
 }
 pub(crate) use review_owed_by_worker;
+
+/// Whether the task aliased `$task` came back from a wait set while it was
+/// Active and has not moved since: its latest state change is Swarm's return
+/// from Blocked to Ready, and the block it came back from was entered from
+/// Active (ADR 0298). Swarm starts such work when word of it reaches its
+/// worker (ADR 0302).
+macro_rules! returned_unmoved {
+    ($task:literal) => {
+        concat!(
+            "COALESCE((SELECT returned.from_state = 'blocked' AND returned.to_state = 'ready'
+                         AND returned.actor_kind = 'system'
+                         AND (SELECT entered.from_state FROM task_activity entered
+                              WHERE entered.task_id = returned.task_id
+                                AND entered.kind = 'state_changed'
+                                AND entered.to_state = 'blocked'
+                                AND entered.sequence < returned.sequence
+                              ORDER BY entered.sequence DESC LIMIT 1) = 'active'
+                     FROM task_activity returned
+                     WHERE returned.task_id = ",
+            $task,
+            ".id AND returned.kind = 'state_changed'
+                     ORDER BY returned.sequence DESC LIMIT 1), 0)"
+        )
+    };
+}
+
+/// Whether this task came back from a wait set while it was Active and has
+/// not moved since, so its brief says Swarm starts it (ADR 0302).
+pub(crate) fn is_returned_unmoved(
+    transaction: &rusqlite::Transaction<'_>,
+    task_id: TaskId,
+) -> Result<bool, TaskStoreError> {
+    Ok(transaction.query_row(
+        concat!(
+            "SELECT ",
+            returned_unmoved!("t"),
+            " FROM tasks t WHERE t.id = ?1"
+        ),
+        [task_id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+/// What reached a worker about work that came back to it (ADR 0302).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeliveredWord {
+    /// The work's brief.
+    Brief,
+    /// A message on the work.
+    Message,
+}
 
 /// The id of the message the worker on the Review task aliased `$task` owes an
 /// answer to, or NULL: the request of a review handed back, or else Queen's
@@ -1547,6 +1600,77 @@ impl TaskStore {
         }
     }
 
+    /// Starts work that came back from its wait while its worker was busy, now
+    /// that word of it has reached that worker: its brief, or a message on it
+    /// (ADR 0302).
+    ///
+    /// ADR 0298 starts such work as it comes back, but only for a worker with
+    /// nothing else Active. A busy worker got it back Ready with its brief
+    /// queued, and nothing started it later. A worker that finished the other
+    /// work and was then told of this one, by its brief or by Queen's answer,
+    /// went on with it while the board said Ready.
+    ///
+    /// ⚠️ TOLD, AND STILL READY. In the day to 2026-12-16 11:30Z, 21 returns
+    /// came back Ready to a busy worker. Five were then told to that worker
+    /// with nothing else Active, three by Queen's message and two by the
+    /// brief. Every one was worked next: four went Active 10 to 345 seconds
+    /// later, and one was worked for three minutes from Ready and blocked
+    /// again without ever going Active.
+    ///
+    /// Only work that has not moved since it came back starts. Work its worker
+    /// set aside, and a Check nobody had started, stay as they are. The
+    /// ordinary transition decides the rest, so a worker Active on other work
+    /// still gets it Ready.
+    ///
+    /// # Errors
+    /// Returns database failures. A move the lifecycle refuses is not one: the
+    /// task stays Ready, and the result says why.
+    pub fn start_returned_work_on_delivery(
+        &self,
+        id: TaskId,
+        worker: WorkerId,
+        word: DeliveredWord,
+    ) -> Result<DeliveryStart, TaskStoreError> {
+        let name: Option<String> = self
+            .connection()?
+            .query_row(
+                concat!(
+                    "SELECT profile.name FROM tasks t
+                     JOIN worker_profiles profile ON profile.id = t.assigned_worker_id
+                     WHERE t.id = ?1 AND t.assigned_worker_id = ?2 AND t.state = 'ready'
+                       AND t.removed_at IS NULL AND ",
+                    returned_unmoved!("t")
+                ),
+                params![id.to_string(), worker.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(name) = name else {
+            return Ok(DeliveryStart::Ineligible);
+        };
+        let reached = match word {
+            DeliveredWord::Brief => "its brief reached",
+            DeliveredWord::Message => "a message on it reached",
+        };
+        match self.transition_task_inner(
+            id,
+            TaskState::Active,
+            &format!(
+                "Swarm started this when {reached} {name}, who holds no other Active task. It \
+                 had come back from a wait set while it was Active (ADR 0302)."
+            ),
+            None,
+            &TaskActivityActor::system(),
+        ) {
+            Ok(_) => Ok(DeliveryStart::Started(id)),
+            Err(TaskStoreError::Sql(error)) => Err(TaskStoreError::Sql(error)),
+            Err(refused) => Ok(DeliveryStart::Refused {
+                task_id: id,
+                reason: refused.to_string(),
+            }),
+        }
+    }
+
     /// Why a wait on tasks is over. Every prerequisite left has finished, but
     /// one removed during the block did not: it is named, since "every task it
     /// was waiting on is complete" would be false for it.
@@ -1903,6 +2027,187 @@ mod tests {
             store.get_task(task).unwrap().state,
             TaskState::Ready,
             "nobody would be told it started"
+        );
+    }
+
+    /// Work its worker blocked while Active, back Ready because that worker
+    /// was Active on other work. Returns the store, the work, the other work
+    /// and the worker.
+    fn returned_to_a_busy_worker() -> (TaskStore, TaskId, TaskId, swarm_domain::WorkerId) {
+        let (store, task) = active_task("Rotate the cache key");
+        let worker = store.get_task(task).unwrap().assigned_worker_id.unwrap();
+        let recheck = now(&store) + 2 * 3_600;
+        block_until_recheck(&store, task, recheck);
+        let other = store.create_task("Patch the router", "/workspace").unwrap();
+        store.transition_task(other.id, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(other.id, worker).unwrap();
+        store.transition_task(other.id, TaskState::Active).unwrap();
+        assert_eq!(store.resume_cleared_waits(recheck).unwrap().resumed, [task]);
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+        (store, task, other.id, worker)
+    }
+
+    fn latest_move_note(store: &TaskStore, task: TaskId) -> String {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1 AND kind = 'state_changed'
+                 ORDER BY sequence DESC LIMIT 1",
+                [task.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// ADR 0302: work back Ready to a busy worker starts when its brief
+    /// reaches that worker, free of the other work by then. The brief says
+    /// Swarm starts it, and a worker repeating the move is told Swarm made it.
+    #[test]
+    fn returned_work_starts_when_its_brief_reaches_its_worker_free_of_other_work() {
+        let (store, task, other, worker) = returned_to_a_busy_worker();
+        assert!(
+            matches!(
+                store
+                    .start_returned_work_on_delivery(task, worker, DeliveredWord::Brief)
+                    .unwrap(),
+                DeliveryStart::Refused { task_id, .. } if task_id == task
+            ),
+            "one Active task at a time"
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+
+        block_until_recheck(&store, other, now(&store) + 9 * 3_600);
+        let at = now(&store);
+        let briefed = store
+            .claim_task_dispatches(at, &std::collections::HashSet::new())
+            .unwrap();
+        let brief = briefed
+            .iter()
+            .find(|brief| brief.task_id == task)
+            .expect("its brief is still on its way");
+        assert!(brief.starts_on_delivery, "the brief says Swarm starts it");
+        assert!(
+            store
+                .complete_task_dispatch(&brief.assignment_id, brief.generation, at)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .start_returned_work_on_delivery(task, worker, DeliveredWord::Brief)
+                .unwrap(),
+            DeliveryStart::Started(task)
+        );
+
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
+        assert_eq!(
+            latest_move_note(&store, task),
+            "Swarm started this when its brief reached RCG Networks, who holds no other Active \
+             task. It had come back from a wait set while it was Active (ADR 0302)."
+        );
+        assert_eq!(
+            store
+                .start_returned_work_on_delivery(task, worker, DeliveredWord::Brief)
+                .unwrap(),
+            DeliveryStart::Ineligible,
+            "a second delivery starts nothing again"
+        );
+        let repeated = store.transition_task(task, TaskState::Active).unwrap_err();
+        assert!(
+            matches!(repeated, TaskStoreError::StartedOnReturn { .. }),
+            "{repeated}"
+        );
+        assert!(
+            repeated.to_string().contains("Nothing is wrong"),
+            "{repeated}"
+        );
+    }
+
+    /// ADR 0302: a message on returned work, reaching its worker free of
+    /// other work, starts it. Word to another worker, work its worker set
+    /// aside since, and work nobody had started stay as they are.
+    #[test]
+    fn a_message_starts_returned_work_but_not_work_set_aside_or_never_started() {
+        let (store, task, other, worker) = returned_to_a_busy_worker();
+        block_until_recheck(&store, other, now(&store) + 9 * 3_600);
+        let stranger = store
+            .create_worker("Platform", ProviderKind::ClaudeCode, "/workspace", false, 1)
+            .unwrap();
+        assert_eq!(
+            store
+                .start_returned_work_on_delivery(task, stranger.id, DeliveredWord::Message)
+                .unwrap(),
+            DeliveryStart::Ineligible,
+            "only word to its own worker starts it"
+        );
+
+        let at = now(&store);
+        store
+            .send_task_message(
+                task,
+                crate::MessageEnd::queen(),
+                crate::MessageEnd::worker(worker),
+                "Granted. Go ahead.",
+                at,
+            )
+            .unwrap();
+        let claim = store.claim_task_messages(at).unwrap().remove(0);
+        assert!(
+            store
+                .finish_task_message(&claim, crate::TaskMessageResult::Delivered, at)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .start_returned_work_on_delivery(
+                    claim.message.task_id,
+                    claim.message.recipient_worker_id,
+                    DeliveredWord::Message,
+                )
+                .unwrap(),
+            DeliveryStart::Started(task)
+        );
+        assert_eq!(
+            latest_move_note(&store, task),
+            "Swarm started this when a message on it reached RCG Networks, who holds no other \
+             Active task. It had come back from a wait set while it was Active (ADR 0302)."
+        );
+
+        store
+            .transition_task_with_note(task, TaskState::Ready, "The router goes first.")
+            .unwrap();
+        assert_eq!(
+            store
+                .start_returned_work_on_delivery(task, worker, DeliveredWord::Message)
+                .unwrap(),
+            DeliveryStart::Ineligible,
+            "work its worker set aside stays where it put it"
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+
+        let unstarted = store
+            .create_task("Check the rotation", "/workspace")
+            .unwrap();
+        store
+            .transition_task(unstarted.id, TaskState::Ready)
+            .unwrap();
+        store.assign_task_to_worker(unstarted.id, worker).unwrap();
+        let recheck = now(&store) + 3_600;
+        block_until_recheck(&store, unstarted.id, recheck);
+        assert_eq!(
+            store.resume_cleared_waits(recheck).unwrap().resumed,
+            [unstarted.id]
+        );
+        assert_eq!(
+            store
+                .start_returned_work_on_delivery(unstarted.id, worker, DeliveredWord::Brief)
+                .unwrap(),
+            DeliveryStart::Ineligible,
+            "work nobody had started is handed out, not started (ADR 0282)"
+        );
+        assert_eq!(
+            store.get_task(unstarted.id).unwrap().state,
+            TaskState::Ready
         );
     }
 

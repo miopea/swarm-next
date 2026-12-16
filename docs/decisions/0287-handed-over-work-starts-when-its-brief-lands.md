@@ -13,6 +13,8 @@
     brief is delivered.
 - Amended by: ADR 0298. Work its worker blocked while Active starts again as
   it comes back from its wait.
+- Amended by: ADR 0302. A brief, or a message, also starts work that came
+  back to its worker while the worker was busy.
 
 ## Context
 

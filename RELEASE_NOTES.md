@@ -35,6 +35,10 @@ else the release carries.
   top, whenever it was filed. It used to list cards by when they were filed,
   with anything once time-sensitive first, so a card you had just answered
   could sit far down the list or not be in it at all.
+- Work that comes back from a wait while its worker is busy with something
+  else now starts Active once the worker is free and Swarm tells them about
+  it, through its brief or a message on it. It used to stay Ready while the
+  worker went on with it, so the board did not show what they were doing.
 
 ## 1.36.1
 

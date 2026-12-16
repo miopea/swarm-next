@@ -2533,12 +2533,13 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
              one answers the same question; verify at source with swarm_list_decisions."
         )
     };
-    // Swarm starts shared work it handed over as this brief lands (ADR 0287).
+    // Swarm starts shared work it handed over as this brief lands (ADR 0287),
+    // and work back from a wait set while it was Active (ADR 0302).
     // A worker told to go Active on pickup would otherwise try a move already
     // made, and read the refusal as something wrong. The lifecycle can refuse
     // Swarm's move and leave the task Ready, so the worker is told what to do
     // then too.
-    let started = if delivery.handed_over {
+    let started = if delivery.starts_on_delivery {
         " Swarm moves it to Active as this reaches you; if it still reads Ready, move it yourself."
     } else {
         ""
@@ -6024,7 +6025,7 @@ mod tests {
                     jira_issue_key: None,
                     operator_wait_answer: None,
                     set_aside: None,
-                    handed_over: false,
+                    starts_on_delivery: false,
                 };
                 let initial_cadence = task_dispatch_message(&dispatch).cadence;
                 for generation in [1, 2, i64::MAX] {
@@ -6151,7 +6152,7 @@ mod tests {
                     jira_issue_key: None,
                     operator_wait_answer: None,
                     set_aside: None,
-                    handed_over: false,
+                    starts_on_delivery: false,
                 }),
             ),
             (
