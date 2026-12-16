@@ -17,6 +17,15 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### Fixes
+
+- Needs you history now lists the card you answered or withdrew last at the
+  top, whenever it was filed. It used to list cards by when they were filed,
+  with anything once time-sensitive first, so a card you had just answered
+  could sit far down the list or not be in it at all.
+
 ## 1.36.1
 
 Merged work whose releasing worker is idle now reaches Queen after four hours
