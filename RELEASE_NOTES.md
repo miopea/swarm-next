@@ -28,6 +28,9 @@ else the release carries.
 - On a phone, the System panel now says which mode the Hive is in (At Hive,
   Reachable or Night Watch) and why, such as Manual override or the Night
   Watch schedule. The header shows the mode there only as a coloured dot.
+- The morning notice now lists every release being held back, with what it
+  waits for, how long it has waited and the reason it was given. A hold whose
+  reason no longer stands gets noticed instead of sitting until someone looks.
 
 ### Fixes
 
@@ -39,6 +42,12 @@ else the release carries.
   else now starts Active once the worker is free and Swarm tells them about
   it, through its brief or a message on it. It used to stay Ready while the
   worker went on with it, so the board did not show what they were doing.
+- A review Queen handed back to wait for other work now tells its worker when
+  that work is done. It used to sit until someone asked.
+- A worker that blocks work waiting on a task still open on the board, naming
+  it by its id as who it waits on, is now asked to link that task instead.
+  The work then comes back when that task completes, not at a recheck hours
+  later.
 
 ## 1.36.1
 

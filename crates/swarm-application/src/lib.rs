@@ -4679,6 +4679,7 @@ impl TaskService {
                 return self.refuse_a_wait_on_the_wrong_party(
                     &wait,
                     self.store.task_has_pending_decision(task_id)?,
+                    Some(task_id),
                 );
             }
             Ok(None) => {}
@@ -4699,11 +4700,13 @@ impl TaskService {
         Ok(())
     }
 
-    /// Refuses a wait that reaches nobody who can end it.
+    /// Refuses a wait that reaches nobody who can end it. `task_id` is the
+    /// task being blocked, when there is one yet.
     fn refuse_a_wait_on_the_wrong_party(
         &self,
         wait: &swarm_domain::TaskWait,
         decision_pending: bool,
+        task_id: Option<TaskId>,
     ) -> Result<(), ApplicationError> {
         // A decision named as an operator action reaches Needs you as a to-do
         // whose Done carries no answer. On a task whose decision is already
@@ -4729,6 +4732,20 @@ impl TaskService {
                 swarm_domain::TASK_WAIT_FORMAT
             )));
         }
+        // ⚠️ A RELEASE ON THE BOARD, WAITED ON AS AN OUTSIDER. Three built
+        // branches waited on another repository's production release with a
+        // Recheck at 12:00Z. The task carrying that release completed at
+        // 06:06Z, and they sat six more hours: nothing linked the two (ADR 0303).
+        // A wait that names the task by its id is told the link that works.
+        if wait.kind == swarm_domain::TaskWaitKind::Outside
+            && let Some((named, title)) = self.store.open_board_task_named(party, task_id)?
+        {
+            return Err(ApplicationError::TransitionNotPermitted(format!(
+                "Task {named} (\"{title}\") {}\n\n{}",
+                swarm_domain::BOARD_TASK_NAMED_AS_A_WAIT,
+                swarm_domain::TASK_WAIT_FORMAT
+            )));
+        }
         Ok(())
     }
 
@@ -4749,7 +4766,7 @@ impl TaskService {
                 wait: Some(wait), ..
             } = step
             {
-                self.refuse_a_wait_on_the_wrong_party(wait, false)?;
+                self.refuse_a_wait_on_the_wrong_party(wait, false, None)?;
             }
         }
         Ok(steps)
@@ -7276,6 +7293,85 @@ mod tests {
             )
             .unwrap();
         assert_eq!(blocked.next_move_owner, swarm_domain::NextMoveOwner::Queen);
+    }
+
+    /// ⚠️ A RELEASE ON THE BOARD IS NOT SOMEONE OFF IT (ADR 0303). Three
+    /// built branches waited on a production release as an outside party,
+    /// with a Recheck hours out, while the task carrying that release was on
+    /// the board. It completed, and they sat until the Recheck. A wait naming
+    /// an open task by its id is refused with the link that works, and the
+    /// link brings the work back when that task completes. Once it is done,
+    /// naming it is a citation, and so is naming the blocked task itself.
+    #[test]
+    fn a_wait_naming_an_open_task_on_the_board_is_refused_for_the_link() {
+        let (service, queen, worker) = setup();
+        let (task, principal) = worker_active_on(&service, &queen, &worker, "Ship branch B");
+        let release = service
+            .store
+            .create_task("Release the database upgrade", &worker.workspace)
+            .unwrap();
+        service
+            .store
+            .transition_task(release.id, TaskState::Ready)
+            .unwrap();
+        let at = unix_now();
+        let recheck = swarm_domain::format_rfc3339_seconds(at + 2 * 86_400);
+        let block = |note: &str, link: Option<BlockerLink>| {
+            service.transition_task_naming_blocker(
+                principal,
+                task,
+                TaskState::Blocked,
+                note,
+                link,
+                at,
+            )
+        };
+
+        let outside = format!(
+            "Waiting on: the {} production release\nNeeds: it is in production\n\
+             Recheck: {recheck}",
+            release.id
+        );
+        match block(&outside, None) {
+            Err(ApplicationError::TransitionNotPermitted(reason)) => {
+                assert!(reason.contains(&release.id.to_string()), "{reason}");
+                assert!(reason.contains("Release the database upgrade"), "{reason}");
+                assert!(reason.contains("prerequisite_id"), "{reason}");
+            }
+            other => panic!("a wait on an open board task must be refused, got {other:?}"),
+        }
+        assert_eq!(
+            service.store.get_task(task).unwrap().state,
+            TaskState::Active
+        );
+
+        let linked = block(
+            "Needs from it: the upgraded database in production",
+            Some(BlockerLink::Prerequisite(release.id)),
+        )
+        .unwrap();
+        assert_eq!(
+            linked.wait.map(|wait| wait.kind),
+            Some(swarm_domain::TaskWaitKind::Task)
+        );
+        for state in [TaskState::Active, TaskState::Review, TaskState::Completed] {
+            service.store.transition_task(release.id, state).unwrap();
+        }
+        assert_eq!(
+            service
+                .store
+                .resume_cleared_waits(unix_now())
+                .unwrap()
+                .resumed,
+            [task]
+        );
+
+        let citing = format!(
+            "Waiting on: Spectrum, as {} and {task} say\nNeeds: X4 back to Available\n\
+             Recheck: {recheck}",
+            release.id
+        );
+        block(&citing, None).unwrap();
     }
 
     /// Parks `task` on a decision that is PENDING at the moment it blocks.

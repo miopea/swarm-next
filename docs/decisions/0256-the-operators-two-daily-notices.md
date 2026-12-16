@@ -15,6 +15,8 @@
   answered, which Swarm answered no.
 - Amended by: ADR 0281. It also has the parked work that an answer of the
   operator's put back in the queue.
+- Amended by: ADR 0303. It also lists every release held, with what it waits
+  for, its age and its reason.
 
 ## Context
 
