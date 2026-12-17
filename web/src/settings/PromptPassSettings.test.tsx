@@ -6,35 +6,36 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const asks = { enabled: false, passed_in_7_days: 0 };
 
-/** ADR 0276: each kind has its own switch, off as a Hive starts. */
-test("turning one kind of prompt on leaves the other asking", async () => {
+/**
+ * ADR 0276: read-only commands have a switch, off as a Hive starts. Artifact
+ * reads have none since the 2026-12-17 amendment: they always ask.
+ */
+test("turning read-only commands on, with artifact reads always asking", async () => {
   const fetch = vi.fn().mockImplementation((_input: RequestInfo | URL, init?: RequestInit) => Promise.resolve(ok(
     init?.method === "PUT"
-      ? { artifact_reads: { enabled: true, passed_in_7_days: 1 }, read_only_commands: asks }
-      : { artifact_reads: asks, read_only_commands: asks },
+      ? { read_only_commands: { enabled: true, passed_in_7_days: 1 } }
+      : { read_only_commands: asks },
   )));
   vi.stubGlobal("fetch", fetch);
   render(<PromptPassSettings operatorToken="secret" />);
-  const artifacts = screen.getByRole("checkbox", { name: /Reading and listing artifacts/ });
   const commands = screen.getByRole("checkbox", { name: /Commands that only read/ });
-  await waitFor(() => expect(artifacts).toBeEnabled());
-  expect(artifacts).not.toBeChecked();
+  await waitFor(() => expect(commands).toBeEnabled());
+  expect(screen.getAllByRole("checkbox")).toHaveLength(1);
   expect(commands).not.toBeChecked();
-  expect(screen.getByText(/Publishing, changing or deleting one still asks you/)).toBeInTheDocument();
+  expect(screen.getByText(/Reading or listing an artifact always asks you/)).toBeInTheDocument();
   expect(screen.getByText(/answers no if nobody has in 30 minutes/)).toBeInTheDocument();
   expect(screen.queryByText(/in the last 7 days/)).not.toBeInTheDocument();
 
-  fireEvent.click(artifacts);
+  fireEvent.click(commands);
   expect(await screen.findByText("Swarm said yes once in the last 7 days, including any Claude then refused.")).toBeInTheDocument();
-  expect(artifacts).toBeChecked();
-  expect(commands).not.toBeChecked();
-  expect(String(fetch.mock.calls[1]?.[0])).toContain("/api/v1/runtime/prompt-passes/artifact_reads");
+  expect(commands).toBeChecked();
+  expect(String(fetch.mock.calls[1]?.[0])).toContain("/api/v1/runtime/prompt-passes/read_only_commands");
   expect(fetch.mock.calls[1]?.[1].body).toBe(JSON.stringify({ enabled: true }));
 });
 
 test("a failed save says so and the prompt still asks", async () => {
   vi.stubGlobal("fetch", vi.fn().mockImplementation((_input: RequestInfo | URL, init?: RequestInit) => Promise.resolve(
-    init?.method === "PUT" ? new Response("{}", { status: 401 }) : ok({ artifact_reads: asks, read_only_commands: asks }),
+    init?.method === "PUT" ? new Response("{}", { status: 401 }) : ok({ read_only_commands: asks }),
   )));
   render(<PromptPassSettings operatorToken="secret" />);
   const commands = screen.getByRole("checkbox", { name: /Commands that only read/ });

@@ -4,11 +4,6 @@ import { useVisiblePolling } from "../runtime/useVisiblePolling";
 
 const KINDS: readonly { kind: PromptPassKind; name: string; what: string }[] = [
   {
-    kind: "artifact_reads",
-    name: "Reading and listing artifacts",
-    what: "A worker opens and lists artifact pages without asking you. Some pages Claude opens only on your own yes, such as a public one from another organization: Swarm's yes is refused there, and the worker's next try asks you. Publishing, changing or deleting one still asks you.",
-  },
-  {
     kind: "read_only_commands",
     name: "Commands that only read",
     what: "Simple commands that list, show or search files. Claude's own check must say that one only reads. One that names a hidden file, a password or a key still asks you, and so does any with a wildcard. A search through a whole folder can still show what is in its hidden files.",
@@ -66,6 +61,7 @@ export default function PromptPassSettings({ operatorToken }: { operatorToken: s
         );
       })}
       <small className="prompt-pass-detail">Every other prompt asks you, and Swarm answers no if nobody has in 30 minutes. A question a worker asks you always waits for you, and so does a prompt to start a helper.</small>
+      <small className="prompt-pass-detail">Reading or listing an artifact always asks you. Claude takes only your own yes for some pages, such as a public one from another organization, and it refused every yes Swarm gave.</small>
       <small className="prompt-pass-detail">Turning one off holds from the next prompt. Workers that started before the latest worker engine update keep asking until they restart.</small>
       {error && <p role="alert">{error}</p>}
     </section>

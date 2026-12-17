@@ -15,9 +15,7 @@ const hears = ({ tool }, e) =>
 // One prompt, from the call to its end. `person` is what happens once the
 // dialog is open, `swarm` what the helper that tells Swarm answers, and
 // `switched` what the helper that asks whether it may pass does. With
-// `ignoresYes`, Claude takes no yes from a hook. With `refusesYes`, it takes
-// it, runs the tool, and the tool then refuses, as an artifact read does for
-// a page that needs the person's own yes. `granting` is what the grant
+// `ignoresYes`, Claude takes no yes from a hook. `granting` is what the grant
 // helper prints, `night` what the night watch helper answers, and `outcome`
 // what the tool answers once it runs.
 async function prompt({
@@ -31,7 +29,6 @@ async function prompt({
   swarm,
   switched = 'ask',
   ignoresYes = false,
-  refusesYes = false,
   granting = '',
   night = { exitCode: 0, stdout: '' },
   outcome = { result: 'ran' },
@@ -73,31 +70,15 @@ async function prompt({
     const asked = { hook_event_name: 'PermissionRequest', session_id: 's', tool_name: tool, tool_input }
     const settled = await say('classic.PermissionRequest', asked, async () => other)
     if (settled.decision?.behavior === 'deny') return { deny: 'by another hook' }
-    if (settled.decision?.behavior === 'allow' && refusesYes === 'answered') {
-      await run()
-      return { result: 'refused', text: ANSWERED_REFUSAL }
-    }
-    if (settled.decision?.behavior === 'allow' && refusesYes) {
-      await run()
-      return { isError: true, result: 'refused', text: 'Only the user can approve this read.' }
-    }
     if (settled.decision?.behavior === 'allow' && !ignoresYes) return run()
     return person({ run, pass })
   })
   return { answer, ran, timers: timers.map(({ ms, cancelled }) => ({ ms, cancelled })) }
 }
 
-// Claude's refusal of a hook's yes for a public artifact from outside the
-// organization, as it answers it: an ordinary result, not an error.
-const ANSWERED_REFUSAL =
-  'Artifact 0f: this turned out to be a public artifact from outside your organization, and ' +
-  "a PermissionRequest hook answered the permission prompt in the user's place; only the " +
-  "user's own approval allows this read — nothing was returned; do not retry it here."
 const never = new Promise(() => {})
 const recorded = async () => ({ exitCode: 0, stdout: 'Swarm answered no.\n' })
 const input = { tool: 'Artifact', action: 'read', url: 'https://private.example/a' }
-const outside = { tool: 'Artifact', action: 'read', url: 'https://outside.example/a' }
-const answered = { ...outside, url: 'https://outside.example/c' }
 const nobody = async ({ pass }) => {
   pass()
   return never
@@ -237,33 +218,29 @@ console.log(
       }),
     },
     switch: {
-      reads: await on(input),
-      lists: await on({ tool: 'Artifact', action: 'list' }),
       looks: await command('ls /srv/logs'),
-      is_off: await on(input, { switched: 'ask' }),
-      is_not_taken: await on(input, { ignoresYes: true, person: nobody }),
-      unsaid: await on(input, { isReadOnly: undefined }),
-      publishes: await on({ tool: 'Artifact', action: 'publish' }),
-      no_action: await on({ tool: 'Artifact' }),
-      saves_elsewhere: await on({ ...input, out_dir: '/srv/www' }),
-      other_tool: await on({ tool: 'ArtifactData', action: 'list' }),
+      is_off: await command('ls /srv/logs', { switched: 'ask' }),
+      is_not_taken: await command('ls /srv/logs', { ignoresYes: true, person: nobody }),
+      unsaid: await command('ls /srv/logs', { isReadOnly: undefined }),
       writes: await command('rm /srv/logs/a', { isReadOnly: undefined }),
       leaves_the_sandbox: await command('', {
         input: { tool: 'Bash', command: 'ls /srv/logs', dangerouslyDisableSandbox: true },
       }),
       a_rule_asks: await command('ls /srv/logs', { why: { rule: 'Bash(ls:*)' } }),
       a_setting_asks: await command('ls /etc', { why: { setting: 'permissions.x' } }),
-      a_hook_asks: await on(input, { why: { hook: 'PreToolUse' } }),
-      a_plugin_asks: await on(input, { why: { plugin: 'lab' } }),
+      a_hook_asks: await command('ls /srv/logs', { why: { hook: 'PreToolUse' } }),
+      a_plugin_asks: await command('ls /srv/logs', { why: { plugin: 'lab' } }),
       twins: await twins(),
-      // Last, as what it remembers lasts the session.
-      not_taken: await on(outside, { refusesYes: true }),
-      after_not_taken: await on(outside, { person: nobody }),
-      another_page: await on({ ...outside, url: 'https://outside.example/b' }),
-      answered_not_taken: await on(answered, { refusesYes: 'answered' }),
-      after_answered_not_taken: await on(answered, { person: nobody }),
-      command_fails: await command('ls /srv/none', { refusesYes: true }),
-      command_again: await command('ls /srv/none'),
+    },
+    // ADR 0276, amended 2026-12-17: with the switch on and Claude saying each
+    // only reads, no artifact prompt passes.
+    artifacts: {
+      reads: await on(input),
+      lists: await on({ tool: 'Artifact', action: 'list' }),
+      publishes: await on({ tool: 'Artifact', action: 'publish' }),
+      no_action: await on({ tool: 'Artifact' }),
+      saves_elsewhere: await on({ ...input, out_dir: '/srv/www' }),
+      other_tool: await on({ tool: 'ArtifactData', action: 'list' }),
     },
     card_runs: {
       ended: await card({ result: shell }),

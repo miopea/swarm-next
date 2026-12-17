@@ -17526,7 +17526,6 @@ mod tests {
         );
         let all = "/api/v1/runtime/prompt-passes";
         let asks = serde_json::json!({
-            "artifact_reads": { "enabled": false, "passed_in_7_days": 0 },
             "read_only_commands": { "enabled": false, "passed_in_7_days": 0 },
         });
         assert_eq!(
@@ -17540,7 +17539,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("PUT")
-                    .uri(format!("{all}/artifact_reads"))
+                    .uri(format!("{all}/read_only_commands"))
                     .header("host", "127.0.0.1:8420")
                     .header("content-type", "application/json")
                     .body(Body::from(turn_on.to_string()))
@@ -17557,17 +17556,25 @@ mod tests {
         let on = send_json(
             app.clone(),
             "PUT",
-            &format!("{all}/artifact_reads"),
+            &format!("{all}/read_only_commands"),
             turn_on.clone(),
         )
         .await;
         assert_eq!(on.status(), StatusCode::OK);
         let on = response_json(on).await;
-        assert_eq!(on["artifact_reads"]["enabled"], true);
-        assert_eq!(on["read_only_commands"]["enabled"], false, "only that one");
+        assert_eq!(on["read_only_commands"]["enabled"], true);
 
-        let unknown = send_json(app, "PUT", &format!("{all}/everything"), turn_on).await;
-        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+        // ADR 0276, amended 2026-12-17: artifact reads are no switch now.
+        for unknown in ["everything", "artifact_reads"] {
+            let answer = send_json(
+                app.clone(),
+                "PUT",
+                &format!("{all}/{unknown}"),
+                turn_on.clone(),
+            )
+            .await;
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{unknown}");
+        }
     }
 
     /// ⚠️ ADR 0146: a worker reading production for its own task unasked is off

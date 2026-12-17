@@ -183,9 +183,9 @@ const MERGE_UNCHECKED =
 const ANSWERED_NO = /^(?!(?:AskUserQuestion|ExitPlanMode|Agent|Task|Workflow|Monitor)$)/
 
 // The calls in flight, by id. `asked` is said when Claude's checks end in
-// asking, `over` when the call may run or has ended, and `passed` when Swarm
-// answered its prompt yes. `mayPass` is whether Claude asks by its own check
-// alone, for a call the operator may have chosen to let pass.
+// asking, and `over` when the call may run or has ended. `mayPass` is
+// whether Claude asks by its own check alone, for a call the operator may
+// have chosen to let pass.
 type Prompt = {
   tool: string
   input: unknown
@@ -193,20 +193,18 @@ type Prompt = {
   waits: () => boolean
   asked: (mayPass: boolean) => void
   over: () => void
-  passed: () => void
 }
 const prompts = new Map<string, Prompt>()
 
-// The prompts the operator can let pass (ADR 0276), by what each would do.
-// Reading or listing an artifact, unless it saves a copy where the worker
-// says. And a plain command that names nothing private: Claude says whether a
-// call only reads, which says nothing about what it would show.
+// The prompts the operator can let pass (ADR 0276), by what each would do: a
+// plain command that names nothing private. Claude says whether a call only
+// reads, which says nothing about what it would show. An artifact read is not
+// one: Claude refused every yes Swarm gave for one, so it waits for a person.
 //
 // No list of private names finds one that is not spelled out: a wildcard, a
 // bracket or a substitution stands in for part of it, in quotes or not, and a
 // program such as xargs, awk or sed can make it up. So a command passes only
 // in these characters and with these programs, and every other one asks.
-const ARTIFACT_READ = /^(?:read|list)$/
 const PLAIN = /^[\w \t./:=,@%+#^~|;&<>'"-]+$/
 const SHOWS =
   /^(?:basename|cat|cd|cmp|cut|date|df|diff|dirname|du|echo|[ef]?grep|file|find|head|jq|ls|md5sum|nl|pwd|readlink|realpath|rg|sha256sum|sort|stat|tac|tail|tr|tree|true|uniq|wc|which)(?:\s|$)/
@@ -232,13 +230,6 @@ const isPlain = (command: string): boolean => {
 }
 const canPass = (tool: string, input: unknown): boolean => {
   const call = (input ?? {}) as Record<string, unknown>
-  if (tool === 'Artifact') {
-    return (
-      typeof call.action === 'string' &&
-      ARTIFACT_READ.test(call.action) &&
-      call.out_dir === undefined
-    )
-  }
   return (
     tool === 'Bash' &&
     typeof call.command === 'string' &&
@@ -246,49 +237,11 @@ const canPass = (tool: string, input: unknown): boolean => {
     isPlain(call.command)
   )
 }
-// The same call, as far as a dialog says which one it is about.
-const isSameCall = (tool: string, one: unknown, other: unknown): boolean => {
-  const field = tool === 'Bash' ? 'command' : 'action'
-  const of = (input: unknown): unknown => (input as Record<string, unknown> | null)?.[field]
+// The same command, as far as a dialog says which one it is about.
+const isSameCall = (one: unknown, other: unknown): boolean => {
+  const of = (input: unknown): unknown => (input as Record<string, unknown> | null)?.command
   return of(one) === of(other)
 }
-
-// The artifact reads Swarm answered yes that then did not go through. Claude
-// takes only the person's own yes for some pages, such as a public one from
-// outside the organization the session is signed in to, and finds that out
-// only once it has looked (ADR 0276). So the same read next time goes to the
-// operator as any prompt does. A read that failed for another reason asks
-// them too, which costs one prompt. Commands are left out: one that only
-// reads fails whenever it finds nothing.
-const MAX_NOT_TAKEN = 32
-const notTaken = new Set<string>()
-const readOf = (input: unknown): string => {
-  const call = (input ?? {}) as Record<string, unknown>
-  return JSON.stringify([call.action, call.url])
-}
-const remember = (read: string): void => {
-  notTaken.delete(read)
-  notTaken.add(read)
-  for (const oldest of notTaken) {
-    if (notTaken.size <= MAX_NOT_TAKEN) break
-    notTaken.delete(oldest)
-  }
-}
-const NOT_TAKEN =
-  '[Swarm] The operator lets artifact reads pass, and Swarm answered this prompt yes, but ' +
-  'the read did not go through. If Claude says above that only the operator\'s own approval ' +
-  'allows it, ask for it once more: this time the prompt goes to the operator, and Swarm ' +
-  `answers it no after ${Math.round(PROMPT_WAIT_SECONDS / 60)} minutes if nobody does. ` +
-  'Claude\'s words assume Swarm would answer again; for this page it will not. Do not look ' +
-  'for another way to read it.'
-
-// Claude's words when it will not take a hook's yes for a read. It says so in
-// an ordinary answer, not as an error, so the words are what show it.
-const ONLY_A_PERSON =
-  /only the user's own approval|answered the permission prompt in the user's place/i
-// Whether a read Swarm answered yes came back without the page.
-const wasNotTaken = (out: { deny?: string; isError?: true; text?: string }): boolean =>
-  out.deny !== undefined || out.isError === true || ONLY_A_PERSON.test(out.text ?? '')
 
 // What the worker reads when Swarm could not be told. Otherwise Swarm's own
 // words come back, with the task they are on.
@@ -344,8 +297,6 @@ export const register: Register = on => {
     const action = actionOf(e)
     let timer: { cancel: () => void } | undefined
     let isOver = false
-    let wasPassed = false
-    let saidNo = false
     const over = (): void => {
       isOver = true
       timer?.cancel()
@@ -362,27 +313,15 @@ export const register: Register = on => {
           timer = $.clock.after(PROMPT_WAIT_SECONDS * 1000, async () => {
             const deny = await nobodyAnswered($, e.tool, action)
             // Answered while Swarm was being told: that answer stands.
-            if (!isOver) {
-              saidNo = true
-              resolve({ deny })
-            }
+            if (!isOver) resolve({ deny })
           })
         },
         over,
-        passed: () => {
-          wasPassed = true
-        },
       }
       prompts.set(id, prompt)
     })
     try {
-      const out = await Promise.race([next(e), unanswered])
-      // Only Claude's own answer after Swarm's yes, not Swarm's timed no.
-      if (!wasPassed || saidNo || e.tool !== 'Artifact' || !wasNotTaken(out)) {
-        return out
-      }
-      remember(readOf(e))
-      return { deny: `${out.deny ?? out.text ?? ''}\n\n${NOT_TAKEN}`.trim() }
+      return await Promise.race([next(e), unanswered])
     } finally {
       over()
       prompts.delete(id)
@@ -423,7 +362,6 @@ export const register: Register = on => {
   // adds when Swarm answers it, and only for a prompt that is being waited on.
   // A prompt the operator lets pass is then answered yes. If Claude does not
   // take that yes, the dialog stands and the wait goes on as for any other.
-  // An artifact read whose yes did not go through asks a person next time.
   on('classic.PermissionRequest', async ($, e, next) => {
     const answer = await next(e)
     const waiting = [...prompts.values()].filter(
@@ -444,15 +382,13 @@ export const register: Register = on => {
       })
       // The dialog does not say which call it is about. Where two would do the
       // same, both have to be ones that may pass.
-      const same = waiting.filter(prompt => isSameCall(e.tool_name, prompt.input, e.tool_input))
+      const same = waiting.filter(prompt => isSameCall(prompt.input, e.tool_input))
       if (
         same.length > 0 &&
         same.every(prompt => prompt.mayPass) &&
         canPass(e.tool_name, e.tool_input) &&
-        !(e.tool_name === 'Artifact' && notTaken.has(readOf(e.tool_input))) &&
         (await letPass($, e.tool_name, actionOf(e.tool_input)))
       ) {
-        same.forEach(prompt => prompt.passed())
         return { ...answer, decision: { behavior: 'allow' } }
       }
     }

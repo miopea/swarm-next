@@ -17,6 +17,16 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### Fixes
+
+- A worker reading or listing an artifact now asks you at once. Swarm no
+  longer answers those prompts yes: Claude refused every yes it gave, so each
+  one only made you wait for a refused try first. Settings drops the switch for
+  artifact reads, and one you had turned on counts for nothing. Read-only
+  commands keep their switch.
+
 ## 1.37.0
 
 Workers stop sitting still with work in hand. A busy worker hears Queen after

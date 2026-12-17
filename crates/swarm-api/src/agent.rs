@@ -22565,7 +22565,7 @@ prefix"
     /// prompt passes only while the operator's switch for its kind is on.
     #[tokio::test]
     async fn a_prompt_passes_through_the_route_only_while_its_switch_is_on() {
-        use swarm_domain::PromptPassKind::{ArtifactReads, ReadOnlyCommands};
+        use swarm_domain::PromptPassKind::ReadOnlyCommands;
         let (bridge, store, _queen_id, worker_id, directory) = setup();
         let token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
         let app = crate::router(
@@ -22595,27 +22595,31 @@ prefix"
             response_json(answer).await["passes"].as_bool().unwrap()
         };
 
-        let unknown = ask(None, prompt("Artifact (read)")).await.unwrap();
+        let unknown = ask(None, prompt("Bash")).await.unwrap();
         assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
         let unread = ask(Some(&token), "not json".into()).await.unwrap();
         assert_eq!(unread.status(), StatusCode::BAD_REQUEST);
 
-        store.set_prompt_pass(ArtifactReads, true, 10).unwrap();
+        store.set_prompt_pass(ReadOnlyCommands, true, 10).unwrap();
         assert!(
-            !passes("Artifact (read)").await,
+            !passes("Bash").await,
             "a worker with no session has no prompt open"
         );
         store
             .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
             .unwrap();
-        assert!(passes("Artifact (read)").await);
-        for asks in ["Bash", "Artifact (publish)", "AskUserQuestion"] {
+        assert!(passes("Bash").await);
+        // ADR 0276, amended 2026-12-17: an artifact read waits for a person.
+        for asks in [
+            "Artifact (read)",
+            "Artifact (list)",
+            "Artifact (publish)",
+            "AskUserQuestion",
+        ] {
             assert!(!passes(asks).await, "{asks}");
         }
-        store.set_prompt_pass(ReadOnlyCommands, true, 11).unwrap();
-        assert!(passes("Bash").await);
-        store.set_prompt_pass(ArtifactReads, false, 12).unwrap();
-        assert!(!passes("Artifact (list)").await);
+        store.set_prompt_pass(ReadOnlyCommands, false, 12).unwrap();
+        assert!(!passes("Bash").await);
     }
 
     /// The worker's own card on `task`, titled "Who claims the test item?".

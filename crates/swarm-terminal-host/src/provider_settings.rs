@@ -820,10 +820,9 @@ console.log(JSON.stringify(results))
                 .map(|ran| ran["helper"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            helpers("allowed"),
-            ["provider-turn", "provider-prompt-pass"]
-        );
+        // An artifact read is never offered for a yes (ADR 0276, amended
+        // 2026-12-17), so Swarm is told the dialog opened and nothing else.
+        assert_eq!(helpers("allowed"), ["provider-turn"]);
         assert_eq!(helpers("refused"), ["provider-turn"]);
         assert!(
             helpers("other_hook").is_empty(),
@@ -886,23 +885,12 @@ console.log(JSON.stringify(results))
     fn the_grant_mod_answers_yes_only_where_the_operator_switched_it_on() {
         let ends = prompts_through_the_grant_mod();
         let ways = &ends["switch"];
-        for passes in ["reads", "lists", "looks"] {
-            let way = &ways[passes];
-            assert_eq!(way["answer"], json!({"result": "ran"}), "{passes}");
-            assert_eq!(way["timers"][0]["cancelled"], true, "{passes}");
-        }
-        // What it asks to see or run stays with the worker.
-        for (passes, sent) in [
-            ("reads", json!({"tool": "Artifact", "action": "read"})),
-            ("looks", json!({"tool": "Bash"})),
-        ] {
-            let asked = json!({"helper": "provider-prompt-pass", "input": sent});
-            assert_eq!(
-                ways[passes]["ran"].as_array().unwrap().last(),
-                Some(&asked),
-                "{passes}"
-            );
-        }
+        let looks = &ways["looks"];
+        assert_eq!(looks["answer"], json!({"result": "ran"}));
+        assert_eq!(looks["timers"][0]["cancelled"], true);
+        // What it asks to run stays with the worker.
+        let asked = json!({"helper": "provider-prompt-pass", "input": {"tool": "Bash"}});
+        assert_eq!(looks["ran"].as_array().unwrap().last(), Some(&asked));
 
         assert_eq!(ways["is_off"]["answer"], json!({"deny": "by the person"}));
         assert_eq!(
@@ -911,59 +899,29 @@ console.log(JSON.stringify(results))
         );
     }
 
-    /// ADR 0276, amended: Claude takes only the person's own yes for some
-    /// artifact reads, and says so once it has looked. Such a read is not
-    /// answered yes again: the next prompt for it waits for the operator and
-    /// Swarm is not asked about it. Another page still passes.
+    /// ADR 0276, amended 2026-12-17: Claude refused every yes Swarm gave for
+    /// an artifact read, so no artifact prompt is answered yes, even with a
+    /// switch on and Claude saying it only reads. It waits for the person,
+    /// and Swarm is not asked whether it may pass.
     #[test]
-    fn the_grant_mod_asks_the_operator_next_time_for_a_read_whose_yes_did_not_go_through() {
+    fn the_grant_mod_leaves_every_artifact_prompt_to_a_person() {
         let ends = prompts_through_the_grant_mod();
-        let ways = &ends["switch"];
-        let said = ways["not_taken"]["answer"]["deny"].as_str().unwrap();
-        assert!(
-            said.starts_with("Only the user can approve this read."),
-            "{said}"
-        );
-        let minutes = swarm_engine_types::PROMPT_WAITS_FOR_A_PERSON_SECONDS / 60;
-        assert!(
-            said.contains(&format!(
-                "the prompt goes to the operator, and Swarm answers it no after {minutes} minutes"
-            )),
-            "{said}"
-        );
-        let again = &ways["after_not_taken"];
-        assert_eq!(again["answer"], json!({"deny": "Swarm answered no."}));
-        let helpers: Vec<&str> = again["ran"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|ran| ran["helper"].as_str().unwrap())
-            .collect();
-        assert_eq!(helpers, ["provider-turn", "provider-unanswered"]);
-        assert_eq!(ways["another_page"]["answer"], json!({"result": "ran"}));
-        // Claude answers this refusal without calling it an error, and the
-        // read is not taken all the same: the next prompt waits for the
-        // operator.
-        let said = ways["answered_not_taken"]["answer"]["deny"]
-            .as_str()
-            .unwrap();
-        assert!(said.contains("only the user's own approval"), "{said}");
-        assert!(
-            said.contains("Claude's words assume Swarm would answer again"),
-            "{said}"
-        );
-        let again = &ways["after_answered_not_taken"];
-        assert_eq!(again["answer"], json!({"deny": "Swarm answered no."}));
-        let helpers: Vec<&str> = again["ran"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|ran| ran["helper"].as_str().unwrap())
-            .collect();
-        assert_eq!(helpers, ["provider-turn", "provider-unanswered"]);
-        // A command that only reads fails whenever it finds nothing.
-        assert_eq!(ways["command_fails"]["answer"]["deny"], json!(null));
-        assert_eq!(ways["command_again"]["answer"], json!({"result": "ran"}));
+        let ways = ends["artifacts"].as_object().unwrap();
+        assert_eq!(ways.len(), 6);
+        for (way, way_ended) in ways {
+            assert_eq!(
+                way_ended["answer"],
+                json!({"deny": "by the person"}),
+                "{way}"
+            );
+            let helpers = way_ended["ran"].as_array().unwrap();
+            assert!(
+                helpers
+                    .iter()
+                    .all(|ran| ran["helper"] != "provider-prompt-pass"),
+                "{way}"
+            );
+        }
     }
 
     /// ADR 0276: of the commands that only read, a plain one passes. One that
@@ -1058,10 +1016,6 @@ console.log(JSON.stringify(results))
         let ends = prompts_through_the_grant_mod();
         for way in [
             "unsaid",
-            "publishes",
-            "no_action",
-            "saves_elsewhere",
-            "other_tool",
             "writes",
             "leaves_the_sandbox",
             "a_rule_asks",

@@ -65,7 +65,7 @@ mod tests {
     #[tokio::test]
     async fn only_swarms_plain_yes_lets_a_prompt_pass() {
         let directory = tempfile::tempdir().unwrap();
-        let reading = json!({"tool": "Artifact", "action": "read"}).to_string();
+        let reading = json!({"tool": "Bash"}).to_string();
         for (status, body, passes) in [
             ("200 OK", r#"{"passes":true}"#, Ok(true)),
             ("200 OK", r#"{"passes":false}"#, Ok(false)),
@@ -84,7 +84,7 @@ mod tests {
             assert!(request.starts_with("POST /mcp/prompt-pass "), "{request}");
             let (_, sent) = request.split_once("\r\n\r\n").unwrap();
             let sent: Value = serde_json::from_str(sent).unwrap();
-            assert_eq!(sent["tool"], "Artifact (read)");
+            assert_eq!(sent["tool"], "Bash");
             assert!(
                 sent["id"]
                     .as_str()
@@ -100,6 +100,9 @@ mod tests {
     async fn any_other_prompt_asks_without_asking_swarm() {
         let nowhere = Path::new("/nonexistent/worker.json");
         for input in [
+            // ADR 0276, amended 2026-12-17: an artifact read waits for a person.
+            json!({"tool": "Artifact", "action": "read"}),
+            json!({"tool": "Artifact", "action": "list"}),
             json!({"tool": "Artifact", "action": "publish"}),
             json!({"tool": "Artifact"}),
             json!({"tool": "Write"}),
