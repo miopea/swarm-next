@@ -34,6 +34,11 @@ else the release carries.
   hers (by day), each of her reviews names it and says when it goes to your
   Needs you. Only moving a review restarts her clock now: a message or a
   note on it no longer keeps it off your list.
+- A worker that sits idle while it holds an Active task, or merged work
+  waiting for its release, is nudged after five minutes. The nudge tells it
+  to go on, or to name what the work waits on. It comes once until the work
+  moves, and never while a message, a card of its own or a command is still
+  on its way.
 
 ### Fixes
 

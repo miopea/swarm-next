@@ -210,27 +210,41 @@ macro_rules! releaser_has_nothing_active {
         concat!(
             "NOT EXISTS(SELECT 1 FROM tasks busy
                 WHERE busy.state = 'active' AND busy.removed_at IS NULL
-                  AND busy.assigned_worker_id = (
-                      SELECT CASE WHEN ",
-            $crate::spare_workers::spare!("chosen"),
-            " THEN ",
-            $crate::spare_workers::main_of!("chosen"),
-            " ELSE chosen.id END
-                      FROM worker_profiles chosen
-                      WHERE chosen.id = COALESCE(
-                          (SELECT named.worker_id FROM task_releasers named
-                           JOIN worker_profiles named_worker
-                             ON named_worker.id = named.worker_id
-                            AND named_worker.archived_at IS NULL
-                           WHERE named.task_id = ",
-            $task,
-            ".id), ",
-            $task,
-            ".assigned_worker_id)))"
+                  AND busy.assigned_worker_id = ",
+            $crate::release_waits::releaser_of!($task),
+            ")"
         )
     };
 }
 pub(crate) use releaser_has_nothing_active;
+
+/// Who releases the Awaiting Release task aliased `$task`, as Swarm's reminder
+/// picks them (ADR 0252): the worker Queen named, else its assignee, with a
+/// spare worker's repository's main worker in its place. NULL for a task
+/// nobody releases.
+macro_rules! releaser_of {
+    ($task:literal) => {
+        concat!(
+            "(SELECT CASE WHEN ",
+            $crate::spare_workers::spare!("chosen"),
+            " THEN ",
+            $crate::spare_workers::main_of!("chosen"),
+            " ELSE chosen.id END
+              FROM worker_profiles chosen
+              WHERE chosen.id = COALESCE(
+                  (SELECT named.worker_id FROM task_releasers named
+                   JOIN worker_profiles named_worker
+                     ON named_worker.id = named.worker_id
+                    AND named_worker.archived_at IS NULL
+                   WHERE named.task_id = ",
+            $task,
+            ".id), ",
+            $task,
+            ".assigned_worker_id))"
+        )
+    };
+}
+pub(crate) use releaser_of;
 
 /// Whether Queen holds the task aliased `$task` herself: her review receipt on
 /// it, an operator deferral or an external condition, recorded in the state it

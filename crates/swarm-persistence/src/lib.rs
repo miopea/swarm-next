@@ -104,10 +104,12 @@ pub use release_holds::{EndedReleaseHolds, Parking, ReleaseHold};
 mod command_runs;
 pub use command_runs::{COMMAND_RUN_WINDOW_SECONDS, CommandRun, OpenCommandRun};
 mod release_waits;
+mod resting_nudges;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
     ReleaseWaitCard, ReleaseWaitDeployment, ReleaseWaitMerge, ReleaseWaitRead,
 };
+pub use resting_nudges::{HeldWork, RestingHolder, RestingNudge};
 mod set_aside;
 mod settings_restart;
 mod task_reads;
@@ -723,7 +725,9 @@ const WORKER_SLEEPS_SCHEMA_MARKER: i64 = 270;
 const RELEASE_CARD_HOLDS_SCHEMA_MARKER: i64 = 271;
 /// What the engine holds for a busy worker's next tool batch (ADR 0305).
 const TURN_CONTEXT_HOLDS_SCHEMA_MARKER: i64 = 272;
-const CURRENT_SCHEMA_VERSION: i64 = TURN_CONTEXT_HOLDS_SCHEMA_MARKER;
+/// The latest nudge each resting worker holding work was sent (ADR 0308).
+const RESTING_NUDGES_SCHEMA_MARKER: i64 = 273;
+const CURRENT_SCHEMA_VERSION: i64 = RESTING_NUDGES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -5952,6 +5956,10 @@ fn migrate_daily_notice_schema_steps(
             transaction,
             TURN_CONTEXT_HOLDS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < RESTING_NUDGES_SCHEMA_MARKER {
+        // Empty: no resting worker was nudged before this step.
+        crate::resting_nudges::migrate_resting_nudges(transaction, RESTING_NUDGES_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13041,6 +13049,14 @@ mod tests {
                        ALTER TABLE task_message_deliveries DROP COLUMN handed_over_at;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'turn_context_holds')",
+        },
+        // The latest nudge each resting worker holding work was sent (ADR 0308).
+        SchemaStep {
+            table: "resting_nudges",
+            artifact: "",
+            undo_sql: "DROP TABLE resting_nudges;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'resting_nudges')",
         },
     ];
 

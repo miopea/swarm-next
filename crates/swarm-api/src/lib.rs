@@ -86,6 +86,7 @@ mod queen_run_history;
 mod release;
 mod released_tasks;
 mod reload_backup;
+mod resting_nudge;
 mod runtime;
 mod runtime_storage;
 mod session_history;
@@ -2675,6 +2676,9 @@ impl AppState {
         self.observe_workers_that_cannot_start(store);
         self.observe_workers_owed_a_delivery(store).await;
         self.observe_stale_owned_work(store).await;
+        // After the alarms, so a worker they already raise is read as it
+        // stands now (ADR 0308).
+        self.nudge_resting_holders(store).await;
         let admission = runtime::coordinator_start_admission(self).await;
         self.coordinator_start_admission
             .store(admission.code(), Ordering::Relaxed);
