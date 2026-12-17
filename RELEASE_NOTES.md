@@ -17,7 +17,25 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.37.0
+
+Workers stop sitting still with work in hand. A busy worker hears Queen after
+its current tool calls, and a correction to its task reaches it at once. One
+that rests while it holds work is nudged after five minutes. During night
+watch, its question goes to a card instead of waiting all night in its
+terminal. Review now holds only the reviews Queen owes.
+
+This release brings a new worker engine build, on engine protocol 20. Install
+it with `swarm-package update`: the app moves and running workers keep
+running, because the app still drives the engine you have. The new engine
+applies by itself once every worker is resting, or from Settings with Apply
+worker engine update, which restarts each worker once. Changes marked as
+waiting for it take effect then.
+
+This release has three database updates, and the backup before the update is
+automatic. They add the text held for a busy worker's next tool calls
+(schema 272), the nudges sent to resting workers (schema 273) and the
+corrections relayed to workers (schema 274).
 
 ### New features
 
