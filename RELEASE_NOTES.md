@@ -39,6 +39,10 @@ else the release carries.
   to go on, or to name what the work waits on. It comes once until the work
   moves, and never while a message, a card of its own or a command is still
   on its way.
+- When Queen, or anyone other than the worker, corrects the facts of a task
+  that worker is working on, the worker is sent the correction. It arrives
+  after the worker's next tool calls, instead of waiting until the worker next
+  lists its tasks, which could be after it had handed the work in.
 
 ### Fixes
 

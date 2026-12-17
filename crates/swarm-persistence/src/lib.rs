@@ -103,6 +103,7 @@ pub use release_card_holds::{CROWDED_HOLD_TASKS, CrowdedReleaseHold};
 pub use release_holds::{EndedReleaseHolds, Parking, ReleaseHold};
 mod command_runs;
 pub use command_runs::{COMMAND_RUN_WINDOW_SECONDS, CommandRun, OpenCommandRun};
+mod amendment_relays;
 mod release_waits;
 mod resting_nudges;
 pub use release_waits::{
@@ -727,7 +728,9 @@ const RELEASE_CARD_HOLDS_SCHEMA_MARKER: i64 = 271;
 const TURN_CONTEXT_HOLDS_SCHEMA_MARKER: i64 = 272;
 /// The latest nudge each resting worker holding work was sent (ADR 0308).
 const RESTING_NUDGES_SCHEMA_MARKER: i64 = 273;
-const CURRENT_SCHEMA_VERSION: i64 = RESTING_NUDGES_SCHEMA_MARKER;
+/// Which message carried an amendment to the worker holding its task (ADR 0309).
+const AMENDMENT_RELAYS_SCHEMA_MARKER: i64 = 274;
+const CURRENT_SCHEMA_VERSION: i64 = AMENDMENT_RELAYS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -2448,6 +2451,17 @@ impl TaskStore {
             "INSERT INTO task_activity (task_id, kind, note, occurred_at, actor_kind, actor_id)
              VALUES (?1, 'amended', ?2, ?3, 'worker', ?4)",
             params![id.to_string(), body, created_at, author.to_string()],
+        )?;
+        // The worker holding it Active would otherwise read it only when it
+        // next lists its tasks (ADR 0309).
+        Self::relay_amendment(
+            &transaction,
+            id,
+            author,
+            &author_name,
+            &amendment_id,
+            body,
+            created_at,
         )?;
         insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
         transaction.commit()?;
@@ -5960,6 +5974,13 @@ fn migrate_daily_notice_schema_steps(
     if schema_version < RESTING_NUDGES_SCHEMA_MARKER {
         // Empty: no resting worker was nudged before this step.
         crate::resting_nudges::migrate_resting_nudges(transaction, RESTING_NUDGES_SCHEMA_MARKER)?;
+    }
+    if schema_version < AMENDMENT_RELAYS_SCHEMA_MARKER {
+        // Empty: no amendment was sent to a worker before this step.
+        crate::amendment_relays::migrate_amendment_relays(
+            transaction,
+            AMENDMENT_RELAYS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -13057,6 +13078,14 @@ mod tests {
             undo_sql: "DROP TABLE resting_nudges;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'resting_nudges')",
+        },
+        // Which message carried an amendment to its task's worker (ADR 0309).
+        SchemaStep {
+            table: "task_amendment_relays",
+            artifact: "",
+            undo_sql: "DROP TABLE task_amendment_relays;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'task_amendment_relays')",
         },
     ];
 
