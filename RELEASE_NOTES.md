@@ -60,6 +60,11 @@ else the release carries.
   runs list when its command ends, not at that worker's next rest. Peers
   waiting to run their own write no longer read a finished release or swap
   as still running for an hour. (after the worker engine update)
+- During night watch a worker's question no longer waits all night in its
+  terminal. Swarm turns it away before it opens, and the worker asks it on a
+  card instead. Its task waits Blocked on that card while it takes its next
+  task, and comes back by itself when you answer in Needs you. By day nothing
+  changes. (after the worker engine update)
 
 ## 1.36.2
 

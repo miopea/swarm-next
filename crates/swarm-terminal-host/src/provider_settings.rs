@@ -832,9 +832,51 @@ console.log(JSON.stringify(results))
 
         for unasked in ["never_asked", "question"] {
             assert_eq!(ends[unasked]["timers"], json!([]), "{unasked}");
-            assert!(helpers(unasked).is_empty(), "{unasked}");
         }
+        assert!(helpers("never_asked").is_empty());
+        // A question is never answered no (ADR 0275); Swarm is asked only
+        // whether night watch refuses it (ADR 0310).
+        assert_eq!(helpers("question"), ["provider-night-question"]);
         assert_eq!(ends["question"]["answer"], json!({"result": "answered"}));
+    }
+
+    /// ADR 0310: a question Swarm refuses for night watch never opens, and
+    /// the worker reads Swarm's words. One it says nothing of, or cannot
+    /// answer about, opens for a person as before. No other tool is asked
+    /// about.
+    #[test]
+    fn the_grant_mod_refuses_a_question_only_on_swarms_night_words() {
+        let ends = prompts_through_the_grant_mod();
+        let ways = &ends["night"];
+        let helpers = |way: &str| -> Vec<String> {
+            ways[way]["ran"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|ran| ran["helper"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ways["refused"]["answer"],
+            json!({"deny": "[Swarm] Night watch is on."})
+        );
+        assert_eq!(helpers("refused"), ["provider-night-question"]);
+        for asks in ["failed", "blank"] {
+            assert_eq!(
+                ways[asks]["answer"],
+                json!({"result": "answered"}),
+                "{asks}"
+            );
+        }
+        assert_eq!(
+            ways["another_tool"]["answer"],
+            json!({"deny": "by the person"})
+        );
+        assert!(
+            !helpers("another_tool").contains(&"provider-night-question".to_owned()),
+            "{:?}",
+            helpers("another_tool")
+        );
     }
 
     /// ADR 0276: with the switch on, a prompt of a kind the operator chose is

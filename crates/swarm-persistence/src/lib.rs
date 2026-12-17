@@ -111,6 +111,8 @@ pub use release_waits::{
     ReleaseWaitCard, ReleaseWaitDeployment, ReleaseWaitMerge, ReleaseWaitRead,
 };
 pub use resting_nudges::{HeldWork, RestingHolder, RestingNudge};
+mod night_questions;
+pub use night_questions::NightQuestion;
 mod set_aside;
 mod settings_restart;
 mod task_reads;

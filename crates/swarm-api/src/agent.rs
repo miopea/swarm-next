@@ -854,6 +854,69 @@ impl AgentBridge {
             }
         }
     }
+
+    /// Says whether night watch refuses this worker's question in its
+    /// terminal, with the words it reads if so (ADR 0310). A null note lets
+    /// the question ask, and so does every failure here: the mod asks only on
+    /// Swarm's own word.
+    pub fn answer_night_question(&self, headers: &HeaderMap) -> Response {
+        let principal = match self.authenticate(headers) {
+            Ok(principal) => principal,
+            Err(AgentBridgeError::Unauthorized) => return StatusCode::UNAUTHORIZED.into_response(),
+            Err(error) => {
+                tracing::error!(message = %error, "night question authentication failed");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        match self.tasks.night_question(principal, now_seconds()) {
+            Ok(refusal) => {
+                if let Some(refusal) = &refusal {
+                    tracing::info!(
+                        worker_id = %principal.worker_id,
+                        blocked = refusal.blocked,
+                        "night watch refused a worker's question in its terminal"
+                    );
+                    self.changed.notify_waiters();
+                }
+                axum::Json(json!({ "note": refusal.as_ref().map(night_question_note) }))
+                    .into_response()
+            }
+            Err(error) => {
+                tracing::error!(message = %error, "a night question could not be answered");
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
+    }
+}
+
+/// What a worker reads when night watch refuses its question in its terminal
+/// (ADR 0310). It is never an answer: the question goes to a card.
+fn night_question_note(refusal: &swarm_application::NightQuestionRefusal) -> String {
+    let night = &refusal.night;
+    let next = match (night.task, &night.card) {
+        (Some(task), Some((card, title))) if refusal.blocked => format!(
+            "It is already on your card {card}, \"{title}\". Swarm moved your task {task} to \
+             Blocked on that card, and it comes back to you by itself when the card is answered. \
+             Take your next task meanwhile."
+        ),
+        (Some(task), _) => format!(
+            "Ask it on a card with swarm_request_decision for your task {task}, without \
+             keep_working: filing it moves the task to Blocked on the card, and the task comes \
+             back to you by itself when the card is answered. Then take your next task."
+        ),
+        (None, _) => "Ask it on a card with swarm_request_decision, and go on with what you can \
+                      do without the answer."
+            .to_owned(),
+    };
+    let until = night
+        .ends
+        .as_ref()
+        .map_or_else(String::new, |ends| format!(" until {ends}"));
+    format!(
+        "[Swarm] Night watch is on{until}, and nobody answers a question in a terminal at \
+         night, so Swarm did not open this one. It is not answered, and the operator has not \
+         refused anything. {next} Do not ask it here again tonight."
+    )
 }
 
 /// What a worker reads with the no Swarm gives a prompt nobody answered (ADR
@@ -22553,6 +22616,146 @@ prefix"
         assert!(passes("Bash").await);
         store.set_prompt_pass(ArtifactReads, false, 12).unwrap();
         assert!(!passes("Artifact (list)").await);
+    }
+
+    /// The worker's own card on `task`, titled "Who claims the test item?".
+    fn own_card_on(
+        store: &swarm_persistence::TaskStore,
+        worker: WorkerId,
+        task: TaskId,
+    ) -> swarm_domain::DecisionRequestId {
+        let actions = vec!["The operator".to_owned(), "A test account".to_owned()];
+        store
+            .create_decision_request(&swarm_persistence::NewDecisionRequest {
+                requesting_worker_id: worker,
+                task_id: Some(task),
+                kind: swarm_domain::DecisionRequestKind::Approval,
+                urgency: swarm_domain::DecisionUrgency::Normal,
+                title: "Who claims the test item?",
+                summary: "The test needs one person to claim it.",
+                reason: "Their claim sends the email the test proves.",
+                risk: "",
+                evidence: "",
+                suggested_action: "The operator",
+                allowed_actions: &actions,
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: None,
+                requested_script: None,
+            })
+            .unwrap()
+            .id
+    }
+
+    /// ADR 0310: a worker's mod asks with the worker's own credential. By day,
+    /// for Queen and for a worker with no session, the question asks. At
+    /// night it is refused: with its own card on its Active task the task is
+    /// Blocked on that card, and without one the worker is told to ask there.
+    #[tokio::test]
+    async fn a_question_at_night_is_refused_through_the_route_and_waits_on_its_card() {
+        use swarm_domain::TaskState;
+        let (bridge, store, queen_id, worker_id, directory) = setup();
+        let token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let queen = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let app = crate::router(
+            crate::AppState::default()
+                .with_task_store(store.clone())
+                .with_agent_configuration(
+                    directory.path().to_path_buf(),
+                    "http://127.0.0.1:8876/mcp",
+                ),
+        );
+        let ask = |token: Option<&str>| {
+            let mut request = Request::builder().method("POST").uri(format!(
+                "/mcp{}",
+                swarm_terminal::NIGHT_QUESTION_PATH_SUFFIX
+            ));
+            if let Some(token) = token {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            app.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        let note = async |token: &str| {
+            let answer = ask(Some(token)).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            response_json(answer).await["note"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        // Night watch in UTC, from `from` to `to` minutes after this minute.
+        let minute = now_seconds().rem_euclid(86_400) / 60;
+        let hours = |from: i64, to: i64| {
+            let at = |offset: i64| u16::try_from((minute + offset).rem_euclid(1_440)).unwrap();
+            store
+                .set_night_watch_configuration(
+                    &swarm_persistence::NightWatchConfiguration::new(true, "UTC", at(from), at(to))
+                        .unwrap(),
+                )
+                .unwrap();
+        };
+
+        assert_eq!(ask(None).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        hours(-60, 60);
+        assert_eq!(
+            note(&token).await,
+            None,
+            "a worker with no session asks nothing"
+        );
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        store
+            .bind_worker_session(queen_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        assert_eq!(note(&queen).await, None, "Queen is left out");
+        hours(120, 240);
+        assert_eq!(note(&token).await, None, "by day a question asks");
+
+        hours(-60, 60);
+        let task = store
+            .create_task("Prove the flow", "/workspace/petal")
+            .unwrap()
+            .id;
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task, worker_id).unwrap();
+        store.transition_task(task, TaskState::Active).unwrap();
+        let unasked = note(&token).await.unwrap();
+        assert!(
+            unasked.starts_with("[Swarm] Night watch is on until"),
+            "{unasked}"
+        );
+        assert!(
+            unasked.contains(&format!(
+                "Ask it on a card with swarm_request_decision for your task {task}, without \
+                 keep_working"
+            )),
+            "{unasked}"
+        );
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
+
+        let card = own_card_on(&store, worker_id, task);
+        let carded = note(&token).await.unwrap();
+        assert!(
+            carded.contains(&format!(
+                "It is already on your card {card}, \"Who claims the test item?\". Swarm moved \
+                 your task {task} to Blocked on that card"
+            )),
+            "{carded}"
+        );
+        let blocked = store.get_task(task).unwrap();
+        assert_eq!(blocked.state, TaskState::Blocked);
+        assert_eq!(
+            blocked.wait.as_ref().map(|wait| wait.kind),
+            Some(swarm_domain::TaskWaitKind::Decision),
+            "it comes back by itself when the card is answered"
+        );
+        assert!(
+            blocked.blocked_note.as_deref().is_some_and(|note| note
+                .starts_with("Waiting on the operator's answer to \"Who claims the test item?\".")),
+            "{:?}",
+            blocked.blocked_note
+        );
     }
 
     /// ADR 0275: a worker's helper reports the prompt nobody answered with the

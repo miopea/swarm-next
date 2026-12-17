@@ -5203,6 +5203,10 @@ fn api_router(state: AppState) -> Router {
             &format!("/mcp{}", swarm_terminal::PROMPT_PASS_PATH_SUFFIX),
             post(prompt_passes::ask).layer(DefaultBodyLimit::max(MAX_UNANSWERED_PROMPT_BODY_BYTES)),
         )
+        .route(
+            &format!("/mcp{}", swarm_terminal::NIGHT_QUESTION_PATH_SUFFIX),
+            post(night_question).layer(DefaultBodyLimit::max(MAX_UNANSWERED_PROMPT_BODY_BYTES)),
+        )
         // Discovery for an outside tool. PUBLIC, and deliberately so: these are
         // the documents a client reads to find out how to authenticate, and
         // putting them behind the credential they exist to obtain is a loop.
@@ -6411,6 +6415,15 @@ async fn unanswered_prompt(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     bridge.record_unanswered_prompt(&headers, &body)
+}
+
+/// A worker's grant mod asking, as a question opens in its terminal, whether
+/// night watch refuses it (ADR 0310).
+async fn night_question(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some(bridge) = state.agent_bridge.clone() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    bridge.answer_night_question(&headers)
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {

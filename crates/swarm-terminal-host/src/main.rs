@@ -13,6 +13,7 @@ use tracing_subscriber::EnvFilter;
 
 mod mcp_proxy;
 mod merge_gate;
+mod night_question;
 mod prompt_pass;
 mod provider_grant;
 mod provider_session_start;
@@ -27,6 +28,7 @@ async fn grant_mod_helper(name: &str, config: Option<&str>) -> Option<()> {
         "provider-merge" => merge_gate::run(config).await,
         "provider-refused" => provider_grant::run_refused(config).await,
         "provider-prompt-pass" => prompt_pass::run(config).await,
+        "provider-night-question" => night_question::run(config).await,
         "provider-unanswered" => unanswered_prompt::run(config).await,
         _ => return None,
     }

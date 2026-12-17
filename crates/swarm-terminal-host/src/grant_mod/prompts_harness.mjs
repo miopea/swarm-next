@@ -18,7 +18,8 @@ const hears = ({ tool }, e) =>
 // `ignoresYes`, Claude takes no yes from a hook. With `refusesYes`, it takes
 // it, runs the tool, and the tool then refuses, as an artifact read does for
 // a page that needs the person's own yes. `granting` is what the grant
-// helper prints, and `outcome` what the tool answers once it runs.
+// helper prints, `night` what the night watch helper answers, and `outcome`
+// what the tool answers once it runs.
 async function prompt({
   id = 'call-1',
   input,
@@ -32,6 +33,7 @@ async function prompt({
   ignoresYes = false,
   refusesYes = false,
   granting = '',
+  night = { exitCode: 0, stdout: '' },
   outcome = { result: 'ran' },
 }) {
   const ran = []
@@ -51,6 +53,7 @@ async function prompt({
         ran.push({ helper: argv[1], input: JSON.parse(stdin) })
         if (argv[1] === 'provider-prompt-pass') return { exitCode: 0, stdout: `${switched}\n` }
         if (argv[1] === 'provider-grant') return { exitCode: 0, stdout: granting }
+        if (argv[1] === 'provider-night-question') return night
         return argv[1] === 'provider-unanswered' ? swarm() : { exitCode: 0, stdout: '' }
       },
     },
@@ -206,6 +209,33 @@ console.log(
       person: async () => ({ result: 'answered' }),
       swarm: recorded,
     }),
+    // ADR 0310: what Swarm says of a question as it opens.
+    night: {
+      refused: await prompt({
+        input: { tool: 'AskUserQuestion', questions: [] },
+        night: { exitCode: 0, stdout: '[Swarm] Night watch is on.\n' },
+        person: async () => ({ result: 'answered' }),
+        swarm: recorded,
+      }),
+      failed: await prompt({
+        input: { tool: 'AskUserQuestion', questions: [] },
+        night: { exitCode: 1, stdout: '[Swarm] Night watch is on.\n' },
+        person: async () => ({ result: 'answered' }),
+        swarm: recorded,
+      }),
+      blank: await prompt({
+        input: { tool: 'AskUserQuestion', questions: [] },
+        night: { exitCode: 0, stdout: '  \n' },
+        person: async () => ({ result: 'answered' }),
+        swarm: recorded,
+      }),
+      another_tool: await prompt({
+        input,
+        night: { exitCode: 0, stdout: '[Swarm] Night watch is on.\n' },
+        person: async () => ({ deny: 'by the person' }),
+        swarm: recorded,
+      }),
+    },
     switch: {
       reads: await on(input),
       lists: await on({ tool: 'Artifact', action: 'list' }),

@@ -81,6 +81,14 @@ pub use support::{SupportService, SupportServiceError};
 pub use support_submission::{HiveSupportService, HiveSupportServiceError, SupportDestination};
 pub use task_intake::IntakeRequest;
 
+/// A worker's question refused for night watch (ADR 0310): what the night
+/// holds, and whether Swarm blocked the worker's task on its own card.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NightQuestionRefusal {
+    pub night: swarm_persistence::NightQuestion,
+    pub blocked: bool,
+}
+
 /// The durable agent identity resolved before an application command is invoked.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AgentPrincipal {
@@ -5163,6 +5171,53 @@ impl TaskService {
         Ok(self
             .store
             .prompt_passes_unasked(id, principal.worker_id, tool, now)?)
+    }
+
+    /// Whether this worker's question in its terminal is refused for night
+    /// watch, and what the refusal can tell it (ADR 0310). `None` lets it
+    /// ask: by day, for Queen, and for a worker with no live session.
+    ///
+    /// When its own pending card on its Active task already asks, the task is
+    /// moved to Blocked on that card, as filing it would have done without
+    /// `keep_working` (ADR 0119), and `blocked` says so.
+    ///
+    /// # Errors
+    /// Returns database failures, and a refused move of the task.
+    pub fn night_question(
+        &self,
+        principal: AgentPrincipal,
+        now: i64,
+    ) -> Result<Option<NightQuestionRefusal>, ApplicationError> {
+        let Some(session_id) = principal.active_session_id else {
+            return Ok(None);
+        };
+        if principal.role == WorkerRole::Queen {
+            return Ok(None);
+        }
+        let Some(night) = self.store.night_question(principal.worker_id, now)? else {
+            return Ok(None);
+        };
+        let mut blocked = false;
+        if let (Some(task), Some((card, title))) = (night.task, &night.card) {
+            let who = if self.store.get_decision_request(*card)?.awaiting_queen {
+                "Queen's"
+            } else {
+                "the operator's"
+            };
+            self.store.transition_worker_task(
+                task,
+                TaskState::Blocked,
+                &format!(
+                    "Waiting on {who} answer to \"{title}\". It comes back to this worker by \
+                     itself when they answer. Night watch: the worker asked the same in its \
+                     terminal, where nobody answers at night, so Swarm refused that question \
+                     and blocked this on its card (ADR 0310)."
+                ),
+                session_id,
+            )?;
+            blocked = true;
+        }
+        Ok(Some(NightQuestionRefusal { night, blocked }))
     }
 
     /// Creates a typed request for operator judgment using the authenticated agent identity.
