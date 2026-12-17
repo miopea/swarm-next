@@ -12100,11 +12100,6 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "review_reply_conflict",
             error.to_string(),
         ),
-        TaskStoreError::HandBackStillWaits => ApiError::new(
-            StatusCode::CONFLICT,
-            "hand_back_still_waits",
-            error.to_string(),
-        ),
         TaskStoreError::TaskMessageQueueFull => ApiError::new(
             StatusCode::CONFLICT,
             "task_message_queue_full",

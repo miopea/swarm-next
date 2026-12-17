@@ -41,6 +41,11 @@ else the release carries.
   her context and how long it took. It never had: Claude writes a record of
   over 8 MiB straight after each compaction, and Swarm read only the end of
   her conversation, which no longer reached the compaction.
+- A worker who answers Queen's hand-back while its task still waits behind
+  other work reaches her the first time. Swarm refused that answer and told
+  the worker to send it again without naming the hand-back. Now it goes as an
+  ordinary message, and the worker is told the hand-back is still owed until
+  the task comes back.
 
 ## 1.37.0
 

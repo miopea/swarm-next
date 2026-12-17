@@ -484,9 +484,13 @@ mod tests {
     }
 
     /// A hand-back still waiting behind another task is not answered by a
-    /// reply: it comes back by itself when that task finishes.
+    /// reply: it comes back by itself when that task finishes. The reply's
+    /// words still reach Queen, as an ordinary message (ADR 0314).
+    ///
+    /// ABLATION: refuse the reply again, as ADR 0304 had it, and the send
+    /// fails here.
     #[test]
-    fn a_reply_to_a_hand_back_still_waiting_is_refused_and_moves_nothing() {
+    fn a_reply_to_a_hand_back_still_waiting_goes_as_an_ordinary_message_and_moves_nothing() {
         let store = TaskStore::in_memory().unwrap();
         let review = reviewed(&store, "Proof page v2");
         let worker = store.get_task(review).unwrap().assigned_worker_id.unwrap();
@@ -501,14 +505,19 @@ mod tests {
                 None,
             )
             .unwrap();
-        let refused = store
+        let sent = store
             .message_queen_from_worker(review, worker, "Done already.", Some(&asked.id), now())
-            .unwrap_err();
-        assert!(
-            matches!(refused, TaskStoreError::HandBackStillWaits),
-            "{refused:?}"
-        );
+            .expect("the reply goes to Queen as an ordinary message");
+        assert_eq!(sent.body, "Done already.");
+        assert_eq!(sent.recipient, crate::MessageParty::Queen);
         assert_eq!(store.get_task(review).unwrap().state, TaskState::Blocked);
+        let request = store.returned_review_request(review).unwrap().unwrap();
+        assert_eq!(
+            request.request_message_id.as_deref(),
+            Some(asked.id.as_str())
+        );
+        assert_eq!(request.answer_message_id, None, "it answers nothing yet");
+        assert_eq!(request.status, "awaiting_answer");
     }
 
     /// A review handed back before ADR 0304, or by a path that kept it in
