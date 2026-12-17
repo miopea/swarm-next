@@ -36,6 +36,9 @@ pub const UNANSWERED_PROMPT_PATH_SUFFIX: &str = "/unanswered-prompt";
 /// Appended to a worker's MCP URL to reach the endpoint its grant mod asks
 /// whether the operator lets a permission prompt pass (ADR 0276).
 pub const PROMPT_PASS_PATH_SUFFIX: &str = "/prompt-pass";
+/// Appended to a worker's MCP URL to reach the endpoint its grant mod asks
+/// whether a question in its terminal is refused for night watch (ADR 0310).
+pub const NIGHT_QUESTION_PATH_SUFFIX: &str = "/night-question";
 /// The key in a worker's `<worker>.settings.json` saying the operator turned
 /// on "Queen releases reviewed work" (ADR 0131). The API writes it and the
 /// terminal host reads it at launch.

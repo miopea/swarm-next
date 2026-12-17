@@ -389,6 +389,19 @@ export const register: Register = on => {
     }
   }).catch(($, e, next) => next(e))
 
+  // A question at night (ADR 0310). Nobody answers a terminal then, so Swarm
+  // is asked before the question opens, and its words refuse it: the worker
+  // puts it on a card and takes its next task. Refused here, before Claude's
+  // PreToolUse, no dialog opens and no capture of one starts. By day, and
+  // whenever Swarm says nothing or cannot be reached, the question opens.
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    const night = await $.process
+      .run([HOST, 'provider-night-question', CONFIG], { stdin: '{}', timeoutMs: 10_000 })
+      .catch(() => undefined)
+    const note = night?.exitCode === 0 ? night.stdout.trim() : ''
+    return note ? { deny: note } : next(e)
+  }).catch(($, e, next) => next(e))
+
   on('tool.check', { tool: ANSWERED_NO }, async ($, e, next) => {
     const verdict = await next(e)
     if (verdict.decision === 'ask' && e.tool_use_id !== undefined) {
