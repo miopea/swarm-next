@@ -1,6 +1,8 @@
 # 0304 — Review holds only Queen's move, and her limit on it is kept
 
 - Status: Accepted
+- Amended by: ADR 0314. A reply to a hand-back still Blocked is no longer
+  refused: it goes to Queen as an ordinary message and answers nothing yet.
 - Date: 2026-12-16
 - Decided by: the operator, in a worker's session on 2026-12-16 at about
   15:45Z. They chose "Build it" on this proposal: "Work she sends back leaves

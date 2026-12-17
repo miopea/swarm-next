@@ -249,7 +249,9 @@ impl TaskStore {
     ///
     /// A `reply_to` naming one of Queen's other messages to the worker on this
     /// task, while no request is open for it there, goes as an ordinary message
-    /// and answers no request (ADR 0299).
+    /// and answers no request (ADR 0299). So does one naming a hand-back whose
+    /// task is still Blocked behind other work: the request stays owed until
+    /// the task comes back (ADR 0314).
     ///
     /// # Errors
     /// Refuses other workers, a reply identity that is not Queen's message to
@@ -336,9 +338,11 @@ impl TaskStore {
                 Some((None, None)) if matches!(state.as_str(), "ready" | "active") => {
                     returning = true;
                 }
-                // Still waiting behind other work: it comes back by itself.
+                // Still waiting behind other work: it comes back by itself, so
+                // the words go to Queen as they are and answer nothing yet
+                // (ADR 0314).
                 Some((None, None)) if state == "blocked" => {
-                    return Err(TaskStoreError::HandBackStillWaits);
+                    reply_to = None;
                 }
                 // A GO, or a request the task has left behind, could only be
                 // answered by sending the same words again without the id.

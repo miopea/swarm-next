@@ -6,6 +6,8 @@
   operator ruling was asked: the refused answers could only be sent again
   without the id, and this sends them the first time.
 - Amends: ADR 0066, which answers are refused, and ADR 0292, point 3.
+- Amended by: ADR 0314. Naming a hand-back whose task is still Blocked behind
+  other work also goes as an ordinary message.
 
 ## Context
 
