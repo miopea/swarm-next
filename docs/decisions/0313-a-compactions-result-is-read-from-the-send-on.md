@@ -19,8 +19,10 @@ Claude follows each compaction marker with one record of the session's data
 flow. It was 6.2 MiB on 2026-12-09, 8.3 MiB on 2026-12-12 and 12.8 MiB on
 2026-12-17, growing by about 0.8 MiB a day. From 2026-12-12 the record alone
 was longer than the window, so the end of the file began inside it and never
-reached the marker. None of the 367 compactions Swarm sent from 2026-12-11 to
-2026-12-17 had its result recorded, and nothing said so.
+reached the marker. None of the 366 compactions Swarm sent from 2026-12-11 to
+18:59Z on 2026-12-17 had its result recorded, and nothing said so. The next one
+was: Claude's record had started over at a few KB, and the marker was back
+inside the window.
 
 A larger window only moves the cliff. Reading back from the end until a line
 older than the send fails too: a compaction writes the messages it keeps after
