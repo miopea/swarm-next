@@ -13050,6 +13050,14 @@ mod tests {
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'turn_context_holds')",
         },
+        // The latest nudge each resting worker holding work was sent (ADR 0308).
+        SchemaStep {
+            table: "resting_nudges",
+            artifact: "",
+            undo_sql: "DROP TABLE resting_nudges;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'resting_nudges')",
+        },
     ];
 
     /// The step that introduced a named artifact, rather than whichever is newest.
