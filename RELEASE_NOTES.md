@@ -33,6 +33,14 @@ else the release carries.
   one only made you wait for a refused try first. Settings drops the switch for
   artifact reads, and one you had turned on counts for nothing. Read-only
   commands keep their switch.
+- Queen is woken only for work she has not looked at. Swarm woke her whenever
+  her list changed, including when work only left it, and when what woke her
+  was gone before her review reached her. Those runs ended in seconds with
+  nothing done, and each one added a review prompt to her context.
+- Queen's run history now records what each compaction Swarm sends leaves of
+  her context and how long it took. It never had: Claude writes a record of
+  over 8 MiB straight after each compaction, and Swarm read only the end of
+  her conversation, which no longer reached the compaction.
 
 ## 1.37.0
 

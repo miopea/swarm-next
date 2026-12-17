@@ -475,19 +475,25 @@ impl TaskStore {
         // while, and only while there is something actionable to look at.
         let looked_recently = finished_at
             .is_some_and(|finished| now.saturating_sub(finished) < RECHECK_UNCHANGED_BOARD_SECONDS);
-        let queued = enabled
-            && count > 0
-            && !matches!(
-                state.as_str(),
-                "queued" | "delivering" | "running" | "uncertain"
-            )
-            && (fingerprint != delivered || !looked_recently);
+        let in_flight = matches!(
+            state.as_str(),
+            "queued" | "delivering" | "running" | "uncertain"
+        );
+        let something_new = holds_something_new(&fingerprint, &delivered);
+        let queued = enabled && count > 0 && !in_flight && (something_new || !looked_recently);
         if queued {
             queue_run(
                 &transaction,
                 &fingerprint,
                 QueenAutomationTrigger::ActionableWork,
                 now,
+            )?;
+        } else if !in_flight && !something_new && fingerprint != delivered {
+            // What left her list is no longer counted as seen, so it wakes
+            // her if it comes back (ADR 0312).
+            transaction.execute(
+                "UPDATE queen_automation SET delivered_fingerprint = ?1 WHERE id = 1",
+                [&fingerprint],
             )?;
         }
         transaction.commit()?;
@@ -571,6 +577,41 @@ impl TaskStore {
                         actionable_count = 0, updated_at = ?2
                   WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
                 params![run_id, now, fingerprint],
+            )?;
+            insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
+            transaction.commit()?;
+            return Ok(None);
+        }
+        // What woke her has gone, and nothing she has not looked at came in
+        // its place: a draft filed and routed within two seconds woke her 24
+        // seconds later, for a run she closed in four (ADR 0312). The run
+        // closes itself, unless the unchanged-board recheck is due anyway. It
+        // does not count as a look, so the recheck keeps its time.
+        let (looked_at, woke_for): (String, Option<String>) = transaction.query_row(
+            "SELECT delivered_fingerprint, pending_fingerprint FROM queen_automation WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let last_look: Option<i64> = transaction.query_row(
+            "SELECT MAX(finished_at) FROM queen_run_history",
+            [],
+            |row| row.get(0),
+        )?;
+        if trigger != QueenAutomationTrigger::Manual.to_string()
+            && woke_for
+                .as_deref()
+                .is_some_and(|woke_for| holds_something_new(woke_for, &looked_at))
+            && !holds_something_new(&fingerprint, &looked_at)
+            && last_look
+                .is_some_and(|looked| now.saturating_sub(looked) < RECHECK_UNCHANGED_BOARD_SECONDS)
+        {
+            transaction.execute(
+                "UPDATE queen_automation
+                    SET state = 'completed', outcome = 'no_action', finished_at = ?2,
+                        delivered_fingerprint = ?3, pending_fingerprint = NULL,
+                        actionable_count = ?4, updated_at = ?5
+                  WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
+                params![run_id, last_look, fingerprint, count, now],
             )?;
             insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
             transaction.commit()?;
@@ -1217,6 +1258,21 @@ fn actionable_fingerprint(
         format!("{}|{}", count, rows.join("|")),
         usize::try_from(count).unwrap_or_default(),
     ))
+}
+
+/// Whether `board` holds something that was not on the board she last looked
+/// at (ADR 0312): an entry she has not seen, or more work than she saw.
+///
+/// Both are fingerprints: the count, then one entry per thing on her list.
+/// Work leaving the list is not work for her, and any difference woke her: on
+/// 2026-12-17 a run came only from what her own last run had settled leaving
+/// it, and she closed it in four seconds.
+fn holds_something_new(board: &str, looked_at: &str) -> bool {
+    let (count, entries) = board.split_once('|').unwrap_or((board, ""));
+    let (looked_count, looked_entries) = looked_at.split_once('|').unwrap_or((looked_at, ""));
+    let seen: std::collections::HashSet<&str> = looked_entries.split('|').collect();
+    count.parse::<i64>().unwrap_or(0) > looked_count.parse::<i64>().unwrap_or(0)
+        || entries.split('|').any(|entry| !seen.contains(entry))
 }
 
 /// Upstream changes can unblock work without changing the blocked task's own
@@ -2369,6 +2425,120 @@ mod tests {
         assert!(
             store.observe_queen_automation(112).unwrap(),
             "another worker's note is new evidence and wakes her"
+        );
+    }
+
+    /// Work leaving her list is not work for her (ADR 0312). Any difference
+    /// from the board she last looked at woke her, so what her own run had
+    /// settled leaving the list started a run she closed in seconds.
+    #[test]
+    fn work_leaving_her_list_does_not_wake_her_but_its_return_does() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let blocked = |title: &str| {
+            let task = store.create_task(title, "/workspace").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            store.transition_task(task.id, TaskState::Blocked).unwrap();
+            task.id
+        };
+        let renewals = blocked("Check the certificate renewals fired");
+        blocked("Waiting on Spectrum");
+        store.set_queen_automation_enabled(true, 100).unwrap();
+        let run = store.claim_queen_automation(101).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, 102)
+            .unwrap();
+        store
+            .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::NoAction, 110)
+            .unwrap();
+
+        // A date hold takes one off her list.
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET blocked_until = 130 WHERE id = ?1",
+                [renewals.to_string()],
+            )
+            .unwrap();
+        assert!(
+            !store.observe_queen_automation(111).unwrap(),
+            "less to do is nothing new"
+        );
+
+        // The hold passing puts it back exactly as she saw it.
+        assert!(
+            store.observe_queen_automation(130).unwrap(),
+            "work that comes back is new again"
+        );
+    }
+
+    /// A draft filed and routed within two seconds woke her 24 seconds later,
+    /// for a run she closed in four (ADR 0312). A run queued for work that left
+    /// before it was delivered closes itself, and is not a look: the
+    /// unchanged-board recheck keeps its time.
+    #[test]
+    fn a_run_whose_new_work_left_before_delivery_closes_itself() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let waiting = store
+            .create_task("Waiting on Spectrum", "/workspace")
+            .unwrap();
+        store.transition_task(waiting.id, TaskState::Ready).unwrap();
+        store
+            .transition_task(waiting.id, TaskState::Blocked)
+            .unwrap();
+        store.set_queen_automation_enabled(true, 100).unwrap();
+        let run = store.claim_queen_automation(101).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, 102)
+            .unwrap();
+        store
+            .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::NoAction, 110)
+            .unwrap();
+
+        let draft = store
+            .create_task("Sanitise the module HTML", "/workspace")
+            .unwrap();
+        assert!(
+            store.observe_queen_automation(120).unwrap(),
+            "new work wakes her"
+        );
+        store
+            .transition_task(draft.id, TaskState::Abandoned)
+            .unwrap();
+        assert!(
+            store.claim_queen_automation(122).unwrap().is_none(),
+            "what woke her is gone before it reached her"
+        );
+        assert_eq!(
+            store.queen_run_history(200, 10).unwrap().records.len(),
+            1,
+            "she ran once"
+        );
+        assert!(
+            !store.observe_queen_automation(123).unwrap(),
+            "the board is the one she saw"
+        );
+
+        assert!(
+            store
+                .observe_queen_automation(110 + RECHECK_UNCHANGED_BOARD_SECONDS)
+                .unwrap(),
+            "the recheck counts from her own look at 110"
+        );
+        assert!(
+            store
+                .claim_queen_automation(110 + RECHECK_UNCHANGED_BOARD_SECONDS)
+                .unwrap()
+                .is_some(),
+            "and a recheck is delivered"
         );
     }
 

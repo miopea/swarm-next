@@ -44,6 +44,16 @@ const RESULT_WINDOW_SECONDS: i64 = 3_600;
 /// recent compaction are near the end; the file itself can be gigabytes.
 const TAIL_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Where the search for a compaction's result starts when Swarm does not know
+/// the file's length at the send, as after an API restart (ADR 0313). It holds
+/// the record Claude writes after the marker (12.8 MiB on 2026-12-17, growing
+/// by about 0.8 MiB a day) and what she wrote since.
+const RESULT_SEARCH_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A line longer than this is no event Swarm reads: it is passed over without
+/// being held.
+const EVENT_LINE_BYTES: usize = 1024 * 1024;
+
 /// A compaction as Claude recorded it in the conversation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Boundary {
@@ -212,6 +222,74 @@ pub(super) fn tail(path: &Path) -> std::io::Result<Tail> {
     })
 }
 
+/// The first compaction Claude wrote at or after `since`, in the whole lines
+/// of `path` from byte `from` on, and where the next search goes on from: the
+/// line still being written, or the line after the compaction (ADR 0313).
+///
+/// Claude follows each compaction marker with one record of the session's
+/// data flow, 12.8 MiB on 2026-12-17. The end of the file `tail` reads began
+/// inside it, so no result was recorded from 2026-12-11 on. The marker comes
+/// before that record, so this reads forward from where the file ended at the
+/// send, and passes over any line too long to be an event.
+fn compaction_from(path: &Path, from: u64, since: i64) -> std::io::Result<(Option<Boundary>, u64)> {
+    use std::io::BufRead as _;
+
+    let mut file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut position = from.min(length);
+    // One byte back says whether `from` begins a line.
+    let start = position.saturating_sub(1);
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = std::io::BufReader::new(file.take(length - start));
+    let mut whole = position == 0;
+    if position > 0 {
+        let mut before = [0];
+        reader.read_exact(&mut before)?;
+        whole = before[0] == b'\n';
+    }
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let mut taken = 0_u64;
+        let mut too_long = false;
+        let ended = loop {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                break false;
+            }
+            let (part, consumed, ended) = match available.iter().position(|byte| *byte == b'\n') {
+                Some(end) => (&available[..end], end + 1, true),
+                None => (available, available.len(), false),
+            };
+            if !too_long && line.len() + part.len() <= EVENT_LINE_BYTES {
+                line.extend_from_slice(part);
+            } else {
+                too_long = true;
+                line.clear();
+            }
+            reader.consume(consumed);
+            taken += consumed as u64;
+            if ended {
+                break true;
+            }
+        };
+        if !ended {
+            // Half a line: it is read again once it is whole.
+            return Ok((None, position));
+        }
+        position += taken;
+        if whole
+            && !too_long
+            && let Some(Event::Compacted(boundary)) =
+                std::str::from_utf8(&line).ok().and_then(event)
+            && boundary.at >= since
+        {
+            return Ok((Some(boundary), position));
+        }
+        whole = true;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CompactionStep {
     Wait,
@@ -282,10 +360,19 @@ struct Cached {
     reading: ContextReading,
 }
 
+/// Where the search for one compaction's result goes on from (ADR 0313).
+#[derive(Debug)]
+struct ResultSearch {
+    run_id: String,
+    path: PathBuf,
+    from: u64,
+}
+
 /// In memory: an API restart reads the file once more.
 #[derive(Debug, Default)]
 pub(super) struct QueenCompactions {
     cached: Mutex<Option<Cached>>,
+    result_search: Mutex<Option<ResultSearch>>,
     /// The last reason her file could not be read, so it is said once.
     problem: Mutex<Option<String>>,
     /// One pass at a time, so two passes never type it twice.
@@ -316,6 +403,35 @@ impl QueenCompactions {
             .cached
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cached);
+    }
+
+    /// Where the search for `run_id`'s compaction result goes on from in `path`.
+    fn result_from(&self, run_id: &str, path: &Path) -> Option<u64> {
+        self.result_search
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|search| search.run_id == run_id && search.path == path)
+            .map(|search| search.from)
+    }
+
+    /// Before `/compact` is sent after `run_id`: its result is written after
+    /// where `path` ends now.
+    fn result_after_now(&self, run_id: &str, path: PathBuf) {
+        if let Ok(metadata) = std::fs::metadata(&path) {
+            self.keep_result_from(run_id, path, metadata.len());
+        }
+    }
+
+    fn keep_result_from(&self, run_id: &str, path: PathBuf, from: u64) {
+        *self
+            .result_search
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ResultSearch {
+            run_id: run_id.to_owned(),
+            path,
+            from,
+        });
     }
 
     /// Says a problem once, until it changes or clears.
@@ -371,6 +487,57 @@ async fn read(state: &AppState, path: PathBuf) -> Result<ContextReading, String>
             reading,
         });
         Ok(reading)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// What the step needs from her file: the result of the compaction Swarm sent
+/// after the latest run, while it has none, or else her context now.
+async fn reading_for(
+    state: &AppState,
+    latest: Option<&LatestQueenRun>,
+    path: PathBuf,
+) -> Result<ContextReading, String> {
+    let sent = latest.and_then(|latest| {
+        latest
+            .compaction
+            .filter(|sent| sent.compacted_at.is_none())
+            .map(|sent| (latest, sent))
+    });
+    match sent {
+        Some((latest, sent)) => search(state, &latest.run_id, path, sent.sent_at).await,
+        None => read(state, path).await,
+    }
+}
+
+/// Claude's account of the compaction Swarm sent after `run_id`, read on from
+/// where the last search stopped (ADR 0313).
+async fn search(
+    state: &AppState,
+    run_id: &str,
+    path: PathBuf,
+    since: i64,
+) -> Result<ContextReading, String> {
+    let compactions = std::sync::Arc::clone(&state.queen_compactions);
+    let run_id = run_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+        let from = match compactions.result_from(&run_id, &path) {
+            Some(from) => from,
+            // Not known, as after a restart: far enough back to hold the
+            // record Claude writes after a marker.
+            None => std::fs::metadata(&path)
+                .map_err(failed)?
+                .len()
+                .saturating_sub(RESULT_SEARCH_BYTES),
+        };
+        let (boundary, next) = compaction_from(&path, from, since).map_err(failed)?;
+        compactions.keep_result_from(&run_id, path, next);
+        Ok(ContextReading {
+            tokens: None,
+            boundary,
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -432,13 +599,17 @@ async fn advance_in(
         .get(&session)
         .is_some_and(|signals| signals.activity == ProviderActivity::Resting);
     let mut step = compaction_step(resting, held, latest.as_ref(), None, now);
+    let mut file = None;
     if step == CompactionStep::NeedsReading {
         let found = match conversation_file(
             projects,
             &profile.workspace,
             profile.provider_conversation_id.as_ref(),
         ) {
-            Ok(path) => read(state, path).await,
+            Ok(path) => {
+                file = Some(path.clone());
+                reading_for(state, latest.as_ref(), path).await
+            }
             Err(problem) => Err(problem),
         };
         let reading = match found {
@@ -459,6 +630,12 @@ async fn advance_in(
     match step {
         CompactionStep::Wait | CompactionStep::NeedsReading => {}
         CompactionStep::Compact { before_tokens } => {
+            // Claude writes its result after where her file ends now.
+            if let Some(path) = file {
+                state
+                    .queen_compactions
+                    .result_after_now(&latest.run_id, path);
+            }
             let outcome =
                 submit_coordination_message(store, client, session, compact_message()).await;
             if matches!(outcome, Ok(TerminalSubmission::Deferred(_))) {
@@ -529,6 +706,102 @@ mod tests {
     }
 
     const NOTICE: &str = r#"{"type":"assistant","isSidechain":false,"message":{"model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}}"#;
+
+    /// Claude's record of the session's data flow, written straight after each
+    /// compaction marker: longer than the end of the file read for her context.
+    fn data_flow_record() -> String {
+        format!(
+            r#"{{"type":"data-flow-records","records":"{}"}}"#,
+            "x".repeat(usize::try_from(TAIL_BYTES).unwrap())
+        )
+    }
+
+    fn seconds(at: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(at)
+            .unwrap()
+            .timestamp()
+    }
+
+    /// No compaction Swarm sent had its result recorded, 0 of 354 from
+    /// 2026-12-11 to 2026-12-17: the record after each marker passed 8 MiB on
+    /// 2026-12-12, and the end of the file read began inside it (ADR 0313).
+    #[test]
+    fn a_compaction_result_is_found_behind_the_record_claude_writes_after_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("queen.jsonl");
+        // An older compaction, then her last reply before Swarm sends.
+        std::fs::write(
+            &path,
+            lines(&[
+                compacted("2026-12-17T17:59:02.542Z", "manual", 30_000),
+                reply(320_000, false),
+            ]),
+        )
+        .unwrap();
+        let sent_at = seconds("2026-12-17T18:11:29Z");
+        let ended_at = std::fs::metadata(&path).unwrap().len();
+        let compact = r#"{"type":"user","timestamp":"2026-12-17T18:11:30.000Z","message":{"content":"/compact"}}"#;
+        let mut appended = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        appended.write_all(&lines(&[compact.into()])).unwrap();
+        let half = b"{\"type\":\"user\",\"timest";
+        appended.write_all(half).unwrap();
+        drop(appended);
+        let written = std::fs::metadata(&path).unwrap().len() - half.len() as u64;
+
+        assert_eq!(
+            compaction_from(&path, ended_at, sent_at).unwrap(),
+            (None, written),
+            "not yet written, and the half line is read again once whole"
+        );
+
+        let marker = compacted("2026-12-17T18:11:34.373Z", "manual", 28_031);
+        let rewritten = std::fs::read(&path).unwrap();
+        let mut whole = rewritten[..usize::try_from(written).unwrap()].to_vec();
+        whole.extend(lines(&[
+            marker.clone(),
+            data_flow_record(),
+            compact.into(),
+            reply(28_500, false),
+        ]));
+        std::fs::write(&path, &whole).unwrap();
+        let tail = tail(&path).unwrap();
+        assert_eq!(
+            reading(&tail.bytes, tail.starts_mid_line).boundary,
+            None,
+            "the premise: the end of the file does not reach the marker"
+        );
+
+        let found = Boundary {
+            at: seconds("2026-12-17T18:11:34.373Z"),
+            manual: true,
+            after_tokens: 28_031,
+            duration_ms: 70_000,
+        };
+        let after_marker = written + marker.len() as u64 + 1;
+        assert_eq!(
+            compaction_from(&path, written, sent_at).unwrap(),
+            (Some(found), after_marker),
+            "on from where the last search stopped"
+        );
+        assert_eq!(
+            compaction_from(&path, ended_at - 5, sent_at).unwrap(),
+            (Some(found), after_marker),
+            "from inside a line, as after a restart, the partial line is passed over"
+        );
+        assert_eq!(
+            compaction_from(&path, 0, sent_at).unwrap(),
+            (Some(found), after_marker),
+            "a compaction from before the send is not its result"
+        );
+        assert_eq!(
+            compaction_from(&path, after_marker, sent_at).unwrap(),
+            (None, std::fs::metadata(&path).unwrap().len()),
+            "the record is passed over unread"
+        );
+    }
 
     #[test]
     fn her_context_is_her_newest_own_reply() {
@@ -918,7 +1191,10 @@ mod tests {
             .open(&file)
             .unwrap();
         appended
-            .write_all(&lines(&[compacted(&at, "manual", 41_000)]))
+            .write_all(&lines(&[
+                compacted(&at, "manual", 41_000),
+                data_flow_record(),
+            ]))
             .unwrap();
         drop(appended);
         let recorded = advance_in(&state, &busy, Some(&projects)).await;
