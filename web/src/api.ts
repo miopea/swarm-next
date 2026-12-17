@@ -3110,7 +3110,7 @@ export async function setTaskReads(operatorToken: string, enabled: boolean): Pro
 }
 
 /** A kind of permission prompt the operator can let pass without asking them (ADR 0276). */
-export type PromptPassKind = "artifact_reads" | "read_only_commands";
+export type PromptPassKind = "read_only_commands";
 export type PromptPasses = Record<PromptPassKind, { enabled: boolean; passed_in_7_days: number }>;
 
 export async function fetchPromptPasses(operatorToken: string, signal?: AbortSignal): Promise<PromptPasses> {

@@ -213,10 +213,53 @@ read is not taken, and the next prompt for that page waits for a person. With
 the words check removed, it fails. `tsc` against the plugin API's types passes
 on the changed mod and fails on a wrong type in the new check.
 
+## Amendment, 2026-12-17: artifact reads always ask
+
+The switch for reading and listing artifacts is gone. An artifact prompt now
+waits for the operator, as any other prompt does, and Swarm never answers it
+yes.
+
+Why:
+
+- From 2026-12-12 to 2026-12-17 Swarm answered 53 artifact prompts yes: 32
+  reads and 21 lists. Swarm keeps no record of which ones Claude then took.
+  Every one seen, in a terminal or in a worker's report, was refused, and none
+  has been seen to go through.
+- The memory of refused pages above only moved the refusal along. On
+  2026-12-17 the operator approved one worker's read at 13:40Z. At 13:41Z that
+  worker listed three pages of the same kind, and Swarm answered each list yes,
+  because the memory keyed a page by its action as well as its address. Claude
+  refused all three before the operator was asked. Every new page, action or
+  session pays one refused try, and the operator's prompt comes later.
+- Asked how Swarm should handle these, the operator wrote: "Drop the hook
+  because that will never work." They also asked whether Swarm could put an
+  approval into the worker in their place. It will not. Claude keeps these
+  reads for the person's own yes, and faking that yes would defeat the one check
+  meant to be them.
+
+What changed:
+
+- `PromptPassKind` has one kind, read-only commands. "Artifact (read)" and
+  "Artifact (list)" are of no kind, so Swarm's route answers them no whatever is
+  stored. This holds as soon as the API runs it, for engines that still carry
+  the older mod too: that mod asks Swarm before it says yes.
+- An `artifact_reads` row a Hive stored stays in `prompt_pass_settings` and
+  counts for nothing. No migration removes it, and setting it answers 404.
+- The grant mod no longer offers an artifact read for a yes, and its memory of
+  refused pages and the words it added are gone. That part takes effect with
+  the worker engine update.
+- Settings shows the commands switch alone and says that reading or listing an
+  artifact always asks.
+
+Evidence: `the_grant_mod_leaves_every_artifact_prompt_to_a_person` runs the mod
+under node with the switch on and Claude saying each call only reads. A read,
+a list, a publish, an artifact with no action, a read saved elsewhere and an
+`ArtifactData` list each wait for the person, and Swarm is not asked whether
+they may pass. `a_stored_artifact_switch_lets_nothing_pass` stores the old
+switch turned on, and neither a read nor a list passes. The route test answers
+both no with the commands switch on.
+
 ## Not proven
 
-- Whether Claude takes a yes from Swarm for any artifact read. The one yes given
-  so far was refused. The next read of a page inside the signed-in organization
-  is the first trial.
-- That the operator's own yes at the second prompt lets the read through. Claude
-  says only the user's own approval allows it; no one has given it yet.
+- Whether Claude would take a yes from Swarm for an artifact inside the
+  signed-in organization. It is no longer asked.

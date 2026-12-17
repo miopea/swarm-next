@@ -190,25 +190,55 @@ mod tests {
                 .prompt_passes_unasked(PromptAnswerId::new(), worker, tool, now)
                 .unwrap()
         };
-        assert!(!passes("Artifact (read)", 10));
         assert!(!passes("Bash", 10));
 
         store
-            .set_prompt_pass(PromptPassKind::ArtifactReads, true, 20)
+            .set_prompt_pass(PromptPassKind::ReadOnlyCommands, true, 20)
             .unwrap();
-        assert!(passes("Artifact (read)", 30));
-        assert!(passes("Artifact (list)", 31));
-        for asks in ["Bash", "Artifact (publish)", "Artifact", "Write"] {
+        assert!(passes("Bash", 30));
+        assert!(passes("Bash", 31));
+        for asks in ["Artifact (read)", "Artifact (list)", "Artifact", "Write"] {
             assert!(!passes(asks, 32), "{asks}");
         }
-        assert_eq!(passed_lately(&store, 40), [(true, 2), (false, 0)]);
+        assert_eq!(passed_lately(&store, 40), [(true, 2)]);
 
         // Off holds from the next prompt on.
         store
-            .set_prompt_pass(PromptPassKind::ArtifactReads, false, 50)
+            .set_prompt_pass(PromptPassKind::ReadOnlyCommands, false, 50)
             .unwrap();
-        assert!(!passes("Artifact (read)", 51));
-        assert_eq!(passed_lately(&store, 52), [(false, 2), (false, 0)]);
+        assert!(!passes("Bash", 51));
+        assert_eq!(passed_lately(&store, 52), [(false, 2)]);
+    }
+
+    /// ADR 0276, amended 2026-12-17: the artifact switch a Hive turned on
+    /// before it went lets no artifact prompt pass, and is no switch now.
+    #[test]
+    fn a_stored_artifact_switch_lets_nothing_pass() {
+        let (store, worker) = store_with_worker();
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO prompt_pass_settings (kind, enabled, updated_at)
+                 VALUES ('artifact_reads', 1, 5)",
+                [],
+            )
+            .unwrap();
+        for tool in ["Artifact (read)", "Artifact (list)"] {
+            assert!(
+                !store
+                    .prompt_passes_unasked(PromptAnswerId::new(), worker, tool, 10)
+                    .unwrap(),
+                "{tool}"
+            );
+        }
+        let kinds: Vec<PromptPassKind> = store
+            .prompt_passes(10)
+            .unwrap()
+            .iter()
+            .map(|pass| pass.kind)
+            .collect();
+        assert_eq!(kinds, [PromptPassKind::ReadOnlyCommands]);
     }
 
     #[test]
@@ -225,9 +255,9 @@ mod tests {
                     .unwrap()
             );
         }
-        assert_eq!(passed_lately(&store, 100)[1], (true, 1));
+        assert_eq!(passed_lately(&store, 100)[0], (true, 1));
         assert_eq!(
-            passed_lately(&store, 100 + super::COUNTED_SECONDS + 1)[1],
+            passed_lately(&store, 100 + super::COUNTED_SECONDS + 1)[0],
             (true, 0)
         );
 
