@@ -16,6 +16,13 @@
 //! two of the three workers had one queued for over an hour. A delivery being
 //! typed, or one whose typing is uncertain, is on its way.
 //!
+//! A CARD IT FILED HOLDS ONLY THE WORK IT IS ABOUT. A pending card on its
+//! Active task holds the worker, and one on merged work it releases holds that
+//! stay. A card on its other work does not: on 2026-12-17 a worker rested over
+//! 15 minutes on an Active task with a granted release unrun, untold, because
+//! two questions it had filed hours earlier on other tasks were still open. A
+//! card on no task may be about anything, so it still holds the worker.
+//!
 //! ONCE UNTIL THE WORK MOVES: the task it holds changes state, or Queen, the
 //! operator or a card's answer reaches the worker. The worker's own messages do
 //! not count, so a worker that answers by telling Queen what it waits on is not
@@ -177,6 +184,50 @@ struct HeldRow {
     since: i64,
 }
 
+/// Whether worker `$worker` waits on a pending card of its own that is about
+/// its Active task or about no task, as SQL. A card on its other work is not
+/// what this work waits on (module docs).
+macro_rules! waits_on_its_own_card {
+    ($worker:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM decision_requests filed
+                     WHERE filed.requesting_worker_id = ",
+            $worker,
+            "
+                       AND filed.state = 'pending'
+                       AND (NOT EXISTS (SELECT 1 FROM task_decision_membership about
+                                        WHERE about.decision_id = filed.id)
+                            OR EXISTS (SELECT 1 FROM task_decision_membership about
+                                       JOIN tasks held ON held.id = about.task_id
+                                       WHERE about.decision_id = filed.id
+                                         AND held.assigned_worker_id = ",
+            $worker,
+            "
+                                         AND held.state = 'active'
+                                         AND held.removed_at IS NULL)))"
+        )
+    };
+}
+
+/// Whether worker `$worker` filed a pending card on the stay of merged work
+/// aliased `$task`, as SQL. One waiting for Queen's grant is not the
+/// operator's hold, and its worker waits on it all the same.
+macro_rules! its_own_card_holds_the_stay {
+    ($worker:literal, $task:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM decision_requests filed
+                     WHERE filed.requesting_worker_id = ",
+            $worker,
+            "
+                       AND filed.state = 'pending'
+                       AND filed.id IN (SELECT decision_id FROM task_decision_membership
+                                        WHERE task_id = ",
+            $task,
+            ".id))"
+        )
+    };
+}
+
 fn resting_holders_within(
     connection: &Connection,
     now: i64,
@@ -205,9 +256,9 @@ fn resting_holders_within(
                AND ",
         crate::worker_sleeps::not_put_to_sleep!("worker.id"),
         "
-               AND NOT EXISTS (SELECT 1 FROM decision_requests filed
-                               WHERE filed.requesting_worker_id = worker.id
-                                 AND filed.state = 'pending')
+               AND NOT ",
+        waits_on_its_own_card!("worker.id"),
+        "
                AND NOT EXISTS (SELECT 1 FROM task_messages sent
                                JOIN task_message_deliveries sending
                                  ON sending.message_id = sent.id
@@ -235,6 +286,9 @@ fn resting_holders_within(
          WHERE ",
         crate::release_waits::releaser_of!("task"),
         " = holder.worker_id
+           AND NOT ",
+        its_own_card_holds_the_stay!("holder.worker_id", "task"),
+        "
            AND NOT ",
         crate::release_waits::operator_holds_release!("task"),
         "
@@ -380,12 +434,12 @@ mod tests {
         task.id
     }
 
-    fn card_by(store: &TaskStore, worker: WorkerId, task: TaskId) {
+    fn card_by(store: &TaskStore, worker: WorkerId, task: Option<TaskId>) {
         let actions = vec!["yes".to_owned(), "no".to_owned()];
         store
             .create_decision_request(&NewDecisionRequest {
                 requesting_worker_id: worker,
-                task_id: Some(task),
+                task_id: task,
                 kind: DecisionRequestKind::Approval,
                 urgency: DecisionUrgency::Normal,
                 title: "May it go?",
@@ -621,8 +675,8 @@ mod tests {
         assert!(hive.store.resting_holders(t).unwrap().is_empty());
         assert_eq!(hive.store.resting_holders(t + 120).unwrap().len(), 1);
 
-        // A card it filed, still pending.
-        card_by(&hive.store, hive.worker, task);
+        // A card it filed on its Active task, still pending.
+        card_by(&hive.store, hive.worker, Some(task));
         assert!(hive.store.resting_holders(t + 120).unwrap().is_empty());
 
         // Queen, resting with an Active task of her own, is never one.
@@ -639,6 +693,67 @@ mod tests {
             )
             .unwrap();
         assert!(other.store.resting_holders(t).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_card_it_filed_holds_only_the_work_it_is_about() {
+        // A card on its other work leaves it to be told about its Active task.
+        let active = hive();
+        let task = active_task(&active.store, active.session, "Wire the panel");
+        let elsewhere = active
+            .store
+            .create_task("Ask about the colours", WORKSPACE)
+            .unwrap()
+            .id;
+        card_by(&active.store, active.worker, Some(elsewhere));
+        let t = now(&active.store);
+        let holders = active.store.resting_holders(t).unwrap();
+        assert_eq!(holders.len(), 1, "a card on other work does not hold it");
+        assert_eq!(holders[0].held.task_id(), task);
+
+        // A card on no task may be about this one, so it holds the worker.
+        card_by(&active.store, active.worker, None);
+        assert!(active.store.resting_holders(t).unwrap().is_empty());
+
+        // Merged work it releases: its own card on one stay, a command card
+        // waiting for Queen's grant, holds that stay and not the other.
+        let release = hive();
+        release.store.set_queen_grants(true, t).unwrap();
+        let first = park(&release, "Ship the header", t - 3 * 3600);
+        park(&release, "Ship the footer", t - 600);
+        release
+            .store
+            .create_command_request(
+                &NewDecisionRequest {
+                    requesting_worker_id: release.worker,
+                    task_id: Some(first),
+                    kind: DecisionRequestKind::Approval,
+                    urgency: DecisionUrgency::Normal,
+                    title: "Run the release once",
+                    summary: "One release of the merged work.",
+                    reason: "Queen said to release it.",
+                    risk: "",
+                    evidence: "",
+                    suggested_action: "",
+                    allowed_actions: &[],
+                    operator_actions: &[],
+                    questions: &[],
+                    deadline: None,
+                    requested_command: Some("scripts/release.sh --sha 0123456789abcdef"),
+                    requested_script: None,
+                },
+                &[],
+            )
+            .unwrap();
+        let holders = release.store.resting_holders(t).unwrap();
+        assert_eq!(holders.len(), 1, "{holders:?}");
+        assert!(
+            matches!(
+                holders[0].held,
+                HeldWork::AwaitingRelease { task_id, count: 1, .. } if task_id != first
+            ),
+            "{holders:?}"
+        );
     }
 
     #[test]
@@ -664,7 +779,7 @@ mod tests {
         // A card on the stay waits on the operator, and holds it, even when
         // somebody else filed it.
         let (other, _) = another_worker(&hive, "Fern", "/workspace/fern");
-        card_by(&hive.store, other, second);
+        card_by(&hive.store, other, Some(second));
         let holders = hive.store.resting_holders(t).unwrap();
         assert_eq!(holders.len(), 1);
         assert!(

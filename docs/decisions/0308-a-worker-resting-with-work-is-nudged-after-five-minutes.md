@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-17
-- Amended: 2026-12-17, the nudge is delivered (below).
+- Amended: 2026-12-17, the nudge is delivered; and a card holds only the work
+  it is about (both below).
 - Decided by: the operator, 2026-12-17 (UTC). They reported that they had just
   told three workers holding Awaiting release work or tasks to get back to
   work, because the workers were sitting idle. Asked what Swarm should do when
@@ -65,7 +66,8 @@ The three workers that night, read from this Hive's database read-only:
    while any of these holds:
    - a message, brief or card answer to it is being typed, or its typing is
      uncertain;
-   - a card it filed is pending;
+   - a card it filed is pending on its Active task, or on no task (amended
+     below; a card on a stay of merged work holds that stay);
    - somebody is in its terminal;
    - it stands at a permission prompt;
    - it is being stood down.
@@ -154,6 +156,54 @@ Evidence:
   nudge whose task went to Blocked first is cancelled, with that reason.
 - Ablation: with the old rule put back, that test failed; restored, it passed.
 - The store's message (87), release_wait (34) and reminder (4) tests passed.
+
+## Amendment, 2026-12-17: a card holds only the work it is about
+
+Decided by Swarm's own worker, on a task Queen routed to it. The skip list
+in the option the operator chose was written by this worker. It read "a card
+it filed" and meant a worker waiting on a card's answer. This amendment keeps
+that meaning and drops the cards the work does not wait on.
+
+What was seen, from this Hive's database, read-only:
+
+- A worker's Active task came back to it at 10:30:24Z when Queen granted its
+  release card. The grant and the brief reached it by 10:33:33Z.
+- It rested from 10:33:37Z. At 10:49:52Z it was still resting, with the grant
+  unused. Nothing else was on its way to it: no message, brief or answer
+  being typed, no prompt, nobody in its terminal.
+- No nudge went. It had filed two cards hours earlier, at 06:29Z and 07:12Z,
+  on two other tasks, neither of them Active. Both waited on the operator. "A card it filed is pending" held it for as long as either
+  stayed open.
+
+What holds now:
+
+- **A pending card it filed on its Active task holds the worker**, as before.
+  The work waits on that answer.
+- **A pending card it filed on no task holds the worker.** It may be about
+  anything, this work included. Eighteen of 2,772 cards filed since
+  2026-12-01 named no task.
+- **A pending card it filed on merged work it releases holds that stay**, and
+  the nudge names the rest. Before, it held them all. A card waiting on the
+  operator already held its stay (Decision 1). A command card waiting for
+  Queen's grant did not, so this keeps it held.
+- **A card on its other work holds nothing.** Its answer still wakes the
+  worker when it comes, and that counts as the work moving (Decision 4).
+
+A card belongs to a task by its own task or a link, the same membership the
+board reads.
+
+Evidence:
+
+- `a_card_it_filed_holds_only_the_work_it_is_about`:
+  - a card on another task leaves the worker nudged about its Active task;
+  - a card on no task holds it;
+  - a command card for Queen on one of two stays holds that stay alone.
+- `a_card_it_filed_someone_in_its_terminal_and_queen_are_left_alone` still
+  passes: a card on its Active task holds the worker.
+- Three ablations each fail the new test at its own assertion:
+  - the old rule put back;
+  - the card on no task no longer counted;
+  - the stay's own-card clause removed.
 
 ## Not proven
 
