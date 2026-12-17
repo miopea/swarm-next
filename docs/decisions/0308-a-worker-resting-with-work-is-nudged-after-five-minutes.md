@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-17
+- Amended: 2026-12-17, the nudge is delivered (below).
 - Decided by: the operator, 2026-12-17 (UTC). They reported that they had just
   told three workers holding Awaiting release work or tasks to get back to
   work, because the workers were sitting idle. Asked what Swarm should do when
@@ -130,7 +131,31 @@ The three workers that night, read from this Hive's database read-only:
 - Ablation: with the in-flight check on messages removed, the in-flight test
   failed; restored, it passed.
 
+## Amendment, 2026-12-17: the nudge is delivered
+
+The first live nudge, about a worker's Active task at 02:32:30Z, was cancelled
+in the second it was sent: "its task left Awaiting release before the
+reminder arrived". The delivery pass cancelled every queued message from Swarm
+whose task was not in Awaiting release. That rule was written when the release
+reminder (ADR 0180) was Swarm's only message to a worker.
+
+A nudge is now told apart from the reminder by its record in
+`resting_nudges`:
+
+- A nudge about an Active task stays queued while the task is Active.
+- Once its task has moved on, it is cancelled with "the work it nudged about
+  moved before it arrived".
+- The reminder's rule is unchanged.
+
+Evidence:
+
+- `a_nudge_about_active_work_survives_delivery_until_the_work_moves`:
+  through the delivery pass, a nudge on an Active task is not cancelled. A
+  nudge whose task went to Blocked first is cancelled, with that reason.
+- Ablation: with the old rule put back, that test failed; restored, it passed.
+- The store's message (87), release_wait (34) and reminder (4) tests passed.
+
 ## Not proven
 
 - Whether the nudge gets workers moving again in practice is unproven until
-  the app is reloaded onto it and a nudge is seen live.
+  a nudge is seen delivered and acted on.

@@ -503,6 +503,61 @@ mod tests {
         assert_eq!(nudges_sent(&hive.store, hive.worker).len(), 2);
     }
 
+    /// What became of the latest nudge's delivery, and why.
+    fn nudge_delivery(store: &TaskStore, worker: WorkerId) -> (String, Option<String>) {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT delivery.state, delivery.resolution_reason
+                 FROM resting_nudges nudge
+                 JOIN task_message_deliveries delivery ON delivery.message_id = nudge.message_id
+                 WHERE nudge.worker_id = ?1",
+                [worker.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    /// ⚠️ THE FIRST LIVE NUDGE WAS CANCELLED IN THE SECOND IT WAS SENT. The
+    /// delivery pass cancelled every queued Swarm message whose task was not
+    /// in Awaiting release, written when the release reminder was Swarm's
+    /// only message (ADR 0180), so a nudge about an Active task never arrived.
+    #[test]
+    fn a_nudge_about_active_work_survives_delivery_until_the_work_moves() {
+        let hive = hive();
+        active_task(&hive.store, hive.session, "Wire the panel");
+        let t = now(&hive.store);
+        let moved = hive.store.resting_holders(t).unwrap()[0].moved_at;
+        hive.store
+            .nudge_resting_holder(hive.worker, moved, 360, t)
+            .unwrap();
+        hive.store.claim_task_messages(t).unwrap();
+        let (state, reason) = nudge_delivery(&hive.store, hive.worker);
+        assert_ne!(state, "cancelled", "{reason:?}");
+
+        // Its work moved before it arrived: it has nothing to say.
+        let other = crate::release_waits::tests::hive();
+        let task_two = active_task(&other.store, other.session, "Wire the footer");
+        let moved = other.store.resting_holders(t).unwrap()[0].moved_at;
+        other
+            .store
+            .nudge_resting_holder(other.worker, moved, 360, t)
+            .unwrap();
+        other
+            .store
+            .transition_task(task_two, TaskState::Blocked)
+            .unwrap();
+        other.store.claim_task_messages(t).unwrap();
+        assert_eq!(
+            nudge_delivery(&other.store, other.worker),
+            (
+                "cancelled".to_owned(),
+                Some("the work it nudged about moved before it arrived".to_owned())
+            )
+        );
+    }
+
     #[test]
     fn a_worker_with_something_in_flight_to_it_is_not_nudged_but_a_queued_one_is() {
         let hive = hive();
