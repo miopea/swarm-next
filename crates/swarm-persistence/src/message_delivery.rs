@@ -190,8 +190,12 @@ fn cancel_undeliverable_worker_messages(
                  -- Swarm's release reminder has nothing to say once the task
                  -- has left Awaiting release (ADR 0180). Its nudge to a resting
                  -- worker (ADR 0308) is about an Active task too, and has
-                 -- nothing to say once that work has moved on.
+                 -- nothing to say once that work has moved on. An amendment it
+                 -- passed on (ADR 0309) still matters after a handoff, so only
+                 -- the task closing ends it.
                  OR (m.sender = 'swarm' AND t.state <> 'awaiting_release'
+                     AND NOT EXISTS(SELECT 1 FROM task_amendment_relays relay
+                         WHERE relay.message_id = m.id)
                      AND NOT (t.state = 'active' AND EXISTS(
                          SELECT 1 FROM resting_nudges nudge WHERE nudge.message_id = m.id)))))",
         [now],
