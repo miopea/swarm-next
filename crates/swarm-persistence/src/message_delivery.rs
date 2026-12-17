@@ -167,6 +167,13 @@ fn cancel_undeliverable_worker_messages(
                  THEN 'its recipient was removed'
                  WHEN EXISTS(SELECT 1 FROM task_messages m
                      JOIN tasks t ON t.id = m.task_id
+                     JOIN resting_nudges nudge ON nudge.message_id = m.id
+                     WHERE m.id = task_message_deliveries.message_id AND m.sender = 'swarm'
+                       AND t.removed_at IS NULL
+                       AND t.state NOT IN ('active','awaiting_release','completed','abandoned'))
+                 THEN 'the work it nudged about moved before it arrived'
+                 WHEN EXISTS(SELECT 1 FROM task_messages m
+                     JOIN tasks t ON t.id = m.task_id
                      WHERE m.id = task_message_deliveries.message_id AND m.sender = 'swarm'
                        AND t.removed_at IS NULL
                        AND t.state NOT IN ('awaiting_release','completed','abandoned'))
@@ -181,8 +188,12 @@ fn cancel_undeliverable_worker_messages(
                  OR t.id IS NULL OR t.removed_at IS NOT NULL
                  OR t.state IN ('completed','abandoned')
                  -- Swarm's release reminder has nothing to say once the task
-                 -- has left Awaiting release (ADR 0180).
-                 OR (m.sender = 'swarm' AND t.state <> 'awaiting_release')))",
+                 -- has left Awaiting release (ADR 0180). Its nudge to a resting
+                 -- worker (ADR 0308) is about an Active task too, and has
+                 -- nothing to say once that work has moved on.
+                 OR (m.sender = 'swarm' AND t.state <> 'awaiting_release'
+                     AND NOT (t.state = 'active' AND EXISTS(
+                         SELECT 1 FROM resting_nudges nudge WHERE nudge.message_id = m.id)))))",
         [now],
     )?;
     Ok(handed_back + cancelled)
