@@ -37,8 +37,9 @@ else the release carries.
 - A worker that sits idle while it holds an Active task, or merged work
   waiting for its release, is nudged after five minutes. The nudge tells it
   to go on, or to name what the work waits on. It comes once until the work
-  moves, and never while a message, a card of its own or a command is still
-  on its way.
+  moves, and never while a message or a command is still on its way, or while
+  the worker waits on a card of its own about that work. A question it asked
+  about other work does not stop the nudge.
 - When Queen, or anyone other than the worker, corrects the facts of a task
   that worker is working on, the worker is sent the correction. It arrives
   after the worker's next tool calls, instead of waiting until the worker next
