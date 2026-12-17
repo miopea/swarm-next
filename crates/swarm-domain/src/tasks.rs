@@ -109,7 +109,10 @@ impl TaskState {
                 // Active task, so without this move one that had to do
                 // something else first wrote a wait that did not exist.
                 | (Self::Active, Self::Ready | Self::Blocked | Self::Review)
-                | (Self::Blocked, Self::Ready | Self::Active)
+                // BLOCKED WORK THAT TURNS OUT DONE COMPLETES (ADR 0311). Closing
+                // it as Abandoned recorded finished work as given up. The store
+                // admits the move only on evidence, and never for a Check.
+                | (Self::Blocked, Self::Ready | Self::Active | Self::Completed)
                 | (
                     Self::Review,
                     Self::Active | Self::Ready | Self::AwaitingRelease | Self::Completed

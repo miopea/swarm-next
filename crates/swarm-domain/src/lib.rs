@@ -1285,7 +1285,12 @@ mod tests {
         }
         assert_eq!(
             TaskState::Blocked.moves(),
-            [TaskState::Ready, TaskState::Active, TaskState::Abandoned]
+            [
+                TaskState::Ready,
+                TaskState::Active,
+                TaskState::Completed,
+                TaskState::Abandoned
+            ]
         );
         assert!(TaskState::Completed.moves().is_empty());
         assert!(TaskState::Abandoned.moves().is_empty());

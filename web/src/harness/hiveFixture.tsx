@@ -406,7 +406,7 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
           draft: ["ready", "blocked", "abandoned"],
           ready: ["active", "blocked", "abandoned"],
           active: ["ready", "blocked", "review", "abandoned"],
-          blocked: ["ready", "active", "abandoned"],
+          blocked: ["ready", "active", "completed", "abandoned"],
           review: ["ready", "active", "awaiting_release", "completed", "abandoned"],
           awaiting_release: ["active", "completed", "abandoned"],
           completed: [],

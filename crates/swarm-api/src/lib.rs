@@ -12646,6 +12646,13 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "no_no_deployment_claim_to_approve",
             error.to_string(),
         ),
+        // Blocked work with nothing that closes it (ADR 0311): the remedy is
+        // its worker's claim, so it is not a malformed move either.
+        TaskStoreError::BlockedWorkUnevidenced => ApiError::new(
+            StatusCode::CONFLICT,
+            "blocked_work_unevidenced",
+            error.to_string(),
+        ),
         TaskStoreError::CompletionExemptionAlreadyApproved { .. } => ApiError::new(
             StatusCode::CONFLICT,
             "no_deployment_claim_already_approved",
@@ -26913,7 +26920,7 @@ mod tests {
         let moves = response_json(moves).await;
         assert_eq!(
             moves["moves"]["blocked"],
-            serde_json::json!(["ready", "active", "abandoned"])
+            serde_json::json!(["ready", "active", "completed", "abandoned"])
         );
         assert_eq!(moves["moves"]["completed"], serde_json::json!([]));
         assert_eq!(moves["wait_seconds"]["min"], 3_600);

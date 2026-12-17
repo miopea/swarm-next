@@ -91,7 +91,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({
       moves: {
         draft: ["ready", "blocked", "abandoned"], ready: ["active", "blocked", "abandoned"], active: ["ready", "blocked", "review", "abandoned"],
-        blocked: ["ready", "active", "abandoned"], review: ["ready", "active", "awaiting_release", "completed", "abandoned"],
+        blocked: ["ready", "active", "completed", "abandoned"], review: ["ready", "active", "awaiting_release", "completed", "abandoned"],
         awaiting_release: ["active", "completed", "abandoned"], completed: [], abandoned: [],
       },
       wait_seconds: { min: 3_600, max: 30 * 86_400 },

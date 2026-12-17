@@ -1789,12 +1789,15 @@ fn stage_wait_updates(
 /// wait behind, and Draft to Blocked stays refused there even though a Hive's
 /// own board admits it behind unfinished work (ADR 0152). Active to Ready is a
 /// Hive's own too (ADR 0270): work set aside stays Active there, and a Keeper on
-/// an older release would refuse the move.
+/// an older release would refuse the move. So is Blocked to Completed (ADR
+/// 0311): the ledger walks it through Active and Review, as it always has.
 fn shared_ledger_allows(current: TaskState, target: TaskState) -> bool {
     current.can_transition_to(target)
         && !matches!(
             (current, target),
-            (TaskState::Draft, TaskState::Blocked) | (TaskState::Active, TaskState::Ready)
+            (TaskState::Draft, TaskState::Blocked)
+                | (TaskState::Active, TaskState::Ready)
+                | (TaskState::Blocked, TaskState::Completed)
         )
 }
 
@@ -3093,6 +3096,25 @@ mod tests {
         assert_eq!(
             next_lifecycle_transition(TaskState::Blocked, TaskState::Ready),
             Some(TaskState::Ready)
+        );
+    }
+
+    /// A Keeper on an older release refuses Blocked to Completed (ADR 0311), so
+    /// done Blocked work closed here walks there through Active and Review.
+    #[test]
+    fn the_shared_ledger_walks_done_blocked_work_through_review() {
+        assert!(TaskState::Blocked.can_transition_to(TaskState::Completed));
+        assert!(!shared_ledger_allows(
+            TaskState::Blocked,
+            TaskState::Completed
+        ));
+        assert_eq!(
+            next_lifecycle_transition(TaskState::Blocked, TaskState::Completed),
+            Some(TaskState::Active)
+        );
+        assert_eq!(
+            next_lifecycle_transition(TaskState::Active, TaskState::Completed),
+            Some(TaskState::Review)
         );
     }
 

@@ -1155,6 +1155,13 @@ pub enum TaskStoreError {
         "no nothing-to-deploy claim has been recorded for this task, so there is nothing to approve. The worker's claim was refused or never made -- have the worker record one, or write the task off as unverifiable"
     )]
     NoCompletionExemptionToApprove,
+    /// Blocked work moved to Completed with no evidence that closes a task
+    /// (ADR 0311). Names where the evidence comes from, because Blocked work
+    /// rarely has a deployment and the claim is its worker's to make.
+    #[error(
+        "Blocked work completes only on its evidence (ADR 0311): a deployment recorded on it, or a no-deployment claim its worker recorded and you approved with swarm_approve_no_deployment. Ask its worker to record the claim, then complete it. Work that is not done stays Blocked or is abandoned"
+    )]
+    BlockedWorkUnevidenced,
     // NAMES THE CONTRADICTION, not the rule. A worker reading "not authorized"
     // or "evidence required" would go looking at permissions or at what it
     // wrote; the thing to look at is the commits it reported.
@@ -3999,6 +4006,22 @@ impl TaskStore {
                 from: current,
                 to: target,
             });
+        }
+        // BLOCKED WORK THAT TURNS OUT DONE COMPLETES ON ITS EVIDENCE (ADR 0311),
+        // asked here so no path completes it by assertion. Never a Check: its
+        // own handoff is what records how it came out.
+        if current == TaskState::Blocked && target == TaskState::Completed {
+            if carried.is_some() {
+                return Err(TaskStoreError::InvalidCheck(
+                    "A Check closes through its handoff, never from Blocked: once it is due, \
+                     its worker moves it to Review with \"Read:\", \"Pass when:\" and \
+                     \"Result:\" (ADR 0311). One that will not be read is abandoned."
+                        .to_owned(),
+                ));
+            }
+            if !task_outcomes::evidence_on(transaction, id)?.closes_a_task() {
+                return Err(TaskStoreError::BlockedWorkUnevidenced);
+            }
         }
         // A draft blocks only behind work that can still finish, and waits as
         // Blocked rather than Ready while it does (ADR 0152).
