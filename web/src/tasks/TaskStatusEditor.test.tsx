@@ -10,7 +10,7 @@ const moves: TaskMoves = {
     draft: ["ready", "blocked", "abandoned"],
     ready: ["active", "blocked", "abandoned"],
     active: ["ready", "blocked", "review", "abandoned"],
-    blocked: ["ready", "active", "abandoned"],
+    blocked: ["ready", "active", "completed", "abandoned"],
     review: ["ready", "active", "awaiting_release", "completed", "abandoned"],
     awaiting_release: ["active", "completed", "abandoned"],
     completed: [],
@@ -62,7 +62,8 @@ test("a scheduled task offers every move its state allows, and its wait in place
   const form = within(await openStatus());
   expect(requests).toEqual(["/api/v1/tasks/moves"]);
   expect(form.getAllByRole("option").map((option) => option.textContent)).toEqual([
-    "Choose a change", "Change what it waits on", "Move to Ready", "Move to In progress", "Move to Abandoned",
+    "Choose a change", "Change what it waits on", "Move to Ready", "Move to In progress", "Move to Completed",
+    "Move to Abandoned",
   ]);
   // Focus moves in an effect after the moves arrive, so it is awaited: a
   // loaded CI runner showed the form a moment before the effect ran.

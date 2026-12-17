@@ -19,6 +19,13 @@ else the release carries.
 
 ## Next release
 
+### New features
+
+- Blocked work that turns out done can now be completed rather than
+  abandoned, so it counts as done. Queen or you move it from Blocked to
+  Completed once it has its evidence: usually its worker's nothing-to-deploy
+  claim, approved by Queen. A Check still closes only through its handoff.
+
 ### Fixes
 
 - A worker reading or listing an artifact now asks you at once. Swarm no

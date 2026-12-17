@@ -5847,9 +5847,19 @@ fn require_completion_evidence(
     if target != TaskState::Completed {
         return Ok(());
     }
-    if note.trim().is_empty() || !store.completion_evidence(task_id)?.closes_a_task() {
+    if note.trim().is_empty() {
         return Err(ApplicationError::Store(
             TaskStoreError::CompletionEvidenceRequired,
+        ));
+    }
+    if !store.completion_evidence(task_id)?.closes_a_task() {
+        // Blocked work is told where its evidence comes from (ADR 0311).
+        return Err(ApplicationError::Store(
+            if store.get_task(task_id)?.state == TaskState::Blocked {
+                TaskStoreError::BlockedWorkUnevidenced
+            } else {
+                TaskStoreError::CompletionEvidenceRequired
+            },
         ));
     }
     Ok(())
@@ -6316,6 +6326,87 @@ mod tests {
         assert_eq!(
             store.get_task(refused.id).unwrap().state,
             TaskState::Abandoned
+        );
+    }
+
+    /// Blocked work that turns out done is Queen's to complete, on its
+    /// evidence and nothing less (ADR 0311). Without it she is told where it
+    /// comes from, and its worker cannot complete it at all.
+    #[test]
+    fn queen_completes_done_blocked_work_only_on_its_evidence() {
+        let (service, queen, worker) = setup();
+        let store = service.store.clone();
+        let session = swarm_domain::WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        let task = store
+            .create_task("Write the staging fixtures", "/workspace/petal")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task(task.id, session).unwrap();
+        for state in [TaskState::Active, TaskState::Blocked] {
+            store.transition_task(task.id, state).unwrap();
+        }
+        let queen = AgentPrincipal::from(&queen);
+        let its_worker = AgentPrincipal {
+            worker_id: worker.id,
+            role: WorkerRole::Worker,
+            active_session_id: Some(session),
+        };
+        let complete = |principal: AgentPrincipal, note: &str| {
+            service.transition_task_naming_blocker(
+                principal,
+                task.id,
+                TaskState::Completed,
+                note,
+                None,
+                1_000,
+            )
+        };
+        let unevidenced = |result: Result<Task, ApplicationError>| {
+            matches!(
+                result,
+                Err(ApplicationError::Store(
+                    TaskStoreError::BlockedWorkUnevidenced
+                ))
+            )
+        };
+
+        assert!(matches!(
+            complete(its_worker, "The write ran."),
+            Err(ApplicationError::TransitionNotPermitted(_))
+        ));
+        assert!(unevidenced(complete(queen, "The write ran.")));
+        store
+            .record_task_commits(
+                task.id,
+                "/workspace/petal",
+                swarm_domain::CommitRepositoryState::Read,
+                &[],
+                900,
+            )
+            .unwrap();
+        store
+            .claim_completion_exemption(task.id, "A data write.", Some(worker.id), 900)
+            .unwrap();
+        assert!(
+            unevidenced(complete(queen, "The write ran.")),
+            "a claim nobody approved is not evidence"
+        );
+        service
+            .approve_completion_exemption(queen, task.id, "Read the write's cards.")
+            .unwrap();
+        assert!(matches!(
+            complete(queen, " "),
+            Err(ApplicationError::Store(
+                TaskStoreError::CompletionEvidenceRequired
+            ))
+        ));
+        assert_eq!(store.get_task(task.id).unwrap().state, TaskState::Blocked);
+        assert_eq!(
+            complete(queen, "The write ran and read back 2/2.")
+                .unwrap()
+                .state,
+            TaskState::Completed
         );
     }
 

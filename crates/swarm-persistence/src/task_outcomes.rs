@@ -1206,6 +1206,47 @@ pub struct CompletionExemptionRecord {
     pub withdrawn_by: Option<String>,
 }
 
+/// What `task_id` can show for itself, read on `connection`, so a move can
+/// ask inside its own transaction (ADR 0311).
+pub(crate) fn evidence_on(
+    connection: &rusqlite::Connection,
+    task_id: TaskId,
+) -> Result<CompletionEvidence, TaskStoreError> {
+    let deployed: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_deployments WHERE task_id = ?1)",
+        [task_id.to_string()],
+        |row| row.get(0),
+    )?;
+    if deployed {
+        return Ok(CompletionEvidence::Deployed);
+    }
+    // A WITHDRAWN CLAIM IS NOT EVIDENCE, INCLUDING AN APPROVED ONE. The row
+    // stays — the honest history is that it was claimed and then taken back,
+    // and the approval stays legible beside it — but it stops answering for
+    // the task. This is read as "no valid claim on this task", which is the
+    // state a worker who realised their claim was wrong previously had no
+    // way to say: their only options were to leave it standing or record
+    // another false one.
+    //
+    // Deliberately NOT keyed on superseded_at. That column means a
+    // deployment contradicted the claim, and a task with a deployment has
+    // already returned Deployed above, so folding the two here would be
+    // dead code that reads like a rule.
+    let exemption: Option<(Option<i64>, Option<i64>)> = connection
+        .query_row(
+            "SELECT approved_at, withdrawn_at
+             FROM task_completion_exemptions WHERE task_id = ?1",
+            [task_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match exemption {
+        None | Some((_, Some(_))) => CompletionEvidence::None,
+        Some((None, None)) => CompletionEvidence::ExemptionClaimed,
+        Some((Some(_), None)) => CompletionEvidence::ExemptionApproved,
+    })
+}
+
 impl TaskStore {
     /// What this task can show for itself.
     ///
@@ -1215,40 +1256,7 @@ impl TaskStore {
         &self,
         task_id: TaskId,
     ) -> Result<CompletionEvidence, TaskStoreError> {
-        let connection = self.connection()?;
-        let deployed: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_deployments WHERE task_id = ?1)",
-            [task_id.to_string()],
-            |row| row.get(0),
-        )?;
-        if deployed {
-            return Ok(CompletionEvidence::Deployed);
-        }
-        // A WITHDRAWN CLAIM IS NOT EVIDENCE, INCLUDING AN APPROVED ONE. The row
-        // stays — the honest history is that it was claimed and then taken back,
-        // and the approval stays legible beside it — but it stops answering for
-        // the task. This is read as "no valid claim on this task", which is the
-        // state a worker who realised their claim was wrong previously had no
-        // way to say: their only options were to leave it standing or record
-        // another false one.
-        //
-        // Deliberately NOT keyed on superseded_at. That column means a
-        // deployment contradicted the claim, and a task with a deployment has
-        // already returned Deployed above, so folding the two here would be
-        // dead code that reads like a rule.
-        let exemption: Option<(Option<i64>, Option<i64>)> = connection
-            .query_row(
-                "SELECT approved_at, withdrawn_at
-                 FROM task_completion_exemptions WHERE task_id = ?1",
-                [task_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        Ok(match exemption {
-            None | Some((_, Some(_))) => CompletionEvidence::None,
-            Some((None, None)) => CompletionEvidence::ExemptionClaimed,
-            Some((Some(_), None)) => CompletionEvidence::ExemptionApproved,
-        })
+        evidence_on(&*self.connection()?, task_id)
     }
 
     /// Records a worker's claim that a task has nothing to deploy.
@@ -1765,6 +1773,51 @@ mod completion_evidence_tests {
             CompletionEvidence::Deployed
         );
         assert!(store.completion_evidence(shipped).unwrap().closes_a_task());
+    }
+
+    /// Blocked work completes on its evidence at the store, whoever moves it
+    /// (ADR 0311): nothing and a claim nobody approved are refused, and a
+    /// deployment recorded before it went back counts.
+    #[test]
+    fn blocked_work_completes_only_on_its_evidence() {
+        let store = TaskStore::in_memory().unwrap();
+        let complete = |id: TaskId| {
+            store.transition_task_with_note_as(
+                id,
+                TaskState::Completed,
+                "It is done.",
+                &TaskActivityActor::operator(),
+            )
+        };
+        let blocked = task(&store);
+        for state in [TaskState::Active, TaskState::Blocked] {
+            store.transition_task(blocked, state).unwrap();
+        }
+        assert!(matches!(
+            complete(blocked),
+            Err(TaskStoreError::BlockedWorkUnevidenced)
+        ));
+        store
+            .claim_completion_exemption(blocked, "A data write.", None, 1_000)
+            .unwrap();
+        assert!(matches!(
+            complete(blocked),
+            Err(TaskStoreError::BlockedWorkUnevidenced)
+        ));
+        assert_eq!(store.get_task(blocked).unwrap().state, TaskState::Blocked);
+        store
+            .approve_completion_exemption(blocked, "queen", "Read the cards.", 2_000)
+            .unwrap();
+        assert_eq!(complete(blocked).unwrap().state, TaskState::Completed);
+
+        let shipped = task(&store);
+        store
+            .record_task_deployment(shipped, "production", "v0.2.0", 1_000)
+            .unwrap();
+        for state in [TaskState::Active, TaskState::Blocked] {
+            store.transition_task(shipped, state).unwrap();
+        }
+        assert_eq!(complete(shipped).unwrap().state, TaskState::Completed);
     }
 
     /// The worker asserting its own work needs no evidence cannot also be the

@@ -1246,6 +1246,41 @@ mod tests {
         assert_eq!(store.get_task(running).unwrap().state, TaskState::Blocked);
     }
 
+    /// A Check never completes from Blocked, even on evidence (ADR 0311): its
+    /// handoff is what records how it came out.
+    #[test]
+    fn a_check_never_completes_from_blocked() {
+        let (store, _worker, _task, check) = started_check(2 * 86_400);
+        store
+            .record_task_commits(
+                check,
+                "/workspace",
+                swarm_domain::CommitRepositoryState::Read,
+                &[],
+                1,
+            )
+            .unwrap();
+        store
+            .claim_completion_exemption(check, "Nothing to deploy.", None, 1)
+            .unwrap();
+        store
+            .approve_completion_exemption(check, "operator", "Read it.", 2)
+            .unwrap();
+        let refused = store
+            .transition_task_with_note_as(
+                check,
+                TaskState::Completed,
+                &pass_note(),
+                &swarm_domain::TaskActivityActor::operator(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&refused, TaskStoreError::InvalidCheck(why) if why.contains("its handoff")),
+            "{refused}"
+        );
+        assert_eq!(store.get_task(check).unwrap().state, TaskState::Blocked);
+    }
+
     /// A store with a running worker holding one Active task.
     fn working(title: &str) -> (TaskStore, WorkerId, TaskId) {
         working_in(TaskStore::in_memory().unwrap(), title)

@@ -1240,6 +1240,61 @@ mod tests {
         }
     }
 
+    /// Done Blocked work Queen completes on its evidence is counted in her
+    /// morning summary as Completed, not Abandoned (ADR 0311).
+    #[test]
+    fn queen_s_summary_counts_blocked_work_she_completed_as_completed() {
+        let hive = hive(true);
+        let done = working(&hive, "Write the staging fixtures");
+        hive.store
+            .transition_task(done, TaskState::Blocked)
+            .unwrap();
+        hive.store
+            .record_task_commits(
+                done,
+                "/workspace/shop",
+                swarm_domain::CommitRepositoryState::Read,
+                &[],
+                morning() - 7_200,
+            )
+            .unwrap();
+        hive.store
+            .claim_completion_exemption(
+                done,
+                "A data write: it ran and read back 2/2.",
+                Some(hive.worker),
+                morning() - 7_200,
+            )
+            .unwrap();
+        hive.store
+            .approve_completion_exemption(done, "queen", "Read its cards.", morning() - 7_200)
+            .unwrap();
+        hive.store
+            .transition_task_with_note_as(
+                done,
+                TaskState::Completed,
+                "The write ran and read back 2/2.",
+                &TaskActivityActor::worker(hive.queen),
+            )
+            .unwrap();
+        sql(
+            &hive.store,
+            "UPDATE task_activity SET occurred_at = ?2 WHERE task_id = ?1",
+            rusqlite::params![done.to_string(), morning() - 3_600],
+        );
+
+        hive.store.post_daily_notices(morning() + 60).unwrap();
+        let (_, body) = notices(&hive.store)
+            .into_iter()
+            .find(|(title, _)| title == "What Queen did since yesterday morning")
+            .expect("her summary is posted");
+        assert!(
+            body.lines().any(|line| line == "- Completed 1 task"),
+            "{body}"
+        );
+        assert!(!body.contains("Abandoned"), "{body}");
+    }
+
     #[test]
     fn queen_s_summary_counts_her_day_and_lists_what_failed() {
         let hive = hive(true);
