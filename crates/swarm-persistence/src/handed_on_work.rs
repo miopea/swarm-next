@@ -74,8 +74,11 @@ pub struct HandedOn {
     /// The worker that started it.
     pub from: String,
     /// The remote branches its recorded commits are on, as git names them. Empty
-    /// when they are all on the default branch.
+    /// when they are all on the default branch, or when none is recorded.
     pub branches: Vec<String>,
+    /// Whether any commit is recorded on it. Work Queen returned may have
+    /// none (ADR 0316).
+    pub recorded: bool,
 }
 
 /// Every started task, or just `?2`, that may be handed on at `?1`, with its
@@ -318,9 +321,11 @@ pub(crate) fn handed_on(
     task_id: TaskId,
     worker_id: WorkerId,
 ) -> Result<Option<HandedOn>, TaskStoreError> {
-    let found: Option<(String, String)> = transaction
+    let found: Option<(String, String, bool)> = transaction
         .query_row(
-            "SELECT profile.name, handed.branches FROM task_handed_on_work handed
+            "SELECT profile.name, handed.branches,
+                    EXISTS (SELECT 1 FROM task_commits c WHERE c.task_id = handed.task_id)
+             FROM task_handed_on_work handed
              JOIN worker_profiles profile ON profile.id = handed.from_worker_id
              WHERE handed.task_id = ?1 AND handed.from_worker_id <> ?2
                AND handed.activity_sequence = (SELECT max(entry.sequence) FROM task_activity entry
@@ -330,16 +335,17 @@ pub(crate) fn handed_on(
                      AND started.to_state = 'active'
                      AND started.sequence > handed.activity_sequence)",
             params![task_id.to_string(), worker_id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
     found
-        .map(|(from, branches)| {
+        .map(|(from, branches, recorded)| {
             Ok(HandedOn {
                 from,
                 branches: serde_json::from_str(&branches).map_err(|error| {
                     TaskStoreError::IntegrityFailure(format!("stored branches: {error}"))
                 })?,
+                recorded,
             })
         })
         .transpose()
@@ -599,6 +605,7 @@ mod tests {
             Some(HandedOn {
                 from: "Petal".to_owned(),
                 branches: branch,
+                recorded: true,
             })
         );
         assert!(brief.starts_on_delivery, "a hand-over starts as it lands");

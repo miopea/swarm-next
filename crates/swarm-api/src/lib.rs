@@ -13846,12 +13846,13 @@ mod tests {
         let pushed = render(Some(swarm_persistence::HandedOn {
             from: "Petal".into(),
             branches: vec!["origin/feat/petal".into()],
+            recorded: true,
         }));
         assert!(
             pushed.contains(
-                "It started with Petal, which is busy with other work, so Swarm handed it to \
-                 you. Its recorded commits are pushed on origin/feat/petal: fetch, switch to it \
-                 and go on from where it stopped, which swarm_read_task_history says."
+                "It started with Petal and was handed on to you. Its recorded commits are \
+                 pushed on origin/feat/petal: fetch, switch to it and go on from where it \
+                 stopped, which swarm_read_task_history says."
             ),
             "{pushed}"
         );
@@ -13861,6 +13862,7 @@ mod tests {
         let merged = render(Some(swarm_persistence::HandedOn {
             from: "Petal".into(),
             branches: Vec::new(),
+            recorded: true,
         }));
         assert!(
             merged.contains(
@@ -13868,6 +13870,21 @@ mod tests {
             ),
             "{merged}"
         );
+
+        // Work Queen returned may have recorded nothing (ADR 0316).
+        let unrecorded = render(Some(swarm_persistence::HandedOn {
+            from: "Petal".into(),
+            branches: Vec::new(),
+            recorded: false,
+        }));
+        assert!(
+            unrecorded.contains(
+                "It recorded no commits, so anything Petal did not commit stays in Petal's \
+                 folder: go on from its history, which swarm_read_task_history says."
+            ),
+            "{unrecorded}"
+        );
+        assert!(!unrecorded.contains("default branch"), "{unrecorded}");
 
         let kept = render(None);
         assert!(!kept.contains("It started with"), "{kept}");

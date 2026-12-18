@@ -4478,6 +4478,51 @@ impl TaskService {
             )
             .map_err(Into::into)
     }
+
+    /// The holder of a task Queen would return to its repository's shared
+    /// work, and the commits git must show pushed first (ADR 0316).
+    ///
+    /// # Errors
+    /// Rejects non-Queen principals, and refuses, saying what to do instead,
+    /// a task that cannot go back to shared work.
+    pub fn held_task_for_shared(
+        &self,
+        principal: AgentPrincipal,
+        task_id: TaskId,
+    ) -> Result<swarm_persistence::HeldTask, ApplicationError> {
+        require_queen(principal)?;
+        self.store
+            .held_task_for_shared(task_id)?
+            .map_err(ApplicationError::Refused)
+    }
+
+    /// Returns a task its holder has to its repository's shared work, with its
+    /// state and wait as they are (ADR 0316). `branches` are where git found
+    /// its recorded commits pushed.
+    ///
+    /// # Errors
+    /// Rejects non-Queen principals, and refuses a task that cannot go back
+    /// to shared work or changed hands meanwhile.
+    pub fn return_held_task_to_shared(
+        &self,
+        principal: AgentPrincipal,
+        held: &swarm_persistence::HeldTask,
+        branches: &[String],
+        reason: &str,
+    ) -> Result<(Task, swarm_persistence::SharedTaskMark), ApplicationError> {
+        require_queen(principal)?;
+        let mark = self
+            .store
+            .return_held_task_to_shared(
+                held.task_id,
+                held.holder_id,
+                branches,
+                reason,
+                &TaskActivityActor::worker(principal.worker_id),
+            )?
+            .map_err(ApplicationError::Refused)?;
+        Ok((self.store.get_task(held.task_id)?, mark))
+    }
 }
 
 /// What a blocking task waits on, named on the transition that blocks it.

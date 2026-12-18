@@ -107,6 +107,7 @@ mod amendment_relays;
 mod handed_on_work;
 mod release_waits;
 mod resting_nudges;
+mod returned_to_shared;
 pub use release_waits::{
     MergedWorkWaitingCandidate, MergedWorkWaitingRaise, RELEASE_WAIT_WINDOW_SECONDS,
     ReleaseWaitCard, ReleaseWaitDeployment, ReleaseWaitMerge, ReleaseWaitRead,
@@ -171,6 +172,7 @@ pub use handed_on_work::{HAND_ON_AFTER_SECONDS, HandedOn, WaitingStartedWork};
 pub use passkeys::RegisteredPasskey;
 pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind};
 pub use ready_routing::ReadyRouting;
+pub use returned_to_shared::HeldTask;
 pub use set_aside::ComesBack;
 pub use shared_tasks::{
     DeliveryStart, MAX_PIN_REASON_CHARS, SharedRepository, SharedTaskMark, SharedTaskWorker,

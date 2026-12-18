@@ -32,6 +32,12 @@ else the release carries.
   worker's brief names the branch to fetch. A task stays with its worker
   while it has no recorded commit, a hand-back it still owes, a command
   still to run, a pending card or a pin, or if you chose that worker.
+- Queen can now put a task a worker holds back in its repository's shared
+  queue, Blocked or Ready, started or not. Ask her to, for example, before a
+  worker goes to sleep. A Blocked task keeps what it waits on, and when that
+  clears, whichever worker of the repository is free takes it. Started work
+  moves only once its recorded commits are pushed, and the worker that takes
+  it is told which branch to fetch.
 
 ### Fixes
 
