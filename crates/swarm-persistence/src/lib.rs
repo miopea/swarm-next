@@ -104,6 +104,7 @@ pub use release_holds::{EndedReleaseHolds, Parking, ReleaseHold};
 mod command_runs;
 pub use command_runs::{COMMAND_RUN_WINDOW_SECONDS, CommandRun, OpenCommandRun};
 mod amendment_relays;
+mod deployment_hooks;
 mod handed_on_work;
 mod release_waits;
 mod resting_nudges;
@@ -168,6 +169,7 @@ pub use coordinator::{
     REFUSAL_DELIVERY_HELD_UNSENT_TEXT, REFUSAL_WAKE_NOT_ADMITTED, REFUSAL_WAKE_UNCERTAIN,
     StaleOwnedWorkCandidate, UnreachableAssignment, WorkerCannotStartCandidate,
 };
+pub use deployment_hooks::{DeploymentHookRun, HookRunOutcome, MAX_HOOK_ATTEMPTS};
 pub use handed_on_work::{HAND_ON_AFTER_SECONDS, HandedOn, WaitingStartedWork};
 pub use passkeys::RegisteredPasskey;
 pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind};
@@ -739,7 +741,9 @@ const AMENDMENT_RELAYS_SCHEMA_MARKER: i64 = 274;
 /// The branches started work was pushed to when it went to a free worker
 /// (ADR 0315).
 const HANDED_ON_WORK_SCHEMA_MARKER: i64 = 275;
-const CURRENT_SCHEMA_VERSION: i64 = HANDED_ON_WORK_SCHEMA_MARKER;
+/// The queue of hook runs that production deployments cause (ADR 0317).
+const DEPLOYMENT_HOOKS_SCHEMA_MARKER: i64 = 276;
+const CURRENT_SCHEMA_VERSION: i64 = DEPLOYMENT_HOOKS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6013,6 +6017,14 @@ fn migrate_daily_notice_schema_steps(
     if schema_version < HANDED_ON_WORK_SCHEMA_MARKER {
         // Empty: started work never left its worker before this step.
         crate::handed_on_work::migrate_handed_on_work(transaction, HANDED_ON_WORK_SCHEMA_MARKER)?;
+    }
+    if schema_version < DEPLOYMENT_HOOKS_SCHEMA_MARKER {
+        // Empty: no deployment ran a hook before this step, and none recorded
+        // earlier is run now.
+        crate::deployment_hooks::migrate_deployment_hooks(
+            transaction,
+            DEPLOYMENT_HOOKS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -13127,6 +13139,14 @@ mod tests {
             undo_sql: "DROP TABLE task_handed_on_work;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'task_handed_on_work')",
+        },
+        // The hook runs production deployments cause (ADR 0317).
+        SchemaStep {
+            table: "deployment_hook_runs",
+            artifact: "",
+            undo_sql: "DROP TABLE deployment_hook_runs;",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'deployment_hook_runs')",
         },
     ];
 

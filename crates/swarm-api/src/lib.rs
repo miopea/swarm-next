@@ -46,6 +46,7 @@ pub use idle_engine_update::PACKAGE_LIFECYCLE_LOCK;
 mod check_gate_routes;
 mod ci_checks;
 mod command_runs;
+mod deployment_hooks;
 pub mod federation_http;
 mod feedback;
 mod gh_cli;
@@ -465,6 +466,8 @@ pub struct AppState {
     task_store: Option<TaskStore>,
     agent_bridge: Option<agent::AgentBridge>,
     ops_integrations_path: Option<Arc<PathBuf>>,
+    /// The operator's deployment hooks file (ADR 0317).
+    deployment_hooks_path: Option<Arc<PathBuf>>,
     ops_mcp_limit: Arc<Semaphore>,
     worker_lifecycle: Arc<Mutex<()>>,
     /// The worker engine this API last SAW running, for noticing a swap nobody
@@ -751,6 +754,7 @@ impl AppState {
             task_store: None,
             agent_bridge: None,
             ops_integrations_path: None,
+            deployment_hooks_path: None,
             ops_mcp_limit: Arc::new(Semaphore::new(2)),
             worker_lifecycle: Arc::new(Mutex::new(())),
             observed_worker_engine: Arc::new(std::sync::RwLock::new(None)),
@@ -1072,6 +1076,14 @@ impl AppState {
     #[must_use]
     pub fn with_ops_integrations_path(mut self, path: PathBuf) -> Self {
         self.ops_integrations_path = Some(Arc::new(path));
+        self
+    }
+
+    /// Where the operator's deployment hooks are set (ADR 0317). Read again
+    /// on every pass, and no hook runs while it is absent.
+    #[must_use]
+    pub fn with_deployment_hooks_path(mut self, path: PathBuf) -> Self {
+        self.deployment_hooks_path = Some(Arc::new(path));
         self
     }
 

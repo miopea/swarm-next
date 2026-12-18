@@ -114,8 +114,14 @@ impl BackgroundServices {
         // seconds, and no task started once the pass has run a minute. It
         // never fetches, and the store names no task unless a sibling rests,
         // so most passes run no git at all.
+        //
+        // 14 since 2026-12-18, for the operator's deployment hooks (ADR 0317),
+        // on the same terms: owned here, and each pass is bounded. It starts at
+        // most five runs and none once it has run a minute, every run is
+        // stopped after a minute, and the child is killed if the pass is
+        // dropped. Most passes find nothing queued and run nothing.
         assert!(
-            self.tasks.len() < 13,
+            self.tasks.len() < 14,
             "all background services need a bounded owner"
         );
         let mut stop = self.stop.subscribe();
