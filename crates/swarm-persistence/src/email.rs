@@ -760,6 +760,17 @@ impl TaskStore {
         if saved_whole_task != delivers_whole_task {
             return Err(TaskStoreError::DeploymentScopeConflict);
         }
+        // The operator's hook for the task's folder runs once for this
+        // deployment (ADR 0317), queued with the row that causes it. The
+        // same record made again finds its run already queued.
+        if delivers_whole_task && swarm_domain::deployment_names_production(environment) {
+            crate::deployment_hooks::queue_hook_run(
+                &transaction,
+                &record.id,
+                task_id,
+                record.recorded_at,
+            )?;
+        }
         // A Check filed from this task's handoff starts counting at the
         // deployment it names (ADR 0222).
         crate::task_checks::start_clocks(

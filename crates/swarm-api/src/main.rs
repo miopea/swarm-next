@@ -318,6 +318,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     state = configure_email(state, &database_path);
     state = state.with_agent_configuration(agent_config_root, mcp_url_from_env(address));
     state = configure_ops_integrations(state);
+    state = configure_deployment_hooks(state);
     // Recovering queued deliveries is repair, and repair that cannot run is a
     // reason to say so rather than a reason to refuse to start -- a Hive that
     // will not boot delivers nothing at all, which is strictly worse than one
@@ -464,6 +465,21 @@ fn configure_ops_integrations(state: AppState) -> AppState {
         Some(path) => state.with_ops_integrations_path(PathBuf::from(path)),
         None => state,
     }
+}
+
+/// The deployment hooks file (ADR 0317): `SWARM_DEPLOYMENT_HOOKS_FILE`, or
+/// deployment-hooks.json beside swarm.env.
+fn configure_deployment_hooks(state: AppState) -> AppState {
+    let path = env::var_os("SWARM_DEPLOYMENT_HOOKS_FILE").map_or_else(
+        || {
+            operator_config_path()
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("deployment-hooks.json")
+        },
+        PathBuf::from,
+    );
+    state.with_deployment_hooks_path(path)
 }
 
 /// Says so when there is no operator token, and does not stop the Hive.
@@ -686,6 +702,20 @@ fn with_handed_on_work(mut services: BackgroundServices, state: &AppState) -> Ba
         let state = handed_on_work.clone();
         async move {
             state.hand_on_waiting_started_work().await;
+        }
+    });
+    with_deployment_hooks(services, state)
+}
+
+/// A PRODUCTION DEPLOYMENT RUNS THE OPERATOR'S HOOK for the task's folder
+/// (ADR 0317). Thirty seconds, so a tracker reads the work live within a
+/// minute of the worker recording it.
+fn with_deployment_hooks(mut services: BackgroundServices, state: &AppState) -> BackgroundServices {
+    let deployment_hooks = state.clone();
+    services.periodic(std::time::Duration::from_secs(30), false, move || {
+        let state = deployment_hooks.clone();
+        async move {
+            state.run_deployment_hooks().await;
         }
     });
     services

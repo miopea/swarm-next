@@ -38,6 +38,13 @@ else the release carries.
   clears, whichever worker of the repository is free takes it. Started work
   moves only once its recorded commits are pushed, and the worker that takes
   it is told which branch to fetch.
+- Swarm can run a program of yours when work reaches production, for example
+  to tell a tracker outside Swarm that the work is live. Name the program,
+  the folder of tasks it is for and its SHA-256 in deployment-hooks.json
+  beside swarm.env. It runs once for each whole-task production deployment
+  recorded on one of those tasks, in the task's folder and without Swarm's
+  tokens, and what it prints goes on the task's history. A failure is tried
+  twice more. docs/deployment-hooks.md has the details.
 
 ### Fixes
 
