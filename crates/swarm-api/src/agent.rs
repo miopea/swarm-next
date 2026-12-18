@@ -1285,7 +1285,10 @@ struct AgentMcp {
 /// question, so a worker does not also ask it with `AskUserQuestion`. A
 /// session holding the older text may still ask twice, and Swarm links the
 /// two when the menu offers exactly the card's buttons.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 82;
+/// 83: `swarm_assign_task` takes `return_to_shared` in place of `worker_id`,
+/// for Queen (ADR 0316). A session holding the older list can still name
+/// another worker for held work, and cannot return it to shared work.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 83;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1305,7 +1308,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 82;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "bb3cf5564cc7331bc43053e12dfa34f3d5996cb7009803b8356e695b6e24fbc9";
+    "36e0ac194b2c05d4a7f5f2ab041d3e19e469a93c79b25fc0804a5488e6917dc7";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -2248,11 +2251,37 @@ impl AgentMcp {
                     Err(ApplicationError::NotAuthorized)
                 }
             }
-            "swarm_assign_task" => parse::<AssignTaskInput>(arguments).and_then(|input| {
+            "swarm_assign_task" => match parse::<AssignTaskInput>(arguments) {
+                Ok(AssignTaskInput {
+                    task_id,
+                    worker_id: None,
+                    pin_reason: None,
+                    return_to_shared: Some(reason),
+                }) => self.return_task_to_shared(&task_id, &reason).await,
+                parsed => parsed.and_then(|input| {
                 let task_id = TaskId::from_str(&input.task_id)
                     .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
-                let worker_id = WorkerId::from_str(&input.worker_id)
-                    .map_err(|_| ApplicationError::MalformedIdentifier("worker id"))?;
+                if input.return_to_shared.is_some() {
+                    return Err(ApplicationError::Refused(
+                        "return_to_shared takes no worker_id or pin_reason: it returns the task \
+                         to its repository's shared work, and nobody holds it after."
+                            .to_owned(),
+                    ));
+                }
+                let worker_id = input
+                    .worker_id
+                    .as_deref()
+                    .ok_or_else(|| {
+                        ApplicationError::Refused(
+                            "Name the worker with worker_id, or give return_to_shared to return \
+                             the task to its repository's shared work."
+                                .to_owned(),
+                        )
+                    })
+                    .and_then(|worker_id| {
+                        WorkerId::from_str(worker_id)
+                            .map_err(|_| ApplicationError::MalformedIdentifier("worker id"))
+                    })?;
                 let (task, routing) = self.tasks.route_task(
                     self.principal,
                     task_id,
@@ -2297,6 +2326,7 @@ impl AgentMcp {
                 }
                 structured(value)
             }),
+            },
             "swarm_list_apiary_tasks" => {
                 if self.principal.role == WorkerRole::Queen {
                     ApiaryService::new(self.tasks.store().clone())
@@ -5271,6 +5301,54 @@ impl AgentMcp {
         }))
     }
 
+    /// Returns a task its worker holds to its repository's shared work, with
+    /// its state and wait as they are (ADR 0316). Started work with recorded
+    /// commits moves only when git in its holder's folder shows them pushed,
+    /// as for ADR 0315, and the worker that takes it is told where.
+    async fn return_task_to_shared(
+        &self,
+        task_id: &str,
+        reason: &str,
+    ) -> Result<CallToolResult, ApplicationError> {
+        let task_id = TaskId::from_str(task_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
+        let held = self.tasks.held_task_for_shared(self.principal, task_id)?;
+        let branches = if held.started && !held.commits.is_empty() {
+            crate::handed_on_work::pushed_branches(&held.workspace, &held.commits)
+                .await
+                .ok_or_else(|| {
+                    ApplicationError::Refused(format!(
+                        "Git in {0}'s folder does not show every commit recorded on it on a \
+                         remote branch, with no later work unpushed on the branches that hold \
+                         them. Ask {0} to push, then return it.",
+                        held.holder_name
+                    ))
+                })?
+        } else {
+            Vec::new()
+        };
+        let (task, mark) =
+            self.tasks
+                .return_held_task_to_shared(self.principal, &held, &branches, reason)?;
+        let mut value = self.shared_assignment_answer(&task, &mark, false)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("returned_from".into(), json!(held.holder_name));
+            if !branches.is_empty() {
+                object.insert("branches".into(), json!(branches));
+            }
+            if task.state == TaskState::Blocked {
+                object.insert(
+                    "when".into(),
+                    json!(
+                        "It stays Blocked with its wait. When the wait clears it comes back \
+                         Ready, still shared, and goes to the first of them that is free."
+                    ),
+                );
+            }
+        }
+        structured(value)
+    }
+
     /// What Queen is told when assigning shared a task (ADR 0198): who it is
     /// shared with, whether any of them can take it without her, and why a
     /// pin she asked for was declined (ADR 0200).
@@ -6897,9 +6975,14 @@ struct TransitionApiaryTaskInput {
 #[derive(Deserialize)]
 struct AssignTaskInput {
     task_id: String,
-    worker_id: String,
+    #[serde(default)]
+    worker_id: Option<String>,
     #[serde(default)]
     pin_reason: Option<String>,
+    /// Why a task its worker holds goes back to its repository's shared work
+    /// (ADR 0316). Given in place of `worker_id`.
+    #[serde(default)]
+    return_to_shared: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -8318,20 +8401,27 @@ fn assign_task_tool() -> Tool {
         "swarm_assign_task",
         "Queen only: assign durable work to the stable worker whose workspace owns the task's repository. The answer leaves out the task's description and blocker note. Sleeping workers are valid: assignment queues a guarded wake, and Queen must observe the live session before moving work to Active. \
          SHARED REPOSITORIES: where two or more workers work in the named worker's repository, assigning untouched work (Draft, Ready or Blocked, never started) without pin_reason shares it with all of them. No worker holds it; Swarm hands it to the first of them to rest with no better-placed work of its own, and the answer says routing=shared and names the repository and its workers. Swarm wakes nobody for Shared work: while none of them is live it stays in your queue until you wake one. \
-         PINS: pin_reason gives untouched work to the named worker alone only where that repository's workers are not all the same kind (provider), for example work that needs Claude in Chrome when a sibling runs another model, or where the task is a Check that needs something only that worker has, such as its signed-in browser; the answer says routing=pinned. Otherwise none lacks what a pin would be for, so the pin is declined and the task is shared anyway (routing=shared with pin_declined). Ready work nobody has started never stays with one worker without a pin or the operator's own choice: Swarm returns it to its repository's shared work, whoever assigned it, and so a task a worker blocked before starting it comes back Ready for any of them. Continuity, who ran similar work, or who knows the code is never a reason to pin: whoever is free takes the next task. ORDER IS NOT A BLOCK: Ready work goes out by what matters, so leave the later task Ready and confirm a due date, who it affects or a priority, or put one first with swarm_promote_task. Block a task with prerequisite_id only when it cannot start without the other; a Shared task can be Blocked and comes back Ready and still shared. Started work goes to the named worker as before (routing=assigned), and so does all work in a repository with one worker.",
+         PINS: pin_reason gives untouched work to the named worker alone only where that repository's workers are not all the same kind (provider), for example work that needs Claude in Chrome when a sibling runs another model, or where the task is a Check that needs something only that worker has, such as its signed-in browser; the answer says routing=pinned. Otherwise none lacks what a pin would be for, so the pin is declined and the task is shared anyway (routing=shared with pin_declined). Ready work nobody has started never stays with one worker without a pin or the operator's own choice: Swarm returns it to its repository's shared work, whoever assigned it, and so a task a worker blocked before starting it comes back Ready for any of them. Continuity, who ran similar work, or who knows the code is never a reason to pin: whoever is free takes the next task. ORDER IS NOT A BLOCK: Ready work goes out by what matters, so leave the later task Ready and confirm a due date, who it affects or a priority, or put one first with swarm_promote_task. Block a task with prerequisite_id only when it cannot start without the other; a Shared task can be Blocked and comes back Ready and still shared. Started work goes to the named worker as before (routing=assigned), and so does all work in a repository with one worker. \
+         RETURNING HELD WORK: give return_to_shared, saying why, in place of worker_id to take a Ready or Blocked task from the worker that holds it, started or not, and return it to its repository's shared work, for example the Blocked work of a worker about to sleep. Its state and wait stay as they are: a Blocked task comes back Ready when its wait clears and goes to the first free worker. Started work with recorded commits moves only once git in its holder's folder shows them pushed, and whoever takes it is told where. It is refused, saying what to do, for a pin, the operator's own choice of worker, a wait on your answer, or a command card, grant or GO for its holder's session.",
         &json!({
             "type": "object",
             "properties": {
                 "task_id": { "type": "string", "format": "uuid" },
-                "worker_id": { "type": "string", "format": "uuid" },
+                "worker_id": { "type": "string", "format": "uuid", "description": "The worker to give it to. Leave it out with return_to_shared." },
                 "pin_reason": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": swarm_persistence::MAX_PIN_REASON_CHARS,
                     "description": "What the named worker has that its repository's other workers lack. Applied only where they are not all the same kind, or on a Check; recorded in its history and shown on its card."
+                },
+                "return_to_shared": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": swarm_persistence::MAX_PIN_REASON_CHARS,
+                    "description": "Why the task goes from the worker that holds it back to its repository's shared work, recorded in its history. Given in place of worker_id."
                 }
             },
-            "required": ["task_id", "worker_id"],
+            "required": ["task_id"],
             "additionalProperties": false
         }),
         false,
@@ -16407,6 +16497,154 @@ prefix"
         let shared_row = r#""shared":{"label":"fern","workers":["Fern","Fern 2"]}"#;
         assert!(listing.contains(shared_row), "{listed}");
         assert!(listing.contains("needs Claude in Chrome"), "{listed}");
+    }
+
+    /// Two workers of one repository whose folders have no git in them, and
+    /// two tasks the first started and blocked on an outside party: one with
+    /// a recorded commit, which git cannot show pushed, and one with none.
+    fn blocked_fern_work(store: &TaskStore) -> (swarm_domain::WorkerId, [TaskId; 2]) {
+        // Folders with no git in them, so no commit can be shown pushed.
+        let workers = [
+            ("Fern", "/workspace/fern", 2),
+            ("Fern 2", "/workspace/fern-2", 3),
+        ]
+        .map(|(name, workspace, position)| {
+            let worker = store
+                .create_worker(
+                    name,
+                    swarm_domain::ProviderKind::ClaudeCode,
+                    workspace,
+                    false,
+                    position,
+                )
+                .unwrap();
+            store
+                .set_worker_repository(worker.id, Some("/workspace/fern/.git"))
+                .unwrap();
+            worker
+        });
+        let session = swarm_domain::WorkerSessionId::new();
+        store.bind_worker_session(workers[0].id, session).unwrap();
+        let recheck = swarm_domain::format_rfc3339_seconds(crate::unix_timestamp() + 2 * 86_400);
+        let [unpushed, unrecorded] = [
+            ("Committed, not pushed", true),
+            ("Nothing committed", false),
+        ]
+        .map(|(title, committed)| {
+            let task = store.create_task(title, "/workspace/fern").unwrap();
+            store
+                .transition_task(task.id, swarm_domain::TaskState::Ready)
+                .unwrap();
+            store.assign_task(task.id, session).unwrap();
+            store
+                .transition_task(task.id, swarm_domain::TaskState::Active)
+                .unwrap();
+            if committed {
+                store
+                    .record_task_commits(
+                        task.id,
+                        "/workspace/fern",
+                        swarm_domain::CommitRepositoryState::Read,
+                        &[swarm_domain::TaskCommit {
+                            sha: "48118de230481b96d1b39b134e4c2c5cfb947866".to_owned(),
+                            verdict: swarm_domain::CommitVerdict::Present,
+                            subject: "Half the work".to_owned(),
+                            changed_paths: vec!["src/lib.rs".to_owned()],
+                            found_in: None,
+                            on_default_branch: Some(false),
+                        }],
+                        1,
+                    )
+                    .unwrap();
+            }
+            store
+                .transition_task_with_note(
+                    task.id,
+                    swarm_domain::TaskState::Blocked,
+                    &format!("Waiting on: the vendor\nNeeds: the new key\nRecheck: {recheck}"),
+                )
+                .unwrap();
+            task.id
+        });
+        (workers[0].id, [unpushed, unrecorded])
+    }
+
+    /// Queen returns a task its worker started to its repository's shared
+    /// work with `return_to_shared` (ADR 0316). Recorded commits git cannot
+    /// show pushed keep it with its worker; work with none returns, Blocked
+    /// and with its wait, and the answer says when it goes out.
+    #[tokio::test]
+    async fn queen_returns_held_work_to_shared_only_when_its_commits_are_pushed() {
+        let (bridge, store, queen_id, _worker_id, _) = setup();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let (fern, [unpushed, unrecorded]) = blocked_fern_work(&store);
+        let assign = |arguments: Value| {
+            let bridge = bridge.clone();
+            let token = queen_token.clone();
+            async move {
+                response_json(
+                    handle(
+                        bridge,
+                        plain_state(),
+                        mcp_request(
+                            Some(&token),
+                            "tools/call",
+                            &json!({ "name": "swarm_assign_task", "arguments": arguments }),
+                        ),
+                    )
+                    .await,
+                )
+                .await["result"]
+                    .clone()
+            }
+        };
+        let text = |result: &Value| {
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+
+        let kept = assign(json!({
+            "task_id": unpushed.to_string(),
+            "return_to_shared": "Fern is put to sleep",
+        }))
+        .await;
+        assert_eq!(kept["isError"], json!(true), "{kept}");
+        assert!(
+            text(&kept).contains("Git in Fern's folder does not show every commit"),
+            "{kept}"
+        );
+        assert_eq!(
+            store.get_task(unpushed).unwrap().assigned_worker_id,
+            Some(fern)
+        );
+
+        let neither = assign(json!({ "task_id": unrecorded.to_string() })).await;
+        assert_eq!(neither["isError"], json!(true), "{neither}");
+        assert!(text(&neither).contains("return_to_shared"), "{neither}");
+
+        let returned = assign(json!({
+            "task_id": unrecorded.to_string(),
+            "return_to_shared": "Fern is put to sleep",
+        }))
+        .await;
+        assert_eq!(returned["isError"], json!(false), "{returned}");
+        let content = &returned["structuredContent"];
+        assert_eq!(content["routing"], json!("shared"), "{returned}");
+        assert_eq!(content["returned_from"], json!("Fern"));
+        assert_eq!(content["assigned_worker_id"], Value::Null);
+        assert_eq!(content["state"], json!("blocked"));
+        assert!(
+            content["when"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("It stays Blocked with its wait"),
+            "{returned}"
+        );
+        let task = store.get_task(unrecorded).unwrap();
+        assert_eq!(task.state, swarm_domain::TaskState::Blocked);
+        assert!(task.wait.is_some(), "its wait is kept");
     }
 
     /// Queen making a draft Ready routes it when a worker can take it, and

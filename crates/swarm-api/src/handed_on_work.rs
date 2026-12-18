@@ -88,7 +88,7 @@ impl AppState {
 /// branch, so later work on it is pushed too. A commit on no local branch
 /// must be on a remote branch itself. What the default branch already holds
 /// is pushed and not named: the worker taking it has that branch.
-async fn pushed_branches(workspace: &str, commits: &[String]) -> Option<Vec<String>> {
+pub(crate) async fn pushed_branches(workspace: &str, commits: &[String]) -> Option<Vec<String>> {
     let default = default_branch(workspace).await;
     let mut named = BTreeSet::new();
     for sha in commits {

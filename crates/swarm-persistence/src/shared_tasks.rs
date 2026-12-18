@@ -1076,7 +1076,7 @@ pub(crate) fn untouched(
 
 /// Releases whatever binds a task to a worker today: its queued briefing and
 /// outcome, its assignment, and a review question waiting on its worker.
-fn release_holder(
+pub(crate) fn release_holder(
     transaction: &rusqlite::Transaction<'_>,
     id: TaskId,
 ) -> Result<(), TaskStoreError> {

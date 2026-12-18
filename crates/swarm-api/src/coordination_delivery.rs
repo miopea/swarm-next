@@ -2421,13 +2421,18 @@ fn set_aside_line(why: &str, handed_on: bool) -> String {
     }
 }
 
-/// The brief's line for work that started with a worker busy with other work,
-/// which Swarm handed on (ADR 0315). Its branch is not in this worker's folder,
-/// so the line names where the work was pushed.
+/// The brief's line for started work handed on from another worker: by Swarm
+/// while that worker was busy (ADR 0315), or by Queen (ADR 0316). Its branch is
+/// not in this worker's folder, so the line names where the work was pushed.
 fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
     let from = terminal_safe_text(&handed.from);
-    let work = if handed.branches.is_empty() {
-        "Its recorded commits are on the default branch:".to_owned()
+    let work = if !handed.recorded {
+        format!(
+            "It recorded no commits, so anything {from} did not commit stays in {from}'s folder: \
+             go on from its history"
+        )
+    } else if handed.branches.is_empty() {
+        "Its recorded commits are on the default branch: go on from where it stopped".to_owned()
     } else {
         let branches = handed
             .branches
@@ -2435,11 +2440,14 @@ fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
             .map(|branch| terminal_safe_text(branch))
             .collect::<Vec<_>>()
             .join(", ");
-        format!("Its recorded commits are pushed on {branches}: fetch, switch to it and")
+        format!(
+            "Its recorded commits are pushed on {branches}: fetch, switch to it and go on from \
+             where it stopped"
+        )
     };
     format!(
-        " It started with {from}, which is busy with other work, so Swarm handed it to you. \
-         {work} go on from where it stopped, which swarm_read_task_history says."
+        " It started with {from} and was handed on to you. {work}, which \
+         swarm_read_task_history says."
     )
 }
 
