@@ -14,7 +14,8 @@
 //!
 //! Ready work nobody has started returns to Shared whatever gave it to one
 //! worker, unless the operator chose that worker or a pin on it still holds
-//! (ADR 0282). Started work never returns.
+//! (ADR 0282). Started work returns only once it has waited behind a busy
+//! holder with its recorded commits pushed (ADR 0315, `handed_on_work`).
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -914,7 +915,7 @@ fn workers_differ_in_kind(
 /// briefing, its assignment, and anything queued for that worker about it.
 /// Unlike `release_holder`, it leaves outcomes queued for anyone else, such as
 /// a Blocked report on its way to Queen.
-fn release_pinned_holder(
+pub(crate) fn release_pinned_holder(
     transaction: &rusqlite::Transaction<'_>,
     id: TaskId,
     holder: &str,
@@ -1152,7 +1153,7 @@ struct HandOver {
 }
 
 /// A live worker of a shared repository that could be handed its next task.
-struct FreeWorker {
+pub(crate) struct FreeWorker {
     id: String,
     name: String,
     /// The place of the best Ready work it holds that could start now.
@@ -1162,7 +1163,7 @@ struct FreeWorker {
 impl FreeWorker {
     /// Shared work goes to a worker only before the worker's own next task,
     /// so the ranking decides between the two (ADR 0265).
-    fn takes(&self, place: i64) -> bool {
+    pub(crate) fn takes(&self, place: i64) -> bool {
         self.own_next.is_none_or(|own| place < own)
     }
 }
@@ -1173,7 +1174,7 @@ impl FreeWorker {
 ///
 /// ⚠️ A BRIEFED TASK IS TAKEN, though it still reads Ready. Handing its worker
 /// a second one would brief it twice before it started either.
-fn free_workers(
+pub(crate) fn free_workers(
     transaction: &rusqlite::Transaction<'_>,
     now: i64,
     resting: &HashSet<WorkerSessionId>,

@@ -673,6 +673,21 @@ fn start_background_services(state: &AppState) -> BackgroundServices {
             state.deliver_email_replies().await;
         }
     });
+    with_handed_on_work(services, state)
+}
+
+/// STARTED WORK WAITING BEHIND A BUSY WORKER GOES TO A FREE ONE (ADR 0315)
+/// once its recorded commits are pushed. A minute, because the work has
+/// already waited fifteen, and the store names no candidate unless a sibling
+/// is resting, so most passes run no git at all.
+fn with_handed_on_work(mut services: BackgroundServices, state: &AppState) -> BackgroundServices {
+    let handed_on_work = state.clone();
+    services.periodic(std::time::Duration::from_secs(60), false, move || {
+        let state = handed_on_work.clone();
+        async move {
+            state.hand_on_waiting_started_work().await;
+        }
+    });
     services
 }
 

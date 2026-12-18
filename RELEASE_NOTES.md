@@ -25,6 +25,13 @@ else the release carries.
   abandoned, so it counts as done. Queen or you move it from Blocked to
   Completed once it has its evidence: usually its worker's nothing-to-deploy
   claim, approved by Queen. A Check still closes only through its handoff.
+- In a repository two or more workers share, started work no longer waits
+  for its worker to finish something else. If it has waited 15 minutes
+  behind a worker busy on another task, and every commit recorded on it is
+  pushed, it goes to whichever worker of that repository is free. That
+  worker's brief names the branch to fetch. A task stays with its worker
+  while it has no recorded commit, a hand-back it still owes, a command
+  still to run, a pending card or a pin, or if you chose that worker.
 
 ### Fixes
 

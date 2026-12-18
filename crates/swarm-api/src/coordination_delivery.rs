@@ -2398,6 +2398,51 @@ fn named_command(command: &str) -> String {
 /// How much of the note a task was set aside with its next brief carries.
 const SET_ASIDE_BRIEF_CHARS: usize = 240;
 
+/// The brief's line for work that had started and made way for something else
+/// (ADR 0270). Its worker may have done a great deal since, so the brief says
+/// this is not new work.
+///
+/// Its branch is as it was left only in the folder of the worker that set it
+/// aside. One it was `handed_on` to is told where the work is by
+/// [`handed_on_line`] instead (ADR 0315).
+fn set_aside_line(why: &str, handed_on: bool) -> String {
+    let why = terminal_safe_text(why);
+    let mut start = why.chars().take(SET_ASIDE_BRIEF_CHARS).collect::<String>();
+    if why.chars().count() > SET_ASIDE_BRIEF_CHARS {
+        start.push('…');
+    }
+    if handed_on {
+        format!(" It had started and was set aside: \"{start}\".")
+    } else {
+        format!(
+            " It had started and was set aside: \"{start}\". Go on from where it stopped: its \
+             branch and its history are as they were left."
+        )
+    }
+}
+
+/// The brief's line for work that started with a worker busy with other work,
+/// which Swarm handed on (ADR 0315). Its branch is not in this worker's folder,
+/// so the line names where the work was pushed.
+fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
+    let from = terminal_safe_text(&handed.from);
+    let work = if handed.branches.is_empty() {
+        "Its recorded commits are on the default branch:".to_owned()
+    } else {
+        let branches = handed
+            .branches
+            .iter()
+            .map(|branch| terminal_safe_text(branch))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Its recorded commits are pushed on {branches}: fetch, switch to it and")
+    };
+    format!(
+        " It started with {from}, which is busy with other work, so Swarm handed it to you. \
+         {work} go on from where it stopped, which swarm_read_task_history says."
+    )
+}
+
 pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMessage {
     let title = terminal_safe_text(&delivery.title);
     // The operator's instruction governs how the work is approached, so it is
@@ -2429,22 +2474,16 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
                     .to_owned()
             }
         });
-    // It had started and made way for something else (ADR 0270). Its worker may
-    // have done a great deal since, so the brief says this is not new work.
     let set_aside = delivery
         .set_aside
         .as_deref()
         .map_or_else(String::new, |why| {
-            let why = terminal_safe_text(why);
-            let mut start = why.chars().take(SET_ASIDE_BRIEF_CHARS).collect::<String>();
-            if why.chars().count() > SET_ASIDE_BRIEF_CHARS {
-                start.push('…');
-            }
-            format!(
-                " It had started and was set aside: \"{start}\". Go on from where it stopped: its \
-             branch and its history are as they were left."
-            )
+            set_aside_line(why, delivery.handed_on.is_some())
         });
+    let handed_on = delivery
+        .handed_on
+        .as_ref()
+        .map_or_else(String::new, handed_on_line);
     // A person wrote in and is waiting on that thread. Finishing the work tells
     // them nothing, so answering them is part of the work rather than a chore
     // left for the operator afterwards.
@@ -2548,8 +2587,8 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
         cadence: if delivery.generation == 0 { Cadence::Immediate } else { Cadence::Cooled },
         busy: BusyPolicy::Wait,
         bytes: format!(
-            "[Swarm task {} assigned] {}.{}{}{}{}{}{}{} Call swarm_list_tasks now and work from its authoritative task details and linked evidence. If this task is on none of the listing's pages, stop; its assignment changed.\r",
-            delivery.task_id, title, started, instruction, set_aside, answer, ruling, requester, jira,
+            "[Swarm task {} assigned] {}.{}{}{}{}{}{}{}{} Call swarm_list_tasks now and work from its authoritative task details and linked evidence. If this task is on none of the listing's pages, stop; its assignment changed.\r",
+            delivery.task_id, title, started, instruction, set_aside, handed_on, answer, ruling, requester, jira,
         )
         .into_bytes(),
         marker: delivery_marker(delivery.task_id),
@@ -6086,6 +6125,7 @@ mod tests {
                     jira_issue_key: None,
                     operator_wait_answer: None,
                     set_aside: None,
+                    handed_on: None,
                     starts_on_delivery: false,
                 };
                 let initial_cadence = task_dispatch_message(&dispatch).cadence;
@@ -6213,6 +6253,7 @@ mod tests {
                     jira_issue_key: None,
                     operator_wait_answer: None,
                     set_aside: None,
+                    handed_on: None,
                     starts_on_delivery: false,
                 }),
             ),
