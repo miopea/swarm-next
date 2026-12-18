@@ -48,6 +48,10 @@ else the release carries.
 
 ### Fixes
 
+- One worker's command running out of memory no longer stops every worker.
+  When the system killed such a command, Swarm's worker engine stopped with
+  it and took every worker's session down: three times in one afternoon, for
+  one worker's video test. Now only that command ends, and the rest go on.
 - Shared work Swarm hands a worker to start first now starts first. If one
   of that worker's own tasks came back from its wait a moment later, Swarm
   started that one instead and sent the shared work back to the queue, where

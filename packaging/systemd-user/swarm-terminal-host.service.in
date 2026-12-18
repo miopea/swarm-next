@@ -12,6 +12,13 @@ Environment=SWARM_CLAUDE_SETTINGS_PATH=%h/.claude/settings.json
 ExecStart=@INSTALL_ROOT@/host-current/bin/swarm-terminal-host
 Restart=on-failure
 RestartSec=2s
+# A worker's command that runs out of memory is that command's failure, not
+# the engine's (ADR 0319). systemd's default, OOMPolicy=stop, stopped this
+# whole unit, and every worker's session with it, whenever the kernel killed
+# any process in it: three times on 2026-12-18, each time for one worker's
+# video test holding 51 to 63 GB. With continue, the kill ends that command
+# alone and the other workers go on.
+OOMPolicy=continue
 RuntimeDirectory=swarm
 RuntimeDirectoryMode=0700
 TimeoutStopSec=30s
