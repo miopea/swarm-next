@@ -1292,7 +1292,24 @@ fn holds_something_new(board: &str, looked_at: &str) -> bool {
     // Within the caps every piece of work has its entry, and the count says
     // nothing more: a count above what she last saw is work coming back.
     let listed_whole = usize::try_from(count).is_ok_and(|count| count <= entries.len());
-    (!listed_whole && count > looked_count) || entries.iter().any(|entry| !seen.contains(entry))
+    (!listed_whole && count > looked_count)
+        || entries
+            .iter()
+            .any(|entry| wakes_her(entry) && !seen.contains(entry))
+}
+
+/// Entries that are hers to see and not to be woken for (ADR 0320): a worker
+/// resting half an hour on work it owns. Swarm nudges the worker itself at
+/// five minutes. In the runs watched on 2026-12-18 a new one woke her five
+/// times out of eleven runs that did nothing, and she acted on none, so the
+/// operator chose that she sees them at the unchanged-board recheck. They
+/// stay on her list and in what she has seen.
+const SEEN_AT_THE_RECHECK: &[&str] = &["attention:stale_owned_work_attention:"];
+
+fn wakes_her(entry: &str) -> bool {
+    !SEEN_AT_THE_RECHECK
+        .iter()
+        .any(|prefix| entry.starts_with(prefix))
 }
 
 fn fingerprint_parts(fingerprint: &str) -> (i64, impl Iterator<Item = &str>) {
@@ -2573,6 +2590,86 @@ mod tests {
                 .observe_queen_automation(110 + RECHECK_UNCHANGED_BOARD_SECONDS)
                 .unwrap(),
             "the unchanged-board recheck still shows it to her"
+        );
+    }
+
+    /// A worker resting on its own work is shown to her at the recheck, not
+    /// woken for (ADR 0320). The first record still wakes her when she has
+    /// never looked; one raised after her look waits for the recheck.
+    #[test]
+    fn a_new_stale_work_record_waits_for_the_recheck() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let mut tasks = Vec::new();
+        for (name, last_moved) in [("Clover", 100), ("Petal", 500)] {
+            let worker = store
+                .create_worker(name, ProviderKind::ClaudeCode, "/workspace/w", false, 1)
+                .unwrap();
+            store
+                .bind_worker_session(worker.id, WorkerSessionId::new())
+                .unwrap();
+            let task = store.create_task(name, "/workspace/w").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            store
+                .assign_task_to_worker_as(task.id, worker.id, &TaskActivityActor::operator())
+                .unwrap();
+            store.transition_task(task.id, TaskState::Active).unwrap();
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+                    rusqlite::params![task.id.to_string(), last_moved],
+                )
+                .unwrap();
+            tasks.push(task.id);
+        }
+        let raise = |task, now| {
+            let candidate = store
+                .stale_owned_work_candidates(now, 600)
+                .unwrap()
+                .into_iter()
+                .find(|candidate| candidate.task_id == task)
+                .unwrap();
+            store
+                .record_stale_owned_work_attention(
+                    &candidate,
+                    now,
+                    600,
+                    crate::BackgroundWorkReading::NoneVisible,
+                )
+                .unwrap();
+        };
+        raise(tasks[0], 1_000);
+        store.set_queen_automation_enabled(true, 1_001).unwrap();
+        let run = store.claim_queen_automation(1_002).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, 1_003)
+            .unwrap();
+        store
+            .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::NoAction, 1_010)
+            .unwrap();
+
+        raise(tasks[1], 1_200);
+        assert_eq!(
+            store
+                .queen_automation_status(1_201)
+                .unwrap()
+                .actionable_count,
+            2
+        );
+        assert!(
+            !store.observe_queen_automation(1_201).unwrap(),
+            "a new stale-work record alone does not wake her"
+        );
+        assert!(
+            store
+                .observe_queen_automation(1_010 + RECHECK_UNCHANGED_BOARD_SECONDS)
+                .unwrap(),
+            "the recheck shows it"
         );
     }
 

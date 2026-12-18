@@ -65,7 +65,8 @@ else the release carries.
   her was gone before her review reached her. Those runs ended in seconds
   with nothing done, and each one added a review prompt to her context. Work
   still wakes her when it changes, when its date hold passes, or when one of
-  its prerequisites finishes.
+  its prerequisites finishes. A worker resting on its own work no longer
+  wakes her by itself: she sees it at her quarter-hourly look.
 - Queen's run history now records what each compaction Swarm sends leaves of
   her context and how long it took. It never had: Claude writes a record of
   over 8 MiB straight after each compaction, and Swarm read only the end of

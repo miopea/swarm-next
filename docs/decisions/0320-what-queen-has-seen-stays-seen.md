@@ -4,7 +4,8 @@
 - Date: 2026-12-18
 - Asked for by: the check on ADR 0312, which failed. A day after it went to
   this Hive, Queen still closed most of her runs with nothing done, and two
-  of Swarm's compactions had no recorded result.
+  of Swarm's compactions had no recorded result. The operator chose
+  "Only at the recheck" for stale-work records on 2026-12-18.
 - Builds on:
   - ADR 0312, under which she is woken only for something new;
   - the end-of-run compaction, and its recorded result.
@@ -57,9 +58,12 @@ What she has seen stays seen:
 - The board-wide prerequisite hash is gone.
 - A count above the one she saw counts only when her board is too large to
   list whole.
+- A new stale-work record, a worker resting half an hour on work it owns,
+  does not wake her by itself. Swarm nudges that worker at five minutes. The
+  record stays on her list and in what she has seen.
 
 The unchanged-board recheck still shows her anything still on her list
-every fifteen minutes.
+every fifteen minutes, stale-work records included.
 
 A compaction's result is kept whichever run is latest:
 
@@ -75,14 +79,14 @@ A compaction's result is kept whichever run is latest:
 - A prerequisite changing elsewhere on the board no longer wakes her.
 - Every compaction Swarm sends gets a recorded result, unless Claude never
   writes one.
-- **This alone may not bring her runs with nothing done under 15%.** Of the
-  eleven watched, five were woken by a new stale-work record, four of them
-  with no other trigger, and this change leaves those alone. The Awaiting
-  release task above sat in a workspace past its release date: it no longer
-  wakes her by flickering, but the recheck still shows it every fifteen
-  minutes while it waits. Both are hers by rule, and in those runs she did
-  nothing about them. Whether they should wake her is a question for the
-  operator, not noise to filter.
+- Of the eleven runs watched, five were woken by a new stale-work record,
+  four of them with nothing else new. She acted on none of them. When asked,
+  the operator chose that she sees these at the recheck.
+- **This may still not bring her runs with nothing done under 15%.** The
+  Awaiting release task above sat in a workspace past its release date. It
+  no longer wakes her by flickering, but the recheck still shows it every
+  fifteen minutes while it waits, and she did nothing about it in those
+  runs.
 
 ## Removal condition
 
