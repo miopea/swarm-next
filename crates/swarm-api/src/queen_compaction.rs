@@ -58,8 +58,6 @@ const EVENT_LINE_BYTES: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Boundary {
     pub(super) at: i64,
-    /// Asked for with `/compact`, rather than Claude's own near the limit.
-    pub(super) manual: bool,
     pub(super) after_tokens: u64,
     pub(super) duration_ms: u64,
 }
@@ -107,7 +105,6 @@ struct Usage {
 
 #[derive(Debug, Deserialize)]
 struct CompactMetadata {
-    trigger: Option<String>,
     #[serde(rename = "postTokens")]
     post_tokens: Option<u64>,
     #[serde(rename = "durationMs")]
@@ -148,7 +145,6 @@ fn event(line: &str) -> Option<Event> {
                 .timestamp();
             Some(Event::Compacted(Boundary {
                 at,
-                manual: compact.trigger.as_deref() == Some("manual"),
                 after_tokens: compact.post_tokens?,
                 duration_ms: compact.duration_ms.unwrap_or(0),
             }))
@@ -324,10 +320,12 @@ pub(super) fn compaction_step(
             let Some(reading) = reading else {
                 return CompactionStep::NeedsReading;
             };
+            // The first compaction after the send, whichever started it
+            // (ADR 0320). Claude compacts by itself near its limit: on
+            // 2026-12-17 its own came 32 ms long and 32 seconds after
+            // Swarm's `/compact`, which then left no marker of its own.
             match reading.boundary {
-                Some(boundary) if boundary.manual && boundary.at >= sent.sent_at => {
-                    CompactionStep::Record(boundary)
-                }
+                Some(boundary) if boundary.at >= sent.sent_at => CompactionStep::Record(boundary),
                 _ => CompactionStep::Wait,
             }
         }
@@ -595,49 +593,90 @@ async fn advance_in(
     let held = !matches!(store.queen_rotation_hold(now), Ok(None))
         || !matches!(store.queen_review_queued(), Ok(false))
         || profile.engagement_expires_at.is_some_and(|at| at > now);
-    let resting = observed
-        .get(&session)
-        .is_some_and(|signals| signals.activity == ProviderActivity::Resting);
-    let mut step = compaction_step(resting, held, latest.as_ref(), None, now);
-    let mut file = None;
-    if step == CompactionStep::NeedsReading {
-        let found = match conversation_file(
+    let pass = Pass {
+        state,
+        store,
+        client,
+        session,
+        file: conversation_file(
             projects,
             &profile.workspace,
             profile.provider_conversation_id.as_ref(),
-        ) {
-            Ok(path) => {
-                file = Some(path.clone());
-                reading_for(state, latest.as_ref(), path).await
-            }
-            Err(problem) => Err(problem),
+        ),
+        resting: observed
+            .get(&session)
+            .is_some_and(|signals| signals.activity == ProviderActivity::Resting),
+        held,
+        now,
+    };
+    // ⚠️ A RESULT OUTLIVES ITS RUN (ADR 0320). A review that finishes before
+    // Claude writes the result becomes the latest run, and only the latest
+    // run's compaction was looked for: two of 61 results in a day were lost
+    // that way. So the newest compaction still without one is looked for
+    // first, whichever run it followed.
+    if let Ok(Some(earlier)) = store.queen_compaction_awaiting_result()
+        && latest
+            .as_ref()
+            .is_none_or(|latest| latest.run_id != earlier.run_id)
+        && let step @ CompactionStep::Record(_) = step_for(&pass, &earlier).await
+    {
+        return step;
+    }
+    let Some(latest) = latest else {
+        return CompactionStep::Wait;
+    };
+    step_for(&pass, &latest).await
+}
+
+/// What one pass knows about Queen.
+struct Pass<'a> {
+    state: &'a AppState,
+    store: &'a swarm_persistence::TaskStore,
+    client: &'a crate::HostClient,
+    session: WorkerSessionId,
+    file: Result<PathBuf, String>,
+    resting: bool,
+    held: bool,
+    now: i64,
+}
+
+/// Decides and takes the step for `run`: its compaction's result while one
+/// is looked for, or else whether to compact after it.
+async fn step_for(pass: &Pass<'_>, run: &LatestQueenRun) -> CompactionStep {
+    let mut step = compaction_step(pass.resting, pass.held, Some(run), None, pass.now);
+    if step == CompactionStep::NeedsReading {
+        let found = match &pass.file {
+            Ok(path) => reading_for(pass.state, Some(run), path.clone()).await,
+            Err(problem) => Err(problem.clone()),
         };
         let reading = match found {
             Ok(reading) => {
-                state.queen_compactions.report(None);
+                pass.state.queen_compactions.report(None);
                 reading
             }
             Err(problem) => {
-                state.queen_compactions.report(Some(problem));
+                pass.state.queen_compactions.report(Some(problem));
                 return CompactionStep::Wait;
             }
         };
-        step = compaction_step(resting, held, latest.as_ref(), Some(reading), now);
+        step = compaction_step(pass.resting, pass.held, Some(run), Some(reading), pass.now);
     }
-    let Some(latest) = latest else {
-        return step;
-    };
     match step {
         CompactionStep::Wait | CompactionStep::NeedsReading => {}
         CompactionStep::Compact { before_tokens } => {
             // Claude writes its result after where her file ends now.
-            if let Some(path) = file {
-                state
+            if let Ok(path) = &pass.file {
+                pass.state
                     .queen_compactions
-                    .result_after_now(&latest.run_id, path);
+                    .result_after_now(&run.run_id, path.clone());
             }
-            let outcome =
-                submit_coordination_message(store, client, session, compact_message()).await;
+            let outcome = submit_coordination_message(
+                pass.store,
+                pass.client,
+                pass.session,
+                compact_message(),
+            )
+            .await;
             if matches!(outcome, Ok(TerminalSubmission::Deferred(_))) {
                 // Not written. Tried again on the next pass while the run's
                 // end lasts.
@@ -645,7 +684,8 @@ async fn advance_in(
             }
             // Written, or possibly written: this run has had its compaction.
             if let Err(error) =
-                store.record_queen_compaction_sent(&latest.run_id, before_tokens, now)
+                pass.store
+                    .record_queen_compaction_sent(&run.run_id, before_tokens, pass.now)
             {
                 tracing::warn!(message = %error, "a compaction sent to Queen could not be recorded");
             }
@@ -659,8 +699,8 @@ async fn advance_in(
             }
         }
         CompactionStep::Record(boundary) => {
-            if let Err(error) = store.record_queen_compaction_result(
-                &latest.run_id,
+            if let Err(error) = pass.store.record_queen_compaction_result(
+                &run.run_id,
                 boundary.at,
                 boundary.after_tokens,
                 boundary.duration_ms,
@@ -776,7 +816,6 @@ mod tests {
 
         let found = Boundary {
             at: seconds("2026-12-17T18:11:34.373Z"),
-            manual: true,
             after_tokens: 28_031,
             duration_ms: 70_000,
         };
@@ -843,7 +882,6 @@ mod tests {
     fn a_compaction_sets_her_context_until_her_next_reply() {
         let boundary = Boundary {
             at: 1_796_551_200,
-            manual: true,
             after_tokens: 41_000,
             duration_ms: 70_000,
         };
@@ -872,8 +910,9 @@ mod tests {
             },
             "the newest compaction, and the reply after it"
         );
+        // Claude's own compaction is one too (ADR 0320).
         let own = lines(&[compacted("2026-12-06T10:00:00.000Z", "auto", 41_000)]);
-        assert!(!reading(&own, false).boundary.unwrap().manual);
+        assert_eq!(reading(&own, false).boundary, Some(boundary));
     }
 
     #[test]
@@ -975,12 +1014,11 @@ mod tests {
             duration_ms: None,
         };
         let pending = run(now - 180, Some(sent));
-        let boundary = |at: i64, manual: bool| {
+        let boundary = |at: i64| {
             Some(ContextReading {
                 tokens: Some(41_000),
                 boundary: Some(Boundary {
                     at,
-                    manual,
                     after_tokens: 41_000,
                     duration_ms: 70_000,
                 }),
@@ -992,12 +1030,12 @@ mod tests {
             CompactionStep::NeedsReading
         );
         assert_eq!(
-            compaction_step(false, false, Some(&pending), boundary(now - 50, true), now),
-            CompactionStep::Record(boundary(now - 50, true).unwrap().boundary.unwrap())
+            compaction_step(false, false, Some(&pending), boundary(now - 50), now),
+            CompactionStep::Record(boundary(now - 50).unwrap().boundary.unwrap()),
+            "the first compaction after the send, Swarm's or Claude's own (ADR 0320)"
         );
         for (reading, why) in [
-            (boundary(now - 50, false), "Claude's own compaction"),
-            (boundary(now - 200, true), "a compaction before the send"),
+            (boundary(now - 200), "a compaction before the send"),
             (Some(context(900_000)), "no compaction yet"),
         ] {
             assert_eq!(
@@ -1216,6 +1254,103 @@ mod tests {
                 duration_ms: Some(70_000),
             })
         );
+        assert_eq!(submitted.lock().unwrap().len(), 1);
+    }
+
+    /// A review can finish before Claude writes the result of the compaction
+    /// sent after the review before it, and the result is kept anyway (ADR
+    /// 0320). On 2026-12-17 two of 61 were lost that way, one of them to
+    /// Claude's own compaction, which came first and is the result too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_result_written_after_the_next_run_ends_is_kept() {
+        let session = WorkerSessionId::new();
+        let (_host, client, submitted) = fake_host(session);
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join("projects");
+        let workspace = home.path().join("queen");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = workspace.to_str().unwrap().to_owned();
+        let store = swarm_persistence::TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen(&workspace).unwrap();
+        let conversation = swarm_domain::ProviderConversationId::new();
+        store
+            .repoint_provider_conversation(queen.id, &conversation)
+            .unwrap();
+        store.bind_worker_session(queen.id, session).unwrap();
+        let folder = projects.join(swarm_domain::claude_project_slugs(&workspace)[0].clone());
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("{conversation}.jsonl"));
+        std::fs::write(&file, lines(&[reply(360_000, false)])).unwrap();
+        let now = crate::unix_timestamp();
+        store.set_queen_automation_enabled(true, now - 20).unwrap();
+        let review = |store: &swarm_persistence::TaskStore, at: i64| {
+            store.request_queen_automation_run(at).unwrap();
+            let run = store.claim_queen_automation(at + 1).unwrap().unwrap();
+            store
+                .complete_queen_automation_delivery(&run.run_id, at + 2)
+                .unwrap();
+            store
+                .finish_queen_automation_run(
+                    &run.run_id,
+                    swarm_domain::QueenAutomationOutcome::Completed,
+                    at + 3,
+                )
+                .unwrap();
+            run.run_id
+        };
+        let first = review(&store, now - 15);
+        let state = AppState::default()
+            .with_terminal_host(client, "fixture-only")
+            .with_task_store(store);
+        let resting = HashMap::from([(session, signals(ProviderActivity::Resting))]);
+        let busy = HashMap::from([(session, signals(ProviderActivity::Active))]);
+        assert_eq!(
+            advance_in(&state, &resting, Some(&projects)).await,
+            CompactionStep::Compact {
+                before_tokens: 360_000
+            }
+        );
+
+        // The next review finishes before Claude writes the result.
+        let next = review(task_store(&state).unwrap(), now + 1);
+        let at = chrono::DateTime::from_timestamp(now + 30, 0)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut appended = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        appended
+            .write_all(&lines(&[
+                compacted(&at, "auto", 57_000),
+                data_flow_record(),
+            ]))
+            .unwrap();
+        drop(appended);
+
+        let recorded = advance_in(&state, &busy, Some(&projects)).await;
+        assert!(
+            matches!(recorded, CompactionStep::Record(_)),
+            "{recorded:?}"
+        );
+        let history = task_store(&state)
+            .unwrap()
+            .queen_run_history(now + 60, 10)
+            .unwrap();
+        let compaction_of = |run: &str| {
+            history
+                .records
+                .iter()
+                .find(|record| record.run_id == run)
+                .unwrap()
+                .compaction
+        };
+        assert_eq!(
+            compaction_of(&first).and_then(|sent| sent.after_tokens),
+            Some(57_000)
+        );
+        assert_eq!(compaction_of(&next), None);
         assert_eq!(submitted.lock().unwrap().len(), 1);
     }
 

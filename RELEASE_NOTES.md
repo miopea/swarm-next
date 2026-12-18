@@ -60,13 +60,18 @@ else the release carries.
   artifact reads, and one you had turned on counts for nothing. Read-only
   commands keep their switch.
 - Queen is woken only for work she has not looked at. Swarm woke her whenever
-  her list changed, including when work only left it, and when what woke her
-  was gone before her review reached her. Those runs ended in seconds with
-  nothing done, and each one added a review prompt to her context.
+  her list changed, including when work only left it, when it came back as
+  she had seen it, when any prerequisite anywhere changed, and when what woke
+  her was gone before her review reached her. Those runs ended in seconds
+  with nothing done, and each one added a review prompt to her context. Work
+  still wakes her when it changes, when its date hold passes, or when one of
+  its prerequisites finishes.
 - Queen's run history now records what each compaction Swarm sends leaves of
   her context and how long it took. It never had: Claude writes a record of
   over 8 MiB straight after each compaction, and Swarm read only the end of
-  her conversation, which no longer reached the compaction.
+  her conversation, which no longer reached the compaction. A result is kept
+  when her next review ends before Claude writes it, and when Claude's own
+  compaction gets there first.
 - A worker who answers Queen's hand-back while its task still waits behind
   other work reaches her the first time. Swarm refused that answer and told
   the worker to send it again without naming the hand-back. Now it goes as an

@@ -25,6 +25,9 @@ const MAX_AUTOMATION_ATTEMPTS: i64 = 3;
 const RECHECK_UNCHANGED_BOARD_SECONDS: i64 = 15 * 60;
 const MAX_FINGERPRINT_TASKS: i64 = 256;
 const MAX_FINGERPRINT_MESSAGE_DELIVERIES: i64 = 64;
+/// How many entries she is remembered to have seen, newest first (ADR 0320).
+/// Her list held 11 to 16 on 2026-12-18; what has gone for good falls off.
+const MAX_REMEMBERED_ENTRIES: usize = 1024;
 const RUN_TIMEOUT_SECONDS: i64 = 60 * 60;
 /// How long an unsettleable uncertain run blocks automation before it is
 /// abandoned in favour of a fresh one.
@@ -488,13 +491,6 @@ impl TaskStore {
                 QueenAutomationTrigger::ActionableWork,
                 now,
             )?;
-        } else if !in_flight && !something_new && fingerprint != delivered {
-            // What left her list is no longer counted as seen, so it wakes
-            // her if it comes back (ADR 0312).
-            transaction.execute(
-                "UPDATE queen_automation SET delivered_fingerprint = ?1 WHERE id = 1",
-                [&fingerprint],
-            )?;
         }
         transaction.commit()?;
         Ok(queued)
@@ -560,6 +556,12 @@ impl TaskStore {
         // look at yesterday's queue.
         let count = actionable_count(&transaction, now)?;
         let (fingerprint, _) = actionable_fingerprint(&transaction, now)?;
+        let (looked_at, woke_for): (String, Option<String>) = transaction.query_row(
+            "SELECT delivered_fingerprint, pending_fingerprint FROM queen_automation WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let seen = remembered(&fingerprint, &looked_at);
         // A manual run is the operator asking, and an empty board is not a
         // reason to refuse them: they may want her to look at something Swarm
         // does not count as actionable. Only a run this Hive queued by itself
@@ -576,7 +578,7 @@ impl TaskStore {
                         delivered_fingerprint = ?3, pending_fingerprint = NULL,
                         actionable_count = 0, updated_at = ?2
                   WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
-                params![run_id, now, fingerprint],
+                params![run_id, now, seen],
             )?;
             insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
             transaction.commit()?;
@@ -587,11 +589,6 @@ impl TaskStore {
         // seconds later, for a run she closed in four (ADR 0312). The run
         // closes itself, unless the unchanged-board recheck is due anyway. It
         // does not count as a look, so the recheck keeps its time.
-        let (looked_at, woke_for): (String, Option<String>) = transaction.query_row(
-            "SELECT delivered_fingerprint, pending_fingerprint FROM queen_automation WHERE id = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
         let last_look: Option<i64> = transaction.query_row(
             "SELECT MAX(finished_at) FROM queen_run_history",
             [],
@@ -611,7 +608,7 @@ impl TaskStore {
                         delivered_fingerprint = ?3, pending_fingerprint = NULL,
                         actionable_count = ?4, updated_at = ?5
                   WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
-                params![run_id, last_look, fingerprint, count, now],
+                params![run_id, last_look, seen, count, now],
             )?;
             insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
             transaction.commit()?;
@@ -899,12 +896,19 @@ impl TaskStore {
         // can observe settles the uncertainty as well as the recipient saying
         // what it did with the work, and the run_id is a token she only holds
         // because it was delivered to her.
+        // What she was given joins what she had seen (ADR 0320).
+        let (looked_at, given): (String, Option<String>) = transaction.query_row(
+            "SELECT delivered_fingerprint, pending_fingerprint FROM queen_automation WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let seen = given.map_or_else(|| looked_at.clone(), |given| remembered(&given, &looked_at));
         let changed = transaction.execute(
             "UPDATE queen_automation SET state = 'completed', outcome = ?2, finished_at = ?3,
-                 delivered_fingerprint = pending_fingerprint, pending_fingerprint = NULL, updated_at = ?3
+                 delivered_fingerprint = ?4, pending_fingerprint = NULL, updated_at = ?3
              WHERE id = 1 AND run_id = ?1 AND (state IN ('running', 'uncertain')
                  OR (state IN ('queued','delivering') AND delivered_at IS NOT NULL))",
-            params![run_id, outcome.to_string(), now],
+            params![run_id, outcome.to_string(), now, seen],
         )? == 1;
         if changed {
             crate::queen_run_history::record_finish(
@@ -1195,8 +1199,18 @@ fn actionable_fingerprint(
     // review note about 440 times on two RCG Networks tasks. Her state changes
     // still count, through the task's state and the actionable set, and so does
     // anyone else's writing, including writing that lands during her run.
+    // ⚠️ AN ENTRY CHANGES WHEN WHY IT IS HERS DOES (ADR 0320). What she has
+    // seen stays seen when it leaves her list, so work that comes back as it
+    // was does not wake her. A date hold passing and a prerequisite finishing
+    // bring work back for a reason, so the hold's date and the count of
+    // finished prerequisites are part of the entry.
     let mut statement = connection.prepare(&format!(
-        "SELECT task.id, task.state, COALESCE(MAX(activity.sequence), 0)
+        "SELECT task.id, task.state, COALESCE(MAX(activity.sequence), 0), task.blocked_until,
+                (SELECT COUNT(*) FROM task_prerequisites gate
+                 LEFT JOIN tasks upstream ON upstream.id = gate.prerequisite_id
+                 WHERE gate.task_id = task.id
+                   AND (upstream.id IS NULL OR upstream.removed_at IS NOT NULL
+                        OR upstream.state IN ('completed','abandoned')))
          FROM tasks task LEFT JOIN task_activity activity ON activity.task_id = task.id
              AND NOT EXISTS (SELECT 1 FROM worker_profiles queen
                  WHERE queen.id = activity.actor_id AND queen.role = 'queen')
@@ -1208,10 +1222,13 @@ fn actionable_fingerprint(
             rusqlite::named_params! {":now": now, ":limit": MAX_FINGERPRINT_TASKS},
             |row| {
                 Ok(format!(
-                    "{}:{}:{}",
+                    "{}:{}:{}:{}:{}",
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?
+                        .map_or_else(String::new, |until| until.to_string()),
+                    row.get::<_, i64>(4)?
                 ))
             },
         )?
@@ -1253,56 +1270,73 @@ fn actionable_fingerprint(
             })?
             .collect::<Result<Vec<_>, _>>()?,
     );
-    rows.push(prerequisite_fingerprint(connection)?);
     Ok((
         format!("{}|{}", count, rows.join("|")),
         usize::try_from(count).unwrap_or_default(),
     ))
 }
 
-/// Whether `board` holds something that was not on the board she last looked
-/// at (ADR 0312): an entry she has not seen, or more work than she saw.
+/// Whether `board` holds something she has not seen (ADR 0312, 0320): an
+/// entry she has not looked at, or, on a board too large to list whole, more
+/// work than she saw.
 ///
-/// Both are fingerprints: the count, then one entry per thing on her list.
-/// Work leaving the list is not work for her, and any difference woke her: on
-/// 2026-12-17 a run came only from what her own last run had settled leaving
-/// it, and she closed it in four seconds.
+/// Both are fingerprints: the count, then one entry per thing. Work leaving
+/// the list is not work for her, and any difference woke her: on 2026-12-17 a
+/// run came only from what her own last run had settled leaving it, and she
+/// closed it in four seconds.
 fn holds_something_new(board: &str, looked_at: &str) -> bool {
-    let (count, entries) = board.split_once('|').unwrap_or((board, ""));
-    let (looked_count, looked_entries) = looked_at.split_once('|').unwrap_or((looked_at, ""));
-    let seen: std::collections::HashSet<&str> = looked_entries.split('|').collect();
-    count.parse::<i64>().unwrap_or(0) > looked_count.parse::<i64>().unwrap_or(0)
-        || entries.split('|').any(|entry| !seen.contains(entry))
+    let (count, entries) = fingerprint_parts(board);
+    let (looked_count, seen) = fingerprint_parts(looked_at);
+    let seen: std::collections::HashSet<&str> = seen.collect();
+    let entries: Vec<&str> = entries.collect();
+    // Within the caps every piece of work has its entry, and the count says
+    // nothing more: a count above what she last saw is work coming back.
+    let listed_whole = usize::try_from(count).is_ok_and(|count| count <= entries.len());
+    (!listed_whole && count > looked_count) || entries.iter().any(|entry| !seen.contains(entry))
 }
 
-/// Upstream changes can unblock work without changing the blocked task's own
-/// activity. Hash only bounded identity/state/owner facts, not task content.
-fn prerequisite_fingerprint(connection: &rusqlite::Connection) -> Result<String, TaskStoreError> {
-    use sha2::{Digest, Sha256};
-    let mut query = connection.prepare(
-        "SELECT p.task_id, p.prerequisite_id, COALESCE(upstream.state, 'missing'),
-                upstream.removed_at IS NOT NULL, COALESCE(upstream.assigned_worker_id, '')
-         FROM task_prerequisites p JOIN tasks source ON source.id = p.task_id
-         LEFT JOIN tasks upstream ON upstream.id = p.prerequisite_id
-         WHERE source.removed_at IS NULL AND source.state NOT IN ('completed','abandoned')
-         ORDER BY p.task_id, p.prerequisite_id LIMIT ?1",
-    )?;
-    let mut rows = query.query([i64::try_from(swarm_domain::MAX_HIVE_PREREQUISITES + 1)
-        .map_err(|_| swarm_domain::TaskPrerequisiteError::Capacity)?])?;
-    let mut count = 0;
-    let mut digest = Sha256::new();
-    while let Some(row) = rows.next()? {
-        count += 1;
-        if count > swarm_domain::MAX_HIVE_PREREQUISITES {
-            return Err(swarm_domain::TaskPrerequisiteError::Capacity.into());
-        }
-        for column in [0, 1, 2, 4] {
-            digest.update(row.get::<_, String>(column)?.as_bytes());
-            digest.update([0]);
-        }
-        digest.update([u8::from(row.get::<_, bool>(3)?)]);
-    }
-    Ok(format!("prerequisites:{:x}", digest.finalize()))
+fn fingerprint_parts(fingerprint: &str) -> (i64, impl Iterator<Item = &str>) {
+    let (count, entries) = fingerprint.split_once('|').unwrap_or((fingerprint, ""));
+    (
+        count.parse().unwrap_or(0),
+        entries.split('|').filter(|entry| !entry.is_empty()),
+    )
+}
+
+/// What she has seen once she looks at `board` (ADR 0320): its count, its
+/// entries, then each entry of `looked_at` that is not on it, in the version
+/// she saw last.
+///
+/// ⚠️ WHAT LEAVES HER LIST STAYS SEEN. ADR 0312 forgot it, so work that came
+/// back unchanged woke her: on 2026-12-18 one Awaiting release task left her
+/// list and came back four times in an hour, each time for a run she closed
+/// with nothing done.
+fn remembered(board: &str, looked_at: &str) -> String {
+    let (count, entries) = fingerprint_parts(board);
+    let (_, seen) = fingerprint_parts(looked_at);
+    let mut keys = std::collections::HashSet::new();
+    let kept: Vec<&str> = entries
+        .chain(seen)
+        .filter(|entry| keys.insert(entry_key(entry)))
+        .take(MAX_REMEMBERED_ENTRIES)
+        .collect();
+    format!("{count}|{}", kept.join("|"))
+}
+
+/// What an entry is about, without its version: a task's id, an attention
+/// record's kind and id, a message delivery's id.
+fn entry_key(entry: &str) -> &str {
+    let fields = if entry.starts_with("attention:") {
+        3
+    } else if entry.starts_with("message:") {
+        2
+    } else {
+        1
+    };
+    entry
+        .match_indices(':')
+        .nth(fields - 1)
+        .map_or(entry, |(at, _)| &entry[..at])
 }
 
 /// Resumes a review whose delivery was written to a Queen terminal that has
@@ -2469,11 +2503,161 @@ mod tests {
             "less to do is nothing new"
         );
 
-        // The hold passing puts it back exactly as she saw it.
+        // The hold passing brings it back for a reason: its date is part of
+        // the entry (ADR 0320).
         assert!(
             store.observe_queen_automation(130).unwrap(),
-            "work that comes back is new again"
+            "work that comes back when its hold passes is new"
         );
+    }
+
+    /// Work that leaves her list and comes back as she saw it is not new (ADR
+    /// 0320). One Awaiting release task did that four times in an hour, and
+    /// each return woke her for a run that did nothing. The recheck still
+    /// shows it.
+    #[test]
+    fn work_that_comes_back_as_she_saw_it_does_not_wake_her() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker(
+                "Petal",
+                ProviderKind::ClaudeCode,
+                "/workspace/petal",
+                false,
+                1,
+            )
+            .unwrap();
+        let task = store
+            .create_task("Start the assigned task", "/workspace/petal")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store
+            .assign_task_to_worker_as(task.id, worker.id, &TaskActivityActor::operator())
+            .unwrap();
+        store.set_queen_automation_enabled(true, 100).unwrap();
+        let run = store.claim_queen_automation(101).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, 102)
+            .unwrap();
+        store
+            .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::NoAction, 110)
+            .unwrap();
+        let hers = |now| store.queen_automation_status(now).unwrap().actionable_count;
+
+        // Its worker starts, so it is not hers; then it stops again with the
+        // task as it was.
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        assert_eq!(hers(111), 0);
+        assert!(!store.observe_queen_automation(111).unwrap());
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE worker_sessions SET ended_at = 112 WHERE session_id = ?1",
+                [session.to_string()],
+            )
+            .unwrap();
+        assert_eq!(hers(113), 1);
+        assert!(
+            !store.observe_queen_automation(113).unwrap(),
+            "back as she saw it"
+        );
+
+        assert!(
+            store
+                .observe_queen_automation(110 + RECHECK_UNCHANGED_BOARD_SECONDS)
+                .unwrap(),
+            "the unchanged-board recheck still shows it to her"
+        );
+    }
+
+    /// A prerequisite finishing brings work back for a reason, so it is new to
+    /// her although the work itself is as she saw it (ADR 0320). The hash of
+    /// every prerequisite on the board did this, and moved with every upstream
+    /// state and owner as well.
+    #[test]
+    fn work_whose_prerequisite_finished_is_new_to_her() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let consumer = store.create_task("Consumer", "/consumer").unwrap();
+        store
+            .transition_task(consumer.id, TaskState::Ready)
+            .unwrap();
+        store
+            .transition_task(consumer.id, TaskState::Blocked)
+            .unwrap();
+        let contract = store.create_task("Contract", "/contract").unwrap();
+        store
+            .transition_task(contract.id, TaskState::Ready)
+            .unwrap();
+        store
+            .transition_task(contract.id, TaskState::Active)
+            .unwrap();
+        store.set_queen_automation_enabled(true, 100).unwrap();
+        let run = store.claim_queen_automation(101).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, 102)
+            .unwrap();
+        store
+            .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::NoAction, 110)
+            .unwrap();
+
+        // She holds it behind the contract, which then finishes off her list.
+        store
+            .add_task_prerequisite(
+                consumer.id,
+                contract.id,
+                "Needs the contract",
+                &TaskActivityActor::worker(queen.id),
+                111,
+            )
+            .unwrap();
+        assert!(!store.observe_queen_automation(112).unwrap());
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET state = 'completed' WHERE id = ?1",
+                [contract.id.to_string()],
+            )
+            .unwrap();
+        assert!(
+            store.observe_queen_automation(113).unwrap(),
+            "its prerequisite finishing is new"
+        );
+    }
+
+    /// What she has seen keeps one version of each entry, the newest first,
+    /// and is bounded (ADR 0320). Within the caps, a count above the one she
+    /// saw is work coming back; past them, it is all that shows new work.
+    #[test]
+    fn what_she_has_seen_is_one_version_per_entry_and_bounded() {
+        assert_eq!(
+            remembered(
+                "2|a:ready:1::0|attention:k:x:a:5",
+                "3|a:ready:0::0|b:blocked:4::0|message:m:c:uncertain:false"
+            ),
+            "2|a:ready:1::0|attention:k:x:a:5|b:blocked:4::0|message:m:c:uncertain:false"
+        );
+        let many = (0..2_000)
+            .map(|n| format!("t{n}:ready:1::0"))
+            .collect::<Vec<_>>()
+            .join("|");
+        let seen = remembered("1|new:ready:1::0", &format!("2000|{many}"));
+        assert_eq!(fingerprint_parts(&seen).1.count(), MAX_REMEMBERED_ENTRIES);
+        assert!(seen.starts_with("1|new:ready:1::0|t0:"), "{}", &seen[..40]);
+
+        assert!(!holds_something_new("2|a|b", "1|a|b|c"));
+        assert!(holds_something_new("300|a|b", "299|a|b"));
+        assert!(holds_something_new("1|d", "1|a|b|c"));
     }
 
     /// A draft filed and routed within two seconds woke her 24 seconds later,
