@@ -243,6 +243,15 @@ grep -q '^ProtectHome=' "$repo_root/packaging/systemd-user/swarm-terminal-host.s
   exit 1
 }
 
+# ONE WORKER'S COMMAND RUNNING OUT OF MEMORY MUST NOT STOP EVERY WORKER (ADR
+# 0319). Every worker's commands run inside the terminal host, and systemd's
+# default OOMPolicy=stop stops the whole unit when the kernel kills any process
+# in it. On 2026-12-18 one worker's video test did that three times.
+grep -q '^OOMPolicy=continue$' "$repo_root/packaging/systemd-user/swarm-terminal-host.service.in" || {
+  printf 'swarm-terminal-host.service must set OOMPolicy=continue: one command running out of memory would stop every worker\n' >&2
+  exit 1
+}
+
 # The API used to keep a read-only home here, on the reasoning that it runs no
 # agent code. True, and irrelevant: it REPORTS on workspaces the terminal host
 # writes to, and a report from a namespace where those are unwritable is a
