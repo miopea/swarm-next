@@ -210,6 +210,41 @@ impl TaskStore {
             .optional()?)
     }
 
+    /// The newest compaction Swarm sent that has no result yet, with the run
+    /// it followed (ADR 0320).
+    ///
+    /// A review can finish before Claude writes the compaction's result: on
+    /// 2026-12-17 a run queued three seconds after a send was delivered once
+    /// Claude had compacted, and finished 48 seconds later. `latest_queen_run`
+    /// names that newer run from then on, so the result is looked for here.
+    ///
+    /// # Errors
+    /// Returns persistence failures, or an integrity failure for a stored
+    /// count that is out of range.
+    pub fn queen_compaction_awaiting_result(
+        &self,
+    ) -> Result<Option<LatestQueenRun>, TaskStoreError> {
+        let connection = self.connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT run.run_id,run.finished_at,compaction.sent_at,compaction.before_tokens,
+                    compaction.compacted_at,compaction.after_tokens,compaction.duration_ms
+                 FROM queen_compactions compaction
+                 JOIN queen_run_history run ON run.run_id = compaction.run_id
+                 WHERE compaction.compacted_at IS NULL
+                 ORDER BY compaction.sent_at DESC,compaction.run_id DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok(LatestQueenRun {
+                        run_id: row.get(0)?,
+                        finished_at: row.get(1)?,
+                        compaction: compaction(row, 2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// Records that `/compact` went to Queen after `run_id`. Once per run:
     /// false when one was already recorded, or the run is not in her history.
     ///
