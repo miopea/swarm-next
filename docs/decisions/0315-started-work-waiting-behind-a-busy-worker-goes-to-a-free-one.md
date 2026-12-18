@@ -85,7 +85,8 @@ uncommitted or on a branch nobody named. A sibling would then redo it.
    recorded commits, and returns the ones that pass. The delivery pass that
    follows hands them over as any shared work. The store checks every
    condition again when it moves the task, so a task that started meanwhile
-   stays.
+   stays. Shutdown waits for a pass, so a pass is bounded: at most ten tasks,
+   each git call capped at five seconds, and no task started after a minute.
 
 ## Consequences
 

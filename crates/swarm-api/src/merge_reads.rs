@@ -150,7 +150,7 @@ impl AppState {
 
 /// The workspace's remote default branch: what `origin/HEAD` names, or
 /// `origin/main` when that is not set.
-pub(crate) fn default_branch(workspace: &Path) -> Option<String> {
+fn default_branch(workspace: &Path) -> Option<String> {
     if let Some(head) = git_output(
         workspace,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],

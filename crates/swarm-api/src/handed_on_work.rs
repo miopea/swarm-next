@@ -13,69 +13,72 @@
 //! - **It does not guess.** A commit git cannot place, or a local branch
 //!   holding one whose tip is on no remote branch, keeps the task with its
 //!   holder. The next pass asks again.
+//! - **It does not hold shutdown.** It is a background service, which shutdown
+//!   joins, so a pass is bounded: [`MAX_TASKS_PER_PASS`] tasks, every git call
+//!   capped at five seconds, and no task started once it has run
+//!   [`PASS_BUDGET`].
 
-use std::collections::{BTreeSet, HashSet};
-use std::path::Path;
-
-use swarm_domain::WorkerSessionId;
-use swarm_persistence::TaskStore;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use crate::AppState;
-use crate::runtime::git_output;
+use crate::workers::{default_branch, git};
+
+/// The most tasks one pass reads git for. About four a week qualify.
+const MAX_TASKS_PER_PASS: usize = 10;
+
+/// How long a pass starts new tasks for.
+const PASS_BUDGET: Duration = Duration::from_secs(60);
 
 impl AppState {
     /// One pass: hands on every started task waiting behind a busy holder
     /// whose recorded commits git shows pushed (ADR 0315).
     pub async fn hand_on_waiting_started_work(&self) {
-        let Some(store) = self.task_store.clone() else {
+        let Some(store) = self.task_store.as_ref() else {
             return;
         };
         let resting = self.resting_sessions().await;
-        // Blocking thread: git is a subprocess per commit, and the store is
-        // rusqlite.
-        let moved = tokio::task::spawn_blocking(move || hand_on(&store, &resting)).await;
-        if matches!(moved, Ok(moved) if moved > 0) {
+        let now = chrono::Utc::now().timestamp();
+        let waiting = match store.started_work_waiting_on_busy_holders(now, &resting) {
+            Ok(waiting) => waiting,
+            Err(error) => {
+                tracing::warn!(%error, "could not list started work waiting behind a busy worker");
+                return;
+            }
+        };
+        let began = Instant::now();
+        let mut moved = 0;
+        for work in waiting.into_iter().take(MAX_TASKS_PER_PASS) {
+            if began.elapsed() >= PASS_BUDGET {
+                break;
+            }
+            let Some(branches) = pushed_branches(&work.workspace, &work.commits).await else {
+                tracing::debug!(task = %work.task_id, "started work waits for its holder: git does not show its commits pushed");
+                continue;
+            };
+            match store.hand_on_started_work(work.task_id, work.holder_id, &branches, now, &resting)
+            {
+                Ok(true) => {
+                    moved += 1;
+                    tracing::info!(
+                        task = %work.task_id,
+                        from = %work.holder_name,
+                        ?branches,
+                        "started work waiting behind a busy worker went back to shared work"
+                    );
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(task = %work.task_id, %error, "could not hand on started work");
+                }
+            }
+        }
+        if moved > 0 {
             self.control_room_notify.notify_waiters();
             // The delivery pass hands it to the free worker now, not on its tick.
             self.coordination_wakeup.notify_one();
         }
     }
-}
-
-/// Reads git for each candidate and moves the ones it shows pushed. Returns
-/// how many moved.
-fn hand_on(store: &TaskStore, resting: &HashSet<WorkerSessionId>) -> usize {
-    let now = chrono::Utc::now().timestamp();
-    let waiting = match store.started_work_waiting_on_busy_holders(now, resting) {
-        Ok(waiting) => waiting,
-        Err(error) => {
-            tracing::warn!(%error, "could not list started work waiting behind a busy worker");
-            return 0;
-        }
-    };
-    let mut moved = 0;
-    for work in waiting {
-        let Some(branches) = pushed_branches(Path::new(&work.workspace), &work.commits) else {
-            tracing::debug!(task = %work.task_id, "started work waits for its holder: git does not show its commits pushed");
-            continue;
-        };
-        match store.hand_on_started_work(work.task_id, work.holder_id, &branches, now, resting) {
-            Ok(true) => {
-                moved += 1;
-                tracing::info!(
-                    task = %work.task_id,
-                    from = %work.holder_name,
-                    ?branches,
-                    "started work waiting behind a busy worker went back to shared work"
-                );
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(task = %work.task_id, %error, "could not hand on started work");
-            }
-        }
-    }
-    moved
 }
 
 /// The remote branches that hold the task's work, in short form, or `None`
@@ -85,18 +88,18 @@ fn hand_on(store: &TaskStore, resting: &HashSet<WorkerSessionId>) -> usize {
 /// branch, so later work on it is pushed too. A commit on no local branch
 /// must be on a remote branch itself. What the default branch already holds
 /// is pushed and not named: the worker taking it has that branch.
-fn pushed_branches(workspace: &Path, commits: &[String]) -> Option<Vec<String>> {
-    let default = crate::merge_reads::default_branch(workspace);
+async fn pushed_branches(workspace: &str, commits: &[String]) -> Option<Vec<String>> {
+    let default = default_branch(workspace).await;
     let mut named = BTreeSet::new();
     for sha in commits {
-        let local = refs_holding(workspace, sha, "refs/heads")?;
+        let local = refs_holding(workspace, sha, "refs/heads").await?;
         let tips = if local.is_empty() {
             vec![sha.clone()]
         } else {
             local
         };
         for tip in tips {
-            let remote = refs_holding(workspace, &tip, "refs/remotes")?;
+            let remote = refs_holding(workspace, &tip, "refs/remotes").await?;
             if remote.is_empty() {
                 return None;
             }
@@ -124,9 +127,9 @@ fn pushed_branches(workspace: &Path, commits: &[String]) -> Option<Vec<String>> 
 
 /// The refs under `prefix` whose history holds `commit`, by full name, without
 /// a remote's `HEAD`. `None` when git cannot say, such as for a commit it does
-/// not have.
-fn refs_holding(workspace: &Path, commit: &str, prefix: &str) -> Option<Vec<String>> {
-    let listed = git_output(
+/// not have, or within its five seconds.
+async fn refs_holding(workspace: &str, commit: &str, prefix: &str) -> Option<Vec<String>> {
+    let listed = git(
         workspace,
         &[
             "for-each-ref",
@@ -135,7 +138,8 @@ fn refs_holding(workspace: &Path, commit: &str, prefix: &str) -> Option<Vec<Stri
             commit,
             prefix,
         ],
-    )?;
+    )
+    .await?;
     Some(
         listed
             .lines()
@@ -218,8 +222,8 @@ mod tests {
             self.git(&["rev-parse", "HEAD"])
         }
 
-        fn path(&self) -> &Path {
-            &self.checkout
+        fn path(&self) -> &str {
+            self.checkout.to_str().unwrap()
         }
     }
 
@@ -239,33 +243,33 @@ mod tests {
     }
 
     /// ADR 0315: a branch whose tip is on the remote is pushed, and named.
-    #[test]
-    fn a_pushed_branch_is_named_and_unpushed_work_is_not_pushed() {
+    #[tokio::test]
+    async fn a_pushed_branch_is_named_and_unpushed_work_is_not_pushed() {
         let repository = Repository::new();
         repository.git(&["switch", "--quiet", "-c", "feat/petal"]);
         let recorded = repository.commit("half");
         assert_eq!(
-            pushed_branches(repository.path(), std::slice::from_ref(&recorded)),
+            pushed_branches(repository.path(), std::slice::from_ref(&recorded)).await,
             None,
             "committed, never pushed"
         );
 
         repository.git(&["push", "--quiet", "origin", "feat/petal"]);
         assert_eq!(
-            pushed_branches(repository.path(), std::slice::from_ref(&recorded)),
+            pushed_branches(repository.path(), std::slice::from_ref(&recorded)).await,
             Some(vec!["origin/feat/petal".to_owned()])
         );
 
         // Later work on that branch, unrecorded and unpushed, keeps it too.
         repository.commit("more");
         assert_eq!(
-            pushed_branches(repository.path(), std::slice::from_ref(&recorded)),
+            pushed_branches(repository.path(), std::slice::from_ref(&recorded)).await,
             None,
             "the branch's tip is not on the remote"
         );
         repository.git(&["push", "--quiet", "origin", "feat/petal"]);
         assert_eq!(
-            pushed_branches(repository.path(), std::slice::from_ref(&recorded)),
+            pushed_branches(repository.path(), std::slice::from_ref(&recorded)).await,
             Some(vec!["origin/feat/petal".to_owned()])
         );
 
@@ -273,7 +277,8 @@ mod tests {
             pushed_branches(
                 repository.path(),
                 &["0123456789abcdef0123456789abcdef01234567".to_owned()]
-            ),
+            )
+            .await,
             None,
             "a commit git does not have"
         );
@@ -281,13 +286,13 @@ mod tests {
 
     /// Work already on the default branch is pushed, and names nothing to
     /// fetch: the worker taking it has that branch.
-    #[test]
-    fn work_on_the_default_branch_is_pushed_and_names_no_branch() {
+    #[tokio::test]
+    async fn work_on_the_default_branch_is_pushed_and_names_no_branch() {
         let repository = Repository::new();
         let recorded = repository.commit("merged");
         repository.git(&["push", "--quiet", "origin", "main"]);
         assert_eq!(
-            pushed_branches(repository.path(), &[recorded]),
+            pushed_branches(repository.path(), &[recorded]).await,
             Some(Vec::new())
         );
     }
