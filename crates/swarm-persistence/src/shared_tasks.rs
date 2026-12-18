@@ -179,6 +179,7 @@ macro_rules! fresh_hand_over {
         )
     };
 }
+pub(crate) use fresh_hand_over;
 
 /// Whether this task is a hand-over its holder has not yet moved, so its brief
 /// says Swarm starts it (ADR 0287).
@@ -2708,6 +2709,60 @@ mod tests {
                     so whoever is free takes it (ADR 0282)."),
             "{history:?}"
         );
+    }
+
+    /// ADR 0318: work its worker blocked while Active comes back while a
+    /// hand-over that ranks ahead of it waits for that worker. It stays Ready
+    /// with its brief queued, and the hand-over keeps its worker. Work that
+    /// ranks ahead of the hand-over still starts as it comes back (ADR 0298),
+    /// and the hand-over goes back to shared work as before (ADR 0282).
+    #[test]
+    fn returned_work_waits_behind_a_hand_over_that_ranks_ahead_of_it() {
+        for (returned_priority, handed_priority, returned_starts) in
+            [("normal", "urgent", false), ("urgent", "low", true)]
+        {
+            let store = TaskStore::in_memory().unwrap();
+            let family = family(&store);
+            let first = live(&store, &family.first);
+            let returned = own_task(&store, &family.first, "Rebase the PR", returned_priority).id;
+            store.transition_task(returned, TaskState::Active).unwrap();
+            let recheck = now(&store) + 2 * 3_600;
+            store
+                .transition_task_with_note(
+                    returned,
+                    TaskState::Blocked,
+                    &format!(
+                        "Waiting on: the card\nNeeds: its command run\nRecheck: {}",
+                        swarm_domain::format_rfc3339_seconds(recheck)
+                    ),
+                )
+                .unwrap();
+            let handed = shared_task(&store, &family, "Broken for people", handed_priority).id;
+            let pass = store
+                .settle_shared_work(now(&store), &HashSet::from([first]))
+                .unwrap();
+            assert_eq!(pass.handed_over, [(handed, family.first.id)]);
+
+            assert_eq!(
+                store.resume_cleared_waits(recheck).unwrap().resumed,
+                [returned]
+            );
+
+            let state = store.get_task(returned).unwrap().state;
+            let pass = store.settle_shared_work(recheck, &HashSet::new()).unwrap();
+            if returned_starts {
+                assert_eq!(state, TaskState::Active, "it ranks ahead, so it starts");
+                assert_eq!(pass.returned, [handed]);
+            } else {
+                assert_eq!(state, TaskState::Ready, "the hand-over goes first");
+                assert_eq!(queued_briefings(&store, returned), 1, "its brief waits");
+                assert!(pass.returned.is_empty(), "{:?}", pass.returned);
+                assert_eq!(
+                    store.get_task(handed).unwrap().assigned_worker_id,
+                    Some(family.first.id)
+                );
+            }
+        }
     }
 
     /// ADR 0282: a due Check goes to any worker of its repository, unless its

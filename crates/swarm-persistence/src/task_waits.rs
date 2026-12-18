@@ -1529,7 +1529,7 @@ impl TaskStore {
             ) {
                 Ok(_) => {
                     outcome.resumed.push(id);
-                    self.start_returned_work(id)?;
+                    self.start_returned_work(id, now)?;
                 }
                 Err(error) => outcome.held.push((id, error.to_string())),
             }
@@ -1560,9 +1560,11 @@ impl TaskStore {
     /// minutes later. Of the ones worked with a note or a message, 13 of 14
     /// had been blocked from Active.
     ///
+    /// It stays Ready behind a hand-over that ranks ahead of it (ADR 0318).
+    ///
     /// # Errors
     /// Returns database failures. A move the lifecycle refuses is not one.
-    fn start_returned_work(&self, id: TaskId) -> Result<(), TaskStoreError> {
+    fn start_returned_work(&self, id: TaskId, now: i64) -> Result<(), TaskStoreError> {
         let worker: Option<String> = self
             .connection()?
             .query_row(
@@ -1588,6 +1590,9 @@ impl TaskStore {
         let Some(worker) = worker else {
             return Ok(());
         };
+        if self.hand_over_goes_first(id, now)? {
+            return Ok(());
+        }
         match self.transition_task_inner(
             id,
             TaskState::Active,
@@ -1601,6 +1606,45 @@ impl TaskStore {
             Err(TaskStoreError::Sql(error)) => Err(TaskStoreError::Sql(error)),
             Ok(_) | Err(_) => Ok(()),
         }
+    }
+
+    /// Whether a hand-over Swarm gave this task's worker, which that worker has
+    /// not started, ranks ahead of this task (ADR 0318). The hand-over's brief
+    /// reaches the worker first and starts it (ADR 0287), and this task's brief
+    /// waits behind it and starts this one after (ADR 0302).
+    ///
+    /// ⚠️ TWO PASSES, TWO ORDERS. The hand-over pass gave a worker shared work
+    /// to start before its own, and seconds later this task came back and was
+    /// started first. That sent the hand-over back to shared work (ADR 0282)
+    /// with nobody free to take it: 12 of the 32 hand-overs sent back from
+    /// 2026-12-13 to 12-18 went back this way, one of them work broken for
+    /// people that waited six and a half minutes.
+    ///
+    /// The ranking is made again first, because this task has only just come
+    /// back Ready and has no place in it until then.
+    fn hand_over_goes_first(&self, id: TaskId, now: i64) -> Result<bool, TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        crate::ready_order::refresh_and_announce(&transaction, now)?;
+        let first = transaction.query_row(
+            concat!(
+                "SELECT EXISTS (SELECT 1 FROM tasks t
+                     JOIN tasks handed ON handed.assigned_worker_id = t.assigned_worker_id
+                     WHERE t.id = ?1 AND handed.id <> t.id
+                       AND handed.state = 'ready' AND handed.removed_at IS NULL
+                       AND ",
+                crate::shared_tasks::fresh_hand_over!("handed"),
+                " AND ",
+                crate::ready_order::ready_place!("handed"),
+                " < ",
+                crate::ready_order::ready_place!("t"),
+                ")"
+            ),
+            [id.to_string()],
+            |row| row.get(0),
+        )?;
+        transaction.commit()?;
+        Ok(first)
     }
 
     /// Starts work that came back from its wait while its worker was busy, now
