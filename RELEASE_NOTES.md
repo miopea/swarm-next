@@ -48,6 +48,12 @@ else the release carries.
 
 ### Fixes
 
+- Shared work Swarm hands a worker to start first now starts first. If one
+  of that worker's own tasks came back from its wait a moment later, Swarm
+  started that one instead and sent the shared work back to the queue, where
+  it waited for someone free: 12 times in five days, once for something
+  broken for people. Now the worker's own task waits for its turn unless it
+  matters more.
 - A worker reading or listing an artifact now asks you at once. Swarm no
   longer answers those prompts yes: Claude refused every yes it gave, so each
   one only made you wait for a refused try first. Settings drops the switch for
