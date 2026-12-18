@@ -2343,7 +2343,7 @@ pub(super) async fn verify_reported_commits(
 /// remote has nowhere to merge to, and its own main or master is where its work
 /// lands: the dogfood fixtures are such repositories. Anything else is `None`,
 /// and then nothing is established about where a commit is.
-async fn default_branch(workspace: &str) -> Option<String> {
+pub(crate) async fn default_branch(workspace: &str) -> Option<String> {
     let head = git(
         workspace,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
@@ -2552,7 +2552,7 @@ pub(super) async fn record_worker_repositories(
 
 /// One bounded git invocation. Anything that fails, is not a checkout, or takes
 /// too long answers `None` rather than failing the report that asked.
-async fn git(workspace: &str, args: &[&str]) -> Option<String> {
+pub(crate) async fn git(workspace: &str, args: &[&str]) -> Option<String> {
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio::process::Command::new("git")

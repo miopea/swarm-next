@@ -53,6 +53,7 @@ mod github_asks;
 mod github_device;
 mod github_feedback;
 mod github_review_submit;
+mod handed_on_work;
 mod hive_capability;
 mod idle_engine_update;
 mod independent_check;
@@ -13435,6 +13436,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery,
         };
         let line = "Swarm moves it to Active as this reaches you; if it still reads Ready, move it yourself.";
@@ -13476,6 +13478,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
 
@@ -13549,6 +13552,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
 
@@ -13602,6 +13606,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
 
@@ -13641,6 +13646,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
 
@@ -13679,6 +13685,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: Some(answer.into()),
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
         let render = |dispatch: &TaskDispatch| {
@@ -13753,6 +13760,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
 
@@ -13791,6 +13799,7 @@ mod tests {
             jira_issue_key: Some("IS-1\u{1b}[31m0".into()),
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
 
@@ -13804,6 +13813,65 @@ mod tests {
         assert_eq!(message.last(), Some(&b'\r'));
         assert!(!message[..message.len() - 1].contains(&b'\n'));
         assert!(!message.contains(&0x1b));
+    }
+
+    /// ADR 0315. Started work handed on from a busy worker is not in the new
+    /// worker's folder, so its brief names the branch its work was pushed to,
+    /// and a set-aside line does not say the branch is as it was left.
+    #[test]
+    fn a_brief_for_work_handed_on_names_where_its_work_was_pushed() {
+        let dispatch = |handed_on: Option<swarm_persistence::HandedOn>| TaskDispatch {
+            generation: 0,
+            assignment_id: "assignment-1".into(),
+            task_id: TaskId::new(),
+            worker_id: WorkerId::new(),
+            session_id: WorkerSessionId::new(),
+            title: "Half done".into(),
+            description: String::new(),
+            priority: swarm_domain::TaskPriority::Normal,
+            workspace: "/workspace/petal-2".into(),
+            operator_instruction: String::new(),
+            operator_rulings: Vec::new(),
+            email_requester: None,
+            jira_issue_key: None,
+            operator_wait_answer: None,
+            set_aside: Some("The reload goes first.".into()),
+            handed_on,
+            starts_on_delivery: true,
+        };
+        let render = |handed_on| {
+            String::from_utf8_lossy(&task_dispatch_message(&dispatch(handed_on)).bytes).into_owned()
+        };
+
+        let pushed = render(Some(swarm_persistence::HandedOn {
+            from: "Petal".into(),
+            branches: vec!["origin/feat/petal".into()],
+        }));
+        assert!(
+            pushed.contains(
+                "It started with Petal, which is busy with other work, so Swarm handed it to \
+                 you. Its recorded commits are pushed on origin/feat/petal: fetch, switch to it \
+                 and go on from where it stopped, which swarm_read_task_history says."
+            ),
+            "{pushed}"
+        );
+        assert!(pushed.contains("It had started and was set aside: \"The reload goes first.\"."));
+        assert!(!pushed.contains("as they were left"), "{pushed}");
+
+        let merged = render(Some(swarm_persistence::HandedOn {
+            from: "Petal".into(),
+            branches: Vec::new(),
+        }));
+        assert!(
+            merged.contains(
+                "Its recorded commits are on the default branch: go on from where it stopped"
+            ),
+            "{merged}"
+        );
+
+        let kept = render(None);
+        assert!(!kept.contains("It started with"), "{kept}");
+        assert!(kept.contains("its branch and its history are as they were left"));
     }
 
     #[test]
@@ -13824,6 +13892,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
 
@@ -13855,6 +13924,7 @@ mod tests {
             jira_issue_key: None,
             operator_wait_answer: None,
             set_aside: None,
+            handed_on: None,
             starts_on_delivery: false,
         };
         let message = task_dispatch_message(&dispatch).bytes;

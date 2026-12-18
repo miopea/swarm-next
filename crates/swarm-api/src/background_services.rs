@@ -107,8 +107,15 @@ impl BackgroundServices {
         // the same terms as the check gate: owned here, every gh call capped at
         // twenty seconds, at most two searches and ten direct reads a pass, and
         // no direct read started once the pass has run a minute.
+        //
+        // 13 since 2026-12-18, for handing on started work that waits behind a
+        // busy worker (ADR 0315), on the same terms: owned here, and each pass
+        // is bounded — at most ten tasks, every git call capped at five
+        // seconds, and no task started once the pass has run a minute. It
+        // never fetches, and the store names no task unless a sibling rests,
+        // so most passes run no git at all.
         assert!(
-            self.tasks.len() < 12,
+            self.tasks.len() < 13,
             "all background services need a bounded owner"
         );
         let mut stop = self.stop.subscribe();

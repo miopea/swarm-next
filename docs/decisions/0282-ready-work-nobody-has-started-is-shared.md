@@ -8,6 +8,7 @@
   long as they are prioritized". Queen settled the two cases the request left
   open: a due Check is shared unless it says why it needs the worker that did
   the work, and a worker the operator chose on the board stays.
+- Amended by: ADR 0315 (decision 6).
 - Amends: ADR 0198 (which work returns to Shared), ADR 0200 (when a pin
   holds), ADR 0222 (who a Check and its follow-up go to) and ADR 0182 (who may
   read another task).
@@ -77,7 +78,9 @@ started other work, half of them after 30 minutes and one after 4.3 hours.
    returning at once, with their wait (ADR 0200), except a pin on a Check.
 
 6. **Started work never returns.** Its branch is in one worker's folder, and
-   a task set aside (ADR 0270) has been started.
+   a task set aside (ADR 0270) has been started. Amended by ADR 0315: started
+   work that has waited 15 minutes behind a busy holder returns when its
+   recorded commits are pushed and a sibling is free.
 
 ## Consequences
 
