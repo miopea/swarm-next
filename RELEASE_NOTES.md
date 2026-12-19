@@ -106,7 +106,9 @@ else the release carries.
   busy. The worker's next move of the task could drop your words before it saw
   them: one worker was told to do a step itself and handed the task off
   saying someone else would. Now Swarm stops that move once, shows the worker
-  what you said, and lets it through if it still holds.
+  what you said, and lets it through if it still holds. An answer you give for
+  somebody who never replied now reaches the worker the same way, and no
+  answer is repeated once its worker has heard it.
 - In developer mode, a reload is no longer spoiled by a worker editing the
   checkout while it builds. With nothing unsaved when you press Reload, it
   builds the commit the checkout was on, from a copy. Edits after that do not

@@ -1,6 +1,6 @@
 use std::{collections::HashSet, str::FromStr};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use swarm_domain::{TaskDispatchState, TaskId, TaskPriority, WorkerId, WorkerSessionId};
 
 use super::{TaskStore, TaskStoreError, insert_control_room_event};
@@ -149,9 +149,10 @@ pub struct TaskDispatch {
     /// them: drafted for the operator to post, not asked about and relayed.
     pub jira_issue_key: Option<String>,
     /// The operator's answer in their own words to the last thing this task
-    /// waited on them for, when they answered it that way rather than with
-    /// Done (ADR 0196). It is how the work goes on, so it travels with it.
-    pub operator_wait_answer: Option<String>,
+    /// waited for, when they answered it that way rather than with Done
+    /// (ADR 0196) and its worker has not been told (ADR 0327). It is how the
+    /// work goes on, so it travels with it.
+    pub operator_wait_answer: Option<crate::OperatorAnswer>,
     /// Why the task was set aside after it started, when it was (ADR 0270).
     pub set_aside: Option<String>,
     /// The worker that started it and where its work is, when Queen returned it
@@ -704,27 +705,6 @@ fn resolved_rulings(
     Ok(rulings)
 }
 
-/// The operator's answer in their own words to the last thing the task
-/// waited on them for (ADR 0196). Only the last: a later wait they answered
-/// with Done has moved the work on, and the history keeps every answer.
-fn operator_wait_answer(
-    transaction: &rusqlite::Transaction<'_>,
-    task_id: &str,
-) -> Result<Option<String>, TaskStoreError> {
-    let answer = transaction
-        .query_row(
-            &format!(
-                "SELECT answer FROM task_waits WHERE task_id = ?1
-                 AND block_sequence = {}",
-                crate::untold_answers::LAST_CLEARED_OPERATOR_WAIT
-            ),
-            [task_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()?;
-    Ok(answer.flatten())
-}
-
 /// The briefings that may be delivered right now, in queue order.
 ///
 /// Split out of `claim_task_dispatches` only because the conditions and the
@@ -823,7 +803,7 @@ fn deliverable_briefings(
     for briefing in &mut briefings {
         briefing.operator_rulings = resolved_rulings(transaction, &briefing.task_id.to_string())?;
         briefing.operator_wait_answer =
-            operator_wait_answer(transaction, &briefing.task_id.to_string())?;
+            crate::untold_answers::for_brief(transaction, briefing.task_id, briefing.worker_id)?;
         briefing.set_aside =
             crate::set_aside::set_aside(transaction, briefing.task_id)?.map(|aside| aside.why);
         briefing.handed_on =

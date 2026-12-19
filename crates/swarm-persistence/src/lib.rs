@@ -192,7 +192,7 @@ pub use task_outcomes::{
     CompletionEvidence, CompletionExemptionRecord, ReviewedSettlementPage, TaskEvidenceRecord,
 };
 pub use task_waits::{DeliveredWord, OperatorWait, QueenLate, ResumedWaits};
-pub use untold_answers::UntoldAnswer;
+pub use untold_answers::OperatorAnswer;
 mod apiary_enrollment;
 mod decisions;
 mod email;

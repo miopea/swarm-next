@@ -5,7 +5,8 @@
 - Asked for by: a worker's report that an answer the operator typed reached
   nobody. Queen confirmed it as broken and routed it to be built.
 - Amends: ADR 0196 (a wait on the operator can be answered in their own words),
-  Decision 4, the worker is told what was said.
+  Decision 4, the worker is told what was said; and ADR 0221 (three unanswered
+  Rechecks come to the operator), in how the worker hears the answer.
 
 ## Context
 
@@ -34,11 +35,17 @@ On that Hive the operator had answered 145 waits: 122 in their own words, and 23
 through a card on the same task. In 35 of them the worker first moved the task
 within two minutes. One loss is proven. The others were not checked.
 
+A second gap is of the same kind. After three unanswered Rechecks the operator
+may answer for the party that never did (ADR 0221). No brief ever quoted that
+answer: it stood only in the task's history. All 10 such items on that Hive were
+answered in words.
+
 ## Decision
 
 1. **Swarm records which worker was told each answer.** It is kept on the wait,
    in `task_waits.answer_told_to` (schema 279). A brief whose arrival was
-   confirmed tells it.
+   confirmed tells it. An answer for a party that never answered counts the
+   same way, and the brief now quotes it, saying whom the operator answered for.
 2. **A worker's act on the task is refused once while it has not been told.**
    The acts are moving its task to Active, Blocked or Review, and filing a card
    about it. The refusal says what the task waited on and quotes the whole
@@ -47,9 +54,11 @@ within two minutes. One loss is proven. The others were not checked.
    the answer, whether it still holds.
 4. **Setting the task aside is not refused.** It is the one move that keeps
    the brief waiting, so the answer still arrives with it.
-5. **Only the last answer counts,** as in the brief. Once a later wait was
-   cleared with Done, an older answer is not told.
-6. **Told is per worker.** Whoever takes the task next is owed the answer too.
+5. **A brief quotes the answer only until its worker has been told it.** Before,
+   every brief after the answer repeated it until a later wait was cleared.
+6. **Only the last answer counts.** Once the operator cleared a later wait with
+   Done, an older answer is not told.
+7. **Told is per worker.** Whoever takes the task next is owed the answer too.
 
 ## Alternatives considered
 
@@ -82,9 +91,11 @@ within two minutes. One loss is proven. The others were not checked.
 ## Verification
 
 - In the store: an answer no brief carried is owed once; a confirmed brief
-  tells it and an unconfirmed one does not; a later Done leaves nothing to
-  tell; the next worker is told as well; earlier answers count as told unless
-  their brief still waits.
+  tells it and an unconfirmed one does not; no later brief repeats an answer
+  its worker was told, by a refusal or by a brief; an answer for a party that
+  never answered is told both ways; a later Done leaves nothing to tell; the
+  next worker is told as well; earlier answers count as told unless their brief
+  still waits.
 - Through the tools, for a worker in the middle of a turn: a handoff, a block
   and a card are each refused once with the answer, leaving the task Active and
   no card filed, and go through when made again. Setting the task aside is not

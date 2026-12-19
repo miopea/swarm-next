@@ -5054,8 +5054,8 @@ impl TaskService {
         };
         tracing::info!(task_id = %task_id, worker_id = %principal.worker_id, "told a worker the operator's answer before its next move");
         Err(ApplicationError::Refused(format!(
-            "{not_done}: the operator has answered what this task last waited on them for, and \
-             Swarm has no record that you were told. It waited on: \"{}\". Their answer: \"{}\". \
+            "{not_done}: the operator has answered what this task last waited for, and Swarm has \
+             no record that you were told. It waited for: \"{}\". The operator's answer: \"{}\". \
              Go on from that answer. If what you asked for here still holds after it, ask \
              again and it goes through.",
             untold.needs, untold.answer

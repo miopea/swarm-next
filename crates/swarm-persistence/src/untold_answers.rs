@@ -1,5 +1,5 @@
-//! The operator's answer to what a task waited on them for reaches its worker
-//! before the worker's next move of the task (ADR 0327).
+//! The operator's answer to what a task waited for reaches its worker before
+//! the worker's next move of the task, once (ADR 0327).
 //!
 //! The answer travels in the brief the task comes back with (ADR 0196), and a
 //! brief waits until its worker's terminal rests. A worker in the middle of a
@@ -13,21 +13,70 @@ use swarm_domain::{TaskId, WorkerId};
 
 use crate::{TaskStore, TaskStoreError};
 
-/// The last wait on the operator that was cleared on task `?1`. A later one
-/// they cleared with Done has moved the work on, so an older answer is not
-/// repeated past it.
-pub(crate) const LAST_CLEARED_OPERATOR_WAIT: &str = "(SELECT MAX(cleared.block_sequence)
-     FROM task_waits cleared
-     WHERE cleared.task_id = ?1 AND cleared.kind = 'operator_action'
-       AND cleared.done_at IS NOT NULL)";
-
-/// An answer of the operator's that its task's worker had not been told.
+/// What the operator answered about the last thing a task waited for.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UntoldAnswer {
-    /// What the task waited on the operator for.
+pub struct OperatorAnswer {
+    /// What the task waited for.
     pub needs: String,
-    /// What they answered, whole.
+    /// What the operator answered, whole.
     pub answer: String,
+    /// Who the task waited on when that was not the operator, who answered
+    /// for them after three unanswered Rechecks (ADR 0221).
+    pub party: Option<String>,
+}
+
+/// The last wait on task `?1` that the operator cleared: one on them, or one
+/// off the board that went unanswered. Only the last counts. One they cleared
+/// with Done has moved the work on, so an older answer is not repeated past it.
+const LAST_CLEARED: &str = "SELECT w.block_sequence, w.needs, COALESCE(w.answer, silent.answer),
+            w.party, w.answer_told_to
+     FROM task_waits w
+     LEFT JOIN silent_rechecks silent
+       ON silent.task_id = w.task_id AND silent.block_sequence = w.block_sequence
+     WHERE w.task_id = ?1
+       AND ((w.kind = 'operator_action' AND w.done_at IS NOT NULL) OR silent.done_at IS NOT NULL)
+     ORDER BY w.block_sequence DESC LIMIT 1";
+
+/// The operator's last answer on `task` when `worker` has not been told it,
+/// and the block it answered. `None` when there is none, or it was told.
+fn untold(
+    transaction: &rusqlite::Transaction<'_>,
+    task: &str,
+    worker: &str,
+) -> Result<Option<(i64, OperatorAnswer)>, TaskStoreError> {
+    let last = transaction
+        .query_row(LAST_CLEARED, [task], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })
+        .optional()?;
+    Ok(last.and_then(|(block, needs, answer, party, told_to)| {
+        let answer = answer.filter(|_| told_to.as_deref() != Some(worker))?;
+        Some((
+            block,
+            OperatorAnswer {
+                needs,
+                answer,
+                party,
+            },
+        ))
+    }))
+}
+
+/// The answer a brief to `worker` quotes: the operator's last one on `task`,
+/// until the worker has been told it.
+pub(crate) fn for_brief(
+    transaction: &rusqlite::Transaction<'_>,
+    task: TaskId,
+    worker: WorkerId,
+) -> Result<Option<OperatorAnswer>, TaskStoreError> {
+    let untold = untold(transaction, &task.to_string(), &worker.to_string())?;
+    Ok(untold.map(|(_, answer)| answer))
 }
 
 /// Records that `worker` has now been told the operator's last answer on
@@ -36,30 +85,21 @@ pub(crate) fn tell(
     transaction: &rusqlite::Transaction<'_>,
     task: &str,
     worker: &str,
-) -> Result<Option<UntoldAnswer>, TaskStoreError> {
-    Ok(transaction
-        .query_row(
-            &format!(
-                "UPDATE task_waits SET answer_told_to = ?2
-                 WHERE task_id = ?1 AND answer IS NOT NULL AND answer_told_to IS NOT ?2
-                   AND block_sequence = {LAST_CLEARED_OPERATOR_WAIT}
-                 RETURNING needs, answer"
-            ),
-            params![task, worker],
-            |row| {
-                Ok(UntoldAnswer {
-                    needs: row.get(0)?,
-                    answer: row.get(1)?,
-                })
-            },
-        )
-        .optional()?)
+) -> Result<Option<OperatorAnswer>, TaskStoreError> {
+    let Some((block, answer)) = untold(transaction, task, worker)? else {
+        return Ok(None);
+    };
+    transaction.execute(
+        "UPDATE task_waits SET answer_told_to = ?3 WHERE task_id = ?1 AND block_sequence = ?2",
+        params![task, block, worker],
+    )?;
+    Ok(Some(answer))
 }
 
 impl TaskStore {
     /// Takes the operator's last answer on `task` when `worker` has not been
     /// told it, for the caller to tell it now. It is recorded as told, so it is
-    /// returned once.
+    /// returned once and no later brief quotes it.
     ///
     /// # Errors
     /// Propagates persistence failures. Nothing is recorded then.
@@ -67,7 +107,7 @@ impl TaskStore {
         &self,
         task: TaskId,
         worker: WorkerId,
-    ) -> Result<Option<UntoldAnswer>, TaskStoreError> {
+    ) -> Result<Option<OperatorAnswer>, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let untold = tell(&transaction, &task.to_string(), &worker.to_string())?;
@@ -77,23 +117,21 @@ impl TaskStore {
 }
 
 /// Who was told each answer. Nothing recorded it for the answers already
-/// there, so each counts as told to the task's worker, unless a brief that
-/// would quote it is still waiting to be typed.
+/// there, so each counts as told to the task's worker, unless a brief is still
+/// waiting to be typed.
 pub(crate) fn migrate_untold_answers(
     transaction: &rusqlite::Transaction<'_>,
     version: i64,
 ) -> rusqlite::Result<()> {
-    crate::add_column_once(
-        transaction,
-        "task_waits",
-        "answer_told_to",
-        "TEXT CHECK (answer_told_to IS NULL OR answer IS NOT NULL)",
-        version,
-    )?;
+    crate::add_column_once(transaction, "task_waits", "answer_told_to", "TEXT", version)?;
     transaction.execute(
         "UPDATE task_waits SET answer_told_to =
              (SELECT assigned_worker_id FROM tasks WHERE tasks.id = task_waits.task_id)
-         WHERE answer IS NOT NULL AND answer_told_to IS NULL
+         WHERE answer_told_to IS NULL
+           AND (answer IS NOT NULL OR EXISTS (SELECT 1 FROM silent_rechecks silent
+               WHERE silent.task_id = task_waits.task_id
+                 AND silent.block_sequence = task_waits.block_sequence
+                 AND silent.answer IS NOT NULL))
            AND NOT EXISTS (SELECT 1 FROM task_dispatches waiting
                WHERE waiting.task_id = task_waits.task_id AND waiting.state = 'queued')",
         [],
@@ -107,7 +145,7 @@ mod tests {
 
     use swarm_domain::{ProviderKind, TaskId, TaskState, WorkerId, WorkerSessionId};
 
-    use super::UntoldAnswer;
+    use super::OperatorAnswer;
     use crate::TaskStore;
 
     const SIGN_IN: &str = "Sign in to the payments dashboard";
@@ -155,8 +193,9 @@ mod tests {
                 .unwrap();
         }
 
-        /// Types the waiting brief, and says whether its arrival was confirmed.
-        fn type_the_brief(&self, confirmed: bool) {
+        /// Types the waiting brief, whose arrival is confirmed or not, and
+        /// returns the answer it quoted.
+        fn type_the_brief(&self, confirmed: bool) -> Option<OperatorAnswer> {
             let claims = self
                 .store
                 .claim_task_dispatches(self.now, &HashSet::new())
@@ -175,9 +214,10 @@ mod tests {
                 )
             };
             assert!(kept.unwrap());
+            claims[0].operator_wait_answer.clone()
         }
 
-        fn untold(&self, worker: WorkerId) -> Option<UntoldAnswer> {
+        fn untold(&self, worker: WorkerId) -> Option<OperatorAnswer> {
             self.store.take_untold_answer(self.task, worker).unwrap()
         }
     }
@@ -202,9 +242,10 @@ mod tests {
         hive.answered();
         assert_eq!(
             hive.untold(hive.worker),
-            Some(UntoldAnswer {
+            Some(OperatorAnswer {
                 needs: SIGN_IN.to_owned(),
                 answer: DO_IT.to_owned(),
+                party: None,
             })
         );
         assert_eq!(hive.untold(hive.worker), None);
@@ -223,6 +264,71 @@ mod tests {
         hive.answered();
         hive.type_the_brief(false);
         assert!(hive.untold(hive.worker).is_some());
+    }
+
+    /// Told by the refusal of its move, the worker is not told again by the
+    /// brief that still waits, or by the one after its next block.
+    #[test]
+    fn no_later_brief_repeats_an_answer_its_worker_was_told() {
+        let hive = Hive::new();
+        hive.answered();
+        assert!(hive.untold(hive.worker).is_some());
+        assert_eq!(hive.type_the_brief(true), None, "the brief that waited");
+
+        let hive = Hive::new();
+        hive.answered();
+        assert!(hive.type_the_brief(true).is_some());
+        let recheck = swarm_domain::format_rfc3339_seconds(hive.now + 2 * 86_400);
+        let note = format!("Waiting on: the bank\nNeeds: the account open\nRecheck: {recheck}");
+        hive.store
+            .transition_task_with_note(hive.task, TaskState::Blocked, &note)
+            .unwrap();
+        hive.store
+            .resume_cleared_waits(hive.now + 3 * 86_400)
+            .unwrap();
+        assert_eq!(hive.type_the_brief(true), None, "the brief after that wait");
+    }
+
+    /// The operator also answers for somebody off the board who never did
+    /// (ADR 0221). That answer is kept elsewhere, and is told the same way.
+    #[test]
+    fn an_answer_for_a_silent_party_is_told_as_well() {
+        for by_brief in [true, false] {
+            let hive = Hive::new();
+            let recheck = swarm_domain::format_rfc3339_seconds(hive.now + 2 * 86_400);
+            let note = format!("Waiting on: the bank\nNeeds: the account open\nRecheck: {recheck}");
+            hive.store
+                .transition_task_with_note(hive.task, TaskState::Blocked, &note)
+                .unwrap();
+            hive.store
+                .connection()
+                .unwrap()
+                .execute(
+                    "INSERT INTO silent_rechecks
+                         (task_id, block_sequence, rechecks, waiting_since, raised_at)
+                     SELECT task_id, block_sequence, 3, created_at, created_at
+                     FROM task_waits WHERE task_id = ?1",
+                    [hive.task.to_string()],
+                )
+                .unwrap();
+            hive.store
+                .answer_operator_wait(hive.task, DO_IT, hive.now)
+                .unwrap();
+            let told = if by_brief {
+                hive.type_the_brief(true)
+            } else {
+                hive.untold(hive.worker)
+            };
+            assert_eq!(
+                told,
+                Some(OperatorAnswer {
+                    needs: "the account open".to_owned(),
+                    answer: DO_IT.to_owned(),
+                    party: Some("the bank".to_owned()),
+                })
+            );
+            assert_eq!(hive.untold(hive.worker), None);
+        }
     }
 
     /// A later Done moved the work on, so the older answer is not owed, and a
