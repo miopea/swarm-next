@@ -51,7 +51,10 @@ Four cases shaped the rules:
    It prints `proof-entry: <key>` for the entry that now names the task, one it
    added or one that already covered the page and change. Swarm keeps the key,
    and the task's history always says it. A hook that was given an entry and
-   names none has failed, and is tried again.
+   names none has failed, and is tried again. After the usual three tries it
+   is tried every hour for a day, because the task may be closed by then, and
+   nobody reads the history of a closed task. The history says both. Recording
+   the same deployment again, or handing the task in again, starts over.
 
 4. **Code goes up with its production deployment.** That is the run of ADR
    0317. An entry can come after that run, on a task handed back and in again
@@ -70,8 +73,9 @@ Four cases shaped the rules:
    may need the answer, not the entry that asks for it. That is an open task
    linked to this one, or one whose description, amendments or latest block
    name its id, because the gate in the fourth case was only ever written in
-   words. Swarm says so once, and Queen decides. Code that shipped still closes:
-   what waited on it waited for it to ship.
+   words. Swarm says so once, and Queen decides. Code that shipped still closes
+   at once, before its entry is confirmed: what waited on it waited for it to
+   ship, and a hook that is down would otherwise hold all of it.
 
 7. **Nothing waits on the people who check.** In such a folder, a worker's
    block that waits for people to check is refused, and so are a Check line and
@@ -85,18 +89,22 @@ the team's own hook, outside this repository.
 
 ## Consequences
 
-- Whether a wait names people checking is read from phrases such as "a
-  proofer" or "a person". "Look" alone is not one: workers do many signed-in
-  looks themselves. A need that asks for an answer is a question, and one the
-  operator is asked to do is theirs, so neither counts. A wait worded another
-  way still becomes a blocked task.
+- Whether a wait names people checking is read from its words: "a proofer", or
+  somebody such as "a person" or "her phone" beside a word for checking.
+  "Look" alone is not one: workers do many signed-in looks themselves. A need
+  that asks for an answer is a question, and one the operator is asked to do
+  is theirs, so neither counts. A wait worded another way still becomes a
+  blocked task, and a wrong refusal costs the "Not for the proof board:" line.
+- Queen may still block a task on somebody's check. Only a worker's is refused.
+- A task handed back with new code after it shipped puts its entry up at the
+  handoff, before the new code ships: its earlier deployment is what Swarm
+  knows.
 - A task named in passing in another's description also stays with Queen. Of
   196 open tasks with no commits in one team's folders, 12 were named that way.
 - No name or phone number is looked for in an entry. The form asks for none.
 - A task has one entry. A second step that people check is refused while the
   first differs, so it cannot be lost in silence.
-- A hook that fails three times after a deployment leaves a closed task whose
-  history says so, as under ADR 0317. No one is told another way.
+- An entry still on no board after a day is told only in the task's history.
 - A hooks file with `proof_entries` is not read by a build older than this
   one, which holds every run until the field is gone. Set it after installing.
 - Schema 277 adds `task_proof_entries` and lets a hook run have no deployment.

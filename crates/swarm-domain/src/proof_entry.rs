@@ -283,13 +283,10 @@ fn holds_an_email_address(text: &str) -> bool {
     })
 }
 
-/// Words that name people checking something, as against the worker doing it.
-/// A worker's own signed-in look is its work, so "look" alone is not here.
-const PEOPLE_CHECKING: [&str; 18] = [
+/// Words that name people checking something, whatever else is said.
+const PEOPLE_CHECKING: [&str; 12] = [
     "proofer",
     "proofers",
-    "tester",
-    "testers",
     "proof board",
     "proof item",
     "proof items",
@@ -298,31 +295,90 @@ const PEOPLE_CHECKING: [&str; 18] = [
     "proof list",
     "staff proof",
     "staff test",
-    "a person",
-    "a human",
-    "someone",
-    "real people",
     "real iphone",
     "real ipad",
 ];
 
-/// Whether `text` names people who check something, where a proof entry is
-/// what reaches them. A note that says why a task has to hold it, on a "Not
-/// for the proof board:" line, is answered already.
-fn names_people_checking(text: &str) -> bool {
-    let words = format!(
-        " {} ",
-        text.split(|character: char| !character.is_alphanumeric())
+/// Words that name people, who may be doing anything.
+const PEOPLE: [&str; 6] = [
+    "tester",
+    "testers",
+    "a person",
+    "a human",
+    "someone",
+    "real people",
+];
+
+/// Somebody's own look, or their own device: "her look", "on their phone". A
+/// worker's signed-in look is its work, so "look" alone names nobody.
+const WHOSE: [&str; 3] = ["her", "his", "their"];
+const OWN: [&str; 7] = [
+    "look", "check", "phone", "iphone", "ipad", "tablet", "laptop",
+];
+
+/// What people do when they check. With it, words that name people say who
+/// checks; without it, "someone there raises the quota" is another's work.
+const CHECKING: [&str; 23] = [
+    "check",
+    "checks",
+    "checked",
+    "checklist",
+    "look",
+    "looks",
+    "see",
+    "sees",
+    "open",
+    "opens",
+    "try",
+    "tries",
+    "confirm",
+    "confirms",
+    "tap",
+    "taps",
+    "watch",
+    "watches",
+    "listens",
+    "reads",
+    "test",
+    "tests",
+    "proofs",
+];
+
+/// The words of a text, lower case and single spaced, to find phrases in.
+struct Words(String);
+
+impl Words {
+    fn of(text: &str) -> Self {
+        let words: Vec<String> = text
+            .split(|character: char| !character.is_alphanumeric())
             .filter(|word| !word.is_empty())
             .map(str::to_lowercase)
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    PEOPLE_CHECKING
-        .iter()
-        .any(|phrase| words.contains(&format!(" {phrase} ")))
+            .collect();
+        Self(format!(" {} ", words.join(" ")))
+    }
+
+    fn say(&self, phrases: &[&str]) -> bool {
+        phrases
+            .iter()
+            .any(|phrase| self.0.contains(&format!(" {phrase} ")))
+    }
+
+    fn name_people(&self) -> bool {
+        self.say(&PEOPLE)
+            || WHOSE.iter().any(|whose| {
+                OWN.iter()
+                    .any(|own| self.0.contains(&format!(" {whose} {own} ")))
+            })
+    }
+
+    /// Whether they name people who check something, where a proof entry is
+    /// what reaches them.
+    fn name_people_checking(&self) -> bool {
+        self.say(&PEOPLE_CHECKING) || (self.name_people() && self.say(&CHECKING))
+    }
 }
 
+/// Whether a note says why a task has to hold the check itself.
 fn kept_off_the_board(note: &str) -> bool {
     note.lines().any(|line| {
         label(line).is_some_and(|(head, why)| head == "not for the proof board" && !why.is_empty())
@@ -330,7 +386,7 @@ fn kept_off_the_board(note: &str) -> bool {
 }
 
 /// Whether a block waits on people to check something (ADR 0322): who it
-/// waits on, or what it needs of someone. A need that asks for an answer is a
+/// waits on, or what it needs people to check. A need that asks for an answer is a
 /// question, and one the operator is asked to do is theirs, whatever it names.
 #[must_use]
 pub fn block_waits_on_people_checking(note: &str) -> bool {
@@ -344,15 +400,15 @@ pub fn block_waits_on_people_checking(note: &str) -> bool {
             .find(|(head, _)| head == name)
             .map_or("", |(_, rest)| *rest)
     };
-    let party = said("waiting on").to_lowercase();
-    let needs = said("needs").to_lowercase();
-    !party.is_empty()
-        && !party.starts_with("queen")
-        && (names_people_checking(&party)
-            || (!party.starts_with("operator")
-                && !needs.contains("answer")
-                && !needs.contains("decision")
-                && names_people_checking(&needs)))
+    let (party, needs) = (Words::of(said("waiting on")), Words::of(said("needs")));
+    let waits_on = |who: &str| party.0.starts_with(&format!(" {who} "));
+    !waits_on("queen")
+        && (party.say(&PEOPLE_CHECKING)
+            || party.say(&PEOPLE)
+            || (!party.0.trim().is_empty()
+                && !waits_on("operator")
+                && !needs.say(&["answer", "answers", "decision"])
+                && needs.name_people_checking()))
 }
 
 /// Whether a step left after a release is people checking something (ADR
@@ -363,7 +419,7 @@ pub fn step_is_people_checking(step: &str) -> bool {
         && step
             .lines()
             .find(|line| !line.trim().is_empty())
-            .is_some_and(names_people_checking)
+            .is_some_and(|line| Words::of(line).name_people_checking())
 }
 
 #[cfg(test)]
@@ -504,6 +560,8 @@ mod tests {
             "Waiting on: staff testers\nNeeds: two recordings",
             "Waiting on: Cora\nNeeds: her check of the header on a real iPad",
             "Waiting on: Cora\nNeeds: a person signs in and opens the page",
+            "Waiting on: Cora\nNeeds: her look at the new header on her phone",
+            "Waiting on: a human editor\nNeeds: one caption edited",
         ] {
             assert!(block_waits_on_people_checking(waits), "{waits}");
         }
@@ -513,6 +571,7 @@ mod tests {
             "Waiting on: Cora\nNeeds: her answer on proof item header-2",
             "Waiting on: operator\nNeeds: while joined as a tester, send the form once",
             "Waiting on: the package listing proof 0.1.8\nNeeds: the tag pushed",
+            "Waiting on: the host's support desk\nNeeds: someone there raises the quota",
             "Needs from it: the route a person opens",
             "Waiting on: a proofer\nNeeds: the answer\n\
              Not for the proof board: the next release waits for it",
@@ -527,11 +586,14 @@ mod tests {
             "A person signed in as an editor checks two points",
             "\nTry the phone menu on a real iPhone",
             "Staff proof: undo a change and see it gone",
+            "Cora checks the header on her phone",
         ] {
             assert!(step_is_people_checking(people), "{people}");
         }
         for work in [
             "Signed-in look at the statistics page: 15 titles have no row",
+            "Add a way for a person to save a recipe",
+            "Build the testers report export",
             "Load the 20 regions\nDone when a person sees 20",
             "A person checks the page\nNot for the proof board: it gates the swap",
         ] {

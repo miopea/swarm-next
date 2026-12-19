@@ -83,6 +83,24 @@ impl Hive {
             .unwrap();
     }
 
+    /// Fails every run when it is due, until none is. Answers how many ran.
+    fn fail_until_it_stops(&self) -> usize {
+        let failed = HookRunOutcome::Failed {
+            hook: "board".into(),
+            why: "the board answered 502".into(),
+        };
+        (0..2_000)
+            .filter_map(|minute| {
+                let now = NOW + minute * 60;
+                let run = self.store.claim_deployment_hook_run(now).unwrap()?;
+                self.store
+                    .finish_deployment_hook_run(&run.id, &failed, now)
+                    .unwrap();
+                Some(run)
+            })
+            .count()
+    }
+
     fn history(&self, task: TaskId) -> Vec<String> {
         self.store
             .list_task_activity(task, 50)
@@ -147,27 +165,19 @@ fn a_look_nobody_could_file_keeps_its_task_open() {
     let task = hive.task("The soup page is right", false);
     hive.hand_in(task, ENTRY).unwrap();
     hive.settle();
-    let mut now = NOW;
-    for _ in 0..3 {
-        let run = hive.store.claim_deployment_hook_run(now).unwrap().unwrap();
-        let failed = HookRunOutcome::Failed {
-            hook: "board".into(),
-            why: "the board answered 502".into(),
-        };
-        hive.store
-            .finish_deployment_hook_run(&run.id, &failed, now)
-            .unwrap();
-        now += 300;
-    }
+    let tries = hive.fail_until_it_stops();
     hive.settle();
     assert_eq!(hive.state(task), TaskState::Review);
     assert!(hive.claim().is_none());
-    assert!(
-        hive.history(task)
-            .last()
-            .unwrap()
-            .contains("failed 3 times for this task's proof entry")
-    );
+    assert_eq!(tries, 27, "three, then one an hour for a day");
+    let said: Vec<String> = hive
+        .history(task)
+        .into_iter()
+        .filter(|note| note.contains("failed 3 times for this task's proof entry"))
+        .collect();
+    assert_eq!(said.len(), 2, "that it keeps trying, and that it stopped");
+    assert!(said[0].ends_with("every hour for a day."), "{}", said[0]);
+    assert!(said[1].contains("is on no board."), "{}", said[1]);
 
     let elsewhere = hive.task("The salad page is right", false);
     hive.hand_in(elsewhere, ENTRY).unwrap();
@@ -351,6 +361,65 @@ fn an_entry_that_comes_after_the_hook_ran_is_still_filed() {
         assert_eq!(run.proof_entry.is_some(), !steps.is_empty());
         hive.finish(&run, &HookRunOutcome::NoHook);
     }
+}
+
+/// Shipped code closes at once, also with another task linked to it: that one
+/// waited for it to ship. So its entry is tried for after the close, and the
+/// same deployment recorded again starts over.
+#[test]
+fn the_entry_of_shipped_code_is_tried_for_until_it_is_on_the_board() {
+    let hive = hive();
+    let queen = hive.store.ensure_queen("/queen").unwrap();
+    let task = hive.task("Keep the place", true);
+    hive.hand_in(task, ENTRY).unwrap();
+    let next = hive
+        .store
+        .create_task("Build on it", "/kitchen")
+        .unwrap()
+        .id;
+    for state in [TaskState::Ready, TaskState::Blocked] {
+        hive.store.transition_task(next, state).unwrap();
+    }
+    hive.store
+        .add_task_prerequisite(
+            next,
+            task,
+            "The page it builds on.",
+            &TaskActivityActor::worker(queen.id),
+            NOW,
+        )
+        .unwrap();
+    hive.store
+        .transition_task(task, TaskState::AwaitingRelease)
+        .unwrap();
+    let record = || {
+        hive.store
+            .record_task_deployment(task, "production", "build 7", NOW)
+            .unwrap();
+        // The store stamps a record by the clock, and these runs are later.
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE deployment_hook_runs SET created_at = ?1 WHERE state = 'queued'",
+                [NOW],
+            )
+            .unwrap();
+    };
+    record();
+    assert_eq!(hive.state(task), TaskState::Completed);
+    assert_eq!(hive.fail_until_it_stops(), 27);
+    assert!(hive.history(task).iter().any(|note| {
+        note.contains("failed 3 times after the production deployment")
+            && note.contains("Record the same production deployment again")
+    }));
+
+    record();
+    let run = hive.claim().unwrap();
+    assert_eq!((run.attempt, run.proof_entry.is_some()), (1, true));
+    hive.finish(&run, &ran("proof-entry: soup-1"));
+    record();
+    assert!(hive.claim().is_none(), "it is on the board");
 }
 
 /// A look at code goes up with its production deployment and never before it.

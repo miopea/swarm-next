@@ -26,6 +26,12 @@ use crate::{TaskStore, TaskStoreError, insert_control_room_event, parse_domain_i
 /// How many times a run is tried before Swarm stops and says so on the task.
 pub const MAX_HOOK_ATTEMPTS: i64 = 3;
 
+/// How long after a run was asked for its hook keeps being tried while the
+/// task's proof entry is on no board, and how often (ADR 0322). The task may
+/// be closed by then, and nobody reads the history of a closed task.
+const ENTRY_TRIED_FOR_SECONDS: i64 = 24 * 3_600;
+const ENTRY_TRIED_EVERY_SECONDS: i64 = 3_600;
+
 /// A run still marked running this long after it was claimed was left by an
 /// API that stopped. Far past the API's own time limit on a hook.
 const STALE_RUN_SECONDS: i64 = 600;
@@ -60,7 +66,9 @@ pub(crate) fn migrate_deployment_hooks(
 }
 
 /// Queues the run a new deployment row causes, inside the transaction that
-/// wrote the row. Only a whole-task production deployment causes one.
+/// wrote the row. Only a whole-task production deployment causes one. The same
+/// deployment recorded again tries once more to file an entry that is on no
+/// board.
 pub(crate) fn queue_hook_run(
     transaction: &Transaction<'_>,
     deployment_id: &str,
@@ -73,7 +81,7 @@ pub(crate) fn queue_hook_run(
          VALUES (?1, ?1, ?2, 'queued', ?3)",
         params![deployment_id, task_id.to_string(), recorded_at],
     )?;
-    Ok(())
+    crate::proof_entries::ask_again(transaction, task_id, recorded_at)
 }
 
 /// One claimed run: the task, and the deployment that caused it.
@@ -194,7 +202,8 @@ impl TaskStore {
         let transaction = connection.transaction()?;
         let running = transaction
             .query_row(
-                "SELECT run.task_id, run.attempts, deployment.environment, run.updated_at
+                "SELECT run.task_id, run.attempts, deployment.environment, run.updated_at,
+                        run.created_at
                    FROM deployment_hook_runs run
                    LEFT JOIN task_deployments deployment ON deployment.id = run.deployment_id
                   WHERE run.id = ?1 AND run.state = 'running'",
@@ -205,18 +214,21 @@ impl TaskStore {
                         row.get::<_, i64>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((task_id, attempts, environment, claimed_at)) = running else {
+        let Some((task_id, attempts, environment, claimed_at, asked_at)) = running else {
             return Ok(());
         };
         let when = environment.map_or_else(
             || "for this task's proof entry".to_owned(),
             |environment| format!("after the {environment} deployment"),
         );
-        let (state, hook, error, available_at, note) = match outcome {
+        let unfiled = crate::proof_entries::unplaced_since(&transaction, &task_id, 0)?;
+        let keeps_trying = unfiled && now - asked_at < ENTRY_TRIED_FOR_SECONDS;
+        let (mut state, hook, error, mut available_at, mut note) = match outcome {
             HookRunOutcome::NoHook => ("no_hook", None, None, now, None),
             HookRunOutcome::Ran { hook, said } => {
                 let (entry, said) = entry_it_names(said);
@@ -230,7 +242,7 @@ impl TaskStore {
                 // An entry handed in while this ran was not given to it.
                 let again = entry.is_none()
                     && attempts < MAX_HOOK_ATTEMPTS
-                    && crate::proof_entries::written_during(&transaction, &task_id, claimed_at)?;
+                    && crate::proof_entries::unplaced_since(&transaction, &task_id, claimed_at)?;
                 let state = if again { "queued" } else { "done" };
                 (state, Some(hook), None, now, note)
             }
@@ -246,18 +258,31 @@ impl TaskStore {
             }
             HookRunOutcome::Failed { hook, why } => {
                 let why = bounded(why.trim());
+                let stopped = if keeps_trying {
+                    ""
+                } else {
+                    ", and Swarm stopped trying"
+                };
                 let note = format!(
-                    "The deployment hook \"{hook}\" failed {attempts} times {when}, and Swarm stopped trying: {why}"
+                    "The deployment hook \"{hook}\" failed {attempts} times {when}{stopped}: {why}"
                 );
                 ("failed", Some(hook), Some(why), now, Some(note))
             }
         };
+        let mut tried = attempts;
+        if state == "failed" && unfiled {
+            note = entry_not_filed(&transaction, &task_id, note, keeps_trying)?;
+            if keeps_trying {
+                (state, tried) = ("queued", MAX_HOOK_ATTEMPTS - 1);
+                available_at = now + ENTRY_TRIED_EVERY_SECONDS;
+            }
+        }
         transaction.execute(
             "UPDATE deployment_hook_runs
              SET state = ?2, hook = coalesce(?3, hook), last_error = ?4,
-                 available_at = ?5, updated_at = ?6
+                 available_at = ?5, updated_at = ?6, attempts = ?7
              WHERE id = ?1",
-            params![id, state, hook, error, available_at, now],
+            params![id, state, hook, error, available_at, now, tried],
         )?;
         if let Some(note) = note {
             transaction.execute(
@@ -270,6 +295,36 @@ impl TaskStore {
         transaction.commit()?;
         Ok(())
     }
+}
+
+/// What a failed run says while the task's entry is on no board: once that it
+/// keeps trying, and once that it stopped.
+fn entry_not_filed(
+    transaction: &Transaction<'_>,
+    task_id: &str,
+    note: Option<String>,
+    keeps_trying: bool,
+) -> rusqlite::Result<Option<String>> {
+    const KEEPS_TRYING: &str =
+        "The task's proof entry is on no board yet, so Swarm tries again every hour for a day.";
+    if !keeps_trying {
+        return Ok(note.map(|note| {
+            format!(
+                "{note}\nThat was the last try of a day, and the task's proof entry is on no \
+                 board. Record the same production deployment again, or hand the task in again, \
+                 and Swarm starts over."
+            )
+        }));
+    }
+    let said: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_activity
+                        WHERE task_id = ?1 AND kind = 'noted' AND instr(note, ?2) > 0)",
+        params![task_id, KEEPS_TRYING],
+        |row| row.get(0),
+    )?;
+    Ok(note
+        .filter(|_| !said)
+        .map(|note| format!("{note}\n{KEEPS_TRYING}")))
 }
 
 /// The entry a hook says names the task, on a line "proof-entry: <key>" of its

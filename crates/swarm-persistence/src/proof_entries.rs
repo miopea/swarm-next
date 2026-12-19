@@ -109,9 +109,21 @@ pub(crate) fn record(
          WHERE placed_as IS NULL",
         params![task_id.to_string(), entry, nothing, now],
     )?;
+    ask_again(transaction, task_id, now)?;
+    Ok(())
+}
+
+/// Runs the hook of the task's latest production deployment again when the
+/// task's entry is on no board and that run is over.
+pub(crate) fn ask_again(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+    now: i64,
+) -> rusqlite::Result<()> {
     transaction.execute(
         "UPDATE deployment_hook_runs
-            SET state = 'queued', attempts = 0, available_at = ?2, updated_at = ?2
+            SET state = 'queued', attempts = 0, available_at = ?2, updated_at = ?2,
+                created_at = max(?2, unixepoch())
           WHERE id = (SELECT id FROM deployment_hook_runs
                        WHERE task_id = ?1 AND deployment_id IS NOT NULL
                        ORDER BY created_at DESC, id DESC LIMIT 1)
@@ -123,18 +135,18 @@ pub(crate) fn record(
     Ok(())
 }
 
-/// Whether the task's entry was written while a run claimed at `claimed_at`
-/// was under way, so that the run was not given it.
-pub(crate) fn written_during(
+/// Whether the task has an entry on no board, written at `since` or later. One
+/// written once a run was claimed was not given to that run.
+pub(crate) fn unplaced_since(
     connection: &Connection,
     task_id: &str,
-    claimed_at: i64,
+    since: i64,
 ) -> rusqlite::Result<bool> {
     connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM task_proof_entries
                         WHERE task_id = ?1 AND entry IS NOT NULL AND placed_as IS NULL
                           AND written_at >= ?2)",
-        params![task_id, claimed_at],
+        params![task_id, since],
         |row| row.get(0),
     )
 }

@@ -124,7 +124,8 @@ folder:
 
   A key is 1 to 100 letters, digits, dots, hyphens or underscores. Print it on
   every run that was given an entry, also when an earlier run added it. A run
-  that prints none counts as failed. The line itself is not shown.
+  that prints none counts as failed. The line itself is not shown. After three
+  failures it is tried every hour for a day, until you name the entry.
 
 - **It keeps no task open for a look.** A block, a Check or a step left after
   a release that waits for people to check is refused, with the form above.
