@@ -432,15 +432,19 @@ async fn a_write_the_host_never_answers_is_kept_and_sent_when_it_lands() {
     let client = HostClient::new(socket);
 
     // The review's write is not answered, and its delivery goes uncertain.
-    // The clock stands still only for the ten seconds the write waits.
-    tokio::time::pause();
-    assert_eq!(
-        submit_coordination_message(&store, &client, session, message(&run.run_id, "Review."))
-            .await
-            .unwrap(),
-        TerminalSubmission::Uncertain
+    // The clock skips only the ten seconds the write waits. Paused any sooner,
+    // it can skip the read before the write too, whose answer is on its way.
+    let (submission, ()) = tokio::join!(
+        submit_coordination_message(&store, &client, session, message(&run.run_id, "Review.")),
+        async {
+            while writes.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::pause();
+        }
     );
     tokio::time::resume();
+    assert_eq!(submission.unwrap(), TerminalSubmission::Uncertain);
     store
         .fail_queen_automation_delivery(
             &run.run_id,
