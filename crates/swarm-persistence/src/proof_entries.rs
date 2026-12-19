@@ -80,9 +80,10 @@ pub(crate) fn read_handoff(target: TaskState, note: &str) -> Option<ProofAnswer>
 /// Keeps what the latest handoff says. One already on the board stays there,
 /// and a later handoff's words do not move it.
 ///
-/// ⚠️ THE HOOK MAY HAVE RUN ALREADY. Workers often record the production
-/// deployment while the task is Active and hand it in afterwards. That run was
-/// given no entry, so it runs again with this one.
+/// ⚠️ THE HOOK MAY HAVE RUN ALREADY. A task handed back after its production
+/// deployment was recorded can bring its entry on the next handoff, and the
+/// same record made again can bring it as a step. That run was given no entry,
+/// so it runs again with this one.
 pub(crate) fn record(
     transaction: &Transaction<'_>,
     task_id: TaskId,

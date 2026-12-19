@@ -282,12 +282,13 @@ fn a_task_another_one_names_is_not_closed_on_its_entry() {
     }
 }
 
-/// Workers often record production while the task is Active, so its hook has
-/// run by the time the handoff brings the entry. It runs again with it.
+/// A task handed back after its production deployment was recorded brings its
+/// entry once the hook has run, or while it runs. It runs again with it.
 #[test]
 fn an_entry_that_comes_after_the_hook_ran_is_still_filed() {
     let hive = hive();
     let early = |task: TaskId| {
+        hive.hand_in(task, "Built.").unwrap();
         hive.store
             .record_task_deployment(task, "production", "build 7", NOW)
             .unwrap();
@@ -300,6 +301,7 @@ fn an_entry_that_comes_after_the_hook_ran_is_still_filed() {
     let run = early(task);
     hive.finish(&run, &ran(""));
     assert!(hive.claim().is_none());
+    hive.store.transition_task(task, TaskState::Active).unwrap();
     hive.hand_in(task, ENTRY).unwrap();
     let again = hive.claim().unwrap();
     assert_eq!((again.task_id, again.attempt), (task, 1));
@@ -318,6 +320,9 @@ fn an_entry_that_comes_after_the_hook_ran_is_still_filed() {
     // Handed in while the hook was running.
     let during = hive.task("Keep the place on tablets", true);
     let run = early(during);
+    hive.store
+        .transition_task(during, TaskState::Active)
+        .unwrap();
     hive.hand_in(during, ENTRY).unwrap();
     hive.store
         .connection()

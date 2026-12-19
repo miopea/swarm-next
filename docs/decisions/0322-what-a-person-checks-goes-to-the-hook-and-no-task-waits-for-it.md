@@ -54,8 +54,10 @@ Four cases shaped the rules:
    names none has failed, and is tried again.
 
 4. **Code goes up with its production deployment.** That is the run of ADR
-   0317. Workers often record the deployment first and hand the task in
-   afterwards, so an entry that comes after the run makes it run again. If such a task closes another way, such as by a release tag, its
+   0317. An entry can come after that run, on a task handed back and in again
+   or as a step on the same record made again, and then it runs again. It is
+   rare, 1 of 1,320 production records in 14 days, but the entry would be lost
+   without a word. If such a task closes another way, such as by a release tag, its
    history says the entry waits for a production deployment to be recorded.
    Sending people to a page the change is not on is worse than a late entry.
 
