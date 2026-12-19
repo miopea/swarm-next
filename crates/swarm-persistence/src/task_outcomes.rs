@@ -9,6 +9,7 @@ use swarm_domain::{
 };
 
 use super::{TaskStore, TaskStoreError, insert_control_room_event};
+use crate::proof_entries::LookBeforeClose;
 
 const MAX_OUTCOME_CLAIMS: i64 = 16;
 const MAX_OUTCOME_ATTEMPTS: i64 = 3;
@@ -3992,6 +3993,15 @@ impl TaskStore {
             if self.must_not_touch_holds(task_id).unwrap_or(true) {
                 continue;
             }
+            // What a person checks is on the operator's board before the task
+            // that asks for it closes (ADR 0322).
+            let reason = match self.look_before_close(task_id, now)? {
+                LookBeforeClose::Wait => continue,
+                LookBeforeClose::Close => reason,
+                LookBeforeClose::Placed(entry) => {
+                    format!("{reason} What a person checks is on the proof board as {entry}.")
+                }
+            };
             if self.completion_evidence(task_id)? != CompletionEvidence::ExemptionApproved {
                 self.claim_completion_exemption(task_id, &reason, None, now)?;
                 self.approve_completion_exemption(task_id, "coordinator", &basis, now)?;

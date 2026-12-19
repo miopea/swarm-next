@@ -57,6 +57,13 @@ impl Hive {
         );
     }
 
+    /// The same, for a hook that files what people check.
+    fn set_board_hook(&self, under: &str, program: &Path, sha256: &str) {
+        self.set_hook(under, program, sha256);
+        let text = self.read("deployment-hooks.json");
+        self.set_hooks(&text.replace("\"name\"", "\"proof_entries\":true,\"name\""));
+    }
+
     /// A task in a folder of this Hive, finished and recorded in production.
     fn shipped(&self, folder: &str, reference: &str) -> TaskId {
         let workspace = self.path(folder);
@@ -185,4 +192,86 @@ async fn a_hook_runs_only_as_configured() {
         Vec::<String>::new(),
         "a first failure is tried again quietly"
     );
+}
+
+/// Work that built nothing is given its proof entry and no deployment, and
+/// the entry the hook names is kept, not printed. A hook that names none has
+/// failed, and one that files no entries is not asked (ADR 0322).
+#[tokio::test]
+async fn a_hook_files_the_proof_entry_of_work_that_built_nothing() {
+    let hive = hive();
+    let now = crate::unix_timestamp();
+    let settle = || {
+        hive.store
+            .settle_reviewed_work_without_deployment_page(now, None)
+            .unwrap();
+    };
+    let handed_in = |folder: &str| {
+        let workspace = hive.path(folder);
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = workspace.to_str().unwrap();
+        let task = hive
+            .store
+            .create_task("The soup page", workspace)
+            .unwrap()
+            .id;
+        for state in [TaskState::Ready, TaskState::Active] {
+            hive.store.transition_task(task, state).unwrap();
+        }
+        hive.store
+            .record_task_commits(
+                task,
+                workspace,
+                swarm_domain::CommitRepositoryState::Read,
+                &[],
+                1,
+            )
+            .unwrap();
+        hive.store
+            .transition_task_with_note(
+                task,
+                TaskState::Review,
+                "Proof entry: The soup page\nPage: https://kitchen.example/soup\nDo: Open it.\n\
+                 Right when: The soup shows.\nSign in: no one",
+            )
+            .unwrap();
+        task
+    };
+    let state = |task: TaskId| hive.store.get_task(task).unwrap().state;
+
+    let (program, digest) = hive.program(
+        "hook.sh",
+        "printf '%s' \"$SWARM_PROOF_ENTRY\" > \"$(dirname \"$0\")/entry.json\"\n\
+         echo \"Added soup-1 (deployment ${SWARM_DEPLOYMENT_ID:-none}).\"\n\
+         echo 'proof-entry: soup-1'",
+    );
+    hive.set_board_hook("team", &program, &digest);
+    let task = handed_in("team/petal-2");
+    settle();
+    hive.state.run_deployment_hooks().await;
+    settle();
+    let entry: serde_json::Value = serde_json::from_str(&hive.read("entry.json")).unwrap();
+    assert_eq!(entry["page"], "https://kitchen.example/soup");
+    assert!(hive.notes(task).contains(
+        &"The deployment hook \"tracker\" ran for this task's proof entry: Added soup-1 (deployment none)."
+            .to_owned()
+    ));
+    assert_eq!(state(task), TaskState::Completed);
+
+    let (silent, digest) = hive.program("silent.sh", "echo ran >> \"$(dirname \"$0\")/ran.txt\"");
+    hive.set_board_hook("team", &silent, &digest);
+    let unnamed = handed_in("team/petal-3");
+    settle();
+    hive.state.run_deployment_hooks().await;
+    settle();
+    assert_eq!(hive.read("ran.txt").lines().count(), 1);
+    assert_eq!(state(unnamed), TaskState::Review, "it named no entry");
+
+    hive.set_hook("personal", &silent, &digest);
+    let elsewhere = handed_in("personal/fern");
+    settle();
+    hive.state.run_deployment_hooks().await;
+    settle();
+    assert_eq!(hive.read("ran.txt").lines().count(), 1, "not asked");
+    assert_eq!(state(elsewhere), TaskState::Completed);
 }

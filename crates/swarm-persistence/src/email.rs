@@ -2364,6 +2364,7 @@ fn settle_released_work(
     if let swarm_domain::GateVerdict::AllowUnchecked { why } = &gate {
         crate::check_gate::note_unchecked_close(transaction, task_id, why)?;
     }
+    crate::proof_entries::on_close(transaction, task_id, deployed_at)?;
     // This deployment has started the checks it names. Any left named another
     // environment, which the change reached no later than this one.
     crate::task_checks::settle_closed(transaction, task_id, TaskState::Completed, deployed_at)

@@ -73,6 +73,7 @@ pub use queen_limits::QueenReviewNearLimit;
 pub use workspace_correction::WorkspaceCorrection;
 mod permission_prompts;
 mod prompt_passes;
+mod proof_entries;
 mod queen_grants;
 mod queen_limits;
 mod queen_releases;
@@ -169,7 +170,9 @@ pub use coordinator::{
     REFUSAL_DELIVERY_HELD_UNSENT_TEXT, REFUSAL_WAKE_NOT_ADMITTED, REFUSAL_WAKE_UNCERTAIN,
     StaleOwnedWorkCandidate, UnreachableAssignment, WorkerCannotStartCandidate,
 };
-pub use deployment_hooks::{DeploymentHookRun, HookRunOutcome, MAX_HOOK_ATTEMPTS};
+pub use deployment_hooks::{
+    DeploymentHookRun, HookDeployment, HookRunOutcome, MAX_HOOK_ATTEMPTS, names_a_proof_entry,
+};
 pub use handed_on_work::{HAND_ON_AFTER_SECONDS, HandedOn, WaitingStartedWork};
 pub use passkeys::RegisteredPasskey;
 pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind};
@@ -743,7 +746,10 @@ const AMENDMENT_RELAYS_SCHEMA_MARKER: i64 = 274;
 const HANDED_ON_WORK_SCHEMA_MARKER: i64 = 275;
 /// The queue of hook runs that production deployments cause (ADR 0317).
 const DEPLOYMENT_HOOKS_SCHEMA_MARKER: i64 = 276;
-const CURRENT_SCHEMA_VERSION: i64 = DEPLOYMENT_HOOKS_SCHEMA_MARKER;
+/// What a person checks on a task, and hook runs for work that built nothing
+/// (ADR 0322).
+const PROOF_ENTRIES_SCHEMA_MARKER: i64 = 277;
+const CURRENT_SCHEMA_VERSION: i64 = PROOF_ENTRIES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1075,6 +1081,10 @@ pub enum TaskStoreError {
     /// cannot carry them (ADR 0266). The message gives the way through.
     #[error("{0}")]
     InvalidStepsLeft(String),
+    /// A handoff's proof entry written wrongly, or missing where its folder's
+    /// hook asks for one (ADR 0322). The message gives the form.
+    #[error("{0}")]
+    InvalidProofEntry(String),
     /// Queen deciding without naming what she relies on, or naming something
     /// that does not hold (ADR 0257). The message says which, with the form.
     #[error("{0}")]
@@ -3930,6 +3940,9 @@ impl TaskStore {
             checks.line.is_some(),
             carried.is_some(),
         )?;
+        // What a person checks once the work is live (ADR 0322), read before
+        // anything is written for the same reason.
+        let look = proof_entries::read_handoff(target, note);
         // Ready means it can start now (ADR 0286): work its own words date
         // later is held until then, not started.
         if current == TaskState::Ready && target == TaskState::Active {
@@ -4216,6 +4229,12 @@ impl TaskStore {
         }
         if let Some(pieces) = &split {
             task_splits::record(transaction, id, pieces)?;
+        }
+        if let Some(answer) = &look {
+            proof_entries::record(transaction, id, answer, now)?;
+        }
+        if target == TaskState::Completed {
+            proof_entries::on_close(transaction, id, now)?;
         }
         if let Some(why) = unchecked {
             check_gate::note_unchecked_close(transaction, id, &why)?;
@@ -6025,6 +6044,11 @@ fn migrate_daily_notice_schema_steps(
             transaction,
             DEPLOYMENT_HOOKS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < PROOF_ENTRIES_SCHEMA_MARKER {
+        // Empty: entries are read from the handoffs made after this step. The
+        // runs already made keep their deployments.
+        crate::proof_entries::migrate_proof_entries(transaction, PROOF_ENTRIES_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13147,6 +13171,27 @@ mod tests {
             undo_sql: "DROP TABLE deployment_hook_runs;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'deployment_hook_runs')",
+        },
+        // What a person checks, and hook runs with no deployment (ADR 0322).
+        SchemaStep {
+            table: "task_proof_entries",
+            artifact: "",
+            undo_sql: "DROP TABLE task_proof_entries;
+                       DROP TABLE deployment_hook_runs;
+                       CREATE TABLE deployment_hook_runs (
+                           deployment_id TEXT PRIMARY KEY
+                               REFERENCES task_deployments(id) ON DELETE CASCADE,
+                           task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                           state TEXT NOT NULL,
+                           attempts INTEGER NOT NULL DEFAULT 0,
+                           available_at INTEGER NOT NULL,
+                           hook TEXT,
+                           last_error TEXT,
+                           created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                           updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                       );",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'task_proof_entries')",
         },
     ];
 

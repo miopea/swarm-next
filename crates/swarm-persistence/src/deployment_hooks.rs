@@ -9,9 +9,10 @@
 //!
 //! This store keeps the queue. A run is queued in the same transaction as the
 //! deployment row that causes it, so a crash between the two cannot lose one,
-//! and a deployment recorded again is not a second run. The API claims a run,
-//! finds the hook, runs it and says how it went here. What the hook printed
-//! goes on the task's history.
+//! and a deployment recorded again is not a second run. A finished task that
+//! built nothing queues one too, to file its proof entry (ADR 0322). The API
+//! claims a run, finds the hook, runs it and says how it went here. What the
+//! hook printed goes on the task's history.
 //!
 //! ⚠️ A HOOK MAY RUN MORE THAN ONCE for one deployment: after a failure, and
 //! after a run the API never finished. The contract asks hooks to make each
@@ -24,6 +25,12 @@ use crate::{TaskStore, TaskStoreError, insert_control_room_event, parse_domain_i
 
 /// How many times a run is tried before Swarm stops and says so on the task.
 pub const MAX_HOOK_ATTEMPTS: i64 = 3;
+
+/// How long after a run was asked for its hook keeps being tried while the
+/// task's proof entry is on no board, and how often (ADR 0322). The task may
+/// be closed by then, and nobody reads the history of a closed task.
+const ENTRY_TRIED_FOR_SECONDS: i64 = 24 * 3_600;
+const ENTRY_TRIED_EVERY_SECONDS: i64 = 3_600;
 
 /// A run still marked running this long after it was claimed was left by an
 /// API that stopped. Far past the API's own time limit on a hook.
@@ -59,7 +66,9 @@ pub(crate) fn migrate_deployment_hooks(
 }
 
 /// Queues the run a new deployment row causes, inside the transaction that
-/// wrote the row. Only a whole-task production deployment causes one.
+/// wrote the row. Only a whole-task production deployment causes one. The same
+/// deployment recorded again tries once more to file an entry that is on no
+/// board.
 pub(crate) fn queue_hook_run(
     transaction: &Transaction<'_>,
     deployment_id: &str,
@@ -68,25 +77,35 @@ pub(crate) fn queue_hook_run(
 ) -> rusqlite::Result<()> {
     transaction.execute(
         "INSERT OR IGNORE INTO deployment_hook_runs
-             (deployment_id, task_id, state, available_at)
-         VALUES (?1, ?2, 'queued', ?3)",
+             (id, deployment_id, task_id, state, available_at)
+         VALUES (?1, ?1, ?2, 'queued', ?3)",
         params![deployment_id, task_id.to_string(), recorded_at],
     )?;
-    Ok(())
+    crate::proof_entries::ask_again(transaction, task_id, recorded_at)
 }
 
-/// One claimed run: the deployment and the task it was recorded on.
+/// One claimed run: the task, and the deployment that caused it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeploymentHookRun {
-    pub deployment_id: String,
+    pub id: String,
     pub task_id: TaskId,
     /// The task's folder, which picks the hook and where it runs.
     pub workspace: String,
+    /// `None` for work that built nothing, whose hook files its proof entry.
+    pub deployment: Option<HookDeployment>,
+    /// What a person checks, as JSON, when the task's handoff carries one.
+    pub proof_entry: Option<String>,
+    /// This try, counted from 1.
+    pub attempt: i64,
+}
+
+/// The production deployment a run follows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HookDeployment {
+    pub id: String,
     pub environment: String,
     pub reference: String,
     pub deployed_at: i64,
-    /// This try, counted from 1.
-    pub attempt: i64,
 }
 
 /// How a claimed run went.
@@ -118,44 +137,52 @@ impl TaskStore {
         let transaction = connection.transaction()?;
         let claimed = transaction
             .query_row(
-                "SELECT deployment_id FROM deployment_hook_runs
+                "SELECT id FROM deployment_hook_runs
                  WHERE attempts < ?2
                    AND ((state = 'queued' AND available_at <= ?1)
                      OR (state = 'running' AND updated_at <= ?1 - ?3))
-                 ORDER BY available_at, created_at, deployment_id LIMIT 1",
+                 ORDER BY available_at, created_at, id LIMIT 1",
                 params![now, MAX_HOOK_ATTEMPTS, STALE_RUN_SECONDS],
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
-        let Some(deployment_id) = claimed else {
+        let Some(id) = claimed else {
             return Ok(None);
         };
         transaction.execute(
             "UPDATE deployment_hook_runs
              SET state = 'running', attempts = attempts + 1, updated_at = ?2
-             WHERE deployment_id = ?1",
-            params![deployment_id, now],
+             WHERE id = ?1",
+            params![id, now],
         )?;
-        let run = transaction.query_row(
-            "SELECT run.deployment_id, run.task_id, task.workspace, deployment.environment,
-                    deployment.reference, deployment.deployed_at, run.attempts
+        let mut run = transaction.query_row(
+            "SELECT run.id, run.task_id, task.workspace, run.attempts, deployment.id,
+                    deployment.environment, deployment.reference, deployment.deployed_at
                FROM deployment_hook_runs run
-               JOIN task_deployments deployment ON deployment.id = run.deployment_id
                JOIN tasks task ON task.id = run.task_id
-              WHERE run.deployment_id = ?1",
-            [&deployment_id],
+               LEFT JOIN task_deployments deployment ON deployment.id = run.deployment_id
+              WHERE run.id = ?1",
+            [&id],
             |row| {
                 Ok(DeploymentHookRun {
-                    deployment_id: row.get(0)?,
+                    id: row.get(0)?,
                     task_id: parse_domain_id::<TaskId>(&row.get::<_, String>(1)?)?,
                     workspace: row.get(2)?,
-                    environment: row.get(3)?,
-                    reference: row.get(4)?,
-                    deployed_at: row.get(5)?,
-                    attempt: row.get(6)?,
+                    attempt: row.get(3)?,
+                    deployment: match row.get::<_, Option<String>>(4)? {
+                        Some(id) => Some(HookDeployment {
+                            id,
+                            environment: row.get(5)?,
+                            reference: row.get(6)?,
+                            deployed_at: row.get(7)?,
+                        }),
+                        None => None,
+                    },
+                    proof_entry: None,
                 })
             },
         )?;
+        run.proof_entry = crate::proof_entries::for_hook(&transaction, &run.task_id.to_string())?;
         transaction.commit()?;
         Ok(Some(run))
     }
@@ -167,7 +194,7 @@ impl TaskStore {
     /// Returns an error when the queue or the task's history cannot be written.
     pub fn finish_deployment_hook_run(
         &self,
-        deployment_id: &str,
+        id: &str,
         outcome: &HookRunOutcome,
         now: i64,
     ) -> Result<(), TaskStoreError> {
@@ -175,37 +202,53 @@ impl TaskStore {
         let transaction = connection.transaction()?;
         let running = transaction
             .query_row(
-                "SELECT run.task_id, run.attempts, deployment.environment
+                "SELECT run.task_id, run.attempts, deployment.environment, run.updated_at,
+                        run.created_at
                    FROM deployment_hook_runs run
-                   JOIN task_deployments deployment ON deployment.id = run.deployment_id
-                  WHERE run.deployment_id = ?1 AND run.state = 'running'",
-                [deployment_id],
+                   LEFT JOIN task_deployments deployment ON deployment.id = run.deployment_id
+                  WHERE run.id = ?1 AND run.state = 'running'",
+                [id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
-                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((task_id, attempts, environment)) = running else {
+        let Some((task_id, attempts, environment, claimed_at, asked_at)) = running else {
             return Ok(());
         };
-        let (state, hook, error, available_at, note) = match outcome {
+        let when = environment.map_or_else(
+            || "for this task's proof entry".to_owned(),
+            |environment| format!("after the {environment} deployment"),
+        );
+        let unfiled = crate::proof_entries::unplaced_since(&transaction, &task_id, 0)?;
+        let keeps_trying = unfiled && now - asked_at < ENTRY_TRIED_FOR_SECONDS;
+        let (mut state, hook, error, mut available_at, mut note) = match outcome {
             HookRunOutcome::NoHook => ("no_hook", None, None, now, None),
             HookRunOutcome::Ran { hook, said } => {
-                let said = bounded(said.trim());
-                let note = (!said.is_empty()).then(|| {
-                    format!("The deployment hook \"{hook}\" ran after the {environment} deployment: {said}")
-                });
-                ("done", Some(hook), None, now, note)
+                let (entry, said) = entry_it_names(said);
+                let mut said = bounded(said.trim());
+                if let Some(entry) = entry {
+                    crate::proof_entries::place(&transaction, &task_id, entry)?;
+                    said = naming(said, entry);
+                }
+                let note = (!said.is_empty())
+                    .then(|| format!("The deployment hook \"{hook}\" ran {when}: {said}"));
+                // An entry handed in while this ran was not given to it.
+                let again = entry.is_none()
+                    && attempts < MAX_HOOK_ATTEMPTS
+                    && crate::proof_entries::unplaced_since(&transaction, &task_id, claimed_at)?;
+                let state = if again { "queued" } else { "done" };
+                (state, Some(hook), None, now, note)
             }
             HookRunOutcome::Refused { hook, why } => {
                 let why = bounded(why.trim());
-                let note = format!(
-                    "The deployment hook \"{hook}\" did not run after the {environment} deployment: {why}"
-                );
+                let note = format!("The deployment hook \"{hook}\" did not run {when}: {why}");
                 ("failed", Some(hook), Some(why), now, Some(note))
             }
             HookRunOutcome::Failed { hook, why } if attempts < MAX_HOOK_ATTEMPTS => {
@@ -215,18 +258,31 @@ impl TaskStore {
             }
             HookRunOutcome::Failed { hook, why } => {
                 let why = bounded(why.trim());
+                let stopped = if keeps_trying {
+                    ""
+                } else {
+                    ", and Swarm stopped trying"
+                };
                 let note = format!(
-                    "The deployment hook \"{hook}\" failed {attempts} times after the {environment} deployment, and Swarm stopped trying: {why}"
+                    "The deployment hook \"{hook}\" failed {attempts} times {when}{stopped}: {why}"
                 );
                 ("failed", Some(hook), Some(why), now, Some(note))
             }
         };
+        let mut tried = attempts;
+        if state == "failed" && unfiled {
+            note = entry_not_filed(&transaction, &task_id, note, keeps_trying)?;
+            if keeps_trying {
+                (state, tried) = ("queued", MAX_HOOK_ATTEMPTS - 1);
+                available_at = now + ENTRY_TRIED_EVERY_SECONDS;
+            }
+        }
         transaction.execute(
             "UPDATE deployment_hook_runs
              SET state = ?2, hook = coalesce(?3, hook), last_error = ?4,
-                 available_at = ?5, updated_at = ?6
-             WHERE deployment_id = ?1",
-            params![deployment_id, state, hook, error, available_at, now],
+                 available_at = ?5, updated_at = ?6, attempts = ?7
+             WHERE id = ?1",
+            params![id, state, hook, error, available_at, now, tried],
         )?;
         if let Some(note) = note {
             transaction.execute(
@@ -241,6 +297,72 @@ impl TaskStore {
     }
 }
 
+/// What a failed run says while the task's entry is on no board: once that it
+/// keeps trying, and once that it stopped.
+fn entry_not_filed(
+    transaction: &Transaction<'_>,
+    task_id: &str,
+    note: Option<String>,
+    keeps_trying: bool,
+) -> rusqlite::Result<Option<String>> {
+    const KEEPS_TRYING: &str =
+        "The task's proof entry is on no board yet, so Swarm tries again every hour for a day.";
+    if !keeps_trying {
+        return Ok(note.map(|note| {
+            format!(
+                "{note}\nThat was the last try of a day, and the task's proof entry is on no \
+                 board. Record the same production deployment again, or hand the task in again, \
+                 and Swarm starts over."
+            )
+        }));
+    }
+    let said: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_activity
+                        WHERE task_id = ?1 AND kind = 'noted' AND instr(note, ?2) > 0)",
+        params![task_id, KEEPS_TRYING],
+        |row| row.get(0),
+    )?;
+    Ok(note
+        .filter(|_| !said)
+        .map(|note| format!("{note}\n{KEEPS_TRYING}")))
+}
+
+/// The entry a hook says names the task, on a line "proof-entry: <key>" of its
+/// own, and the rest of what it said. A key that is not a plain one is words.
+fn entry_it_names(said: &str) -> (Option<&str>, String) {
+    fn key(line: &str) -> Option<&str> {
+        line.trim()
+            .strip_prefix("proof-entry:")
+            .map(str::trim)
+            .filter(|key| {
+                (1..=100).contains(&key.len())
+                    && key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            })
+    }
+    let rest: Vec<&str> = said.lines().filter(|line| key(line).is_none()).collect();
+    (said.lines().rev().find_map(key), rest.join("\n"))
+}
+
+/// What the hook said, with the entry that holds the task: its history always
+/// says which one.
+fn naming(said: String, entry: &str) -> String {
+    if said.contains(entry) {
+        return said;
+    }
+    format!("{said} What a person checks is on the proof board as {entry}.")
+        .trim_start()
+        .to_owned()
+}
+
+/// Whether a hook given a proof entry said which entry on its board names the
+/// task (ADR 0322).
+#[must_use]
+pub fn names_a_proof_entry(said: &str) -> bool {
+    entry_it_names(said).0.is_some()
+}
+
 /// At most [`MAX_SAID_CHARS`] characters, cut on a character boundary.
 fn bounded(text: &str) -> String {
     match text.char_indices().nth(MAX_SAID_CHARS) {
@@ -253,7 +375,7 @@ fn bounded(text: &str) -> String {
 mod tests {
     use swarm_domain::{TaskActivityKind, TaskId, TaskState};
 
-    use super::{DeploymentHookRun, HookRunOutcome, MAX_HOOK_ATTEMPTS};
+    use super::{DeploymentHookRun, HookDeployment, HookRunOutcome, MAX_HOOK_ATTEMPTS};
     use crate::TaskStore;
 
     const NOW: i64 = 2_000_000_000;
@@ -307,11 +429,18 @@ mod tests {
             .record_task_deployment(task, "production (the public site)", "build 7", NOW)
             .unwrap();
         let run = claim(&store, NOW + 10).unwrap();
-        assert_eq!(run.deployment_id, deployment.id);
         assert_eq!(run.task_id, task);
         assert_eq!(run.workspace, "/projects/petal-2");
-        assert_eq!(run.environment, "production (the public site)");
-        assert_eq!(run.reference, "build 7");
+        assert_eq!(
+            run.deployment,
+            Some(HookDeployment {
+                id: deployment.id,
+                environment: "production (the public site)".to_owned(),
+                reference: "build 7".to_owned(),
+                deployed_at: NOW,
+            })
+        );
+        assert_eq!(run.proof_entry, None);
         assert_eq!(run.attempt, 1);
         assert_eq!(claim(&store, NOW + 20), None);
     }
@@ -341,7 +470,7 @@ mod tests {
             (&unhooked.id, HookRunOutcome::NoHook),
         ] {
             let run = claim(&store, NOW + 10).unwrap();
-            assert_eq!(&run.deployment_id, deployment);
+            assert_eq!(&run.id, deployment);
             store
                 .finish_deployment_hook_run(deployment, &outcome, NOW + 11)
                 .unwrap();
