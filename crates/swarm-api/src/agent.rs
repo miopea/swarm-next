@@ -4201,6 +4201,7 @@ impl AgentMcp {
         } else {
             (task, None)
         };
+        self.seen_by_its_mover(&task);
         let next_step = review_evidence_next_step(
             input.state,
             &store.completion_evidence(task_id)?,
@@ -4335,6 +4336,21 @@ impl AgentMcp {
             object.insert("changed".to_owned(), json!(changed));
         }
         structured(payload)
+    }
+
+    /// Queen has a task as her own move left it, so it does not wake her (ADR
+    /// 0328). Her move stands whatever happens here: at worst she is woken for
+    /// it once.
+    fn seen_by_its_mover(&self, task: &swarm_domain::Task) {
+        if self.principal.role == WorkerRole::Queen
+            && let Err(error) = self.tasks.store().queen_has_seen_her_move(
+                task.id,
+                task.state,
+                crate::unix_timestamp(),
+            )
+        {
+            tracing::warn!(task_id = %task.id, message = %error, "Queen's own move could not be marked as seen");
+        }
     }
 
     /// ADR 0201: Ready work nobody holds routes itself, and the answer says
@@ -17005,6 +17021,60 @@ prefix"
         let task = store.get_task(unrecorded).unwrap();
         assert_eq!(task.state, swarm_domain::TaskState::Blocked);
         assert!(task.wait.is_some(), "its wait is kept");
+    }
+
+    /// A draft Queen makes Ready for a worker that is asleep is back on her
+    /// list at once, and her answer says so, so it does not wake her
+    /// (ADR 0328).
+    #[tokio::test]
+    async fn a_draft_queen_makes_ready_does_not_wake_her_for_its_sleeping_worker() {
+        let (bridge, store, queen_id, worker_id, _) = setup();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        store
+            .bind_worker_session(queen_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        store
+            .set_worker_repository(worker_id, Some("/workspace/petal/.git"))
+            .unwrap();
+        let task = store.create_task("Triaged", "/workspace/petal").unwrap();
+        let now = crate::unix_timestamp();
+        store.set_queen_automation_enabled(true, now).unwrap();
+        let run = store.claim_queen_automation(now).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, now)
+            .unwrap();
+
+        let answer = response_json(
+            handle(
+                bridge,
+                plain_state(),
+                mcp_request(
+                    Some(&queen_token),
+                    "tools/call",
+                    &json!({ "name": "swarm_transition_task", "arguments": {
+                        "task_id": task.id.to_string(), "state": "ready",
+                    }}),
+                ),
+            )
+            .await,
+        )
+        .await["result"]["structuredContent"]
+            .clone();
+        assert_eq!(answer["reached_nobody"], json!(true), "{answer}");
+        store
+            .finish_queen_automation_run(
+                &run.run_id,
+                swarm_domain::QueenAutomationOutcome::Incomplete,
+                now,
+            )
+            .unwrap();
+
+        assert_eq!(
+            store.queen_automation_status(now).unwrap().actionable_count,
+            1,
+            "the premise: it is on her list"
+        );
+        assert!(!store.observe_queen_automation(now + 1).unwrap());
     }
 
     /// Queen making a draft Ready routes it when a worker can take it, and

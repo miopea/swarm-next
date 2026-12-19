@@ -119,6 +119,9 @@ else the release carries.
   review in five did nothing at all, and a third of those came from these. The
   work stays on her list, and she sees it in her next review, fifteen minutes
   later at most.
+- A command a worker asks Queen to allow now always starts a review for her.
+  When she had already seen the task, it waited for something else to start
+  one.
 
 ## 1.37.0
 

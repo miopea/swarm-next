@@ -50,24 +50,35 @@ earned their run: of 46 whose only news was a new draft, she acted on it in
 Two checks in a row had failed with nothing recorded about what woke her, so
 each time it had to be worked out from history or watched live.
 
+**Two attempts at a rule failed.** The first versions worked out at each look
+whether she already had a task, from the handoff's record and the task's
+history. An independent check of each found work that had turned hers for a
+new reason and no longer woke her: a prerequisite that finished, a command
+card, a worker that went to sleep. A list of exceptions would have gone on
+growing.
+
 ## Decision
 
-Three kinds of entry stay on her list and do not wake her by themselves:
+1. **What she is given is marked as seen when she is given it.** It joins
+   what she has seen, as a review run does, at two moments:
+   - when the handoff a worker's move to Review or Blocked queued is
+     confirmed as typed to her;
+   - when her own call to move a task has ended, with the task routed.
 
-1. **An alarm about a task that has its own entry on her list.** The task's
-   entry decides. An alarm about a task that is not on her list still wakes
-   her.
-2. **A task whose newest entry is a handoff Swarm typed to her.** It counts
-   once the delivery is confirmed. Anything written on the task after the
-   handoff, by anyone but her, is new.
-3. **A task she moved to Ready or Awaiting release since her last look,**
-   when only Swarm has written on it since. A limit that passes, or a worker
-   that goes to sleep, after she has looked again is new as before.
-
-The second and third hold only while what holds the task has not changed. A
-date hold passing, or a prerequisite finishing, after the handoff or the move
-writes nothing on the task but makes it hers for a new reason, so it wakes her
-as ADR 0320 has it.
+   What is marked is the task's entry as it stands on her list then. Work
+   that something still holds is not on her list, so nothing is marked, and
+   it wakes her when that clears, whatever it was. Anything anybody else
+   writes on the task afterwards changes the entry, and is new.
+2. **An alarm about a task that has its own entry on her list does not wake
+   her by itself.** The task's entry decides. An alarm about a task that is
+   not on her list still wakes her.
+3. **A command card she grants has an entry of its own.** Filing a card
+   writes nothing on its task. Until now only the task's entry stood for it,
+   so a card on a task she had already seen did not wake her, although ADR
+   0158 says it does. In the day after ADR 0320, 85 of the 236 cards she
+   granted were on a task an earlier card had shown her as it still stood.
+   They waited 52 seconds at the median, against 27 for the others that came
+   with a new entry.
 
 A run queued for an entry that stops being new before it reaches her closes
 itself, as ADR 0312 already has it for an entry that left her list.
@@ -82,15 +93,15 @@ When a review run is delivered, the log names what was new to her in it.
 - Finished work that has waited fifteen minutes in Review no longer gets a
   run of its own. Its first appearance still does, unless its handoff was
   typed to her.
+- Something written on a task between a worker's handoff and its typing is
+  counted as given with it. She reads the task to review it.
 - Without those 63 runs, that day would have had 375, with nothing done in
-  54, or 14%. On the builds since ADR 0324 took the checks off the board it
-  is 11 of 96, or 11%, but those were also busy hours. Both are estimates
-  from history, and the first is close to the 15% bar. The check after the
+  54, or 14%. Both are estimates from history, and 14% is close to the 15%
+  bar. Cards add runs in which she has a card to grant. The check after the
   reload reads it live.
 - **The old measure would still fail.** It would read about 48% of the 375
   as empty, because most of what it counts is runs she did something in. The
-  next check uses the whole turn instead. The old bar of 404 runs a day would
-  be met.
+  next check uses the whole turn instead.
 - **Not fixed.** A worker's note on work that is already on her list still
   wakes her. It may answer something she asked, and Swarm cannot tell.
 - The number of runs is not a goal. It follows how much work arrives, and a
