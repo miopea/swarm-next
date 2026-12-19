@@ -595,6 +595,16 @@ impl TaskStore {
             params![assignment_id, state, delivered_at, now],
         )? == 1;
         if changed {
+            if failure.is_none() {
+                // The brief quoted the operator's last answer, so its worker
+                // has now been told it (ADR 0327).
+                let (task, worker) = transaction.query_row(
+                    "SELECT task_id, worker_id FROM task_dispatches WHERE assignment_id = ?1",
+                    [assignment_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )?;
+                crate::untold_answers::tell(&transaction, &task, &worker)?;
+            }
             insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
         }
         transaction.commit()?;
@@ -703,9 +713,11 @@ fn operator_wait_answer(
 ) -> Result<Option<String>, TaskStoreError> {
     let answer = transaction
         .query_row(
-            "SELECT answer FROM task_waits
-             WHERE task_id = ?1 AND kind = 'operator_action' AND done_at IS NOT NULL
-             ORDER BY block_sequence DESC LIMIT 1",
+            &format!(
+                "SELECT answer FROM task_waits WHERE task_id = ?1
+                 AND block_sequence = {}",
+                crate::untold_answers::LAST_CLEARED_OPERATOR_WAIT
+            ),
             [task_id],
             |row| row.get::<_, Option<String>>(0),
         )

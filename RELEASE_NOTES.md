@@ -102,6 +102,11 @@ else the release carries.
   in a week. No command ran twice. Now reading its card counts as being told,
   and an approval that still arrives late says the command already started, and
   when.
+- What you answer on a Needs you item is no longer lost when its worker is
+  busy. The worker's next move of the task could drop your words before it saw
+  them: one worker was told to do a step itself and handed the task off
+  saying someone else would. Now Swarm stops that move once, shows the worker
+  what you said, and lets it through if it still holds.
 - In developer mode, a reload is no longer spoiled by a worker editing the
   checkout while it builds. With nothing unsaved when you press Reload, it
   builds the commit the checkout was on, from a copy. Edits after that do not

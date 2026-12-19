@@ -164,6 +164,7 @@ mod task_read_links;
 mod task_splits;
 mod task_waits;
 mod turn_context_holds;
+mod untold_answers;
 mod worker_sleeps;
 pub use board_facts::TaskBoardFacts;
 pub use coordinator::{
@@ -191,6 +192,7 @@ pub use task_outcomes::{
     CompletionEvidence, CompletionExemptionRecord, ReviewedSettlementPage, TaskEvidenceRecord,
 };
 pub use task_waits::{DeliveredWord, OperatorWait, QueenLate, ResumedWaits};
+pub use untold_answers::UntoldAnswer;
 mod apiary_enrollment;
 mod decisions;
 mod email;
@@ -754,7 +756,9 @@ const DEPLOYMENT_HOOKS_SCHEMA_MARKER: i64 = 276;
 const PROOF_ENTRIES_SCHEMA_MARKER: i64 = 277;
 /// Checks kept with the work they read, and who has been given one (ADR 0324).
 const KEPT_CHECKS_SCHEMA_MARKER: i64 = 278;
-const CURRENT_SCHEMA_VERSION: i64 = KEPT_CHECKS_SCHEMA_MARKER;
+/// Which worker was told each of the operator's answers to a wait (ADR 0327).
+const UNTOLD_ANSWERS_SCHEMA_MARKER: i64 = 279;
+const CURRENT_SCHEMA_VERSION: i64 = UNTOLD_ANSWERS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6019,6 +6023,9 @@ fn migrate_daily_notice_schema_steps(
         // Moves every Check task's check to the task it reads, and closes the
         // open ones' tasks.
         crate::task_checks::migrate_kept_checks(transaction, KEPT_CHECKS_SCHEMA_MARKER)?;
+    }
+    if schema_version < UNTOLD_ANSWERS_SCHEMA_MARKER {
+        crate::untold_answers::migrate_untold_answers(transaction, UNTOLD_ANSWERS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13166,6 +13173,13 @@ mod tests {
             undo_sql: "DROP TABLE check_hand_outs; DROP TABLE kept_checks;",
             probe_sql: "SELECT (SELECT count(*) FROM sqlite_master WHERE type = 'table'
                 AND name IN ('kept_checks', 'check_hand_outs')) = 2",
+        },
+        // Which worker was told each of the operator's answers (ADR 0327).
+        SchemaStep {
+            table: "task_waits",
+            artifact: "answer_told_to",
+            undo_sql: "",
+            probe_sql: "",
         },
     ];
 

@@ -14234,6 +14234,87 @@ prefix"
         assert!(again.get("read_now").is_none(), "{again}");
     }
 
+    /// ADR 0327, through the tools: the operator answers while the worker is in
+    /// the middle of a turn, so its brief cannot be typed, and the worker's next
+    /// act on the task is refused once, with the answer. Setting the task aside
+    /// is not: it keeps the brief, which carries the answer.
+    #[tokio::test]
+    async fn the_operators_answer_reaches_a_busy_worker_before_its_next_act() {
+        let answer = "Do it yourself, in a browser.";
+        let block = json!({ "state": "blocked", "note": "Waiting on: operator\nNeeds: Sign in to the till" });
+        let card = json!({
+            "kind": "approval", "urgency": "normal", "title": "Open the till early?",
+            "summary": "One sign-in.", "reason": "Only they can.", "risk": "", "evidence": "",
+            "suggested_action": "Yes", "allowed_actions": ["Yes", "No"],
+        });
+        let acts = [
+            (
+                "swarm_transition_task",
+                json!({ "state": "review", "note": "Done, as agreed." }),
+                TaskState::Review,
+                true,
+            ),
+            (
+                "swarm_transition_task",
+                block.clone(),
+                TaskState::Blocked,
+                true,
+            ),
+            ("swarm_request_decision", card, TaskState::Blocked, true),
+            (
+                "swarm_transition_task",
+                json!({ "state": "ready", "note": "Queen's merge goes first." }),
+                TaskState::Ready,
+                false,
+            ),
+        ];
+        for (tool, mut arguments, ends, refused_first) in acts {
+            let (bridge, store, _queen_id, worker_id, _directory) = setup();
+            store
+                .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+                .unwrap();
+            let task = store
+                .create_task("Ship the sale page", "/workspace/petal")
+                .unwrap()
+                .id;
+            store.transition_task(task, TaskState::Ready).unwrap();
+            store.assign_task_to_worker(task, worker_id).unwrap();
+            store.transition_task(task, TaskState::Active).unwrap();
+            let token = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+            let call = |tool: &'static str, mut arguments: Value| {
+                arguments["task_id"] = json!(task);
+                let (bridge, token) = (bridge.clone(), token.clone());
+                async move { call_review_test_tool(bridge, &token, tool, arguments).await }
+            };
+            let state = || store.get_task(task).unwrap().state;
+            let cards = || {
+                store
+                    .list_decision_requests()
+                    .unwrap()
+                    .iter()
+                    .filter(|card| card.task_id == Some(task))
+                    .count()
+            };
+
+            call("swarm_transition_task", block.clone()).await;
+            assert_eq!(state(), TaskState::Blocked);
+            store
+                .answer_operator_wait(task, answer, now_seconds())
+                .unwrap();
+            assert_eq!(state(), TaskState::Active, "started as it came back");
+
+            arguments["task_id"] = json!(task);
+            let first = call(tool, arguments.clone()).await.to_string();
+            assert_eq!(first.contains(answer), refused_first, "{first}");
+            if refused_first {
+                assert_eq!((state(), cards()), (TaskState::Active, 0), "{first}");
+                let again = call(tool, arguments).await.to_string();
+                assert!(!again.contains("Swarm has no record"), "{again}");
+            }
+            assert_eq!(state(), ends, "{tool}");
+        }
+    }
+
     /// Nobody has measured how much of a reply another provider shows, so its
     /// messages are typed however short the history is.
     #[tokio::test]
