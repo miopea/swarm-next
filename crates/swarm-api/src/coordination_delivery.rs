@@ -2862,7 +2862,8 @@ const WOKE_FOR_LOGGED: usize = 12;
 /// had to be worked out again from the board's history.
 pub(super) fn woke_for(delivery: &QueenAutomationDelivery) -> String {
     if delivery.woke_for.is_empty() {
-        return "nothing new: a recheck, or the operator asked".to_owned();
+        return "nothing named as new: a recheck, the operator asked, or more work than is listed"
+            .to_owned();
     }
     let named = delivery
         .woke_for
@@ -7043,7 +7044,7 @@ mod tests {
     #[test]
     fn a_review_runs_log_line_names_what_was_new_and_is_bounded() {
         let mut run = review_run(WorkerSessionId::new(), 16);
-        assert!(woke_for(&run).starts_with("nothing new"));
+        assert!(woke_for(&run).starts_with("nothing named as new"));
         run.woke_for = vec!["t1:review:4::0".to_owned(), "t2:draft:5::0".to_owned()];
         assert_eq!(woke_for(&run), "t1:review:4::0 t2:draft:5::0");
         run.woke_for = vec!["t1:review:4::0".to_owned(); 15];

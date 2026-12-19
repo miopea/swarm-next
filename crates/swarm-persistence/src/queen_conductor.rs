@@ -1272,22 +1272,20 @@ fn actionable_fingerprint(
     // writes nothing on its task, so one on a task she had seen changed no
     // entry and did not wake her. In the day to 2026-12-19, 85 of the 236 she
     // granted were on a task an earlier card had shown her as it still stood.
+    // One entry a card, however many tasks it is linked to.
     let mut cards = connection.prepare(concat!(
-        "SELECT DISTINCT card.id, membership.task_id FROM decision_requests card
-         JOIN task_decision_membership membership ON membership.decision_id = card.id
-         JOIN tasks task ON task.id = membership.task_id AND task.removed_at IS NULL
+        "SELECT card.id FROM decision_requests card
          WHERE card.state = 'pending' AND ",
         crate::queen_grants::queen_card!("card"),
-        " ORDER BY card.id LIMIT ?1"
+        " AND EXISTS (SELECT 1 FROM task_decision_membership membership
+             JOIN tasks task ON task.id = membership.task_id AND task.removed_at IS NULL
+             WHERE membership.decision_id = card.id)
+         ORDER BY card.id LIMIT ?1"
     ))?;
     rows.extend(
         cards
             .query_map([MAX_FINGERPRINT_TASKS], |row| {
-                Ok(format!(
-                    "card:{}:{}",
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?
-                ))
+                Ok(format!("card:{}", row.get::<_, String>(0)?))
             })?
             .collect::<Result<Vec<_>, _>>()?,
     );
@@ -1361,10 +1359,8 @@ fn more_than_listed(board: &str, looked_at: &str) -> bool {
 /// The entries of `board` she has not looked at, less those she only sees at
 /// the recheck.
 ///
-/// ⚠️ AN ALARM ABOUT WORK ALREADY ON HER LIST IS NOT NEW WORK (ADR 0328). The
-/// task's own entry wakes her; the alarm says it is still there. In the day to
-/// 22:08Z on 2026-12-19 such alarms had nothing else new beside them in 36 of
-/// her runs, and she did nothing in 17 of those.
+/// ⚠️ AN ALARM THAT WORK STILL WAITS IS NOT NEW WORK WHILE THE WORK IS ON HER
+/// LIST (ADR 0328): the task's own entry wakes her. See `STILL_WAITING`.
 fn unseen<'a>(board: &'a str, looked_at: &str) -> Vec<&'a str> {
     let (_, seen) = fingerprint_parts(looked_at);
     let seen: std::collections::HashSet<&str> = seen.collect();
@@ -1380,9 +1376,25 @@ fn unseen<'a>(board: &'a str, looked_at: &str) -> Vec<&'a str> {
         .filter(|entry| {
             wakes_her(entry)
                 && !seen.contains(entry)
-                && alarm_task(entry).is_none_or(|task| !listed.contains(task))
+                && !(still_waiting(entry)
+                    && alarm_task(entry).is_some_and(|task| listed.contains(task)))
         })
         .collect()
+}
+
+/// Alarms that say only that a task is still where she saw it: finished work
+/// fifteen minutes in Review, with its evidence or without, and a draft a
+/// worker filed. In the day to 22:08Z on 2026-12-19 they had nothing else new
+/// beside them in 34 of her runs, and she did nothing in 17 of those. The
+/// other alarms say something happened, such as a worker that exited.
+const STILL_WAITING: &[&str] = &[
+    "attention:reviewed_work_without_evidence_attention:",
+    "attention:evidenced_work_not_closed_attention:",
+    "attention:worker_filed_draft_attention:",
+];
+
+fn still_waiting(entry: &str) -> bool {
+    STILL_WAITING.iter().any(|kind| entry.starts_with(kind))
 }
 
 /// The task an attention entry is about: `attention:kind:id:task:revision`.
@@ -2940,12 +2952,23 @@ mod tests {
             "she has seen the review it is about"
         );
 
-        let alarm = "attention:merged_work_waiting_attention:a1:t1:7";
-        assert!(!holds_something_new(
-            &format!("2|t1:awaiting_release:4::0|{alarm}"),
-            "1|t1:awaiting_release:4::0"
-        ));
-        assert!(holds_something_new(&format!("1|{alarm}"), "0|"));
+        for (kind, wakes) in [
+            ("worker_filed_draft", false),
+            ("evidenced_work_not_closed", false),
+            ("owned_work_worker_exited", true),
+            ("blocked_work_unattended", true),
+        ] {
+            let alarm = format!("attention:{kind}_attention:a1:t1:7");
+            assert_eq!(
+                holds_something_new(&format!("2|t1:review:4::0|{alarm}"), "1|t1:review:4::0"),
+                wakes,
+                "{kind}, about a task she has seen"
+            );
+            assert!(
+                holds_something_new(&format!("1|{alarm}"), "0|"),
+                "{kind}, about a task that is not on her list"
+            );
+        }
     }
 
     /// A task its worker hands over, with the handoff typed to her at 102.
@@ -3203,7 +3226,7 @@ mod tests {
                 assert!(
                     woke_for
                         .iter()
-                        .any(|entry| entry == &format!("card:{card}:{task}")),
+                        .any(|entry| entry == &format!("card:{card}")),
                     "{woke_for:?}"
                 );
                 assert!(
@@ -3219,6 +3242,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// One card linked to two tasks is one thing to grant. With an entry for
+    /// each task, what she had seen kept only one of them, and the other woke
+    /// her again after every run until the card was settled.
+    #[test]
+    fn a_card_on_two_tasks_wakes_her_once() {
+        let (store, _, worker, session) = after_her_look(100);
+        store.set_queen_grants(true, 10).unwrap();
+        let [first, second] = [(); 2]
+            .map(|()| typed_handoff(&store, session, TaskState::Review, "Built and pushed."));
+        assert!(!store.observe_queen_automation(103).unwrap());
+        let card = file_card(&store, first, worker);
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO task_decision_links(task_id, decision_id, reason, actor_kind, created_at)
+                 VALUES (?1, ?2, 'Ships both', 'operator', 104)",
+                [second.to_string(), card.to_string()],
+            )
+            .unwrap();
+
+        assert!(store.observe_queen_automation(105).unwrap());
+        assert_eq!(look(&store, 106), [format!("card:{card}")]);
+        assert!(!store.observe_queen_automation(107).unwrap());
     }
 
     /// Her own move is not news to her (ADR 0328): a draft she makes Ready for
@@ -3310,7 +3359,7 @@ mod tests {
         assert!(holds_something_new("300|a|b", "299|a|b"));
         assert!(holds_something_new("1|d", "1|a|b|c"));
         assert!(
-            holds_something_new("2|a|card:c1:a", "1|a|card:c1:a"),
+            holds_something_new("2|a|card:c1", "1|a|card:c1"),
             "a card does not stand in for work the list was cut before"
         );
     }

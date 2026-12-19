@@ -29,13 +29,13 @@ her, 82 were, or 19%.
 
 **What woke her for nothing.** Rebuilding what was new at each run from the
 board's history showed three kinds of wake with nothing new in them. They
-were all there was behind 63 of those runs. She did nothing in 28 of the 63,
-and acted on the task in 11.
+were all there was behind 61 of those runs. She did nothing in 28 of the 61,
+and acted on the task in 9.
 
-- **An alarm about work already on her list,** in 36 runs. Swarm raises one
-  when finished work has waited fifteen minutes in Review, when a worker
-  files a draft, and for other waits. The task has its own entry on her
-  list, which had woken her already.
+- **An alarm that work still waits,** in 34 runs. Swarm raises one when
+  finished work has waited fifteen minutes in Review, and when a worker files
+  a draft. The task has its own entry on her list, which had woken her
+  already.
 - **A handoff Swarm had typed to her,** in 11. When a worker moves work to
   Review or Blocked, Swarm types the handoff to Queen. The same move is also
   a new entry on her list, so a review run followed for what she had just
@@ -67,11 +67,15 @@ growing.
 
    What is marked is the task's entry as it stands on her list then. Work
    that something still holds is not on her list, so nothing is marked, and
-   it wakes her when that clears, whatever it was. Anything anybody else
-   writes on the task afterwards changes the entry, and is new.
-2. **An alarm about a task that has its own entry on her list does not wake
-   her by itself.** The task's entry decides. An alarm about a task that is
-   not on her list still wakes her.
+   it wakes her when that clears. Anything anybody else writes on the task
+   afterwards changes the entry, and is new.
+2. **Three alarms do not wake her by themselves while their task is on her
+   list:** finished work that has waited in Review, with its evidence or
+   without, and a draft a worker filed. They say only that the task is still
+   where it was, and its own entry decides. Every other alarm says something
+   happened, such as a worker that exited, and wakes her as before. Two runs
+   that day had only an alarm about blocked work nobody attended to, and she
+   acted on both.
 3. **A command card she grants has an entry of its own.** Filing a card
    writes nothing on its task. Until now only the task's entry stood for it,
    so a card on a task she had already seen did not wake her, although ADR
@@ -95,11 +99,13 @@ When a review run is delivered, the log names what was new to her in it.
   typed to her.
 - Something written on a task between a worker's handoff and its typing is
   counted as given with it. She reads the task to review it.
-- Without those 63 runs, that day would have had 375, with nothing done in
-  54, or 14%. Both are estimates from history, and 14% is close to the 15%
-  bar. Cards add runs in which she has a card to grant. The check after the
-  reload reads it live.
-- **The old measure would still fail.** It would read about 48% of the 375
+- Held work can be on her list for a card of its own. A handoff typed then
+  marks it, so an outside or date wait passing on it waits for her next run.
+- Without those 61 runs, that day would have had about 378, with nothing
+  done in 54, or 14%. That is close to the 15% bar. Cards would have added up
+  to about 40 runs, each with a card to grant. All of it is estimated from
+  history. The check after the reload reads it live.
+- **The old measure would still fail.** It would read about 48% of the 378
   as empty, because most of what it counts is runs she did something in. The
   next check uses the whole turn instead.
 - **Not fixed.** A worker's note on work that is already on her list still
