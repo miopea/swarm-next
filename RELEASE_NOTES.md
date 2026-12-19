@@ -84,6 +84,10 @@ else the release carries.
   still wakes her when it changes, when its date hold passes, or when one of
   its prerequisites finishes. A worker resting on its own work no longer
   wakes her by itself: she sees it at her quarter-hourly look.
+- A worker is no longer told it is resting on work the moment that work comes
+  back to it. Its rest while the task was blocked counted towards the five
+  minutes, so about one such line in four arrived seconds before the task's
+  brief or your answer did. Now the five minutes start when the work does.
 - Queen's run history now records what each compaction Swarm sends leaves of
   her context and how long it took. It never had: Claude writes a record of
   over 8 MiB straight after each compaction, and Swarm read only the end of
