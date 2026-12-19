@@ -1154,7 +1154,7 @@ struct HandOver {
 }
 
 /// A live worker of a shared repository that could be handed its next task.
-pub(crate) struct FreeWorker {
+struct FreeWorker {
     id: String,
     name: String,
     /// The place of the best Ready work it holds that could start now.
@@ -1164,7 +1164,7 @@ pub(crate) struct FreeWorker {
 impl FreeWorker {
     /// Shared work goes to a worker only before the worker's own next task,
     /// so the ranking decides between the two (ADR 0265).
-    pub(crate) fn takes(&self, place: i64) -> bool {
+    fn takes(&self, place: i64) -> bool {
         self.own_next.is_none_or(|own| place < own)
     }
 }
@@ -1175,7 +1175,7 @@ impl FreeWorker {
 ///
 /// ⚠️ A BRIEFED TASK IS TAKEN, though it still reads Ready. Handing its worker
 /// a second one would brief it twice before it started either.
-pub(crate) fn free_workers(
+fn free_workers(
     transaction: &rusqlite::Transaction<'_>,
     now: i64,
     resting: &HashSet<WorkerSessionId>,

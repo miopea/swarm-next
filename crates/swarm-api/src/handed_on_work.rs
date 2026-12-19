@@ -1,10 +1,11 @@
 //! Started work waiting behind a busy worker goes to a free one (ADR 0315).
 //!
 //! The store names the started work that has waited long enough behind a busy
-//! holder, binds nothing to it, and that a resting sibling would take. This
-//! reads git in the holder's folder for each, and returns to shared work the
-//! ones whose recorded commits are all on a remote branch. The delivery pass
-//! that follows hands them over as any shared work.
+//! holder and binds nothing to it. This reads git in the holder's folder for
+//! each, and returns to shared work the ones whose recorded commits are all on
+//! a remote branch, whether or not a sibling is free now (ADR 0321). The
+//! delivery pass ranks them with the rest of the shared work and hands them to
+//! whoever comes to rest first.
 //!
 //! WHAT THIS WILL NOT DO:
 //!
@@ -24,7 +25,8 @@ use std::time::{Duration, Instant};
 use crate::AppState;
 use crate::workers::{default_branch, git};
 
-/// The most tasks one pass reads git for. About four a week qualify.
+/// The most tasks one pass reads git for. A few wait at a time: over seven
+/// days, 249 waits of 99 minutes on average.
 const MAX_TASKS_PER_PASS: usize = 10;
 
 /// How long a pass starts new tasks for.
@@ -37,9 +39,8 @@ impl AppState {
         let Some(store) = self.task_store.as_ref() else {
             return;
         };
-        let resting = self.resting_sessions().await;
         let now = chrono::Utc::now().timestamp();
-        let waiting = match store.started_work_waiting_on_busy_holders(now, &resting) {
+        let waiting = match store.started_work_waiting_on_busy_holders(now) {
             Ok(waiting) => waiting,
             Err(error) => {
                 tracing::warn!(%error, "could not list started work waiting behind a busy worker");
@@ -56,8 +57,7 @@ impl AppState {
                 tracing::debug!(task = %work.task_id, "started work waits for its holder: git does not show its commits pushed");
                 continue;
             };
-            match store.hand_on_started_work(work.task_id, work.holder_id, &branches, now, &resting)
-            {
+            match store.hand_on_started_work(work.task_id, work.holder_id, &branches, now) {
                 Ok(true) => {
                     moved += 1;
                     tracing::info!(
@@ -75,7 +75,7 @@ impl AppState {
         }
         if moved > 0 {
             self.control_room_notify.notify_waiters();
-            // The delivery pass hands it to the free worker now, not on its tick.
+            // A worker already resting is offered it now, not on the next tick.
             self.coordination_wakeup.notify_one();
         }
     }
