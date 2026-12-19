@@ -91,6 +91,18 @@ SWARM_TARGET_LIMIT_GIB=40 sh scripts/verify.sh rust     # another bound
 python3 scripts/test-prune-target.py                    # its tests; CI runs them
 ```
 
+### What a reload builds
+
+A reload of a checkout with nothing unsaved builds a copy of its commit in
+`target/reload/source`, with its cargo output beside it in `target/reload`
+(ADR 0326). You can edit, commit and switch branches while it builds. Both are a
+cache: delete them and the next reload makes them again, and compiles everything
+once.
+
+With unsaved changes in the source, the reload builds the checkout itself and
+installs nothing if you change the source before it is done.
+`journalctl --user -u swarm-development-reload.service` says which it was.
+
 ### Finished side worktrees
 
 Each worktree of this repository builds into its own `target/`, and nothing

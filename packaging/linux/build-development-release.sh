@@ -46,23 +46,32 @@ trap finish EXIT
 rm -rf -- "$bundle"
 mkdir -p "$bundle/bin" "$bundle/web" "$bundle/systemd-user"
 
+# Where cargo writes, which is where the compiled programs are copied from.
+target_root=${CARGO_TARGET_DIR:-"$repo_root/target"}
+case "$target_root" in /*) :;; *) target_root="$repo_root/$target_root";; esac
+
 # Keep target/ under its bound before adding a build to it, and remove the
 # target/ of other worktrees whose work is merged (docs/developing.md).
 # A reload must not fail because a cache could not be trimmed, and its output
 # goes to stderr because stdout is the bundle path.
 # It runs where cargo runs, so a relative CARGO_TARGET_DIR names the same place.
-(cd "$repo_root" && python3 scripts/prune-target.py) >&2 \
-  || echo "prune-target: exited $?; target/ was not pruned" >&2
+# A reload's copy of a commit writes inside the target/ of the checkout it was
+# made from, so there it is that whole target/ the bound is for (ADR 0326).
+if [ -n "${SWARM_RELOAD_CHECKOUT:-}" ]; then
+  (cd "$SWARM_RELOAD_CHECKOUT" && env -u CARGO_TARGET_DIR python3 scripts/prune-target.py) >&2
+else
+  (cd "$repo_root" && python3 scripts/prune-target.py) >&2
+fi || echo "prune-target: exited $?; target/ was not pruned" >&2
 
 phase=compile
 (cd "$repo_root" && SWARM_BUILD_VERSION="$version" SWARM_BUILD_SOURCE_REVISION="$revision" SWARM_WORKER_ENGINE_BUILD_ID="$worker_engine_build_id" SWARM_RELEASE_VERIFYING_KEY="$release_verifying_key" cargo build --release --locked --workspace) >&2
 (cd "$repo_root" && VITE_SWARM_BUILD_VERSION="$version" "${SWARM_PNPM_BIN:-pnpm}" --dir web build) >&2
 [ -f "$repo_root/web/dist/index.html" ] || { echo "compiled web assets are missing" >&2; exit 1; }
-platform=$(sh "$repo_root/packaging/linux/elf-platform.sh" "$repo_root/target/release/swarm-api")
+platform=$(sh "$repo_root/packaging/linux/elf-platform.sh" "$target_root/release/swarm-api")
 phase='write'
-cp "$repo_root/target/release/swarm-api" "$bundle/bin/"
-cp "$repo_root/target/release/swarm-terminal-host" "$bundle/bin/"
-cp "$repo_root/target/release/swarmctl" "$bundle/bin/"
+cp "$target_root/release/swarm-api" "$bundle/bin/"
+cp "$target_root/release/swarm-terminal-host" "$bundle/bin/"
+cp "$target_root/release/swarmctl" "$bundle/bin/"
 cp -R "$repo_root/web/dist/." "$bundle/web/"
 cp "$repo_root/packaging/systemd-user/"*.in "$bundle/systemd-user/"
 cp "$repo_root/packaging/linux/swarm-package" "$bundle/"

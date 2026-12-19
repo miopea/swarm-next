@@ -24,7 +24,8 @@ path.
 
 The path service builds the configured working tree into a uniquely versioned,
 checksummed development package. Dirty tracked and untracked source files are
-allowed because that is the purpose of this mode. The existing package updater
+allowed because that is the purpose of this mode. A checkout with nothing
+unsaved is built from a copy of its commit (ADR 0326). The existing package updater
 activates the build only after compilation succeeds, verifies protocol
 compatibility, restarts only the API on `127.0.0.1:8766`, checks health, and
 rolls back on failure. The independently pinned terminal host, PTYs, provider
