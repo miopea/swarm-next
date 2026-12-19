@@ -4200,6 +4200,7 @@ impl AppState {
             Ok(TerminalSubmission::Acknowledged) => {
                 clear_held_delivery_refusals(store, &subject);
                 self.coordination_passes.hold_ended(&subject);
+                tracing::info!(run_id = %delivery.run_id, woke_for = %coordination_delivery::woke_for(&delivery), "Queen's review was delivered");
                 store.complete_queen_automation_delivery(&delivery.run_id, unix_timestamp())
             }
             Ok(TerminalSubmission::Deferred(reason)) => {

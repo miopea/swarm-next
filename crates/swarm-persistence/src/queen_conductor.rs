@@ -82,6 +82,9 @@ pub struct QueenAutomationDelivery {
     pub trigger: QueenAutomationTrigger,
     pub actionable_count: usize,
     pub presence: PresenceMode,
+    /// What on her list is new to her (ADR 0328), for the log: none on a
+    /// recheck of an unchanged list, or when the operator asked for the run.
+    pub woke_for: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -482,8 +485,10 @@ impl TaskStore {
             state.as_str(),
             "queued" | "delivering" | "running" | "uncertain"
         );
-        let something_new = holds_something_new(&fingerprint, &delivered);
-        let queued = enabled && count > 0 && !in_flight && (something_new || !looked_recently);
+        let queued = enabled
+            && count > 0
+            && !in_flight
+            && (!looked_recently || wakes_for(&transaction, &fingerprint, &delivered)?);
         if queued {
             queue_run(
                 &transaction,
@@ -572,21 +577,14 @@ impl TaskStore {
             // is idle" complaint, so the run closes itself instead. Recorded as
             // a real outcome rather than discarded: it did finish, and the
             // fingerprint it finishes on is the empty board it actually found.
-            transaction.execute(
-                "UPDATE queen_automation
-                    SET state = 'completed', outcome = 'no_action', finished_at = ?2,
-                        delivered_fingerprint = ?3, pending_fingerprint = NULL,
-                        actionable_count = 0, updated_at = ?2
-                  WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
-                params![run_id, now, seen],
-            )?;
-            insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
+            close_unneeded_run(&transaction, &run_id, Some(now), &seen, 0, now)?;
             transaction.commit()?;
             return Ok(None);
         }
-        // What woke her has gone, and nothing she has not looked at came in
-        // its place: a draft filed and routed within two seconds woke her 24
-        // seconds later, for a run she closed in four (ADR 0312). The run
+        // What woke her has gone, or she has been given it another way since
+        // (ADR 0328), and nothing she has not looked at came in its place: a
+        // draft filed and routed within two seconds woke her 24 seconds
+        // later, for a run she closed in four (ADR 0312). The run
         // closes itself, unless the unchanged-board recheck is due anyway. It
         // does not count as a look, so the recheck keeps its time.
         let last_look: Option<i64> = transaction.query_row(
@@ -598,19 +596,11 @@ impl TaskStore {
             && woke_for
                 .as_deref()
                 .is_some_and(|woke_for| holds_something_new(woke_for, &looked_at))
-            && !holds_something_new(&fingerprint, &looked_at)
+            && !wakes_for(&transaction, &fingerprint, &looked_at)?
             && last_look
                 .is_some_and(|looked| now.saturating_sub(looked) < RECHECK_UNCHANGED_BOARD_SECONDS)
         {
-            transaction.execute(
-                "UPDATE queen_automation
-                    SET state = 'completed', outcome = 'no_action', finished_at = ?2,
-                        delivered_fingerprint = ?3, pending_fingerprint = NULL,
-                        actionable_count = ?4, updated_at = ?5
-                  WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
-                params![run_id, last_look, seen, count, now],
-            )?;
-            insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
+            close_unneeded_run(&transaction, &run_id, last_look, &seen, count, now)?;
             transaction.commit()?;
             return Ok(None);
         }
@@ -626,6 +616,10 @@ impl TaskStore {
                 "Queen automation claim lost atomic ownership".into(),
             ));
         }
+        let woke_for = new_to_her(&transaction, &fingerprint, &looked_at)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let presence = operator_presence_from_connection(&transaction, now)?.mode;
         // Internal delivery ownership does not mean Queen accepted the work.
         // Still publish a changed board count while a run was waiting.
@@ -646,6 +640,7 @@ impl TaskStore {
             })?,
             actionable_count: usize::try_from(count).unwrap_or_default(),
             presence,
+            woke_for,
         }))
     }
 
@@ -993,6 +988,28 @@ impl TaskStore {
     }
 }
 
+/// Ends a queued run Queen has no use for, without it reaching her.
+/// `finished_at` is the look the next recheck counts from.
+fn close_unneeded_run(
+    transaction: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    finished_at: Option<i64>,
+    seen: &str,
+    count: i64,
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    transaction.execute(
+        "UPDATE queen_automation
+            SET state = 'completed', outcome = 'no_action', finished_at = ?2,
+                delivered_fingerprint = ?3, pending_fingerprint = NULL,
+                actionable_count = ?4, updated_at = ?5
+          WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
+        params![run_id, finished_at, seen, count, now],
+    )?;
+    insert_control_room_event(transaction, ControlRoomEventKind::WorkersChanged)?;
+    Ok(())
+}
+
 fn queue_run(
     transaction: &rusqlite::Transaction<'_>,
     fingerprint: &str,
@@ -1285,17 +1302,115 @@ fn actionable_fingerprint(
 /// run came only from what her own last run had settled leaving it, and she
 /// closed it in four seconds.
 fn holds_something_new(board: &str, looked_at: &str) -> bool {
+    more_than_listed(board, looked_at) || !unseen(board, looked_at).is_empty()
+}
+
+/// Whether a board too large to list whole holds more work than she saw.
+///
+/// Within the caps every piece of work has its entry, and the count says
+/// nothing more: a count above what she last saw is work coming back.
+fn more_than_listed(board: &str, looked_at: &str) -> bool {
     let (count, entries) = fingerprint_parts(board);
-    let (looked_count, seen) = fingerprint_parts(looked_at);
+    let listed_whole = usize::try_from(count).is_ok_and(|count| count <= entries.count());
+    !listed_whole && count > fingerprint_parts(looked_at).0
+}
+
+/// The entries of `board` she has not looked at, less those she only sees at
+/// the recheck.
+///
+/// ⚠️ AN ALARM ABOUT WORK ALREADY ON HER LIST IS NOT NEW WORK (ADR 0328). The
+/// task's own entry wakes her; the alarm says it is still there. In the day to
+/// 22:08Z on 2026-12-19 such an alarm woke her 37 times with nothing else new,
+/// 20 of them for a run with nothing done.
+fn unseen<'a>(board: &'a str, looked_at: &str) -> Vec<&'a str> {
+    let (_, seen) = fingerprint_parts(looked_at);
     let seen: std::collections::HashSet<&str> = seen.collect();
+    let (_, entries) = fingerprint_parts(board);
     let entries: Vec<&str> = entries.collect();
-    // Within the caps every piece of work has its entry, and the count says
-    // nothing more: a count above what she last saw is work coming back.
-    let listed_whole = usize::try_from(count).is_ok_and(|count| count <= entries.len());
-    (!listed_whole && count > looked_count)
-        || entries
-            .iter()
-            .any(|entry| wakes_her(entry) && !seen.contains(entry))
+    let listed: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter(|entry| alarm_task(entry).is_none())
+        .map(|entry| entry_key(entry))
+        .collect();
+    entries
+        .into_iter()
+        .filter(|entry| {
+            wakes_her(entry)
+                && !seen.contains(entry)
+                && alarm_task(entry).is_none_or(|task| !listed.contains(task))
+        })
+        .collect()
+}
+
+/// The task an attention entry is about: `attention:kind:id:task:revision`.
+fn alarm_task(entry: &str) -> Option<&str> {
+    entry.strip_prefix("attention:")?.split(':').nth(2)
+}
+
+/// Whether `board` holds something to wake her for (ADR 0328).
+fn wakes_for(
+    connection: &rusqlite::Connection,
+    board: &str,
+    looked_at: &str,
+) -> rusqlite::Result<bool> {
+    Ok(more_than_listed(board, looked_at) || !new_to_her(connection, board, looked_at)?.is_empty())
+}
+
+/// The entries of `board` that are new to her: not looked at, and not given
+/// to her another way.
+fn new_to_her<'a>(
+    connection: &rusqlite::Connection,
+    board: &'a str,
+    looked_at: &str,
+) -> rusqlite::Result<Vec<&'a str>> {
+    let mut new = Vec::new();
+    for entry in unseen(board, looked_at) {
+        if !already_given(connection, entry)? {
+            new.push(entry);
+        }
+    }
+    Ok(new)
+}
+
+/// Whether she has been given a task's entry other than in a review run (ADR
+/// 0328):
+///
+/// - Swarm typed the handoff behind it to her. A review run followed it for
+///   the same task, and she closed 8 of 13 of those with nothing done.
+/// - It is on her list because she moved it there since her last look, and
+///   only Swarm has written on it after: a draft she made Ready for a worker
+///   that is asleep. 20 runs in a day had nothing else new, and in one she
+///   acted on that task. A limit passing or a worker going to sleep later is
+///   after a look, so it is new.
+fn already_given(connection: &rusqlite::Connection, entry: &str) -> rusqlite::Result<bool> {
+    let mut fields = entry.split(':');
+    let (Some(task), Some(state), Some(sequence)) = (fields.next(), fields.next(), fields.next())
+    else {
+        return Ok(false);
+    };
+    let Ok(sequence) = sequence.parse::<i64>() else {
+        return Ok(false);
+    };
+    connection.query_row(
+        "SELECT EXISTS (
+                 SELECT 1 FROM task_outcome_deliveries outcome
+                 WHERE outcome.task_id = ?1 AND outcome.activity_sequence = ?3
+                   AND outcome.state = 'delivered')
+             OR (?2 IN ('ready','awaiting_release') AND EXISTS (
+                 SELECT 1 FROM task_activity moved
+                 JOIN worker_profiles queen ON queen.id = moved.actor_id AND queen.role = 'queen'
+                 WHERE moved.task_id = ?1 AND moved.kind = 'state_changed' AND moved.to_state = ?2
+                   AND moved.occurred_at >= COALESCE(
+                       (SELECT MAX(delivered_at) FROM queen_run_history), 0)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM task_activity later
+                       WHERE later.task_id = ?1 AND later.sequence > moved.sequence
+                         AND (later.kind = 'state_changed'
+                              OR (later.actor_kind != 'system'
+                                  AND later.actor_id IS NOT queen.id)))))",
+        params![task, state, sequence],
+        |row| row.get(0),
+    )
 }
 
 /// Entries that are hers to see and not to be woken for (ADR 0320): a worker
@@ -2730,6 +2845,200 @@ mod tests {
             store.observe_queen_automation(113).unwrap(),
             "its prerequisite finishing is new"
         );
+    }
+
+    /// A Hive with Queen at rest and one worker, whose first review run has
+    /// ended, for the wakes ADR 0328 leaves out.
+    fn after_her_look(delivered_at: i64) -> (TaskStore, WorkerId, WorkerId, WorkerSessionId) {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker("Petal", ProviderKind::ClaudeCode, "/workspace", false, 1)
+            .unwrap();
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        store
+            .create_task("Waiting on Spectrum", "/workspace")
+            .unwrap();
+        store.set_queen_automation_enabled(true, 1).unwrap();
+        look(&store, delivered_at);
+        (store, queen.id, worker.id, session)
+    }
+
+    /// One whole review run of hers, and what on her list was new to her.
+    fn look(store: &TaskStore, delivered_at: i64) -> Vec<String> {
+        let run = store.claim_queen_automation(delivered_at).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, delivered_at)
+            .unwrap();
+        store
+            .finish_queen_automation_run(
+                &run.run_id,
+                QueenAutomationOutcome::Incomplete,
+                delivered_at,
+            )
+            .unwrap();
+        run.woke_for
+    }
+
+    /// An alarm about a task whose own entry she has seen is not new work (ADR
+    /// 0328): a review she had read woke her again when it had waited fifteen
+    /// minutes. About a task that is not on her list, it still wakes her.
+    #[test]
+    fn an_alarm_wakes_her_only_for_a_task_that_is_not_on_her_list() {
+        let (store, _, _, session) = after_her_look(100);
+        let task = store
+            .create_task("Show the translated page", "/workspace")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task(task.id, session).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store.transition_task(task.id, TaskState::Review).unwrap();
+        assert!(store.observe_queen_automation(101).unwrap());
+        let woke_for = look(&store, 102);
+        assert_eq!(woke_for.len(), 1, "{woke_for:?}");
+        assert!(woke_for[0].starts_with(&format!("{}:review:", task.id)));
+
+        let now = 4_000_000_000;
+        let review = store
+            .reviewed_work_without_evidence_candidates(now, 60)
+            .unwrap()
+            .remove(0);
+        store
+            .record_reviewed_work_without_evidence_attention(&review, now, 60)
+            .unwrap();
+        let board = actionable_fingerprint(&store.connection().unwrap(), 103)
+            .unwrap()
+            .0;
+        assert!(
+            board.contains("attention:reviewed_work_without_evidence_attention:"),
+            "the premise: the alarm is on her list"
+        );
+        assert!(
+            !store.observe_queen_automation(103).unwrap(),
+            "she has seen the review it is about"
+        );
+
+        let alarm = "attention:merged_work_waiting_attention:a1:t1:7";
+        assert!(!holds_something_new(
+            &format!("2|t1:awaiting_release:4::0|{alarm}"),
+            "1|t1:awaiting_release:4::0"
+        ));
+        assert!(holds_something_new(&format!("1|{alarm}"), "0|"));
+    }
+
+    /// A handoff Swarm typed to her is not typed to her again as a review run
+    /// (ADR 0328). One queued before it arrived closes itself; until it has
+    /// arrived, and after anybody else writes on the task, the run stands.
+    #[test]
+    fn a_handoff_typed_to_her_does_not_wake_her_as_well() {
+        let (store, _, worker, session) = after_her_look(100);
+        let task = store
+            .create_task("Show the translated page", "/workspace")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task(task.id, session).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store
+            .transition_worker_task(task.id, TaskState::Review, "Built and pushed.", session)
+            .unwrap();
+
+        let handoff = store.claim_task_outcomes(101).unwrap().remove(0);
+        assert!(
+            store.observe_queen_automation(101).unwrap(),
+            "still on its way, so the review wakes her"
+        );
+        store.complete_task_outcome(&handoff.id, 102).unwrap();
+        assert!(
+            store.claim_queen_automation(103).unwrap().is_none(),
+            "she has it, so the queued run closes itself"
+        );
+        assert!(!store.observe_queen_automation(104).unwrap());
+
+        store
+            .append_task_correction(
+                task.id,
+                "The Spanish page is wrong",
+                &TaskActivityActor::worker(worker),
+            )
+            .unwrap();
+        assert!(
+            store.observe_queen_automation(105).unwrap(),
+            "what was written after it is new"
+        );
+    }
+
+    /// Her own move is not news to her (ADR 0328): a draft she makes Ready for
+    /// a worker that is asleep comes back to her list as Ready, with Swarm's
+    /// note on who it went to. Somebody else's word on it is, and so is the
+    /// same task turning hers after she has looked again.
+    #[test]
+    fn her_own_move_does_not_wake_her() {
+        let now: i64 = TaskStore::in_memory()
+            .unwrap()
+            .connection()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |row| row.get(0))
+            .unwrap();
+        for (look_after, worker_writes, wakes) in [
+            (false, false, false),
+            (false, true, true),
+            (true, false, true),
+        ] {
+            // Her move is stamped by the database's clock, so the looks around
+            // it are far enough away that a slow run cannot reorder them.
+            let (store, queen, worker, session) = after_her_look(now - 2_000);
+            let task = store.create_task("Route me", "/workspace").unwrap();
+            assert!(store.observe_queen_automation(now - 600).unwrap());
+            look(&store, now - 500);
+            store
+                .transition_task_with_note_as(
+                    task.id,
+                    TaskState::Ready,
+                    "Clear scope.",
+                    &TaskActivityActor::worker(queen),
+                )
+                .unwrap();
+            store
+                .assign_task_to_worker_as(task.id, worker, &TaskActivityActor::system())
+                .unwrap();
+            if look_after {
+                store.request_queen_automation_run(now + 5_000).unwrap();
+                look(&store, now + 5_000);
+            }
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE worker_sessions SET ended_at = ?2 WHERE session_id = ?1",
+                    params![session.to_string(), now],
+                )
+                .unwrap();
+            if worker_writes {
+                store
+                    .append_task_correction(
+                        task.id,
+                        "This belongs to another repository",
+                        &TaskActivityActor::worker(worker),
+                    )
+                    .unwrap();
+            }
+            let board = actionable_fingerprint(&store.connection().unwrap(), now + 20)
+                .unwrap()
+                .0;
+            assert!(
+                board.contains(&format!("{}:ready:", task.id)),
+                "the premise: it is on her list"
+            );
+            assert_eq!(
+                store.observe_queen_automation(now + 20).unwrap(),
+                wakes,
+                "looked again: {look_after}, its worker wrote: {worker_writes}"
+            );
+        }
     }
 
     /// What she has seen keeps one version of each entry, the newest first,

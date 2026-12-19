@@ -2845,6 +2845,29 @@ async fn submit_stranded_review(
 /// What a run delivered twice owes the first delivery.
 const QUEEN_RUN_CONTINUITY: &str = "RUN CONTINUITY. This may continue the same unfinished run after an idle provider turn. Read unfinished_delivered_review in current coordination attention before acting. Preserve existing receipts and completed actions; do not repeat side effects, restart the conversation, or replace this run. A worker notification does not finish the review. If the exact run already finished, do not reopen it.";
 
+/// How many of a run's new entries its log line names.
+const WOKE_FOR_LOGGED: usize = 12;
+
+/// What was new to Queen in a review run, for the log (ADR 0328). Two checks
+/// on her empty runs failed while nothing kept what had woken her, and each
+/// had to be worked out again from the board's history.
+pub(super) fn woke_for(delivery: &QueenAutomationDelivery) -> String {
+    if delivery.woke_for.is_empty() {
+        return "nothing new: a recheck, or the operator asked".to_owned();
+    }
+    let named = delivery
+        .woke_for
+        .iter()
+        .take(WOKE_FOR_LOGGED)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    match delivery.woke_for.len().saturating_sub(WOKE_FOR_LOGGED) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
+}
+
 pub(super) fn queen_automation_message(
     delivery: &QueenAutomationDelivery,
     procedures: ProceduresAt,
@@ -7004,7 +7027,18 @@ mod tests {
             trigger: QueenAutomationTrigger::ActionableWork,
             actionable_count,
             presence: PresenceMode::AtHive,
+            woke_for: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_review_runs_log_line_names_what_was_new_and_is_bounded() {
+        let mut run = review_run(WorkerSessionId::new(), 16);
+        assert!(woke_for(&run).starts_with("nothing new"));
+        run.woke_for = vec!["t1:review:4::0".to_owned(), "t2:draft:5::0".to_owned()];
+        assert_eq!(woke_for(&run), "t1:review:4::0 t2:draft:5::0");
+        run.woke_for = vec!["t1:review:4::0".to_owned(); 15];
+        assert!(woke_for(&run).ends_with("t1:review:4::0 and 3 more"));
     }
 
     /// ADR 0279: a conversation that holds the procedures gets the line that
