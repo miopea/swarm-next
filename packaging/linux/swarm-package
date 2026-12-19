@@ -1473,7 +1473,7 @@ disable_development() {
 
 # Everything a development build reads: the paths whose unsaved changes a
 # reload has to carry, and that must hold still while it builds in place.
-dev_build_inputs="Cargo.toml Cargo.lock crates web packaging package.json pnpm-lock.yaml pnpm-workspace.yaml rust-toolchain.toml"
+dev_build_inputs="Cargo.toml Cargo.lock crates web packaging package.json pnpm-lock.yaml pnpm-workspace.yaml rust-toolchain.toml .cargo .npmrc"
 
 # A cheap signature of everything a development build will read.
 #
@@ -1534,7 +1534,7 @@ link_web_packages() {
 
 # Chooses the folder a reload builds, in dev_source: a copy of commit $2 that
 # nobody edits, or the checkout $1 itself when only that can give the right
-# build (ADR 0326). Building in place is never silent: the journal says why.
+# build (ADR 0326). The journal says which, and why when it is the checkout.
 choose_reload_source() {
   dev_source=$1
   reload_copy="$1/target/reload/source"
@@ -1558,6 +1558,7 @@ choose_reload_source() {
     printf 'swarm-package: building in the checkout itself: %s\n' "$build_in_place" >&2
     return 0
   fi
+  printf 'swarm-package: building commit %s from a copy of it\n' "$2" >&2
   dev_source=$reload_copy
 }
 

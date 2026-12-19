@@ -801,6 +801,8 @@ built "read=first" "an edit during a build reached it"
 built "revision=$reload_revision" "the copy is not the commit the reload started from"
 built "target=$dev_checkout/target/reload" "the copy does not have a target folder of its own"
 built "package=installed vite" "the copy does not have the checkout's web packages"
+grep -qxF "swarm-package: building commit $reload_revision from a copy of it" "$HOME/reload-output" \
+  || { echo "a build from the copy did not say so" >&2; exit 1; }
 grep -qxF "revision=$reload_revision" "$SWARM_STATE_ROOT/development-reload.status" \
   || { echo "the status does not name the commit that was built" >&2; exit 1; }
 [ "$(cat "$dev_checkout/$reload_source_file")" = edited ] \
