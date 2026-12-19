@@ -62,8 +62,9 @@ impl AppState {
                 Ok(())
             };
         }
-        // One written wrongly is the store's to refuse, with what is wrong.
-        let answered = !matches!(swarm_domain::parse_proof_entry(note), Ok(None));
+        let answered = swarm_domain::parse_proof_entry(note)
+            .map_err(|error| refused(&error.message()))?
+            .is_some();
         // A split task built nothing of its own: its pieces carry theirs.
         let split = !matches!(swarm_domain::parse_split_line(note), Ok(None));
         if !answered && !split && owes_an_entry(store, task)? {

@@ -19454,6 +19454,9 @@ prefix"
                 .contains(swarm_domain::PROOF_ENTRY_FORM),
             "{refused:?}"
         );
+        let wrong = format!("Built.\n\n{}", PROOF_ENTRY.replace("https://", ""));
+        let refused = board.refused(task, "review", &wrong).await;
+        assert!(refused.as_deref().unwrap().contains("Page:"), "{refused:?}");
         assert_eq!(board.store.get_task(task).unwrap().state, TaskState::Active);
         assert_eq!(
             board
@@ -19484,8 +19487,10 @@ prefix"
         );
 
         let elsewhere = proof_board(false);
-        let task = elsewhere.active_task("The soup page");
-        assert_eq!(elsewhere.refused(task, "review", "Built.").await, None);
+        for note in ["Built.", &wrong] {
+            let task = elsewhere.active_task("The soup page");
+            assert_eq!(elsewhere.refused(task, "review", note).await, None);
+        }
     }
 
     /// Nothing waits on the people who check: not a block, not a Check line

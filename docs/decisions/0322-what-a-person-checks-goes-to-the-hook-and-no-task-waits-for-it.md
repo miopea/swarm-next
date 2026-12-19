@@ -36,7 +36,8 @@ Four cases shaped the rules:
 1. **A handoff says what a person checks.** Its note carries a block: what
    changed, the page, what to do, what shows it is right, who signs in, and
    the design it follows when there is one. Or it says in one line that nobody
-   has anything to check, and why. An email address in it is refused.
+   has anything to check, and why. An entry that holds an email address or
+   lacks a part is refused.
 
 2. **It is asked only where a hook files it.** A hook in
    deployment-hooks.json says `"proof_entries": true`. In its folder, a
@@ -48,11 +49,13 @@ Four cases shaped the rules:
 
 3. **The hook files the entry and names it.** It is given the block as JSON.
    It prints `proof-entry: <key>` for the entry that now names the task, one it
-   added or one that already covered the page and change. Swarm keeps the key.
-   A hook that was given an entry and names none has failed, and is tried again.
+   added or one that already covered the page and change. Swarm keeps the key,
+   and the task's history always says it. A hook that was given an entry and
+   names none has failed, and is tried again.
 
 4. **Code goes up with its production deployment.** That is the run of ADR
-   0317. If such a task closes another way, such as by a release tag, its
+   0317. Workers often record the deployment first and hand the task in
+   afterwards, so an entry that comes after the run makes it run again. If such a task closes another way, such as by a release tag, its
    history says the entry waits for a production deployment to be recorded.
    Sending people to a page the change is not on is worse than a late entry.
 
@@ -61,9 +64,12 @@ Four cases shaped the rules:
    closes it once the entry is confirmed, naming the entry. If the hook fails,
    the task stays in Review with the reason on it.
 
-6. **A task another task waits on is not closed this way.** The other task may
-   need the answer, not the entry that asks for it. Swarm says so once, and
-   Queen decides.
+6. **A task another task waits on is not closed on its entry.** The other task
+   may need the answer, not the entry that asks for it. That is an open task
+   linked to this one, or one whose description, amendments or latest block
+   name its id, because the gate in the fourth case was only ever written in
+   words. Swarm says so once, and Queen decides. Code that shipped still closes:
+   what waited on it waited for it to ship.
 
 7. **Nothing waits on the people who check.** In such a folder, a worker's
    block that waits for people to check is refused, and so are a Check line and
@@ -79,7 +85,12 @@ the team's own hook, outside this repository.
 
 - Whether a wait names people checking is read from phrases such as "a
   proofer" or "a person". "Look" alone is not one: workers do many signed-in
-  looks themselves. A wait worded another way still becomes a blocked task.
+  looks themselves. A need that asks for an answer is a question, and one the
+  operator is asked to do is theirs, so neither counts. A wait worded another
+  way still becomes a blocked task.
+- A task named in passing in another's description also stays with Queen. Of
+  196 open tasks with no commits in one team's folders, 12 were named that way.
+- No name or phone number is looked for in an entry. The form asks for none.
 - A task has one entry. A second step that people check is refused while the
   first differs, so it cannot be lost in silence.
 - A hook that fails three times after a deployment leaves a closed task whose
@@ -110,5 +121,5 @@ Remove it if no hook sets `proof_entries` for 90 days.
 Over 7 days of a development Hive with such a hook, in its folder: tasks whose
 whole production deployment was recorded after the hook was set and whose
 handoff carried an entry. Pass when at least 9 of 10 have the entry's key, and
-no task that closed naming an entry had an open task waiting on it. An unseen
-case is dropped.
+no task that built nothing closed on its entry while an open task was linked to
+it as waiting. An unseen case is dropped.

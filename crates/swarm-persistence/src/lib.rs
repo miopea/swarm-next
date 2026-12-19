@@ -3942,7 +3942,7 @@ impl TaskStore {
         )?;
         // What a person checks once the work is live (ADR 0322), read before
         // anything is written for the same reason.
-        let look = proof_entries::read_handoff(target, note)?;
+        let look = proof_entries::read_handoff(target, note);
         // Ready means it can start now (ADR 0286): work its own words date
         // later is held until then, not started.
         if current == TaskState::Ready && target == TaskState::Active {
@@ -13171,6 +13171,27 @@ mod tests {
             undo_sql: "DROP TABLE deployment_hook_runs;",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'deployment_hook_runs')",
+        },
+        // What a person checks, and hook runs with no deployment (ADR 0322).
+        SchemaStep {
+            table: "task_proof_entries",
+            artifact: "",
+            undo_sql: "DROP TABLE task_proof_entries;
+                       DROP TABLE deployment_hook_runs;
+                       CREATE TABLE deployment_hook_runs (
+                           deployment_id TEXT PRIMARY KEY
+                               REFERENCES task_deployments(id) ON DELETE CASCADE,
+                           task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                           state TEXT NOT NULL,
+                           attempts INTEGER NOT NULL DEFAULT 0,
+                           available_at INTEGER NOT NULL,
+                           hook TEXT,
+                           last_error TEXT,
+                           created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                           updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                       );",
+            probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'task_proof_entries')",
         },
     ];
 

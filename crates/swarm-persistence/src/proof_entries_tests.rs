@@ -218,6 +218,136 @@ fn a_task_another_one_waits_on_is_not_closed_on_its_entry() {
     assert_eq!(said, 1, "{:?}", hive.history(task));
 }
 
+/// Workers write a gate in words more often than they link it, so a task an
+/// open one names in its description, amendments or latest block stays with
+/// Queen. A note in passing is not a wait, and neither is this task's Check.
+#[test]
+fn a_task_another_one_names_is_not_closed_on_its_entry() {
+    for (how, closes) in [
+        ("description", false),
+        ("amendment", false),
+        ("block", false),
+        ("passing note", true),
+        ("finished", true),
+    ] {
+        let hive = hive();
+        let task = hive.task("The soup page is right", false);
+        hive.hand_in(task, ENTRY).unwrap();
+        let short = task.to_string()[..13].to_owned();
+        let words = format!("It may not open before {short} has its answer.");
+        let next = hive
+            .store
+            .create_task("Open the kitchen", "/kitchen")
+            .unwrap()
+            .id;
+        hive.store.transition_task(next, TaskState::Ready).unwrap();
+        let system = TaskActivityActor::system();
+        match how {
+            "description" | "finished" => {
+                hive.store
+                    .connection()
+                    .unwrap()
+                    .execute(
+                        "UPDATE tasks SET description = ?2 WHERE id = ?1",
+                        [next.to_string(), words],
+                    )
+                    .unwrap();
+                if how == "finished" {
+                    hive.store
+                        .transition_task(next, TaskState::Abandoned)
+                        .unwrap();
+                }
+            }
+            "amendment" => {
+                hive.store
+                    .append_task_correction(next, &words, &system)
+                    .unwrap();
+            }
+            "block" => {
+                hive.store
+                    .transition_task_with_note(next, TaskState::Blocked, &words)
+                    .unwrap();
+            }
+            _ => {
+                hive.store
+                    .record_task_note(next, hive.worker, &words)
+                    .unwrap();
+            }
+        }
+        hive.settle();
+        let run = hive.claim().unwrap();
+        hive.finish(&run, &ran("proof-entry: soup-1"));
+        hive.settle();
+        assert_eq!(hive.state(task) == TaskState::Completed, closes, "{how}");
+    }
+}
+
+/// Workers often record production while the task is Active, so its hook has
+/// run by the time the handoff brings the entry. It runs again with it.
+#[test]
+fn an_entry_that_comes_after_the_hook_ran_is_still_filed() {
+    let hive = hive();
+    let early = |task: TaskId| {
+        hive.store
+            .record_task_deployment(task, "production", "build 7", NOW)
+            .unwrap();
+        let run = hive.claim().unwrap();
+        assert!(run.proof_entry.is_none());
+        run
+    };
+
+    let task = hive.task("Keep the place", true);
+    let run = early(task);
+    hive.finish(&run, &ran(""));
+    assert!(hive.claim().is_none());
+    hive.hand_in(task, ENTRY).unwrap();
+    let again = hive.claim().unwrap();
+    assert_eq!((again.task_id, again.attempt), (task, 1));
+    assert!(again.deployment.is_some() && again.proof_entry.is_some());
+    hive.finish(&again, &ran("proof-entry: soup-1"));
+    assert!(
+        hive.history(task).contains(
+            &"The deployment hook \"board\" ran after the production deployment: What a person checks is on the proof board as soup-1."
+                .into()
+        ),
+        "the history names the entry when the hook says nothing else: {:?}",
+        hive.history(task)
+    );
+    assert!(hive.claim().is_none());
+
+    // Handed in while the hook was running.
+    let during = hive.task("Keep the place on tablets", true);
+    let run = early(during);
+    hive.hand_in(during, ENTRY).unwrap();
+    hive.store
+        .connection()
+        .unwrap()
+        .execute("UPDATE task_proof_entries SET written_at = ?1", [NOW])
+        .unwrap();
+    hive.finish(&run, &ran(""));
+    assert!(hive.claim().unwrap().proof_entry.is_some());
+
+    // Named as a step on the same record made again.
+    let named = hive.task("Keep the place on phones", true);
+    hive.hand_in(named, "Built.").unwrap();
+    let step = swarm_domain::read_steps_left(&[ENTRY.replacen("Done.\n\n", "", 1)], NOW).unwrap();
+    for steps in [&[][..], &step[..]] {
+        hive.store
+            .record_released_task(
+                named,
+                "production",
+                "build 9",
+                NOW,
+                steps,
+                &TaskActivityActor::system(),
+            )
+            .unwrap();
+        let run = hive.claim().unwrap();
+        assert_eq!(run.proof_entry.is_some(), !steps.is_empty());
+        hive.finish(&run, &HookRunOutcome::NoHook);
+    }
+}
+
 /// A look at code goes up with its production deployment and never before it.
 /// A release tag or a closing by hand says what the entry waits for.
 #[test]
@@ -275,11 +405,12 @@ fn the_latest_handoff_says_what_a_person_checks() {
     assert!(hive.claim().is_none());
 
     let task = hive.task("The soup page is right", false);
-    assert!(matches!(
-        hive.hand_in(task, &ENTRY.replace("https://", "")),
-        Err(TaskStoreError::InvalidProofEntry(why)) if why.contains("Page:")
-    ));
-    assert_eq!(hive.state(task), TaskState::Active, "nothing is written");
+    hive.hand_in(task, &ENTRY.replace("https://", "")).unwrap();
+    assert!(
+        !hive.store.answers_for_a_look(task).unwrap(),
+        "one written wrongly is only words here: the API refuses it"
+    );
+    hive.store.transition_task(task, TaskState::Active).unwrap();
     hive.hand_in(task, ENTRY).unwrap();
     hive.store.transition_task(task, TaskState::Active).unwrap();
     hive.hand_in(task, &ENTRY.replace("The soup page", "The stew page"))

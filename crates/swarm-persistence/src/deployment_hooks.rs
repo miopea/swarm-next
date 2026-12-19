@@ -194,7 +194,7 @@ impl TaskStore {
         let transaction = connection.transaction()?;
         let running = transaction
             .query_row(
-                "SELECT run.task_id, run.attempts, deployment.environment
+                "SELECT run.task_id, run.attempts, deployment.environment, run.updated_at
                    FROM deployment_hook_runs run
                    LEFT JOIN task_deployments deployment ON deployment.id = run.deployment_id
                   WHERE run.id = ?1 AND run.state = 'running'",
@@ -204,11 +204,12 @@ impl TaskStore {
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
                         row.get::<_, Option<String>>(2)?,
+                        row.get::<_, i64>(3)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((task_id, attempts, environment)) = running else {
+        let Some((task_id, attempts, environment, claimed_at)) = running else {
             return Ok(());
         };
         let when = environment.map_or_else(
@@ -219,13 +220,19 @@ impl TaskStore {
             HookRunOutcome::NoHook => ("no_hook", None, None, now, None),
             HookRunOutcome::Ran { hook, said } => {
                 let (entry, said) = entry_it_names(said);
+                let mut said = bounded(said.trim());
                 if let Some(entry) = entry {
                     crate::proof_entries::place(&transaction, &task_id, entry)?;
+                    said = naming(said, entry);
                 }
-                let said = bounded(said.trim());
                 let note = (!said.is_empty())
                     .then(|| format!("The deployment hook \"{hook}\" ran {when}: {said}"));
-                ("done", Some(hook), None, now, note)
+                // An entry handed in while this ran was not given to it.
+                let again = entry.is_none()
+                    && attempts < MAX_HOOK_ATTEMPTS
+                    && crate::proof_entries::written_during(&transaction, &task_id, claimed_at)?;
+                let state = if again { "queued" } else { "done" };
+                (state, Some(hook), None, now, note)
             }
             HookRunOutcome::Refused { hook, why } => {
                 let why = bounded(why.trim());
@@ -281,6 +288,17 @@ fn entry_it_names(said: &str) -> (Option<&str>, String) {
     }
     let rest: Vec<&str> = said.lines().filter(|line| key(line).is_none()).collect();
     (said.lines().rev().find_map(key), rest.join("\n"))
+}
+
+/// What the hook said, with the entry that holds the task: its history always
+/// says which one.
+fn naming(said: String, entry: &str) -> String {
+    if said.contains(entry) {
+        return said;
+    }
+    format!("{said} What a person checks is on the proof board as {entry}.")
+        .trim_start()
+        .to_owned()
 }
 
 /// Whether a hook given a proof entry said which entry on its board names the

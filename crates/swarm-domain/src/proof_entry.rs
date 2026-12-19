@@ -219,7 +219,8 @@ pub fn parse_proof_entry(note: &str) -> Result<Option<ProofAnswer>, ProofEntryEr
         &entry.right_when,
         &entry.sign_in,
     ]
-    .iter()
+    .into_iter()
+    .chain(&entry.design)
     .any(|text| holds_an_email_address(text))
     {
         return Err(ProofEntryError::NamesAPerson);
@@ -328,8 +329,9 @@ fn kept_off_the_board(note: &str) -> bool {
     })
 }
 
-/// Whether a block waits on people to check something (ADR 0322): what its
-/// "Waiting on:" and "Needs:" lines say, unless they ask Queen.
+/// Whether a block waits on people to check something (ADR 0322): who it
+/// waits on, or what it needs of someone. A need that asks for an answer is a
+/// question, and one the operator is asked to do is theirs, whatever it names.
 #[must_use]
 pub fn block_waits_on_people_checking(note: &str) -> bool {
     if kept_off_the_board(note) {
@@ -342,10 +344,15 @@ pub fn block_waits_on_people_checking(note: &str) -> bool {
             .find(|(head, _)| head == name)
             .map_or("", |(_, rest)| *rest)
     };
-    let party = said("waiting on");
+    let party = said("waiting on").to_lowercase();
+    let needs = said("needs").to_lowercase();
     !party.is_empty()
-        && !party.to_ascii_lowercase().starts_with("queen")
-        && (names_people_checking(party) || names_people_checking(said("needs")))
+        && !party.starts_with("queen")
+        && (names_people_checking(&party)
+            || (!party.starts_with("operator")
+                && !needs.contains("answer")
+                && !needs.contains("decision")
+                && names_people_checking(&needs)))
 }
 
 /// Whether a step left after a release is people checking something (ADR
@@ -496,13 +503,15 @@ mod tests {
             "Waiting on: a proofer (the board)\nNeeds: someone signed in opens it",
             "Waiting on: staff testers\nNeeds: two recordings",
             "Waiting on: Cora\nNeeds: her check of the header on a real iPad",
-            "Waiting on: operator\nNeeds: a person signs in and opens the page",
+            "Waiting on: Cora\nNeeds: a person signs in and opens the page",
         ] {
             assert!(block_waits_on_people_checking(waits), "{waits}");
         }
         for other in [
             "Waiting on: Queen\nNeeds: her answer on the proof item",
             "Waiting on: Cora\nNeeds: her decision on the header",
+            "Waiting on: Cora\nNeeds: her answer on proof item header-2",
+            "Waiting on: operator\nNeeds: while joined as a tester, send the form once",
             "Waiting on: the package listing proof 0.1.8\nNeeds: the tag pushed",
             "Needs from it: the route a person opens",
             "Waiting on: a proofer\nNeeds: the answer\n\

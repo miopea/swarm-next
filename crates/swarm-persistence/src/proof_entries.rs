@@ -68,21 +68,21 @@ pub(crate) fn migrate_proof_entries(
     transaction.pragma_update(None, "user_version", version)
 }
 
-/// What a handoff's note says about a person's look, read before anything is
-/// written so an entry written wrongly refuses the whole move.
-pub(crate) fn read_handoff(
-    target: TaskState,
-    note: &str,
-) -> Result<Option<ProofAnswer>, TaskStoreError> {
-    if !matches!(target, TaskState::Review | TaskState::AwaitingRelease) {
-        return Ok(None);
-    }
-    swarm_domain::parse_proof_entry(note)
-        .map_err(|error| TaskStoreError::InvalidProofEntry(error.message()))
+/// What a handoff's note says about a person's look. One written wrongly says
+/// nothing here: the API refuses it where the folder's hook files entries, and
+/// elsewhere the words are only words.
+pub(crate) fn read_handoff(target: TaskState, note: &str) -> Option<ProofAnswer> {
+    matches!(target, TaskState::Review | TaskState::AwaitingRelease)
+        .then(|| swarm_domain::parse_proof_entry(note).ok().flatten())
+        .flatten()
 }
 
 /// Keeps what the latest handoff says. One already on the board stays there,
 /// and a later handoff's words do not move it.
+///
+/// ⚠️ THE HOOK MAY HAVE RUN ALREADY. Workers often record the production
+/// deployment while the task is Active and hand it in afterwards. That run was
+/// given no entry, so it runs again with this one.
 pub(crate) fn record(
     transaction: &Transaction<'_>,
     task_id: TaskId,
@@ -108,7 +108,34 @@ pub(crate) fn record(
          WHERE placed_as IS NULL",
         params![task_id.to_string(), entry, nothing, now],
     )?;
+    transaction.execute(
+        "UPDATE deployment_hook_runs
+            SET state = 'queued', attempts = 0, available_at = ?2, updated_at = ?2
+          WHERE id = (SELECT id FROM deployment_hook_runs
+                       WHERE task_id = ?1 AND deployment_id IS NOT NULL
+                       ORDER BY created_at DESC, id DESC LIMIT 1)
+            AND state IN ('done', 'failed', 'no_hook')
+            AND EXISTS(SELECT 1 FROM task_proof_entries
+                        WHERE task_id = ?1 AND entry IS NOT NULL AND placed_as IS NULL)",
+        params![task_id.to_string(), now],
+    )?;
     Ok(())
+}
+
+/// Whether the task's entry was written while a run claimed at `claimed_at`
+/// was under way, so that the run was not given it.
+pub(crate) fn written_during(
+    connection: &Connection,
+    task_id: &str,
+    claimed_at: i64,
+) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_proof_entries
+                        WHERE task_id = ?1 AND entry IS NOT NULL AND placed_as IS NULL
+                          AND written_at >= ?2)",
+        params![task_id, claimed_at],
+        |row| row.get(0),
+    )
 }
 
 /// A step left after a release that people check becomes the task's entry. A
@@ -195,12 +222,24 @@ pub(crate) fn place(
     Ok(())
 }
 
-/// Queues the hook of a task that built nothing, to file its proof entry.
-fn queue_look(transaction: &Transaction<'_>, task_id: TaskId, now: i64) -> rusqlite::Result<()> {
+/// Queues the hook of a task that built nothing, to file its proof entry. The
+/// run counts as asked for no earlier than the entry was written, or a pass
+/// that began before that would ask again.
+fn queue_look(
+    transaction: &Transaction<'_>,
+    task_id: TaskId,
+    held: &Held,
+    now: i64,
+) -> rusqlite::Result<()> {
     transaction.execute(
         "INSERT INTO deployment_hook_runs (id, task_id, state, available_at, created_at)
-         VALUES (?1, ?2, 'queued', ?3, ?3)",
-        params![Uuid::now_v7().to_string(), task_id.to_string(), now],
+         VALUES (?1, ?2, 'queued', ?3, ?4)",
+        params![
+            Uuid::now_v7().to_string(),
+            task_id.to_string(),
+            now,
+            now.max(held.written_at)
+        ],
     )?;
     Ok(())
 }
@@ -212,9 +251,9 @@ pub(crate) fn on_close(
     task_id: TaskId,
     now: i64,
 ) -> Result<(), TaskStoreError> {
-    if entry_of(transaction, task_id)?.is_none_or(|held| held.placed_as.is_some()) {
+    let Some(held) = entry_of(transaction, task_id)?.filter(|held| held.placed_as.is_none()) else {
         return Ok(());
-    }
+    };
     let (run, built): (bool, bool) = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM deployment_hook_runs WHERE task_id = ?1),
                 EXISTS(SELECT 1 FROM task_commits WHERE task_id = ?1)",
@@ -233,9 +272,43 @@ pub(crate) fn on_close(
              deployment with swarm_record_deployment and Swarm files it (ADR 0322).",
         );
     }
-    queue_look(transaction, task_id, now)?;
+    queue_look(transaction, task_id, &held, now)?;
     Ok(())
 }
+
+/// Another open task that waits on this one, or may: one linked to it, or one
+/// whose description, amendments or latest block name its id. Workers write a
+/// gate in words more often than they link it. A Check of this task is not
+/// one: it starts once this closes.
+fn may_wait_on(transaction: &Transaction<'_>, task_id: TaskId) -> rusqlite::Result<Option<String>> {
+    let id = task_id.to_string();
+    transaction
+        .query_row(
+            "SELECT other.id FROM tasks other
+              WHERE other.id != ?1 AND other.removed_at IS NULL
+                AND other.state NOT IN ('completed', 'abandoned')
+                AND NOT EXISTS (SELECT 1 FROM task_checks watch
+                                 WHERE watch.task_id = other.id AND watch.checks_task_id = ?1)
+                AND (EXISTS (SELECT 1 FROM task_prerequisites link
+                              WHERE link.task_id = other.id AND link.prerequisite_id = ?1)
+                  OR instr(other.description, ?2) > 0
+                  OR EXISTS (SELECT 1 FROM task_activity said
+                              WHERE said.task_id = other.id AND said.kind = 'corrected'
+                                AND instr(said.note, ?2) > 0)
+                  OR instr(coalesce((SELECT block.note FROM task_activity block
+                                      WHERE block.task_id = other.id
+                                        AND block.to_state = 'blocked'
+                                        AND block.kind = 'state_changed'
+                                      ORDER BY block.sequence DESC LIMIT 1), ''), ?2) > 0)
+              ORDER BY other.id LIMIT 1",
+            params![id, &id[..SHORT_ID]],
+            |row| row.get(0),
+        )
+        .optional()
+}
+
+/// How much of a task's id people write when they name it: "019ff136-7a90".
+const SHORT_ID: usize = 13;
 
 /// Whether a reviewed task that built nothing may close by itself.
 pub(crate) enum LookBeforeClose {
@@ -282,7 +355,7 @@ impl TaskStore {
         let Some(held) = entry_of(&transaction, task_id)? else {
             return Ok(LookBeforeClose::Close);
         };
-        let Some(key) = held.placed_as else {
+        let Some(key) = held.placed_as.clone() else {
             let last: Option<(String, i64)> = transaction
                 .query_row(
                     "SELECT state, created_at FROM deployment_hook_runs WHERE task_id = ?1
@@ -297,7 +370,7 @@ impl TaskStore {
             });
             return match state.as_deref() {
                 None => {
-                    queue_look(&transaction, task_id, now)?;
+                    queue_look(&transaction, task_id, &held, now)?;
                     transaction.commit()?;
                     Ok(LookBeforeClose::Wait)
                 }
@@ -307,24 +380,13 @@ impl TaskStore {
                 Some(_) => Ok(LookBeforeClose::Wait),
             };
         };
-        let waiting: Option<String> = transaction
-            .query_row(
-                "SELECT dependent.id FROM task_prerequisites link
-                   JOIN tasks dependent ON dependent.id = link.task_id
-                  WHERE link.prerequisite_id = ?1 AND dependent.removed_at IS NULL
-                    AND dependent.state NOT IN ('completed', 'abandoned')
-                  ORDER BY dependent.id LIMIT 1",
-                [task_id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(waiting) = waiting else {
+        let Some(waiting) = may_wait_on(&transaction, task_id)? else {
             return Ok(LookBeforeClose::Placed(key));
         };
         let note = format!(
-            "Its proof entry {key} is on the board, and task {waiting} waits on this one, so Swarm \
-             does not close it (ADR 0322). Queen: complete it if that task can go on before \
-             anyone has checked the entry."
+            "Its proof entry {key} is on the board, and task {waiting} waits on this one or names \
+             it, so Swarm does not close it (ADR 0322). Queen: complete it if that task can go on \
+             before anyone has checked the entry."
         );
         let said: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM task_activity WHERE task_id = ?1 AND note = ?2)",

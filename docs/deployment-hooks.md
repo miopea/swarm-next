@@ -129,6 +129,10 @@ folder:
 - **It keeps no task open for a look.** A block, a Check or a step left after
   a release that waits for people to check is refused, with the form above.
 
+**A deployment's run can repeat.** When a worker records the production
+deployment first and hands the task in afterwards, your program has run
+without the entry, so it runs again with it.
+
 **One more kind of run.** Finished work that built nothing has no deployment,
 so your program runs before the task closes, with the four
 `SWARM_DEPLOYMENT_…` and `SWARM_DEPLOYED_AT` variables absent. Swarm closes
