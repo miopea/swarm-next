@@ -13738,7 +13738,11 @@ mod tests {
             operator_rulings: Vec::new(),
             email_requester: None,
             jira_issue_key: None,
-            operator_wait_answer: Some(answer.into()),
+            operator_wait_answer: Some(swarm_persistence::OperatorAnswer {
+                needs: "The three values".into(),
+                answer: answer.into(),
+                party: None,
+            }),
             set_aside: None,
             handed_on: None,
             starts_on_delivery: false,
@@ -13762,6 +13766,17 @@ mod tests {
             "{short}"
         );
         assert!(short.ends_with('\r'), "one line, sent with one Enter");
+        // Answered for somebody who never did (ADR 0221).
+        let mut for_them = dispatch("Use the old account.");
+        for_them.operator_wait_answer.as_mut().unwrap().party = Some("the bank".into());
+        let for_them = render(&for_them);
+        assert!(
+            for_them.contains(
+                "The operator answered for the bank, who this task last waited on, in their own \
+                 words: \"Use the old account.\"."
+            ),
+            "{for_them}"
+        );
 
         let longest = "y".repeat(swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS);
         assert!(render(&dispatch(&longest)).contains(&longest));

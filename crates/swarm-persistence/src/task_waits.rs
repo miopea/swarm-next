@@ -2835,7 +2835,10 @@ mod tests {
                 .claim_task_dispatches(at, &std::collections::HashSet::new())
                 .unwrap();
             assert_eq!(claims.len(), 1, "one brief for the task");
-            let answer = claims[0].operator_wait_answer.clone();
+            let answer = claims[0]
+                .operator_wait_answer
+                .clone()
+                .map(|told| told.answer);
             assert!(
                 store
                     .complete_task_dispatch(&claims[0].assignment_id, claims[0].generation, at)

@@ -1,6 +1,6 @@
 use std::{collections::HashSet, str::FromStr};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use swarm_domain::{TaskDispatchState, TaskId, TaskPriority, WorkerId, WorkerSessionId};
 
 use super::{TaskStore, TaskStoreError, insert_control_room_event};
@@ -149,9 +149,10 @@ pub struct TaskDispatch {
     /// them: drafted for the operator to post, not asked about and relayed.
     pub jira_issue_key: Option<String>,
     /// The operator's answer in their own words to the last thing this task
-    /// waited on them for, when they answered it that way rather than with
-    /// Done (ADR 0196). It is how the work goes on, so it travels with it.
-    pub operator_wait_answer: Option<String>,
+    /// waited for, when they answered it that way rather than with Done
+    /// (ADR 0196) and its worker has not been told (ADR 0327). It is how the
+    /// work goes on, so it travels with it.
+    pub operator_wait_answer: Option<crate::OperatorAnswer>,
     /// Why the task was set aside after it started, when it was (ADR 0270).
     pub set_aside: Option<String>,
     /// The worker that started it and where its work is, when Queen returned it
@@ -595,6 +596,16 @@ impl TaskStore {
             params![assignment_id, state, delivered_at, now],
         )? == 1;
         if changed {
+            if failure.is_none() {
+                // The brief quoted the operator's last answer, so its worker
+                // has now been told it (ADR 0327).
+                let (task, worker) = transaction.query_row(
+                    "SELECT task_id, worker_id FROM task_dispatches WHERE assignment_id = ?1",
+                    [assignment_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )?;
+                crate::untold_answers::tell(&transaction, &task, &worker)?;
+            }
             insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
         }
         transaction.commit()?;
@@ -692,25 +703,6 @@ fn resolved_rulings(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rulings)
-}
-
-/// The operator's answer in their own words to the last thing the task
-/// waited on them for (ADR 0196). Only the last: a later wait they answered
-/// with Done has moved the work on, and the history keeps every answer.
-fn operator_wait_answer(
-    transaction: &rusqlite::Transaction<'_>,
-    task_id: &str,
-) -> Result<Option<String>, TaskStoreError> {
-    let answer = transaction
-        .query_row(
-            "SELECT answer FROM task_waits
-             WHERE task_id = ?1 AND kind = 'operator_action' AND done_at IS NOT NULL
-             ORDER BY block_sequence DESC LIMIT 1",
-            [task_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()?;
-    Ok(answer.flatten())
 }
 
 /// The briefings that may be delivered right now, in queue order.
@@ -811,7 +803,7 @@ fn deliverable_briefings(
     for briefing in &mut briefings {
         briefing.operator_rulings = resolved_rulings(transaction, &briefing.task_id.to_string())?;
         briefing.operator_wait_answer =
-            operator_wait_answer(transaction, &briefing.task_id.to_string())?;
+            crate::untold_answers::for_brief(transaction, briefing.task_id, briefing.worker_id)?;
         briefing.set_aside =
             crate::set_aside::set_aside(transaction, briefing.task_id)?.map(|aside| aside.why);
         briefing.handed_on =

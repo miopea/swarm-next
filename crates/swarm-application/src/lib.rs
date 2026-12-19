@@ -4972,6 +4972,11 @@ impl TaskService {
                         .into(),
                 ));
             }
+            // Setting it aside is the one move that keeps the brief waiting, so
+            // the answer still arrives with it.
+            if !sets_aside {
+                self.refuse_until_the_answer_is_told(principal, task_id, "The task was not moved")?;
+            }
             // ⚠️ ORDER IS THE SECURITY PROPERTY HERE. Ownership is proven above
             // before anything is written, so a worker cannot record a blocker on
             // work that is not its own. The guard runs AFTER the link so that a
@@ -5027,6 +5032,36 @@ impl TaskService {
             )
             .map_err(Into::into)
     }
+
+    /// Refuses a worker's act on its own task once, when the operator answered
+    /// what the task last waited on them for and nothing has told the worker
+    /// (ADR 0327). The refusal tells it, so the same act made again goes
+    /// through.
+    ///
+    /// # Errors
+    /// `Refused`, with the answer, or a persistence failure.
+    fn refuse_until_the_answer_is_told(
+        &self,
+        principal: AgentPrincipal,
+        task_id: TaskId,
+        not_done: &str,
+    ) -> Result<(), ApplicationError> {
+        let Some(untold) = self
+            .store
+            .take_untold_answer(task_id, principal.worker_id)?
+        else {
+            return Ok(());
+        };
+        tracing::info!(task_id = %task_id, worker_id = %principal.worker_id, "told a worker the operator's answer before its next move");
+        Err(ApplicationError::Refused(format!(
+            "{not_done}: the operator has answered what this task last waited for, and Swarm has \
+             no record that you were told. It waited for: \"{}\". The operator's answer: \"{}\". \
+             Go on from that answer. If what you asked for here still holds after it, ask \
+             again and it goes through.",
+            untold.needs, untold.answer
+        )))
+    }
+
     /// The agent decision index, one page of it (ADR 0145): Queen's covers the
     /// Hive; a worker's covers the requests it raised and the rulings on work
     /// assigned to it, scoped before any page is cut, so unrelated history
@@ -5308,6 +5343,7 @@ impl TaskService {
             {
                 return Err(ApplicationError::NotAuthorized);
             }
+            self.refuse_until_the_answer_is_told(principal, task_id, "The card was not filed")?;
             if task.state == TaskState::Active && !input.keep_working {
                 block_own_active_task = Some((task_id, session_id));
             }
