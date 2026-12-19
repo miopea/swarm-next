@@ -291,7 +291,7 @@ export function App() {
   const [sessionRestoreAttempt, setSessionRestoreAttempt] = useState(0);
   const controlRoomModel = useControlRoomModel();
   const {
-    hiveIdentity, sessions, workers, workspaces, tasks, jiraTaskLinks, decisions, stewardAssists, planUsage, recentEvents,
+    hiveIdentity, sessions, workers, workspaces, tasks, openChecks, jiraTaskLinks, decisions, stewardAssists, planUsage, recentEvents,
     setHiveIdentity, setWorkers, setWorkspaces, setTasks,
     setJiraTaskLinks, setDecisions,
   } = controlRoomModel;
@@ -2158,8 +2158,8 @@ export function App() {
   const activeWorkerWork = activeWorker ? workByWorker.get(activeWorker.id) : undefined;
   /** What each running worker is doing, for the line under its name (ADR 0220). */
   const titleLines = useMemo(
-    () => new Map(workers.map((worker) => [worker.id, workerTitleLine(worker, tasks, decisions)])),
-    [workers, tasks, decisions],
+    () => new Map(workers.map((worker) => [worker.id, workerTitleLine(worker, tasks, decisions, openChecks)])),
+    [workers, tasks, decisions, openChecks],
   );
   /**
    * The one line under the worker's name in the collapsed picker.
@@ -3104,7 +3104,7 @@ export function App() {
           </Suspense>
         ) : surface === "tasks" ? (
           <Suspense fallback={<WorkspaceLoading label="task board" />}>
-            <TaskBoard tasks={boardTasks} sharedWorkRefreshKey={`${heldDeliveryRefresh}:${recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0}`} heldBriefings={heldBriefings} onPrerequisiteChanged={replaceTask} onCompletedPanelOpen={() => { if (operatorToken) loadSettledTasks(operatorToken); }} jiraTaskLinks={jiraTaskLinks} operatorToken={operatorToken} hiveIdentity={hiveIdentity} focusTaskId={taskFocus?.id} focusRequest={taskFocus?.request} composeRequest={taskComposeRequest} sessions={sessions} workers={workers} busy={busy} view={taskView} onViewChange={changeTaskView} projects={taskProjects} onJiraSync={() => void syncJiraBoard()} onCreate={addTask} onUpdate={editTask} onRemove={removeTaskFromHive} onRestore={restoreTaskToHive} onTransition={moveTask} onMove={moveTaskFromView} onChangeWait={changeTaskWaitFromView} onAssign={setTaskWorker} onStartWorker={startWorkerForTask} onOpenWorker={openWorker} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); void refreshControlRoom(); }} onOpenNeedsYou={() => showSurface("decisions")} onFetchActivity={readTaskActivity} onFetchJiraComments={(taskId) => fetchJiraComments(operatorToken, taskId)} onAddJiraComment={(taskId, body) => addJiraComment(operatorToken, taskId, body)} onRetryJira={retryTaskJira} onJiraImported={refreshControlRoom} onEmailImported={refreshControlRoom} onReorder={reorderOpenTasks} onPlace={placeReadyTask} onClearPlace={clearReadyTaskPlace} />
+            <TaskBoard tasks={boardTasks} openChecks={openChecks} sharedWorkRefreshKey={`${heldDeliveryRefresh}:${recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0}`} heldBriefings={heldBriefings} onPrerequisiteChanged={replaceTask} onCompletedPanelOpen={() => { if (operatorToken) loadSettledTasks(operatorToken); }} jiraTaskLinks={jiraTaskLinks} operatorToken={operatorToken} hiveIdentity={hiveIdentity} focusTaskId={taskFocus?.id} focusRequest={taskFocus?.request} composeRequest={taskComposeRequest} sessions={sessions} workers={workers} busy={busy} view={taskView} onViewChange={changeTaskView} projects={taskProjects} onJiraSync={() => void syncJiraBoard()} onCreate={addTask} onUpdate={editTask} onRemove={removeTaskFromHive} onRestore={restoreTaskToHive} onTransition={moveTask} onMove={moveTaskFromView} onChangeWait={changeTaskWaitFromView} onAssign={setTaskWorker} onStartWorker={startWorkerForTask} onOpenWorker={openWorker} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); void refreshControlRoom(); }} onOpenNeedsYou={() => showSurface("decisions")} onFetchActivity={readTaskActivity} onFetchJiraComments={(taskId) => fetchJiraComments(operatorToken, taskId)} onAddJiraComment={(taskId, body) => addJiraComment(operatorToken, taskId, body)} onRetryJira={retryTaskJira} onJiraImported={refreshControlRoom} onEmailImported={refreshControlRoom} onReorder={reorderOpenTasks} onPlace={placeReadyTask} onClearPlace={clearReadyTaskPlace} />
           </Suspense>
         ) : surface === "apiary" && hiveIdentity ? (
           <Suspense fallback={<WorkspaceLoading label="Apiary" />}>

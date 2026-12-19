@@ -149,7 +149,7 @@ impl TaskStore {
     pub fn settle_due_work(&self, now: i64) -> Result<DueWorkPass, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let due = due_work(&open_work(&transaction, now)?, &open_waits(&transaction)?);
+        let due = due_work(&open_work(&transaction)?, &open_waits(&transaction)?);
         let short = shortages(&transaction, &due, now)?;
         store_shortages(&transaction, &short, now)?;
         let mut pass = DueWorkPass {
@@ -302,7 +302,8 @@ struct RepositoryDay {
 }
 
 /// Reads every task's moves once, for all the missing days together. A Check
-/// is Swarm's own follow-up and waits by design, so it counts for neither.
+/// task, of before ADR 0324, was Swarm's own follow-up and waited by design, so
+/// it counts for neither.
 fn read_days(transaction: &Transaction<'_>, days: &mut [ClosedDay]) -> Result<(), TaskStoreError> {
     let homes = transaction
         .prepare(concat!(

@@ -279,8 +279,8 @@ pub enum BlockedLane {
     /// Another task has to finish first (ADR 0240). The task it waits on is
     /// the one chased, not this one.
     Blocked,
-    /// Waits on a date assigned to it, or on a Check's time, and comes back by
-    /// itself when it arrives.
+    /// Waits on a date assigned to it, and comes back by itself when it
+    /// arrives.
     Scheduled,
     /// Waits on a person or party: the operator, Queen, or someone off the
     /// board (ADR 0240). The board's tab reads "Waiting on". The wire name is
@@ -298,12 +298,6 @@ pub struct LaneStep {
     /// Its prerequisites that can still finish: neither completed, abandoned
     /// nor removed. For work in Awaiting release, what its release waits for.
     pub waits_on: Vec<crate::TaskId>,
-    /// A Check task's check that still holds it: no result yet, and its
-    /// time not yet come (ADR 0222).
-    pub check_holds: bool,
-    /// The task a Check task checks. Until its deployment is recorded the
-    /// Check is Blocked by it (ADR 0240).
-    pub checks: Option<crate::TaskId>,
     /// Who moves this task next, as its own row says (ADR 0248).
     pub next_move_owner: crate::NextMoveOwner,
     pub assigned_worker_id: Option<crate::WorkerId>,
@@ -400,10 +394,6 @@ impl BlockedLane {
     /// - A date is Scheduled. So is a block with no typed wait and a
     ///   `blocked_until`: a date hold recorded before typed waits, or one past
     ///   their 30-day range.
-    /// - A Check task whose check still holds is Scheduled once its
-    ///   deployment wrote its date wait, and Blocked before that, by the task
-    ///   it checks (ADR 0222, ADR 0240). A wait on someone set on top of it
-    ///   says who, and decides.
     /// - A wait on a task is Blocked, and so is a block that names nothing,
     ///   which is refused now and only reads from before.
     #[must_use]
@@ -411,16 +401,11 @@ impl BlockedLane {
         state: crate::TaskState,
         wait: Option<&TaskWaitView>,
         blocked_until: Option<i64>,
-        check_holds: bool,
     ) -> Option<Self> {
         if state != crate::TaskState::Blocked {
             return None;
         }
-        let kind = wait.map(|wait| wait.kind);
-        if check_holds && kind.is_none() {
-            return Some(Self::Blocked);
-        }
-        Some(match kind {
+        Some(match wait.map(|wait| wait.kind) {
             Some(TaskWaitKind::Date) => Self::Scheduled,
             Some(
                 TaskWaitKind::Decision
@@ -436,8 +421,7 @@ impl BlockedLane {
     /// The lane of a blocked task (ADR 0240). Any prerequisite that can still
     /// finish makes it Blocked, wherever that task's own wait ends, and its
     /// row names the first of them, with that task's own date when it has
-    /// one. Otherwise its own wait decides, as [`BlockedLane::of`] reads it,
-    /// and a Check waiting for its deployment names the task it checks.
+    /// one. Otherwise its own wait decides, as [`BlockedLane::of`] reads it.
     ///
     /// `lookup` is asked for the named prerequisite only, so a reading costs
     /// one look however long the chain behind it. A prerequisite it cannot
@@ -448,19 +432,8 @@ impl BlockedLane {
         step: &LaneStep,
         mut lookup: impl FnMut(crate::TaskId) -> Option<LaneStep>,
     ) -> Option<LaneReading> {
-        let lane = Self::of(
-            step.state,
-            step.wait.as_ref(),
-            step.blocked_until,
-            step.check_holds,
-        )?;
-        let waiting_for_its_deployment = step.check_holds && step.wait.is_none();
-        let Some(first) = step
-            .waits_on
-            .first()
-            .copied()
-            .or(step.checks.filter(|_| waiting_for_its_deployment))
-        else {
+        let lane = Self::of(step.state, step.wait.as_ref(), step.blocked_until)?;
+        let Some(first) = step.waits_on.first().copied() else {
             return Some(LaneReading {
                 lane,
                 through: None,
@@ -1185,58 +1158,31 @@ mod tests {
             (TaskWaitKind::Date, BlockedLane::Scheduled),
         ] {
             assert_eq!(
-                BlockedLane::of(blocked, Some(&wait(kind)), None, false),
+                BlockedLane::of(blocked, Some(&wait(kind)), None),
                 Some(lane),
                 "{kind:?}"
             );
             // The typed wait decides, not a date left beside it.
             assert_eq!(
-                BlockedLane::of(blocked, Some(&wait(kind)), Some(NOW), false),
+                BlockedLane::of(blocked, Some(&wait(kind)), Some(NOW)),
                 Some(lane),
                 "{kind:?}"
             );
         }
         assert_eq!(
-            BlockedLane::of(blocked, None, None, false),
+            BlockedLane::of(blocked, None, None),
             Some(BlockedLane::Blocked)
         );
         assert_eq!(
-            BlockedLane::of(blocked, None, Some(NOW), false),
+            BlockedLane::of(blocked, None, Some(NOW)),
             Some(BlockedLane::Scheduled),
             "a date hold with no typed wait"
         );
-        // A Check task waiting for its deployment has no date yet: it is
-        // Blocked by the task it checks. One waiting for its time has the
-        // date wait its deployment wrote (ADR 0222, ADR 0240).
-        assert_eq!(
-            BlockedLane::of(blocked, None, None, true),
-            Some(BlockedLane::Blocked),
-            "a check waiting for its deployment"
-        );
-        assert_eq!(
-            BlockedLane::of(blocked, Some(&wait(TaskWaitKind::Date)), Some(NOW), true),
-            Some(BlockedLane::Scheduled),
-            "a check waiting for its time"
-        );
-        // A wait on someone set on top of a check says who must act.
-        for (kind, lane) in [
-            (TaskWaitKind::OperatorAction, BlockedLane::WaitingOnOthers),
-            (TaskWaitKind::Queen, BlockedLane::WaitingOnOthers),
-            (TaskWaitKind::Decision, BlockedLane::WaitingOnOthers),
-            (TaskWaitKind::Outside, BlockedLane::WaitingOnOthers),
-        ] {
-            assert_eq!(
-                BlockedLane::of(blocked, Some(&wait(kind)), None, true),
-                Some(lane),
-                "a check re-blocked on {kind:?}"
-            );
-        }
         assert_eq!(
             BlockedLane::of(
                 crate::TaskState::Ready,
                 Some(&wait(TaskWaitKind::Date)),
-                Some(NOW),
-                true
+                Some(NOW)
             ),
             None
         );
@@ -1262,8 +1208,6 @@ mod tests {
             }),
             blocked_until: None,
             waits_on: waits_on.to_vec(),
-            check_holds: false,
-            checks: None,
             next_move_owner: NextMoveOwner::Worker,
             assigned_worker_id: None,
             workspace: "/work".into(),
@@ -1474,43 +1418,6 @@ mod tests {
             read_with(&stale, &[]).unwrap().lane,
             BlockedLane::Blocked,
             "every prerequisite finished: the next pass moves it on"
-        );
-        // A Check waiting for its deployment is Blocked by the task it
-        // checks; once the deployment writes its date wait it is Scheduled.
-        let original = crate::TaskId::new();
-        let checked = [(
-            original,
-            lane_step(crate::TaskState::AwaitingRelease, None, None, &[]),
-        )];
-        let check = LaneStep {
-            check_holds: true,
-            checks: Some(original),
-            ..lane_step(Blocked, None, None, &[])
-        };
-        assert_eq!(
-            read_with(&check, &checked),
-            Some(LaneReading {
-                lane: BlockedLane::Blocked,
-                through: Some(LaneThrough {
-                    task_id: original,
-                    title: "None".into(),
-                    returns_at: None,
-                    moved_by: Some(shared_mover()),
-                }),
-            }),
-            "named, with no date of its own while it is not blocked"
-        );
-        let deployed = LaneStep {
-            check_holds: true,
-            checks: Some(original),
-            ..lane_step(Blocked, Some(TaskWaitKind::Date), Some(NOW), &[])
-        };
-        assert_eq!(
-            read_with(&deployed, &checked),
-            Some(LaneReading {
-                lane: BlockedLane::Scheduled,
-                through: None
-            })
         );
         // Two tasks that wait on each other are both Blocked, and reading
         // one looks at the other once, not round the loop.

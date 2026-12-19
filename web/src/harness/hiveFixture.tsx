@@ -1,5 +1,5 @@
 import { demoDecision, demoTasks, demoWorkers } from "./productFixtures";
-import { LARGE_BOARD_SHARED, LARGE_BOARD_SHARERS, largeBoardTasks } from "./largeBoardFixture";
+import { LARGE_BOARD_SHARED, LARGE_BOARD_SHARERS, largeBoardChecks, largeBoardSettled, largeBoardTasks } from "./largeBoardFixture";
 import type { TaskActivityPage } from "../api";
 import type { CoordinationPassSummary } from "../api/coordinationPasses";
 import { fixtureSettingsRestart } from "./SettingsRestartFixture";
@@ -414,6 +414,10 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
         },
         wait_seconds: { min: 3_600, max: 30 * 86_400 },
       };
+    case "/api/v1/tasks/settled":
+      return new URLSearchParams(window.location.search).get("board") === "large" ? largeBoardSettled(now) : [];
+    case "/api/v1/checks":
+      return new URLSearchParams(window.location.search).get("board") === "large" ? largeBoardChecks(now) : [];
     case "/api/v1/tasks":
       if (new URLSearchParams(window.location.search).get("board") === "large") return largeBoardTasks(now);
       if (new URLSearchParams(window.location.search).get("workerLines") === "all") return [...demoTasks, {

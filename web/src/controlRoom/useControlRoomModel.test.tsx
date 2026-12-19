@@ -11,13 +11,14 @@ const populated = {
   workers: [{ id: "worker", name: "Daisy" }],
   workspaces: [{ name: "repo", path: "/repo", kind: "repository", configured_worker_id: "worker" }],
   tasks: [{ id: "task", title: "Do work" }],
+  openChecks: [],
   jiraTaskLinks: [{ task_id: "task", issue_key: "WWD-1" }],
   decisions: [{ id: "decision", title: "Choose" }],
   stewardAssists: { incoming: [], sent: [], outbox: [] },
 } as unknown as ControlRoomSnapshot;
 
 const EVERY_PART: readonly ControlRoomPart[] = [
-  "hiveIdentity", "sessions", "workers", "workspaces", "tasks", "jiraTaskLinks", "decisions", "stewardAssists", "planUsage",
+  "hiveIdentity", "sessions", "workers", "workspaces", "tasks", "openChecks", "jiraTaskLinks", "decisions", "stewardAssists", "planUsage",
 ];
 
 test("replaces and clears the complete control-room snapshot as one ownership boundary", () => {
@@ -174,7 +175,7 @@ test("snapshot reads propagate their owner cancellation to every endpoint", asyn
   try {
     const controller = new AbortController();
     await loadControlRoomSnapshot("operator", controller.signal);
-    expect(fetch).toHaveBeenCalledTimes(9);
+    expect(fetch).toHaveBeenCalledTimes(10);
     for (const [, init] of fetch.mock.calls) expect(init?.signal).toBe(controller.signal);
   } finally { fetch.mockRestore(); }
 });
@@ -197,7 +198,7 @@ test("a worker change reloads the roster, sessions, board and workspaces, and ke
 });
 
 test.each([
-  ["tasks_changed", ["decisions", "hiveIdentity", "jiraTaskLinks", "sessions", "stewardAssists", "tasks", "workers"]],
+  ["tasks_changed", ["decisions", "hiveIdentity", "jiraTaskLinks", "openChecks", "sessions", "stewardAssists", "tasks", "workers"]],
   ["workers_changed", ["hiveIdentity", "planUsage", "sessions", "tasks", "workers", "workspaces"]],
   ["sessions_changed", ["hiveIdentity", "sessions", "tasks", "workers", "workspaces"]],
   ["decisions_changed", ["decisions", "hiveIdentity", "sessions", "tasks", "workers"]],

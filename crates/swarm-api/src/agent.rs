@@ -48,6 +48,7 @@ use swarm_persistence::{
 use tokio::sync::Notify;
 use tower::ServiceExt;
 
+use crate::checks;
 use crate::short_reads::{
     MOST_EVENTS, USUAL_EVENTS, answer_read_now, commits_on_file, full_task, history_events,
     history_messages, left_out, messages_read_now, newest_messages, recorded_commits, roster_entry,
@@ -1291,7 +1292,10 @@ struct AgentMcp {
 /// 84: wording only (ADR 0323). Reading your own answered card in full counts
 /// as its delivery. A session holding the older text learns it from `read_now`
 /// in the reply.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 84;
+/// 85: `swarm_record_check_result` and `swarm_list_checks` (ADR 0324). A check
+/// is no task, so a session holding the older list cannot answer the one it is
+/// given: it is given out again, and its answer is taken from whoever can.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 85;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1311,7 +1315,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 84;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "36e0ac194b2c05d4a7f5f2ab041d3e19e469a93c79b25fc0804a5488e6917dc7";
+    "926a0b953e27d2dcc6cc4e7bccc6223f90cf56b6721e76c414760553ea6c0eaf";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1411,7 +1415,7 @@ pub(super) const QUEEN_JUDGMENT_GUIDANCE: &str = "JUDGMENT AND DELEGATION. Trust
 
 /// What Queen decides without asking, and what she names when she does
 /// (ADR 0257, `docs/specs/queen-scope.md`).
-pub(super) const QUEEN_OWN_DECISIONS_GUIDANCE: &str = "DECIDING ON YOUR OWN. Decide these yourself and name what you relied on. DRAFTS: route a draft when its repository and its outcome are clear. When it needs a product choice nobody has made, file one card with your recommendation and block the draft on it. PRODUCT QUESTIONS: answer a worker's question when an operator decision, a spec or an ADR already settles it, and end the answer with a line that cites it: \"Source: decision <full id>\" or \"Source: <path of the spec or ADR>\". Swarm checks a decision you cite is one the operator resolved. When nothing recorded settles it, file one card with your recommendation; your own view is not a source. CLOSING: abandoning or retiring a task needs one line that says why, and Swarm refuses it without one: \"Carried by: <full task id>\" for a duplicate or superseded task, \"Source: decision <full id>\" when the operator ruled it out, or \"No work: <what shows it>\" when there is nothing to do. A task with commits or a deployment recorded closes as not done only on the operator's decision. Blocked work that turns out done is completed, not abandoned: once its worker's no-deployment claim is recorded and you approve it, or a deployment was recorded on it, move it from Blocked to Completed with a note saying what shows it is done. A Check is never completed so: it closes by its handoff. UNSURE ABOUT A CARD: ask the worker that filed it on the card's task first. Swarm takes \"unsure\" as your reason to hand it on only after that worker has answered; if it never does, the card goes to the operator by itself at your limit.";
+pub(super) const QUEEN_OWN_DECISIONS_GUIDANCE: &str = "DECIDING ON YOUR OWN. Decide these yourself and name what you relied on. DRAFTS: route a draft when its repository and its outcome are clear. When it needs a product choice nobody has made, file one card with your recommendation and block the draft on it. PRODUCT QUESTIONS: answer a worker's question when an operator decision, a spec or an ADR already settles it, and end the answer with a line that cites it: \"Source: decision <full id>\" or \"Source: <path of the spec or ADR>\". Swarm checks a decision you cite is one the operator resolved. When nothing recorded settles it, file one card with your recommendation; your own view is not a source. CLOSING: abandoning or retiring a task needs one line that says why, and Swarm refuses it without one: \"Carried by: <full task id>\" for a duplicate or superseded task, \"Source: decision <full id>\" when the operator ruled it out, or \"No work: <what shows it>\" when there is nothing to do. A task with commits or a deployment recorded closes as not done only on the operator's decision. Blocked work that turns out done is completed, not abandoned: once its worker's no-deployment claim is recorded and you approve it, or a deployment was recorded on it, move it from Blocked to Completed with a note saying what shows it is done. UNSURE ABOUT A CARD: ask the worker that filed it on the card's task first. Swarm takes \"unsure\" as your reason to hand it on only after that worker has answered; if it never does, the card goes to the operator by itself at your limit.";
 
 /// Undoing first, when something Queen granted or released breaks (ADR 0259).
 pub(super) const QUEEN_UNDO_GUIDANCE: &str = "UNDO FIRST. When something you granted or released breaks, have it undone before anyone looks for a better fix. Message the worker that ran it, on its task, with one line: \"Undo now: <what broke, and the undo its change saved>\". Swarm adds how it reports back. Use only an undo the change itself saved, which is the swap back or the values and rows its script wrote down; a new fix, a reversal written by hand or a database restore is not one. If that task has closed, file an urgent one for the same worker and send the line there. The undo's own command still needs its card, and you answer that card before anything else. When you give the go for a production release, ask its worker to check the live site afterwards and to swap back at once if that check fails. The worker answers with a line starting \"Undone:\" or \"Not undone:\"; Swarm then posts the operator a notice and lists it in your daily summary. Ask for neither line when nothing broke. If it was not undone, or the change saved no undo, file the operator one card at once saying what is broken and what you recommend.";
@@ -1489,7 +1493,7 @@ pub(super) const WORKER_RELEASE_GUIDANCE: &str = "RELEASING ON QUEEN'S INSTRUCTI
 /// A worker's paragraph for "Workers read production for their task" (ADR
 /// 0146), given only while the operator has it on. The terminal host gives the
 /// worker's auto mode the matching rule at the same start.
-pub(super) const WORKER_TASK_READS_GUIDANCE: &str = "READING PRODUCTION FOR YOUR TASK. You may read production for your own assigned task without asking. A read only retrieves: an HTTP GET or HEAD, a read-only query (including one posted to an admin SQL endpoint when the request sets read-only mode and the query only selects), a log, metrics or telemetry query, or a cloud CLI show, list or get, against a system your task concerns. Run it yourself; do not file a command request for it. Authenticate through 1Password and never print a secret. Read counts and aggregates: names, email or postal addresses, phone numbers and payment details are not read this way. A script you wrote counts only when every request in it is a read, and you read it through before running it. Anything else is not a read: a write, create, update or delete, any other HTTP POST, PUT, PATCH or DELETE, a migration, a deploy, a setting or permission change, a call that spends money, or personal data. Ask for that one command with a command request, unless a release Queen instructed covers it. If auto mode refuses a read anyway, ask with a command request; never reword it.";
+pub(super) const WORKER_TASK_READS_GUIDANCE: &str = "READING PRODUCTION FOR YOUR TASK. You may read production for your own assigned task without asking, and for a check Swarm gave you to read. A read only retrieves: an HTTP GET or HEAD, a read-only query (including one posted to an admin SQL endpoint when the request sets read-only mode and the query only selects), a log, metrics or telemetry query, or a cloud CLI show, list or get, against a system your task concerns. Run it yourself; do not file a command request for it. Authenticate through 1Password and never print a secret. Read counts and aggregates: names, email or postal addresses, phone numbers and payment details are not read this way. A script you wrote counts only when every request in it is a read, and you read it through before running it. Anything else is not a read: a write, create, update or delete, any other HTTP POST, PUT, PATCH or DELETE, a migration, a deploy, a setting or permission change, a call that spends money, or personal data. Ask for that one command with a command request, unless a release Queen instructed covers it. If auto mode refuses a read anyway, ask with a command request; never reword it.";
 
 /// Queen's half of "Queen grants command cards" (ADR 0158), given only while
 /// the operator has it on. Also put in each review's prompt, because a running
@@ -1707,6 +1711,8 @@ impl ServerHandler for AgentMcp {
             correct_task_record_tool(),
             amend_task_facts_tool(),
             record_task_note_tool(),
+            record_check_result_tool(),
+            list_checks_tool(),
             post_notice_tool(),
             file_order_card_tool(),
             propose_github_review_tool(),
@@ -1795,6 +1801,7 @@ impl AgentMcp {
                 | "swarm_record_review_disposition"
                 | "swarm_record_recovery_assessment"
                 | "swarm_transition_task"
+                | "swarm_record_check_result"
                 | "swarm_reconcile_task_message"
                 | "swarm_grant_command"
                 | "swarm_hand_command_to_operator"
@@ -1866,6 +1873,8 @@ impl AgentMcp {
             "swarm_correct_task_record" => self.correct_task_record(arguments),
             "swarm_amend_task_facts" => self.amend_task_facts(arguments),
             "swarm_record_task_note" => self.record_task_note(arguments),
+            "swarm_record_check_result" => self.record_check_result(arguments),
+            "swarm_list_checks" => self.list_checks(),
             "swarm_post_notice" => self.post_notice(arguments),
             "swarm_file_order_card" => self.file_order_card(arguments),
             "swarm_propose_github_review" => self.propose_github_review(arguments),
@@ -5674,6 +5683,16 @@ time, or read again before calling it current."
         first_page.insert("closed".into(), json!(closed));
         first_page.insert("closed_total".into(), json!(closed_total));
         self.crowded_release_holds(&mut first_page)?;
+        if brief {
+            let open = self.tasks.store().open_checks(None)?;
+            first_page.insert(
+                "checks".into(),
+                checks::counted(&open, crate::unix_timestamp()),
+            );
+        }
+        if let Some(check) = self.check_in_hand()? {
+            first_page.insert("check_for_you".into(), check);
+        }
         structured(Self::listing_page(entries, page, every_page, first_page))
     }
 
@@ -6021,7 +6040,16 @@ a task, hold them on its card with swarm_hold_release_for_card.",
             if let Some(owed) = self.proof_entry_note(tasks) {
                 first_page.insert("handoff_note".into(), json!(owed));
             }
+            if let Some(check) = self.check_in_hand()? {
+                first_page.insert("check_for_you".into(), check);
+            }
             return structured(Self::listing_page(entries, page, every_page, first_page));
+        }
+        if let Some(check) = self.check_in_hand()? {
+            return structured(Self::stamped(json!({
+                "tasks": tasks,
+                "check_for_you": check,
+            })));
         }
         let finished = self.tasks.tasks_this_worker_finished(self.principal)?;
         let Some(latest) = finished.first() else {
@@ -6200,6 +6228,62 @@ a task, hold them on its card with swarm_hold_release_for_card.",
             "recorded": "Appended to this task's history, attributed to you and timestamped. \
                          The task did not move and its state is unchanged.",
         }))
+    }
+
+    /// Records what came of a check, on the finished task it reads (ADR 0324).
+    fn record_check_result(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<checks::CheckResultInput>(arguments)?;
+        let id = checks::check_id(&input.check_id)
+            .ok_or(ApplicationError::MalformedIdentifier("check id"))?;
+        let now = crate::unix_timestamp();
+        let report = input.report(now).map_err(ApplicationError::Refused)?;
+        let check =
+            self.tasks
+                .store()
+                .record_check_result(id, self.principal.worker_id, &report, now)?;
+        self.state.control_room_notify.notify_waiters();
+        structured(without_empty_fields(checks::answered(&check)))
+    }
+
+    /// The checks still to be read: Queen's are the Hive's, a worker's its
+    /// repository's (ADR 0324).
+    fn list_checks(&self) -> Result<CallToolResult, ApplicationError> {
+        let store = self.tasks.store();
+        let now = crate::unix_timestamp();
+        let everything = self.principal.role == WorkerRole::Queen;
+        let open = store.open_checks((!everything).then_some(self.principal.worker_id))?;
+        let names = checks::names(&store.list_worker_profiles()?);
+        let total = open.len();
+        let listed = fit_in_bytes(
+            open.iter()
+                .map(|check| without_empty_fields(checks::listed(check, &names, now)))
+                .collect(),
+            Self::LISTING_PAGE_BYTES,
+        );
+        let left_out = total - listed.len();
+        structured(Self::stamped(without_empty_fields(json!({
+            "counts": checks::counted(&open, now),
+            "checks": listed,
+            "left_out": (left_out > 0).then(|| format!("{left_out} due later than these are not listed.")),
+        }))))
+    }
+
+    /// The check this worker has been given and not answered.
+    fn check_in_hand(&self) -> Result<Option<Value>, ApplicationError> {
+        let store = self.tasks.store();
+        let Some(check) = store.check_in_hand(self.principal.worker_id)? else {
+            return Ok(None);
+        };
+        let mut given = checks::listed(
+            &check,
+            &std::collections::HashMap::new(),
+            crate::unix_timestamp(),
+        );
+        given["next"] = json!(
+            "Swarm gave you this one to read. Answer it with swarm_record_check_result. It is \
+             not a task, and you are given no other work until you do."
+        );
+        Ok(Some(without_empty_fields(given)))
     }
 
     /// Posts a read-later notice for the operator (ADR 0209). Nothing waits
@@ -7782,7 +7866,7 @@ fn request_decision_tool() -> Tool {
 fn list_tasks_tool() -> Tool {
     tool(
         "swarm_list_tasks",
-        "List durable tasks visible to this agent. Queen sees the Hive queue; a worker sees its own open tasks. Your own Active and Ready tasks are in full. Every other open task is in brief (`brief: true`): what it is, who holds it, where it stands and why it waits. Read any task in full with swarm_read_task_history before acting on it. A field that is not there is empty or false. In a brief entry, `wait` says what a blocked task needs, from whom and by when, and `blocked_note` is there only without one; `set_aside` says why a Ready task that had started made way; `prerequisites` are the ones not completed, and `prerequisites_done` counts the others; `amendments` counts corrections you have not read. `shared` names the workers of the repository a task is shared by: no worker holds it, Swarm hands it to the first of them to rest with no Active task and no better-placed Ready task of its own, a worker cannot take it itself, and started work is never shared. `dispatch_state` and `outcome_delivery_state` are there only when they are not `delivered`. Open tasks come a page at a time, in board order: `pages` says how many there are, `open_total` how many open tasks they hold, and `next_page` the page to pass next while there is one. Read every page before saying what the board holds. Page 0 of a whole-board listing names the 20 most recently closed of `closed_total` in `closed`, newest first. `observed_at` is the unix-seconds moment the reply was read: the board moves within minutes, so quote a count with its time or re-read before presenting it as current. A count that disagrees with someone else's is usually two different moments rather than two different boards.",
+        "List durable tasks visible to this agent. Queen sees the Hive queue; a worker sees its own open tasks. Your own Active and Ready tasks are in full. Every other open task is in brief (`brief: true`): what it is, who holds it, where it stands and why it waits. Read any task in full with swarm_read_task_history before acting on it. A field that is not there is empty or false. In a brief entry, `wait` says what a blocked task needs, from whom and by when, and `blocked_note` is there only without one; `set_aside` says why a Ready task that had started made way; `prerequisites` are the ones not completed, and `prerequisites_done` counts the others; `amendments` counts corrections you have not read. `shared` names the workers of the repository a task is shared by: no worker holds it, Swarm hands it to the first of them to rest with no Active task and no better-placed Ready task of its own, a worker cannot take it itself, and started work is never shared. `dispatch_state` and `outcome_delivery_state` are there only when they are not `delivered`. Open tasks come a page at a time, in board order: `pages` says how many there are, `open_total` how many open tasks they hold, and `next_page` the page to pass next while there is one. Read every page before saying what the board holds. Page 0 of a whole-board listing names the 20 most recently closed of `closed_total` in `closed`, newest first, and counts the follow-up checks in `checks`: those are kept with finished tasks, are not open work, and are listed by swarm_list_checks. `check_for_you` is a due check Swarm has given you to read: answer it with swarm_record_check_result. `observed_at` is the unix-seconds moment the reply was read: the board moves within minutes, so quote a count with its time or re-read before presenting it as current. A count that disagrees with someone else's is usually two different moments rather than two different boards.",
         &json!({
             "type": "object",
             "properties": {
@@ -8473,7 +8557,7 @@ fn assign_task_tool() -> Tool {
         "swarm_assign_task",
         "Queen only: assign durable work to the stable worker whose workspace owns the task's repository. The answer leaves out the task's description and blocker note. Sleeping workers are valid: assignment queues a guarded wake, and Queen must observe the live session before moving work to Active. \
          SHARED REPOSITORIES: where two or more workers work in the named worker's repository, assigning untouched work (Draft, Ready or Blocked, never started) without pin_reason shares it with all of them. No worker holds it; Swarm hands it to the first of them to rest with no better-placed work of its own, and the answer says routing=shared and names the repository and its workers. Swarm wakes nobody for Shared work: while none of them is live it stays in your queue until you wake one. \
-         PINS: pin_reason gives untouched work to the named worker alone only where that repository's workers are not all the same kind (provider), for example work that needs Claude in Chrome when a sibling runs another model, or where the task is a Check that needs something only that worker has, such as its signed-in browser; the answer says routing=pinned. Otherwise none lacks what a pin would be for, so the pin is declined and the task is shared anyway (routing=shared with pin_declined). Ready work nobody has started never stays with one worker without a pin or the operator's own choice: Swarm returns it to its repository's shared work, whoever assigned it, and so a task a worker blocked before starting it comes back Ready for any of them. Continuity, who ran similar work, or who knows the code is never a reason to pin: whoever is free takes the next task. ORDER IS NOT A BLOCK: Ready work goes out by what matters, so leave the later task Ready and confirm a due date, who it affects or a priority, or put one first with swarm_promote_task. Block a task with prerequisite_id only when it cannot start without the other; a Shared task can be Blocked and comes back Ready and still shared. Started work goes to the named worker as before (routing=assigned), and so does all work in a repository with one worker. \
+         PINS: pin_reason gives untouched work to the named worker alone only where that repository's workers are not all the same kind (provider), for example work that needs Claude in Chrome when a sibling runs another model; the answer says routing=pinned. Otherwise none lacks what a pin would be for, so the pin is declined and the task is shared anyway (routing=shared with pin_declined). Ready work nobody has started never stays with one worker without a pin or the operator's own choice: Swarm returns it to its repository's shared work, whoever assigned it, and Blocked work nobody has started goes back with its wait, and comes back Ready for any of them. Continuity, who ran similar work, or who knows the code is never a reason to pin: whoever is free takes the next task. ORDER IS NOT A BLOCK: Ready work goes out by what matters, so leave the later task Ready and confirm a due date, who it affects or a priority, or put one first with swarm_promote_task. Block a task with prerequisite_id only when it cannot start without the other; a Shared task can be Blocked and comes back Ready and still shared. Started work goes to the named worker as before (routing=assigned), and so does all work in a repository with one worker. \
          RETURNING HELD WORK: give return_to_shared, saying why, in place of worker_id to take a Ready or Blocked task from the worker that holds it, started or not, and return it to its repository's shared work, for example the Blocked work of a worker about to sleep. Its state and wait stay as they are: a Blocked task comes back Ready when its wait clears and goes to the first free worker. Started work with recorded commits moves only once git in its holder's folder shows them pushed, and whoever takes it is told where. It is refused, saying what to do, for a pin, the operator's own choice of worker, a wait on your answer, or a command card, grant or GO for its holder's session.",
         &json!({
             "type": "object",
@@ -8484,7 +8568,7 @@ fn assign_task_tool() -> Tool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": swarm_persistence::MAX_PIN_REASON_CHARS,
-                    "description": "What the named worker has that its repository's other workers lack. Applied only where they are not all the same kind, or on a Check; recorded in its history and shown on its card."
+                    "description": "What the named worker has that its repository's other workers lack. Applied only where they are not all the same kind; recorded in its history and shown on its card."
                 },
                 "return_to_shared": {
                     "type": "string",
@@ -8825,7 +8909,7 @@ fn transition_task_tool() -> Tool {
     tool(
         "swarm_transition_task",
         DESCRIPTION.get_or_init(|| format!(
-            "Move a task through its explicit lifecycle. Workers may report only Active, Blocked, or Review for their own assignment, and set their Active task aside as Ready. SOMETHING ELSE GOES FIRST: move your Active task to Ready with a note saying what does, such as a granted command, a merge, a reload or work Queen ordered. It stays yours and keeps its place, the board shows the note, and you are briefed on it again by itself; `comes_back` in the answer says when. Never block it for that: nothing holds it. Work that cannot go on is Blocked, and finished work is Review. Queen must wake an assigned sleeping worker and observe its live session before moving Ready or Blocked work to Active. MOVING WORK TO READY ROUTES IT: a Ready task nobody holds is shared where two or more workers work in its repository, or assigned where one does, and the answer's `routing` says which; `unrouted` means it is still yours to route, and its `what_to_do` says how. Include a concise Blocked reason or Review handoff note. TO CHECK LATER THAT A FIX WORKED, add three lines to a Review or Awaiting release handoff: \"Check: <what to read>\", \"After: <n hours, days or weeks> from the <development|production> deployment\" and \"Pass when: <the bar, with a number>\". Swarm files a Check task that comes back that long after that deployment went live, as recorded on this task; when you record it late, give swarm_record_deployment its deployed_at. WHERE OTHER WORKERS SHARE YOUR REPOSITORY, any of them may be given the Check when it is due, so write what to read for somebody who was not here: the query or the page, not \"my script\". When reading it needs something only you have, such as a signed-in browser, add a fourth line, \"Stays with me: <what only you have>\", and it comes back to you alone. A bar that is a count read at one moment, such as \"0 such tasks\", needs no time to run: write \"After: at once from the <development|production> deployment\" and it comes back as soon as that deployment is recorded. A task that closes with no such deployment recorded, such as a data write with no commits, starts its Check then. Hand it in by moving it to Review with \"Read: <what you read, with its numbers>\", \"Pass when: <the bar exactly as filed>\" and \"Result: pass\" or \"Result: fail\"; a fail files a follow-up. A fail can be handed in as soon as the Check has started, without waiting out its window, because a bar that has broken cannot pass. A pass waits for its time, with two exceptions: a Check filed with a time whose bar is a count is handed in early by adding \"After: at once from <its> deployment\"; and the operator may rule it has read enough. Ask them on a card on the Check with swarm_request_decision, then add \"Early: decision <the card's full id>\" once they answer. WHEN YOU SPLIT A TASK'S WORK INTO ITS OWN TASKS, do not block it behind them: file them, then move it to Review with \"Split into: <full task id>, <full task id>\", and it closes with links to them. Each piece carries its own Check line; a task that recorded commits of its own is handed off as usual instead. WHEN BLOCKING ON SOMEONE, name the wait in the note and the task comes back to you by itself: \"Waiting on: operator\" with \"Needs: <what they must do>\" puts it in the operator's Needs you with Done, for something they do, and the rest of your note goes with it, so say there where they go and the steps, with links; a question or a choice is a decision instead, asked with swarm_request_decision, because Done answers nothing; \"Waiting on: Queen\" with \"Needs: <what she must answer>\" and no Recheck puts it in Queen's queue until she answers you on the task, but her GO on a pull request of finished work is not a wait: move the task to Review, and her GO and the merge move it on, unless the task has more to do that cannot move, which you name with \"Still to do: <what is left>\"; \"Waiting on: <who>\", where <who> is someone off the board, with \"Needs: <what must happen>\" and \"Recheck: <UTC time, e.g. 2026-10-20T13:00:00Z>\" brings it back to you at that time to check; \"Blocked until: <UTC time>\" brings it back on that date, but only a date someone else set: add \"Source: decision <id>\" for a resolved operator decision on the task, \"Source: message <id>\" for Queen's or the operator's message on it, or \"Source: task text “<its words naming the date>”\". Never date your own work: work that can go on stays Ready, and finished work that needs watching goes to Review with a Check line. Another worker on the board is never a \"Waiting on:\": link the task it must finish with prerequisite_id. BLOCKING ON A TASK SAYS WHAT IT NEEDS: add a line \"Needs from it: <what that task makes that this one cannot go on without>\". Order is not a need: work that could start stays Ready, and Swarm hands out Ready work by what matters, shared work included. A Needs line that is the operator's move belongs to \"Waiting on: operator\" or a decision, not under another name. Times are one hour to 30 days ahead. Completed requires verification evidence, including release or handoff evidence when shipping was part of done. Awaiting release is for work you have accepted that is finished and merely unshipped — it needs no evidence to enter, and it completes itself when a whole-task deployment is recorded, so send work there rather than holding it in review or closing it on a nothing-to-deploy claim that is really ships-later; it is a resting state and not a trap, and work that turns out unfinished returns through Active. REVIEW WORK MERGED AFTER ITS HANDOFF MOVES ON BY ITSELF: once the remote default branch holds every commit recorded for the task, Swarm moves built code to Awaiting release and completes documentation as nothing to deploy, so record your commits before the merge. A squash that landed after your handoff moves built code on too, once you record the squash commit beside them; squashed documentation and a rebase stay in Review. SHIPPING ONE INCREMENT OF SEVERAL DOES NOT CLOSE IT while some of its code is still to ship: record that with delivers_whole_task=false and the evidence is kept while the task stays where it is. ONCE ITS CODE IS IN PRODUCTION, what is left is named in steps_left on that deployment record: each step becomes its own task and this one completes. So unmet acceptance lines are unfinished work, not an external dependency: never park them as a blocker, which hides real remaining work among genuine waits. Abandoned closes work that was superseded or given up on and asks for no evidence, because nothing shipped and nothing is coming; it is Queen's to set, like Completed, and her note says why on one line: \"Carried by: <full task id>\", \"Source: decision <full id>\" or \"No work: <what shows it>\". Blocked work that turns out done is not given up: Queen completes it from Blocked on the same evidence as reviewed work, and never a Check. THE MOVES THAT EXIST, and every move not listed here is refused with \"task cannot move from X to Y\": {}. Read that as the exits, not only the entries: a state's meaning does not tell you what you can do next, and reading only entry conditions is how a task got parked behind a door somebody then could not find the handle for. Completed and Abandoned are the only genuinely final states. Refusal is about the shape of the move and never about your authority — being told a move does not exist is different from being told it is not yours to make, and the second says so. The answer leaves out the task's description and blocker note; a worker moving its task to Active still gets the description.",
+            "Move a task through its explicit lifecycle. Workers may report only Active, Blocked, or Review for their own assignment, and set their Active task aside as Ready. SOMETHING ELSE GOES FIRST: move your Active task to Ready with a note saying what does, such as a granted command, a merge, a reload or work Queen ordered. It stays yours and keeps its place, the board shows the note, and you are briefed on it again by itself; `comes_back` in the answer says when. Never block it for that: nothing holds it. Work that cannot go on is Blocked, and finished work is Review. Queen must wake an assigned sleeping worker and observe its live session before moving Ready or Blocked work to Active. MOVING WORK TO READY ROUTES IT: a Ready task nobody holds is shared where two or more workers work in its repository, or assigned where one does, and the answer's `routing` says which; `unrouted` means it is still yours to route, and its `what_to_do` says how. Include a concise Blocked reason or Review handoff note. TO CHECK LATER THAT A FIX WORKED, add three lines to a Review or Awaiting release handoff: \"Check: <what to read>\", \"After: <n hours, days or weeks> from the <development|production> deployment\" and \"Pass when: <the bar, with a number>\". Swarm keeps the check with this task, and no other task is filed. That long after the deployment went live, as recorded on this task, Swarm gives it to a free worker of the repository as a short read; when you record the deployment late, give swarm_record_deployment its deployed_at. A pass is a line on this task, and only a fail makes a task. So write what to read for somebody who was not here: the query or the page, not \"my script\". When reading it needs something only you have, such as a signed-in browser, add a fourth line, \"Stays with me: <what only you have>\", and it comes to you alone. A bar that is a count read at one moment, such as \"0 such tasks\", needs no time to run: write \"After: at once from the <development|production> deployment\" and it is due as soon as that deployment is recorded. A task that closes with no such deployment recorded, such as a data write with no commits, starts its check then. Whoever reads it answers with swarm_record_check_result. WHEN YOU SPLIT A TASK'S WORK INTO ITS OWN TASKS, do not block it behind them: file them, then move it to Review with \"Split into: <full task id>, <full task id>\", and it closes with links to them. Each piece carries its own Check line; a task that recorded commits of its own is handed off as usual instead. WHEN BLOCKING ON SOMEONE, name the wait in the note and the task comes back to you by itself: \"Waiting on: operator\" with \"Needs: <what they must do>\" puts it in the operator's Needs you with Done, for something they do, and the rest of your note goes with it, so say there where they go and the steps, with links; a question or a choice is a decision instead, asked with swarm_request_decision, because Done answers nothing; \"Waiting on: Queen\" with \"Needs: <what she must answer>\" and no Recheck puts it in Queen's queue until she answers you on the task, but her GO on a pull request of finished work is not a wait: move the task to Review, and her GO and the merge move it on, unless the task has more to do that cannot move, which you name with \"Still to do: <what is left>\"; \"Waiting on: <who>\", where <who> is someone off the board, with \"Needs: <what must happen>\" and \"Recheck: <UTC time, e.g. 2026-10-20T13:00:00Z>\" brings it back to you at that time to check; \"Blocked until: <UTC time>\" brings it back on that date, but only a date someone else set: add \"Source: decision <id>\" for a resolved operator decision on the task, \"Source: message <id>\" for Queen's or the operator's message on it, or \"Source: task text “<its words naming the date>”\". Never date your own work: work that can go on stays Ready, and finished work that needs watching goes to Review with a Check line. Another worker on the board is never a \"Waiting on:\": link the task it must finish with prerequisite_id. BLOCKING ON A TASK SAYS WHAT IT NEEDS: add a line \"Needs from it: <what that task makes that this one cannot go on without>\". Order is not a need: work that could start stays Ready, and Swarm hands out Ready work by what matters, shared work included. A Needs line that is the operator's move belongs to \"Waiting on: operator\" or a decision, not under another name. Times are one hour to 30 days ahead. Completed requires verification evidence, including release or handoff evidence when shipping was part of done. Awaiting release is for work you have accepted that is finished and merely unshipped — it needs no evidence to enter, and it completes itself when a whole-task deployment is recorded, so send work there rather than holding it in review or closing it on a nothing-to-deploy claim that is really ships-later; it is a resting state and not a trap, and work that turns out unfinished returns through Active. REVIEW WORK MERGED AFTER ITS HANDOFF MOVES ON BY ITSELF: once the remote default branch holds every commit recorded for the task, Swarm moves built code to Awaiting release and completes documentation as nothing to deploy, so record your commits before the merge. A squash that landed after your handoff moves built code on too, once you record the squash commit beside them; squashed documentation and a rebase stay in Review. SHIPPING ONE INCREMENT OF SEVERAL DOES NOT CLOSE IT while some of its code is still to ship: record that with delivers_whole_task=false and the evidence is kept while the task stays where it is. ONCE ITS CODE IS IN PRODUCTION, what is left is named in steps_left on that deployment record: each step becomes its own task and this one completes. So unmet acceptance lines are unfinished work, not an external dependency: never park them as a blocker, which hides real remaining work among genuine waits. Abandoned closes work that was superseded or given up on and asks for no evidence, because nothing shipped and nothing is coming; it is Queen's to set, like Completed, and her note says why on one line: \"Carried by: <full task id>\", \"Source: decision <full id>\" or \"No work: <what shows it>\". Blocked work that turns out done is not given up: Queen completes it from Blocked on the same evidence as reviewed work. THE MOVES THAT EXIST, and every move not listed here is refused with \"task cannot move from X to Y\": {}. Read that as the exits, not only the entries: a state's meaning does not tell you what you can do next, and reading only entry conditions is how a task got parked behind a door somebody then could not find the handle for. Completed and Abandoned are the only genuinely final states. Refusal is about the shape of the move and never about your authority — being told a move does not exist is different from being told it is not yours to make, and the second says so. The answer leaves out the task's description and blocker note; a worker moving its task to Active still gets the description.",
             lifecycle_moves(),
         )).as_str(),
         &json!({
@@ -8999,6 +9083,54 @@ fn record_task_note_tool() -> Tool {
             "additionalProperties": false
         }),
         false,
+    )
+}
+
+fn record_check_result_tool() -> Tool {
+    tool(
+        "swarm_record_check_result",
+        "Answer a follow-up check: the short read that shows finished work did what it was for. A check is kept with the task it reads and is not a task. Swarm gives a due one to a free worker in a message with its check_id, and swarm_list_checks has the rest. Read what it names, then answer once. `pass` and `fail` need what you read, with its numbers, and the bar quoted exactly as written, so a miss cannot be reworded as a pass. A pass is one line on the finished task. A fail files one task, with what you read, for the repository's workers: do not fix it here. `later` is for one that cannot be read yet and comes back after again_in_hours, with why in read. `needs_work` is for one that takes more than a read, such as a script, a sign-in or somebody's answer: it becomes one task, and read says what it needs. `dropped` is Queen's, when nothing is left to read. Before a check is due only a fail is taken, with two exceptions: a pass whose bar is a count read at one moment, with early \"at once\"; and a pass the operator ruled on a card on the checked task, with early \"decision <the card's full id>\".",
+        &json!({
+            "type": "object",
+            "properties": {
+                "check_id": { "type": "string", "format": "uuid" },
+                "result": { "enum": ["pass", "fail", "later", "needs_work", "dropped"] },
+                "read": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": swarm_domain::MAX_CHECK_READING_CHARS,
+                    "description": "What you read and where, with its numbers; or why it was not read and what it needs."
+                },
+                "pass_when": {
+                    "type": "string",
+                    "maxLength": swarm_domain::MAX_CHECK_TEXT_CHARS,
+                    "description": "The bar, exactly as the check has it. Needed for a pass or a fail."
+                },
+                "early": {
+                    "type": "string",
+                    "maxLength": 80,
+                    "description": "Only for a pass before the check is due: \"at once\", or \"decision <full id>\"."
+                },
+                "again_in_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 720,
+                    "description": "Only for `later`: how many hours from now it can be read."
+                }
+            },
+            "required": ["check_id", "result", "read"],
+            "additionalProperties": false
+        }),
+        false,
+    )
+}
+
+fn list_checks_tool() -> Tool {
+    tool(
+        "swarm_list_checks",
+        "List the follow-up checks still to be read, soonest due first: a worker's are those of its repository, Queen's are the whole Hive's. Each names what to read, its bar, the finished task it is kept with, when it is due, and who has been given it. Swarm gives a due check to a free worker by itself, so nothing here needs routing, and none of these counts as open work. `only_for` names the one worker that can read it. A check that has been answered is on its task, in swarm_read_task_history.",
+        &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        true,
     )
 }
 
@@ -9316,7 +9448,7 @@ fn record_deployment_tool() -> Tool {
                 "reference": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Anything a third party could use to confirm this is running. Nothing about the shape is required — a bare commit or a bare URL is accepted — but the more checkable the better. Example: \"budgetbug e99140c (PR #66 squash-merge), deploy run 32667983788 — /api/health returns sha e99140c matching origin/main, read 2026-08-23T21:49Z\"." },
                 "steps_left": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 2000 }, "description": "What is still owed once the task's own work is in production, one text for each step. Its first line becomes a task's title: say what to do, then what shows it is done. It is filed Ready in this task's repository. A step somebody else must do adds lines and waits on them: \"Waiting on: <who>\", \"Needs: <what must happen>\" and, for anyone but the operator, \"Recheck: <UTC time>\". A step another task already carries is that task's full id, alone. Put steps the same person does together in one. With steps_left the record completes this task, so leave delivers_whole_task out. Not for code that has not shipped." },
                 "delivers_whole_task": { "type": "boolean", "description": "Whether this shipped the whole task. Defaults to true. Set it false when part of the code shipped and the rest has not — a real and common state that had no way to be said, so a true deployment for one half closed the whole ticket. False records the deployment as evidence and leaves the task where it is; the acceptance lines you have not met stay owed, and you should name them in your handoff." },
-                "deployed_at": { "type": "string", "maxLength": 64, "description": "When the change went live, as a UTC time such as 2026-12-06T23:00:31Z. Leave it out when it went live just now. GIVE IT WHENEVER YOU RECORD AFTER THE FACT: a Check task's clock counts from it, so a deployment recorded a day late without it holds its Check a day too long. Recording again with an earlier time moves a running Check's clock back to it, never forward. A time still to come is refused." }
+                "deployed_at": { "type": "string", "maxLength": 64, "description": "When the change went live, as a UTC time such as 2026-12-06T23:00:31Z. Leave it out when it went live just now. GIVE IT WHENEVER YOU RECORD AFTER THE FACT: the clock of this task's check counts from it, so a deployment recorded a day late without it holds the check a day too long. Recording again with an earlier time moves a running clock back to it, never forward. A time still to come is refused." }
             },
             "required": ["task_id", "environment", "reference"],
             "additionalProperties": false
@@ -17174,6 +17306,9 @@ prefix"
                 // worker work by definition: the worker is the one whose
                 // prediction is worth timestamping before the outcome exists.
                 "swarm_record_task_note",
+                // ADR 0324: a check is read by whichever worker is free.
+                "swarm_record_check_result",
+                "swarm_list_checks",
                 // ADR 0209: a notice for the operator to read, with nothing waiting on it.
                 "swarm_post_notice",
                 // ADR 0247: the card that records an order the operator gave
@@ -19539,6 +19674,83 @@ prefix"
                     .unwrap()
                     .to_owned()
             })
+        }
+    }
+
+    /// A handoff's Check line files nothing, its check is read by whoever
+    /// Swarm gives it to, and what came of it is written on the finished task:
+    /// a pass is all there is, and a fail files one task (ADR 0324).
+    #[tokio::test]
+    async fn a_check_is_given_out_answered_and_only_a_fail_files_a_task() {
+        let bar = "fewer than 5 an hour";
+        for (result, read, filed) in [
+            ("pass", "2 an hour over 24 hours", 0),
+            ("fail", "9 in the 14:00 hour", 1),
+        ] {
+            let hive = proof_board(false);
+            hive.store
+                .set_worker_repository(hive.worker, Some("/workspace/petal/.git"))
+                .unwrap();
+            let task = hive.active_task("Stop the refusal storm");
+            let note = format!(
+                "Merged.\nCheck: the refusal count in the API log\nAfter: 24 hours from the \
+                 production deployment\nPass when: {bar}"
+            );
+            assert_eq!(hive.refused(task, "review", &note).await, None);
+            hive.store
+                .transition_task(task, TaskState::AwaitingRelease)
+                .unwrap();
+            let now = crate::unix_timestamp();
+            hive.store
+                .record_task_deployment(task, "production", "v1.2.3", now - 25 * 3600)
+                .unwrap();
+            assert_eq!(hive.store.list_tasks().unwrap().len(), 1, "nothing filed");
+
+            let session = hive
+                .store
+                .get_worker_profile(hive.worker)
+                .unwrap()
+                .active_session_id
+                .unwrap();
+            hive.store
+                .settle_shared_work(now, &std::collections::HashSet::from([session]))
+                .unwrap();
+            let listed = hive.call("swarm_list_tasks", json!({})).await;
+            let given = listed["result"]["structuredContent"]["check_for_you"].clone();
+            assert_eq!(given["pass_when"], bar, "{listed}");
+            assert_eq!(given["checks_task_id"], task.to_string());
+            let checks = hive.call("swarm_list_checks", json!({})).await;
+            let checks = &checks["result"]["structuredContent"];
+            assert_eq!(checks["counts"], json!({ "open": 1, "due": 1 }));
+            assert_eq!(checks["checks"][0]["check_id"], given["check_id"]);
+            assert_eq!(checks["checks"][0]["stands"], "due");
+
+            let answer = json!({
+                "check_id": given["check_id"],
+                "result": result,
+                "read": read,
+                "pass_when": "about five",
+            });
+            let refused = hive.call("swarm_record_check_result", answer.clone()).await;
+            assert!(
+                refused["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(bar),
+                "{refused}"
+            );
+            let mut quoted = answer;
+            quoted["pass_when"] = json!(bar);
+            let answered = hive.call("swarm_record_check_result", quoted).await;
+            let answered = &answered["result"]["structuredContent"];
+            assert_eq!(answered["result"], result, "{answered}");
+            assert_eq!(hive.store.list_tasks().unwrap().len(), 1 + filed);
+            assert_eq!(answered["follow_up_task_id"].is_string(), filed == 1);
+            let finished = hive.store.get_task(task).unwrap();
+            assert_eq!(finished.state, TaskState::Completed);
+            assert_eq!(finished.checks[0].reading.as_deref(), Some(read));
+            let listed = hive.call("swarm_list_tasks", json!({})).await;
+            assert!(listed["result"]["structuredContent"]["check_for_you"].is_null());
         }
     }
 

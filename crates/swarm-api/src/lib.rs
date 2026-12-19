@@ -44,6 +44,7 @@ pub use diagnostic_log::{DiagnosticLog, diagnostic_layer};
 pub use federation_events::{MemberEventBackoff, poll_member_events};
 pub use idle_engine_update::PACKAGE_LIFECYCLE_LOCK;
 mod check_gate_routes;
+mod checks;
 mod ci_checks;
 mod command_runs;
 mod deployment_hooks;
@@ -182,7 +183,7 @@ use swarm_domain::{
 #[cfg(test)]
 use swarm_persistence::PushSubscriptionInput;
 use swarm_persistence::{
-    BackgroundWorkReading, CoordinatorStatus, DecisionDeliveryFailure,
+    BackgroundWorkReading, CheckMove, CoordinatorStatus, DecisionDeliveryFailure,
     FederationHandoffIntentPhase, FederationJiraClaimPhase, GithubReviewSubmissionRefusal,
     JiraIssueSnapshot, JiraProjectBindingInput, JiraTransitionFailure, QueenAutomationFailure,
     TaskDispatchFailure, TaskOutcomeFailure, TaskStore, TaskStoreError,
@@ -3691,15 +3692,25 @@ impl AppState {
             .collect()
     }
 
-    async fn deliver_task_briefs(&self, store: &TaskStore, client: &HostClient) {
-        // Shared work is handed over first, so this pass's claim briefs it like
-        // any assigned task (ADR 0198).
+    /// Hands over shared work and gives out due checks (ADR 0198, ADR 0324).
+    async fn hand_out_shared_work(&self, store: &TaskStore) {
         match store.settle_shared_work(unix_timestamp(), &self.resting_sessions().await) {
             Ok(pass)
                 if !pass.handed_over.is_empty()
                     || !pass.returned.is_empty()
-                    || !pass.routed.is_empty() =>
+                    || !pass.routed.is_empty()
+                    || !pass.checks.is_empty() =>
             {
+                for moved in &pass.checks {
+                    match moved {
+                        CheckMove::Given(check, worker) => {
+                            tracing::info!(%check, %worker, "due check given to a worker");
+                        }
+                        CheckMove::Filed(task) => {
+                            tracing::info!(%task, "due check became a task");
+                        }
+                    }
+                }
                 tracing::info!(
                     handed_over = pass.handed_over.len(),
                     returned = pass.returned.len(),
@@ -3711,6 +3722,12 @@ impl AppState {
             Ok(_) => {}
             Err(error) => tracing::warn!(message = %error, "shared work could not be settled"),
         }
+    }
+
+    async fn deliver_task_briefs(&self, store: &TaskStore, client: &HostClient) {
+        // First, so this pass's claim briefs what is handed over like any
+        // assigned task.
+        self.hand_out_shared_work(store).await;
         let deliveries =
             match store.claim_task_dispatches(unix_timestamp(), &self.mid_turn_sessions().await) {
                 Ok(deliveries) => deliveries,
@@ -5994,6 +6011,7 @@ fn api_router(state: AppState) -> Router {
             "/api/v1/tasks",
             get(tasks::list_tasks).post(tasks::create_task),
         )
+        .route("/api/v1/checks", get(checks::list_open_checks))
         .route("/api/v1/decisions", get(decisions::list_decisions))
         .route(
             "/api/v1/decisions/{decision_id}/clarifications/reconciliation",
@@ -12584,7 +12602,7 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "start_date_not_reached",
             error.to_string(),
         ),
-        // A Check line or a Check task's result written wrongly or too early
+        // A Check line or a check's answer, written wrongly or too early
         // (ADR 0222). The message carries the form that works.
         TaskStoreError::InvalidCheck(_) => {
             ApiError::new(StatusCode::BAD_REQUEST, "invalid_check", error.to_string())

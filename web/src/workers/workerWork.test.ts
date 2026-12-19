@@ -240,6 +240,6 @@ test("a sharing worker's own Ready work says why it is its own", () => {
 
   const sharing = workerWork(tasks, true);
   expect(sharing.summary).toBe("1 waiting · 1 ready");
-  expect(sharing.detail).toBe("Open work: 1 waiting · 1 ready. 1 waiting: 1 on a person. 1 ready kept for this worker: started and set aside, given to it by you, or a Check only it can do. The rest of its repository's Ready work is on the Shared line.");
+  expect(sharing.detail).toBe("Open work: 1 waiting · 1 ready. 1 waiting: 1 on a person. 1 ready kept for this worker: started and set aside, or given to it by you. The rest of its repository's Ready work is on the Shared line.");
   expect(workerWork(tasks).detail).toBe("Open work: 1 waiting · 1 ready. 1 waiting: 1 on a person.");
 });

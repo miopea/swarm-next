@@ -147,6 +147,8 @@ mod parked_work;
 pub use parked_answers::{
     KEEP_PARKED_WORK_ACTION, LeftParked, PARKED_WORK_QUESTION_TITLE, RELEASE_PARKED_WORK_ACTION,
 };
+mod check_hand_outs;
+mod check_results;
 mod queen_go_commands;
 mod ready_routing;
 mod shared_tasks;
@@ -155,6 +157,7 @@ mod spare_workers;
 mod steps_left;
 mod task_block;
 mod task_checks;
+pub use check_hand_outs::CheckMove;
 mod task_decision_links;
 mod task_prerequisites;
 mod task_read_links;
@@ -680,8 +683,8 @@ const PERMISSION_PROMPT_HISTORY_SCHEMA_MARKER: i64 = 247;
 /// Three unanswered Rechecks on one wait off the board come to the operator
 /// (ADR 0221).
 const SILENT_RECHECKS_SCHEMA_MARKER: i64 = 248;
-/// A handoff's Check line files a Check task, whose clock starts at the
-/// deployment it names (ADR 0222).
+/// A handoff's Check line filed a Check task, whose clock started at the
+/// deployment it names (ADR 0222). Checks have their own table since 278.
 const TASK_CHECKS_SCHEMA_MARKER: i64 = 249;
 /// A handoff's Split line links a task to the tasks its work was split into
 /// (ADR 0227).
@@ -749,7 +752,9 @@ const DEPLOYMENT_HOOKS_SCHEMA_MARKER: i64 = 276;
 /// What a person checks on a task, and hook runs for work that built nothing
 /// (ADR 0322).
 const PROOF_ENTRIES_SCHEMA_MARKER: i64 = 277;
-const CURRENT_SCHEMA_VERSION: i64 = PROOF_ENTRIES_SCHEMA_MARKER;
+/// Checks kept with the work they read, and who has been given one (ADR 0324).
+const KEPT_CHECKS_SCHEMA_MARKER: i64 = 278;
+const CURRENT_SCHEMA_VERSION: i64 = KEPT_CHECKS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1069,8 +1074,8 @@ pub enum TaskStoreError {
     /// by an agent (ADR 0286). The message carries the hold that fits.
     #[error("{0}")]
     NotYetStartable(String),
-    /// A handoff's Check line, or a Check task's result, written wrongly or
-    /// too early (ADR 0222).
+    /// A handoff's Check line, or a check's answer, written wrongly or too
+    /// early (ADR 0222, ADR 0324).
     #[error("{0}")]
     InvalidCheck(String),
     /// A handoff's Split line written wrongly, or naming a task that cannot
@@ -2896,12 +2901,7 @@ impl TaskStore {
                     FROM task_prerequisites p LEFT JOIN tasks prerequisite ON prerequisite.id = p.prerequisite_id
                     WHERE p.task_id = t.id),
                    CASE WHEN t.state = 'blocked' THEN t.blocked_until END,
-                   -- A Check task is held until its time comes, with or
-                   -- without a date yet, and no longer (ADR 0222).
-                   coalesce(t.state = 'blocked' AND (t.blocked_until > unixepoch()
-                       OR ",
-                crate::task_checks::check_holds!("t", "unixepoch()"),
-                "), 0),
+                   coalesce(t.state = 'blocked' AND t.blocked_until > unixepoch(), 0),
                    (SELECT json_group_array(json_object(
                        'decision_id', dr.id, 'clarification_id', c.id,
                        'requesting_worker_id', dr.requesting_worker_id,
@@ -2938,19 +2938,13 @@ impl TaskStore {
                    -- same reason.
                    CASE WHEN NOT ", crate::shared_tasks::shared_work_for_queen!("t", "unixepoch()"), "
                         THEN t.shared_repository END,
-                   -- What a Check task checks and where it stands (ADR 0222).
-                   -- Index 32, appended last for the same reason.
-                   (SELECT json_object(
-                       'checks_task_id', c.checks_task_id, 'checks_task_title', checked.title,
-                       'what', c.what, 'after_seconds', c.after_seconds,
-                       'environment', c.environment, 'pass_when', c.pass_when,
-                       'started_at', c.started_at, 'due_at', c.due_at, 'result', c.result,
-                       'follow_up_task_id', c.follow_up_task_id,
-                       'holding', json(CASE WHEN ",
-                crate::task_checks::check_holds!("t", "unixepoch()"),
-                " THEN 'true' ELSE 'false' END))
-                    FROM task_checks c JOIN tasks checked ON checked.id = c.checks_task_id
-                    WHERE c.task_id = t.id),
+                   -- The checks kept with it, and where each stands (ADR 0222,
+                   -- ADR 0324). Index 32, appended last for the same reason.
+                   (SELECT json_group_array(json(one.kept)) FROM (
+                       SELECT ",
+                crate::task_checks::kept_check_json!(),
+                " AS kept FROM kept_checks c
+                       WHERE c.checks_task_id = t.id ORDER BY c.filed_at, c.id) one),
                    -- The tasks its work was split into (ADR 0227). Index 33,
                    -- appended last for the same reason.
                    (SELECT json_group_array(json_object(
@@ -3922,24 +3916,12 @@ impl TaskStore {
             None
         };
         let current = reportable_task_state(transaction, id, reporting_session_id)?;
-        // A handoff's Check line files a Check task, and a Check task's own
-        // handoff closes it on its result (ADR 0222). Both are read before
-        // anything is written, so one written wrongly refuses the whole move.
-        let carried = task_checks::carried_check(transaction, id)?;
-        let mut checks = task_checks::read_handoff(target, note, carried.as_ref(), now)?;
-        // An early pass rests on the operator's answer on a card on the Check
-        // (ADR 0235), confirmed before anything is written as well.
-        task_checks::confirm_early_pass(transaction, id, &mut checks)?;
+        // A handoff's Check line is kept with its task (ADR 0324), and read
+        // before anything is written, so one written wrongly refuses the move.
+        let check = task_checks::read_handoff(target, note)?;
         // A Split line closes an umbrella with links to its pieces (ADR 0227),
         // read before anything is written for the same reason.
-        let split = task_splits::read_handoff(
-            transaction,
-            id,
-            target,
-            note,
-            checks.line.is_some(),
-            carried.is_some(),
-        )?;
+        let split = task_splits::read_handoff(transaction, id, target, note, check.is_some())?;
         // What a person checks once the work is live (ADR 0322), read before
         // anything is written for the same reason.
         let look = proof_entries::read_handoff(target, note);
@@ -3958,13 +3940,7 @@ impl TaskStore {
         };
         // A worker's date hold says who set the date (ADR 0223).
         if target == TaskState::Blocked {
-            date_sources::ensure_date_source(
-                transaction,
-                id,
-                note,
-                actor,
-                carried.as_ref().is_some_and(|check| check.holds(now)),
-            )?;
+            date_sources::ensure_date_source(transaction, id, note, actor)?;
         }
         // What automatic settlement waits for (ADR 0066, ADR 0150), checked
         // again here because the sweep selected this task earlier.
@@ -4028,20 +4004,12 @@ impl TaskStore {
             });
         }
         // BLOCKED WORK THAT TURNS OUT DONE COMPLETES ON ITS EVIDENCE (ADR 0311),
-        // asked here so no path completes it by assertion. Never a Check: its
-        // own handoff is what records how it came out.
-        if current == TaskState::Blocked && target == TaskState::Completed {
-            if carried.is_some() {
-                return Err(TaskStoreError::InvalidCheck(
-                    "A Check closes through its handoff, never from Blocked: once it is due, \
-                     its worker moves it to Review with \"Read:\", \"Pass when:\" and \
-                     \"Result:\" (ADR 0311). One that will not be read is abandoned."
-                        .to_owned(),
-                ));
-            }
-            if !task_outcomes::evidence_on(transaction, id)?.closes_a_task() {
-                return Err(TaskStoreError::BlockedWorkUnevidenced);
-            }
+        // asked here so no path completes it by assertion.
+        if current == TaskState::Blocked
+            && target == TaskState::Completed
+            && !task_outcomes::evidence_on(transaction, id)?.closes_a_task()
+        {
+            return Err(TaskStoreError::BlockedWorkUnevidenced);
         }
         // A draft blocks only behind work that can still finish, and waits as
         // Blocked rather than Ready while it does (ADR 0152).
@@ -4218,14 +4186,11 @@ impl TaskStore {
         if target == TaskState::Blocked {
             task_waits::record_note_wait(transaction, id, activity_sequence, wait.as_ref(), actor)?;
         }
-        if let Some(request) = &checks.line {
-            task_checks::file(transaction, id, request)?;
+        if let Some(request) = &check {
+            task_checks::keep(transaction, id, request)?;
         }
         if matches!(target, TaskState::Completed | TaskState::Abandoned) {
             task_checks::settle_closed(transaction, id, target, now)?;
-        }
-        if let Some(result) = checks.result {
-            task_checks::record_result(transaction, id, result, note, checks.early.as_ref())?;
         }
         if let Some(pieces) = &split {
             task_splits::record(transaction, id, pieces)?;
@@ -6049,6 +6014,11 @@ fn migrate_daily_notice_schema_steps(
         // Empty: entries are read from the handoffs made after this step. The
         // runs already made keep their deployments.
         crate::proof_entries::migrate_proof_entries(transaction, PROOF_ENTRIES_SCHEMA_MARKER)?;
+    }
+    if schema_version < KEPT_CHECKS_SCHEMA_MARKER {
+        // Moves every Check task's check to the task it reads, and closes the
+        // open ones' tasks.
+        crate::task_checks::migrate_kept_checks(transaction, KEPT_CHECKS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -8340,11 +8310,8 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
                 Box::new(error),
             )
         })?;
-    // Index 32: what a Check task checks (ADR 0222).
-    let check: Option<swarm_domain::TaskCheck> = row
-        .get::<_, Option<String>>(32)?
-        .map(|json| serde_json::from_str(&json))
-        .transpose()
+    // Index 32: the checks kept with it (ADR 0324).
+    let checks: Vec<swarm_domain::TaskCheck> = serde_json::from_str(&row.get::<_, String>(32)?)
         .map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
                 32,
@@ -8500,12 +8467,11 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
             TaskState::from_str(&state).unwrap_or(TaskState::Draft),
             wait.as_ref(),
             row.get(25)?,
-            check.as_ref().is_some_and(|check| check.holding),
         ),
         // Read from the wait alone here. A listing adds the prerequisites,
         // which make it Blocked by the task they name (ADR 0240).
         lane_through: None,
-        check,
+        checks,
         split_into,
         // Index 35 (ADR 0262).
         ready_order: row
@@ -13192,6 +13158,14 @@ mod tests {
                        );",
             probe_sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'task_proof_entries')",
+        },
+        // Checks kept with the work they read (ADR 0324): two tables.
+        SchemaStep {
+            table: "kept_checks",
+            artifact: "",
+            undo_sql: "DROP TABLE check_hand_outs; DROP TABLE kept_checks;",
+            probe_sql: "SELECT (SELECT count(*) FROM sqlite_master WHERE type = 'table'
+                AND name IN ('kept_checks', 'check_hand_outs')) = 2",
         },
     ];
 

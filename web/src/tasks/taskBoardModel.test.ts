@@ -283,7 +283,7 @@ test("a part of the open work narrows every tab, and opens the one that holds mo
   const parked = ["parked-1", "parked-2"].map((id, index) => ({ ...tasks[1], id, state: "awaiting_release", position: 5 + index }) as Task);
   const all = [...tasks, review, ...parked];
   const everything = buildTaskBoardView(all, [jiraLink], [worker], baseQuery);
-  expect(everything.partCounts).toEqual({ can_start: 1, in_progress: 0, waiting: 1, check_later: 0, built: 3, draft: 1 });
+  expect(everything.partCounts).toEqual({ can_start: 1, in_progress: 0, waiting: 1, built: 3, draft: 1 });
   expect(Object.values(everything.partCounts).reduce((sum, count) => sum + count, 0)).toBe(everything.allOpenCount);
   expect(everything.partTab("built")).toBe("awaiting_release");
   expect(everything.partTab("can_start")).toBe("ready");
@@ -295,7 +295,7 @@ test("a part of the open work narrows every tab, and opens the one that holds mo
   // The line still says how much each part holds, or choosing one would empty the rest.
   expect(built.partCounts).toEqual(everything.partCounts);
   // The other filters do narrow it: one worker's work is not the board's.
-  expect(buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, worker: "unassigned" }).partCounts).toEqual({ can_start: 0, in_progress: 0, waiting: 0, check_later: 0, built: 0, draft: 1 });
+  expect(buildTaskBoardView(all, [jiraLink], [worker], { ...baseQuery, worker: "unassigned" }).partCounts).toEqual({ can_start: 0, in_progress: 0, waiting: 0, built: 0, draft: 1 });
 });
 
 test("reordering one tab leaves every other task where it stood in the queue", () => {

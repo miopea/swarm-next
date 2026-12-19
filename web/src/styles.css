@@ -1406,7 +1406,20 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
 .open-work-line button { min-height: 30px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
 .open-work-line button > span { color: var(--text); font-weight: 700; }
 .open-work-line button:hover { border-color: var(--line-strong); color: var(--text); }
-.open-work-line button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+/* Checks of finished work are no part of the total, so they stand apart. */
+.open-work-line .open-work-checks { margin-left: auto; border-style: dashed; }
+.open-work-line button[aria-pressed="true"], .open-work-line button[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.open-checks { margin-bottom: 12px; padding: 10px 13px; border: 1px dashed var(--line); border-radius: var(--radius); font-size: .8rem; }
+.open-checks p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.open-checks ul { display: grid; gap: 10px; max-height: 320px; margin: 10px 0 0; padding: 0; overflow-y: auto; list-style: none; }
+.open-checks li > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
+.open-checks li > div > span { color: var(--muted); font-size: .74rem; }
+.open-checks li button { min-width: 0; min-height: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-weight: 650; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.open-checks li button:hover { text-decoration: underline; }
+@media (max-width: 640px) {
+  .open-checks li button { min-height: 44px; }
+  .open-work-line .open-work-checks { margin-left: 0; }
+}
 .task-tab { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 5px 7px 5px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); font-size: .8rem; font-weight: 650; cursor: pointer; }
 .task-tab:hover { border-color: var(--line-strong); color: var(--text); }
 .task-tab[aria-selected="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }

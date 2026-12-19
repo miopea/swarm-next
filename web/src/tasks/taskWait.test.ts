@@ -6,38 +6,6 @@ import { cardWaitLabel, comesBackByItself, laneOf, moverName, returnsAt, waitLab
 const outside: TaskWait = { kind: "outside", needs: "The build approved.", party: "App Review", resume_at: 1_790_000_000, done_at: null, cleared: false };
 
 describe("wait labels", () => {
-  it("says a Check task is Blocked by its original until the deployment, then when it is due (ADR 0222, ADR 0240)", () => {
-    const check = {
-      checks_task_id: "storm",
-      checks_task_title: "Stop the refusal storm",
-      what: "the refusal count",
-      after_seconds: 86_400,
-      environment: "production",
-      pass_when: "fewer than 5 an hour",
-      holding: true,
-    };
-    const waiting = { state: "blocked", lane: "blocked", wait: null, blocked_until: null, prerequisites: [], check } as unknown as Task;
-    expect(cardWaitLabel(waiting)).toBe("Blocked by “Stop the refusal storm” until its production deployment");
-    expect(waitLine(waiting)).toBe("Blocked by “Stop the refusal storm” until its production deployment");
-    expect(comesBackByItself(waiting)).toBe(false);
-
-    const started = { ...check, started_at: 1_789_913_600, due_at: 1_790_000_000 };
-    const due = { ...waiting, lane: "scheduled", blocked_until: 1_790_000_000, check: started } as Task;
-    expect(comesBackByItself(due)).toBe(true);
-    expect(cardWaitLabel(due)).toMatch(/^Check due /);
-    expect(waitLine(due)).toMatch(/^Check due /);
-
-    // A closed check, or one whose time has come, is an ordinary task again.
-    const closed = { ...due, check: { ...started, result: "pass", holding: false } } as Task;
-    expect(cardWaitLabel(closed)).toMatch(/^A date, back /);
-    const comeDue = { ...due, check: { ...started, holding: false } } as Task;
-    expect(waitLine(comeDue)).toMatch(/^Back /);
-
-    // A wait on the operator set on top of a check is theirs.
-    const reblocked = { ...due, lane: "waiting_on_others", blocked_until: null, wait: { kind: "operator_action", needs: "Turn the export back on.", party: null, resume_at: null, done_at: null, cleared: false } } as Task;
-    expect(waitLine(reblocked)).toBe("Waiting on you");
-  });
-
   it("drops a needs line's full stop before the time it comes back", () => {
     expect(waitLabel(outside)).toMatch(/^App Review: The build approved, back /);
     expect(waitLabel({ ...outside, resume_at: null })).toBe("App Review: The build approved.");

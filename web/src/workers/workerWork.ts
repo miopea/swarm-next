@@ -114,8 +114,8 @@ function waitBreakdown(tasks: readonly Task[]): string {
 
 /**
  * `sharesRepository`: the worker's Ready work is then only what stays with
- * it (a task it started and set aside, one the operator gave it, or a Check
- * only it can do), and its hover says so.
+ * it (a task it started and set aside, or one the operator gave it), and its
+ * hover says so.
  */
 export function workerWork(tasks: Task[], sharesRepository = false): WorkerWork {
   const open = tasks
@@ -156,7 +156,7 @@ export function workerWork(tasks: Task[], sharesRepository = false): WorkerWork 
     `Open work: ${summary}.`,
     blocked.length ? `${blocked.length} waiting: ${waitBreakdown(blocked)}.` : undefined,
     sharesRepository && ready
-      ? `${ready} ready kept for this worker: started and set aside, given to it by you, or a Check only it can do. The rest of its repository's Ready work is on the Shared line.`
+      ? `${ready} ready kept for this worker: started and set aside, or given to it by you. The rest of its repository's Ready work is on the Shared line.`
       : undefined,
   ].filter(Boolean).join(" ");
 

@@ -145,22 +145,30 @@ export type TaskImportance = {
 export type TaskLane = "blocked" | "scheduled" | "waiting_on_others";
 
 /**
- * What a Check task checks, filed from a handoff's Check line (ADR 0222). Its
- * clock starts at the deployment it names; `due_at` is absent until then.
+ * A follow-up check, kept with the finished task whose work it reads (ADR
+ * 0222, ADR 0324). Its clock starts at the deployment it names; `due_at` is
+ * absent until then.
  */
 export type TaskCheck = {
+  id: string;
   checks_task_id: string;
   checks_task_title: string;
   what: string;
   after_seconds: number;
   environment: "development" | "production";
   pass_when: string;
+  /** The one worker that can read it, when only one can. */
+  stays_with?: string | null;
   started_at?: number | null;
   due_at?: number | null;
-  result?: "pass" | "fail" | null;
+  /** The worker Swarm has given it to, until it answers. */
+  with_worker?: string | null;
+  /** "task" took more than a read and became one; "dropped" was not read. */
+  result?: "pass" | "fail" | "task" | "dropped" | null;
+  /** What was read, or what was last said of one that comes back. */
+  reading?: string | null;
+  closed_at?: number | null;
   follow_up_task_id?: string | null;
-  /** Whether it still holds its task as the server read it: no result, and its time not yet come (ADR 0222). */
-  holding: boolean;
 };
 
 /** A task a task's work was split into, as the board links it (ADR 0227). */
@@ -235,8 +243,8 @@ export type Task = {
    * merged work whose release waits for a task (ADR 0280). Absent otherwise.
    */
   lane_through?: { task_id: string; title: string; returns_at?: number | null; moved_by?: WaitMover | null } | null;
-  /** What a Check task checks (ADR 0222). Absent on every other task. */
-  check?: TaskCheck | null;
+  /** The follow-up checks kept with it (ADR 0324). Absent when it has none. */
+  checks?: TaskCheck[];
   /** Its place in the order (ADR 0262). Absent until it is Ready and can start. */
   ready_order?: ReadyPlace | null;
   /** Why it is Ready after it started, and when (ADR 0270). Absent on every other task. */
@@ -333,6 +341,12 @@ export async function changeTaskPrerequisite(operatorToken: string, taskId: stri
 export async function fetchSettledTasks(operatorToken: string): Promise<Task[]> {
   const response = await authenticatedFetch(operatorToken, "/api/v1/tasks/settled");
   return response.json() as Promise<Task[]>;
+}
+
+/** The checks still to be read, soonest due first (ADR 0324). */
+export async function fetchOpenChecks(operatorToken: string, signal?: AbortSignal): Promise<TaskCheck[]> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/checks", signal ? { signal } : undefined);
+  return response.json() as Promise<TaskCheck[]>;
 }
 
 export async function fetchTaskActivity(operatorToken: string, taskId: string, limit = 30, signal?: AbortSignal, before?: number): Promise<TaskActivityPage> {

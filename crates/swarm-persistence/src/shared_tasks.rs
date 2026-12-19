@@ -27,12 +27,11 @@ use swarm_domain::{
     TaskState, WorkerId, WorkerSessionId,
 };
 
+use crate::returned_to_shared::{answered_by_queen_to_holder, bound_to_holders_session};
 use crate::{TaskStore, TaskStoreError, assign_task_within, insert_control_room_event};
 
 /// The longest reason a pin may carry, in characters.
 pub const MAX_PIN_REASON_CHARS: usize = 500;
-// A Check's reason to stay with its worker is kept as a pin's (ADR 0282).
-const _: () = assert!(swarm_domain::MAX_CHECK_STAYS_CHARS <= MAX_PIN_REASON_CHARS);
 
 /// Hand-overs one pass may make. A pass makes at most one per worker, and each
 /// worker it gives a task to holds Ready work afterwards, so the loop ends by
@@ -313,6 +312,8 @@ pub struct SharedWorkPass {
     pub returned: Vec<TaskId>,
     /// Ready work nobody held that this pass shared or assigned (ADR 0201).
     pub routed: Vec<(TaskId, crate::ReadyRouting)>,
+    /// The due checks given to a worker, and those that became a task.
+    pub checks: Vec<crate::CheckMove>,
 }
 
 impl TaskStore {
@@ -376,7 +377,6 @@ impl TaskStore {
             Some(mark) => {
                 actor.kind == TaskActivityActorKind::Operator
                     || workers_differ_in_kind(&transaction, &mark.repository)?
-                    || is_check(&transaction, id)?
             }
             None => false,
         };
@@ -412,7 +412,8 @@ impl TaskStore {
     /// in ranked order (ADR 0262), goes to the first of its repository's
     /// workers that is live, in `resting`, unengaged, admitted by presence,
     /// holds no Active task, and has no Ready task of its own that is briefed
-    /// or placed better (ADR 0265).
+    /// or placed better (ADR 0265). A due check is given out the same way,
+    /// after placed and urgent work and before the rest (ADR 0324).
     /// Each hand-over is its own transaction, and it takes the task only where
     /// the task is still Shared, so two passes cannot both take one task.
     ///
@@ -432,11 +433,21 @@ impl TaskStore {
             routed,
             ..SharedWorkPass::default()
         };
+        self.end_stale_check_hand_outs(now, resting)?;
         for _ in 0..MAX_HAND_OVERS_PER_PASS {
             let mut connection = self.connection()?;
             let transaction = connection.transaction()?;
             crate::ready_order::refresh_and_announce(&transaction, now)?;
-            let Some(hand_over) = next_hand_over(&transaction, now, resting)? else {
+            let workers = free_workers(&transaction, now, resting)?;
+            let hand_over = next_hand_over(&transaction, &workers)?;
+            if !hand_over.as_ref().is_some_and(|next| next.before_a_check)
+                && let Some(moved) = crate::check_hand_outs::next(&transaction, now, &workers)?
+            {
+                transaction.commit()?;
+                pass.checks.push(moved);
+                continue;
+            }
+            let Some(hand_over) = hand_over else {
                 // Nothing to hand over, and the order is still the new one.
                 transaction.commit()?;
                 break;
@@ -614,13 +625,12 @@ impl TaskStore {
 
     /// ADR 0282: in a shared repository, Ready work nobody has started is
     /// shared, whatever gave it to one worker: an assignment from before work
-    /// was shared, a Check for the worker that did the work, a follow-up, or a
-    /// block that worker put on it before starting. `HeldUnstarted::returns`
-    /// says what stays.
+    /// was shared, a follow-up, or a block that worker put on it before
+    /// starting. `HeldUnstarted::returns` says what stays.
     ///
-    /// Blocked work keeps its holder until it is Ready again, so whoever
-    /// blocked it still answers for the block. Queen's pins are the exception:
-    /// they return Blocked too, with their wait (ADR 0200).
+    /// Blocked work nobody has started returns too, with its wait (ADR 0324).
+    /// Until then it kept its holder until it was Ready again, so a board of
+    /// waiting work read as one worker's.
     fn return_held_work_nobody_started(&self) -> Result<Vec<TaskId>, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
@@ -756,16 +766,14 @@ struct HeldUnstarted {
     holder: String,
     holder_name: String,
     repository: String,
-    state: String,
     /// What the latest routing line meant, where that is kept.
     route: Option<String>,
     /// Who made that line.
     routed_by: Option<String>,
     /// Whether it has moved since, such as into a block and back.
     moved_since: bool,
-    /// Whether a pin Queen or a Check's own line made still holds: its
-    /// repository's workers run more than one kind of provider, or it is a
-    /// Check.
+    /// Whether a pin Queen made still holds: its repository's workers run more
+    /// than one kind of provider.
     pin_holds: bool,
     /// Whether its holder is at work on another task.
     holder_is_busy: bool,
@@ -773,11 +781,11 @@ struct HeldUnstarted {
 
 impl HeldUnstarted {
     /// Why it goes back to its repository's shared work, or `None` when its
-    /// holder keeps it. Four things keep it (ADR 0282):
+    /// holder keeps it. What waits on Queen's answer or runs in its holder's
+    /// session was left out before this. Three more things keep it (ADR 0282):
     ///
     /// - the operator chose the worker;
     /// - Queen pinned it where the workers differ in kind (ADR 0200);
-    /// - it is a Check whose pin says what only that worker has;
     /// - Swarm has just handed it over, and the worker is about to start it.
     fn returns(&self) -> Option<String> {
         let label = repository_label(&self.repository);
@@ -791,7 +799,6 @@ impl HeldUnstarted {
                 "untouched work is no longer pinned to {worker}. Every worker of {label} is the \
                  same kind, so any of them can take it (ADR 0200)."
             )),
-            _ if self.state != "ready" => None,
             Some("handed_over") if !self.moved_since => self.holder_is_busy.then(|| {
                 format!(
                     "{worker} started other work before it, so whoever is free takes it (ADR 0282)."
@@ -804,18 +811,19 @@ impl HeldUnstarted {
     }
 }
 
-/// Every task [`HeldUnstarted`] describes, in board order.
+/// Every task [`HeldUnstarted`] describes, in board order, but for what only
+/// its holder can settle (ADR 0316): a wait on Queen's answer, which goes to
+/// its holder, and a command card, grant or GO, which runs in its session.
 fn held_unstarted_work(
     transaction: &rusqlite::Transaction<'_>,
 ) -> Result<Vec<HeldUnstarted>, TaskStoreError> {
     let mut statement = transaction.prepare(concat!(
-        "SELECT t.id, t.assigned_worker_id, profile.name, profile.repository, t.state,
+        "SELECT t.id, t.assigned_worker_id, profile.name, profile.repository,
                 route.route, routed.actor_kind,
                 EXISTS (SELECT 1 FROM task_activity moved
                     WHERE moved.task_id = t.id AND moved.kind = 'state_changed'
                       AND moved.sequence > routed.sequence),
-                EXISTS (SELECT 1 FROM task_checks chk WHERE chk.task_id = t.id)
-                OR (SELECT count(DISTINCT other.provider) FROM worker_profiles other
+                (SELECT count(DISTINCT other.provider) FROM worker_profiles other
                  WHERE other.repository = profile.repository AND ",
         sharer!("other"),
         ") > 1,
@@ -835,7 +843,11 @@ fn held_unstarted_work(
            AND NOT EXISTS (SELECT 1 FROM task_activity started
                WHERE started.task_id = t.id AND started.kind = 'state_changed'
                  AND started.to_state IN ('active', 'review', 'awaiting_release'))
-           AND (SELECT count(*) FROM worker_profiles other
+           AND NOT ",
+        answered_by_queen_to_holder!("t"),
+        " AND NOT ",
+        bound_to_holders_session!("t"),
+        " AND (SELECT count(*) FROM worker_profiles other
                 WHERE other.repository = profile.repository AND ",
         sharer!("other"),
         ") >= 2
@@ -848,12 +860,11 @@ fn held_unstarted_work(
                 holder: row.get(1)?,
                 holder_name: row.get(2)?,
                 repository: row.get(3)?,
-                state: row.get(4)?,
-                route: row.get(5)?,
-                routed_by: row.get(6)?,
-                moved_since: row.get(7)?,
-                pin_holds: row.get(8)?,
-                holder_is_busy: row.get(9)?,
+                route: row.get(4)?,
+                routed_by: row.get(5)?,
+                moved_since: row.get(6)?,
+                pin_holds: row.get(7)?,
+                holder_is_busy: row.get(8)?,
             })
         })?
         .collect::<Result<_, _>>()
@@ -883,15 +894,6 @@ pub(crate) fn pin_within(
         params![sequence, id.to_string(), worker_id.to_string(), reason],
     )?;
     Ok(())
-}
-
-/// Whether the task is a Check (ADR 0222).
-fn is_check(connection: &rusqlite::Connection, id: TaskId) -> Result<bool, TaskStoreError> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_checks WHERE task_id = ?1)",
-        [id.to_string()],
-        |row| row.get(0),
-    )?)
 }
 
 /// Whether a repository's counting workers run more than one kind of
@@ -1151,17 +1153,38 @@ struct HandOver {
     worker_name: String,
     /// Whether the worker holds Ready work of its own that this goes before.
     before_its_own: bool,
+    /// Whether it goes before a due check.
+    before_a_check: bool,
 }
 
 /// A live worker of a shared repository that could be handed its next task.
-struct FreeWorker {
-    id: String,
+pub(crate) struct FreeWorker {
+    pub(crate) id: String,
     name: String,
     /// The place of the best Ready work it holds that could start now.
     own_next: Option<i64>,
+    /// The step that work is ranked in.
+    own_tier: Option<String>,
+}
+
+/// Whether work ranked in this step goes before a due check: somebody put it
+/// first, or it is urgent. A check is a minute's read, so work that is only
+/// due, or overdue, comes after it (ADR 0324).
+fn goes_before_a_check(tier: Option<&str>) -> bool {
+    matches!(tier, Some("placed" | "urgent"))
 }
 
 impl FreeWorker {
+    /// Whether its own next task goes before a due check.
+    pub(crate) fn own_goes_first(&self) -> bool {
+        goes_before_a_check(self.own_tier.as_deref())
+    }
+
+    /// Where its own next task stands, with nothing waiting last of all.
+    pub(crate) fn own_place(&self) -> i64 {
+        self.own_next.unwrap_or(i64::MAX)
+    }
+
     /// Shared work goes to a worker only before the worker's own next task,
     /// so the ranking decides between the two (ADR 0265).
     fn takes(&self, place: i64) -> bool {
@@ -1170,8 +1193,8 @@ impl FreeWorker {
 }
 
 /// The resting workers of each shared repository that hold no Active task,
-/// have been briefed on none they have yet to start, and are not being stood
-/// down.
+/// have been briefed on none they have yet to start, have no check to read, and
+/// are not being stood down.
 ///
 /// ⚠️ A BRIEFED TASK IS TAKEN, though it still reads Ready. Handing its worker
 /// a second one would brief it twice before it started either.
@@ -1188,7 +1211,11 @@ fn free_workers(
                 (SELECT min(held.place) FROM ready_places held
                  JOIN tasks own ON own.id = held.task_id
                  WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
-                   AND own.state = 'ready')
+                   AND own.state = 'ready'),
+                (SELECT json_extract(held.details, '$.tier') FROM ready_places held
+                 JOIN tasks own ON own.id = held.task_id
+                 WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
+                   AND own.state = 'ready' ORDER BY held.place LIMIT 1)
          FROM worker_profiles profile
          JOIN worker_sessions live ON live.worker_id = profile.id AND live.ended_at IS NULL
          WHERE ",
@@ -1196,6 +1223,9 @@ fn free_workers(
         // A worker being stood down takes no new work (ADR 0295).
         " AND ",
         crate::worker_sleeps::not_put_to_sleep!("profile.id"),
+        // One with a check has work in hand (ADR 0324).
+        " AND NOT ",
+        crate::check_hand_outs::has_a_check!("profile.id"),
         " AND (NOT ?2 OR profile.provider IN (?3, ?4))
            AND NOT EXISTS (SELECT 1 FROM worker_engagements engagement
                WHERE engagement.worker_id = profile.id AND engagement.expires_at > ?1)
@@ -1228,6 +1258,7 @@ fn free_workers(
                         id: row.get(2)?,
                         name: row.get(3)?,
                         own_next: row.get(4)?,
+                        own_tier: row.get(5)?,
                     },
                 ))
             },
@@ -1250,17 +1281,18 @@ fn free_workers(
 /// worker with nothing to do is not passed over for one that has.
 fn next_hand_over(
     transaction: &rusqlite::Transaction<'_>,
-    now: i64,
-    resting: &HashSet<WorkerSessionId>,
+    workers: &HashMap<String, Vec<FreeWorker>>,
 ) -> Result<Option<HandOver>, TaskStoreError> {
-    let workers = free_workers(transaction, now, resting)?;
     if workers.is_empty() {
         return Ok(None);
     }
     let mut statement = transaction.prepare(concat!(
         "SELECT t.id, t.shared_repository, ",
         crate::ready_order::ready_place!("t"),
-        " AS place FROM tasks t
+        " AS place,
+                (SELECT json_extract(ranked.details, '$.tier') FROM ready_places ranked
+                 WHERE ranked.task_id = t.id)
+         FROM tasks t
          WHERE t.shared_repository IS NOT NULL AND t.assigned_worker_id IS NULL
            AND t.state = 'ready' AND t.removed_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM task_decision_membership membership
@@ -1278,22 +1310,24 @@ fn next_hand_over(
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (task_id, repository, place) in tasks {
+    for (task_id, repository, place, tier) in tasks {
         let taker = workers
             .get(&repository)
             .into_iter()
             .flatten()
             .filter(|worker| worker.takes(place))
-            .min_by_key(|worker| std::cmp::Reverse(worker.own_next.unwrap_or(i64::MAX)));
+            .min_by_key(|worker| std::cmp::Reverse(worker.own_place()));
         if let Some(worker) = taker {
             return Ok(Some(HandOver {
                 task_id: parse_task_id(&task_id)?,
                 worker_id: parse_worker_id(&worker.id)?,
                 worker_name: worker.name.clone(),
                 before_its_own: worker.own_next.is_some(),
+                before_a_check: goes_before_a_check(tier.as_deref()),
                 repository,
             }));
         }
@@ -2642,10 +2676,10 @@ mod tests {
         );
     }
 
-    /// ADR 0282: a worker that blocks work before starting it answers for the
-    /// block, and the work is everybody's once it is Ready again.
+    /// ADR 0324: work its worker blocked before starting it is everybody's at
+    /// once, with its wait, and comes back Ready as shared work.
     #[test]
-    fn a_task_blocked_before_anybody_started_it_comes_back_ready_as_shared() {
+    fn a_task_blocked_before_anybody_started_it_is_shared_with_its_wait() {
         let store = TaskStore::in_memory().unwrap();
         let family = family(&store);
         let first = live(&store, &family.first);
@@ -2657,28 +2691,112 @@ mod tests {
             .settle_shared_work(1, &HashSet::from([first]))
             .unwrap();
         park_for_two_days(&store, task);
-        assert!(
-            store
-                .settle_shared_work(1, &HashSet::new())
-                .unwrap()
-                .returned
-                .is_empty()
-        );
-        assert_eq!(
-            store.get_task(task).unwrap().assigned_worker_id,
-            Some(family.first.id),
-            "whoever blocked it keeps it while it is Blocked"
-        );
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert_eq!(pass.returned, [task]);
+        let blocked = store.get_task(task).unwrap();
+        assert_eq!(blocked.state, TaskState::Blocked);
+        assert_eq!(blocked.assigned_worker_id, None);
+        assert_eq!(date_waits(&store, task), 1, "with the wait it had");
+        assert!(store.task_is_shared(task).unwrap());
 
         let in_three_days = now(&store) + 3 * 86_400;
         assert_eq!(
             store.resume_cleared_waits(in_three_days).unwrap().resumed,
             [task]
         );
-        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
-        assert_eq!(pass.returned, [task]);
         assert!(store.task_is_shared(task).unwrap());
         assert_eq!(queued_briefings(&store, task), 0, "nobody is briefed on it");
+    }
+
+    /// ADR 0324: work somebody has started keeps its worker's name while it is
+    /// Blocked, and so does work the operator gave to one worker.
+    #[test]
+    fn started_or_operator_chosen_work_keeps_its_worker_while_blocked() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        live(&store, &family.first);
+        let started = ready_task(&store, "Started, then blocked").id;
+        store
+            .assign_task_to_worker(started, family.first.id)
+            .unwrap();
+        store.transition_task(started, TaskState::Active).unwrap();
+        park_for_two_days(&store, started);
+        let chosen = ready_task(&store, "The operator's choice").id;
+        store
+            .route_task_as(
+                chosen,
+                family.first.id,
+                Some("Petal knows it"),
+                &TaskActivityActor::operator(),
+            )
+            .unwrap();
+        park_for_two_days(&store, chosen);
+
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert!(pass.returned.is_empty(), "{pass:?}");
+        for kept in [started, chosen] {
+            assert_eq!(
+                store.get_task(kept).unwrap().assigned_worker_id,
+                Some(family.first.id)
+            );
+        }
+    }
+
+    /// ADR 0316, decision 4: what only its holder can settle keeps its holder.
+    /// Queen answers a wait on her to the worker that asked, and a GO runs in
+    /// that worker's session. Once it is settled, the task is shared.
+    #[test]
+    fn unstarted_work_that_waits_on_queen_keeps_the_worker_she_answers() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        live(&store, &family.first);
+        let task = ready_task(&store, "Which of the two pages moves?").id;
+        store.assign_task_to_worker(task, family.first.id).unwrap();
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: Queen\nNeeds: which of the two pages moves first",
+            )
+            .unwrap();
+        let held_by = || store.get_task(task).unwrap().assigned_worker_id;
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert!(pass.returned.is_empty(), "{pass:?}");
+        assert_eq!(held_by(), Some(family.first.id));
+        store
+            .send_queen_worker_message(
+                task,
+                family.first.id,
+                swarm_domain::WorkerMessagePurpose::AssignedTask,
+                "The events page first.",
+                None,
+                now(&store),
+            )
+            .expect("her answer reaches the worker that asked");
+        store.resume_cleared_waits(now(&store)).unwrap();
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+
+        store.set_queen_grants(true, 1).unwrap();
+        let go = |at| {
+            store.send_queen_go(
+                task,
+                family.first.id,
+                "Go ahead.",
+                "gh workflow run deploy.yml --repo example/petal",
+                at,
+            )
+        };
+        go(now(&store)).unwrap();
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert!(pass.returned.is_empty(), "its GO has not run: {pass:?}");
+        store
+            .connection()
+            .unwrap()
+            .execute("UPDATE queen_go_commands SET consumed_at = unixepoch()", [])
+            .unwrap();
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert_eq!(pass.returned, [task]);
+        assert_eq!(held_by(), None);
     }
 
     /// ADR 0282: a hand-over holds while its worker is about to start. Once
@@ -2763,72 +2881,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// ADR 0282: a due Check goes to any worker of its repository, unless its
-    /// own line says what only the first one has, or Queen pins it.
-    #[test]
-    fn a_due_check_is_shared_unless_it_says_why_it_stays() {
-        let store = TaskStore::in_memory().unwrap();
-        let family = family(&store);
-        live(&store, &family.first);
-        let check_of = |title: &str, stays: &str| {
-            let task = ready_task(&store, title).id;
-            store.assign_task_to_worker(task, family.first.id).unwrap();
-            store.transition_task(task, TaskState::Active).unwrap();
-            store
-                .transition_task_with_note(
-                    task,
-                    TaskState::Review,
-                    &format!(
-                        "Check: the live strings\nAfter: at once from the development \
-                         deployment\nPass when: 22 of 22 match{stays}"
-                    ),
-                )
-                .unwrap();
-            store
-                .record_task_deployment(task, "development", "abc", now(&store))
-                .unwrap();
-            store
-                .connection()
-                .unwrap()
-                .query_row(
-                    "SELECT task_id FROM task_checks WHERE checks_task_id = ?1",
-                    [task.to_string()],
-                    |row| row.get::<_, String>(0),
-                )
-                .unwrap()
-                .parse::<swarm_domain::TaskId>()
-                .unwrap()
-        };
-        let anyones = check_of("Anybody can read it", "");
-        let signed_in = check_of(
-            "Needs a sign-in",
-            "\nStays with me: the signed-in browser profile",
-        );
-        let queens = check_of("Queen keeps it", "");
-        let (_, routing) = store
-            .route_task_as(
-                queens,
-                family.first.id,
-                Some("its saved recordings"),
-                &family.queen,
-            )
-            .unwrap();
-        assert!(matches!(routing, TaskRouting::Pinned { .. }), "{routing:?}");
-
-        store.resume_cleared_waits(now(&store)).unwrap();
-        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
-
-        assert_eq!(pass.returned, [anyones]);
-        for kept in [signed_in, queens] {
-            let task = store.get_task(kept).unwrap();
-            assert_eq!(task.state, TaskState::Ready);
-            assert_eq!(task.assigned_worker_id, Some(family.first.id));
-        }
-        let pins = store.task_route_marks().unwrap().pins;
-        assert_eq!(pins[&signed_in].reason, "the signed-in browser profile");
-        assert_eq!(pins[&queens].reason, "its saved recordings");
     }
 
     /// ADR 0200: returning a pin releases only what binds the task to its

@@ -30,6 +30,47 @@ use crate::shared_tasks::{
 };
 use crate::{MAX_PIN_REASON_CHARS, TaskStore, TaskStoreError, insert_control_room_event};
 
+/// Whether the task aliased `$task` is Blocked on Queen's answer. She answers
+/// its holder, so it can be answered only while it has one.
+macro_rules! answered_by_queen_to_holder {
+    ($task:literal) => {
+        concat!(
+            "(",
+            $task,
+            ".state = 'blocked' AND ",
+            $crate::task_waits::queen_wait_holds!($task),
+            ")"
+        )
+    };
+}
+pub(crate) use answered_by_queen_to_holder;
+
+/// Whether a command card on the task aliased `$task` is pending, or a grant
+/// or GO on it has not run. Each runs only in its holder's session.
+macro_rules! bound_to_holders_session {
+    ($task:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM decision_requests card
+                 WHERE card.kind = 'approval' AND card.state = 'pending'
+                   AND (card.task_id = ",
+            $task,
+            ".id OR EXISTS (SELECT 1 FROM task_decision_membership member
+                       WHERE member.decision_id = card.id AND member.task_id = ",
+            $task,
+            ".id)))
+               OR EXISTS (SELECT 1 FROM decision_command_grants unrun
+                 WHERE unrun.task_id = ",
+            $task,
+            ".id AND unrun.consumed_at IS NULL)
+               OR EXISTS (SELECT 1 FROM queen_go_commands unrun
+                 WHERE unrun.task_id = ",
+            $task,
+            ".id AND unrun.consumed_at IS NULL))"
+        )
+    };
+}
+pub(crate) use bound_to_holders_session;
+
 /// The most branches one return names, as for ADR 0315.
 const MAX_NAMED_BRANCHES: usize = 5;
 
@@ -87,20 +128,11 @@ const HOLDING: &str = concat!(
             (SELECT route.reason FROM task_routes route
              WHERE route.activity_sequence = (SELECT max(entry.sequence) FROM task_activity entry
                      WHERE entry.task_id = t.id AND entry.kind IN ('assigned', 'unassigned'))),
-            -- The current block waits on Queen's answer, which goes to its holder.
-            t.state = 'blocked' AND EXISTS (SELECT 1 FROM task_waits w
-                WHERE w.task_id = t.id AND w.kind = 'queen' AND w.done_at IS NULL
-                  AND w.block_sequence = (SELECT max(entry.sequence) FROM task_activity entry
-                      WHERE entry.task_id = t.id AND entry.kind = 'state_changed')),
-            -- A command card pending, or a grant or GO not yet run.
-            EXISTS (SELECT 1 FROM decision_requests d
-                WHERE d.kind = 'approval' AND d.state = 'pending'
-                  AND (d.task_id = t.id OR EXISTS (SELECT 1 FROM task_decision_membership m
-                      WHERE m.decision_id = d.id AND m.task_id = t.id)))
-            OR EXISTS (SELECT 1 FROM decision_command_grants g
-                WHERE g.task_id = t.id AND g.consumed_at IS NULL)
-            OR EXISTS (SELECT 1 FROM queen_go_commands g
-                WHERE g.task_id = t.id AND g.consumed_at IS NULL)
+            ",
+    answered_by_queen_to_holder!("t"),
+    ", ",
+    bound_to_holders_session!("t"),
+    "
      FROM tasks t
      LEFT JOIN worker_profiles profile ON profile.id = t.assigned_worker_id
      WHERE t.id = ?1 AND t.removed_at IS NULL"

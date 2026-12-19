@@ -30,6 +30,7 @@ import {
   type TaskActivityPage,
   type TaskDraftInput,
   type TaskPriority,
+  type TaskCheck,
   type TaskState,
   type TaskUpdateInput,
   type Worker,
@@ -43,6 +44,7 @@ import TaskBoardControls, { type TaskProjectChoice } from "./TaskBoardControls";
 import TaskCard from "./TaskCard";
 import TaskRow from "./TaskRow";
 import OpenWorkLine from "./OpenWorkLine";
+import { OpenChecks } from "./TaskChecks";
 import { TASK_TABS, buildTaskBoardView, queueOf, repositoryChoices, tabOf, withOthersInPlace } from "./taskBoardModel";
 import { DEFAULT_TASK_VIEW, TASK_VIEW_FILTERS, type TaskView } from "./taskView";
 import { projectTaskQueues } from "../queues/taskQueueProjection";
@@ -90,6 +92,8 @@ type Props = {
   onPlace?: (taskId: string, before?: string) => Promise<void>;
   /** Lets the ranking decide a placed task's place again. */
   onClearPlace?: (taskId: string) => Promise<void>;
+  /** Checks of finished work still to be read (ADR 0324). Not open work. */
+  openChecks?: readonly TaskCheck[];
   /** Asked when the completed panel opens, so settled work can be refreshed. */
   onCompletedPanelOpen?: () => void;
   /** The tab, order, filters and open card, kept in the address (ADR 0211). */
@@ -133,6 +137,8 @@ const validTargets: Record<TaskState, TaskState[]> = {
   abandoned: [],
 };
 
+const NO_CHECKS: readonly TaskCheck[] = [];
+
 export default function TaskBoard({
   tasks,
   heldBriefings,
@@ -168,6 +174,7 @@ export default function TaskBoard({
   onReorder,
   onPlace,
   onClearPlace,
+  openChecks = NO_CHECKS,
   onCompletedPanelOpen,
   view = DEFAULT_TASK_VIEW,
   onViewChange,
@@ -198,6 +205,7 @@ export default function TaskBoard({
   const [apiaryWorkerChoices, setApiaryWorkerChoices] = useState<Record<string, string>>({});
   const [actingApiaryTask, setActingApiaryTask] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
   const [createError, setCreateError] = useState<string>();
   const assignableWorkers = workers.filter((worker) => worker.role !== "queen");
   const [workerId, setWorkerId] = useState("");
@@ -537,6 +545,13 @@ export default function TaskBoard({
     onViewChange?.({ part, open: null, ...(tab ? { tab } : {}) });
   }
 
+  /** Each check opens the finished task it is kept with, so that list is
+   * refreshed as this one opens. */
+  function toggleChecks() {
+    if (!checksOpen) onCompletedPanelOpen?.();
+    setChecksOpen(!checksOpen);
+  }
+
   function clearTaskView() {
     onViewChange?.(Object.fromEntries(TASK_VIEW_FILTERS.map((key) => [key, DEFAULT_TASK_VIEW[key]])));
   }
@@ -685,7 +700,8 @@ export default function TaskBoard({
       {/* A tab per open state over one list (ADR 0211). Blocked waits on the
           board and Scheduled comes back by itself (ADR 0210). */}
       <section className="task-section task-tabs-section" aria-label="Open work">
-        <OpenWorkLine total={taskView.allOpenCount} counts={taskView.partCounts} chosen={view.part} onChoose={choosePart} />
+        <OpenWorkLine total={taskView.allOpenCount} counts={taskView.partCounts} chosen={view.part} onChoose={choosePart} checks={openChecks.length} checksOpen={checksOpen} onToggleChecks={toggleChecks} />
+        {checksOpen && openChecks.length > 0 && <OpenChecks checks={openChecks} workerNames={new Map(workers.map((worker) => [worker.id, worker.name]))} onOpenTask={onOpenTask} />}
         <div className="task-tabs" role="tablist" aria-label="Open work by state">
           {TASK_TABS.map((tab) => {
             const shown = taskView.tabCounts[tab.id];

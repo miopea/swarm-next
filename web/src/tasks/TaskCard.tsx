@@ -22,6 +22,7 @@ import TaskFieldsForm from "./TaskFieldsForm";
 import TaskMetadata from "./TaskMetadata";
 import { cardWaitLabel, comesBackByItself, laneOf } from "./taskWait";
 import TaskPrerequisiteList from "../queues/TaskPrerequisiteList";
+import TaskChecks from "./TaskChecks";
 import TaskSplitList from "./TaskSplitList";
 import TaskStatusEditor from "./TaskStatusEditor";
 import TaskPrerequisiteDialog from "./TaskPrerequisiteDialog";
@@ -144,7 +145,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
   // view is open its own editor is the only one, so nothing is edited twice.
   const editing = editInPlace && !detailsOpen && task.state !== "completed";
   const statusEditor = editing && onMove && onChangeWait;
-  const plainDate = task.wait?.kind === "date" && !task.check?.holding;
+  const plainDate = task.wait?.kind === "date";
   return (
     <article
       data-task-id={task.id}
@@ -228,6 +229,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
       {editing && !statusOpen && <div className="task-card-panel"><TaskFieldsForm task={task} busy={busy} onSave={(input) => onUpdate(task, input)} /></div>}
       {(task.prerequisites?.length ?? 0) > 0 && <div className="task-card-panel"><TaskPrerequisiteList task={task} workerNames={new Map(workers.map((worker) => [worker.id, worker.name]))} onOpenTask={onOpenTask} /></div>}
       {(task.split_into?.length ?? 0) > 0 && <div className="task-card-panel"><TaskSplitList task={task} onOpenTask={onOpenTask} /></div>}
+      {(task.checks?.length ?? 0) > 0 && <div className="task-card-panel"><TaskChecks task={task} workerNames={new Map(workers.map((worker) => [worker.id, worker.name]))} onOpenTask={onOpenTask} /></div>}
       {historyOpen && <TaskActivityPanel activity={activity} loading={historyLoading} failed={historyError} olderPage={historyBefore !== undefined} onOlder={() => showHistoryPage(activity?.events[0]?.sequence)} onLatest={() => showHistoryPage()} onRetry={() => void refreshActivity()} />}
       {/* The wrapper is the grid item, so it carries the full-width span. The
           panels inside declare one too, which does nothing from in here — that

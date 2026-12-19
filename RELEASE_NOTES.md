@@ -21,10 +21,21 @@ else the release carries.
 
 ### New features
 
+- A follow-up check is no longer a task of its own. "Look at this again in a
+  day" now stays with the finished work it is about, so the board counts only
+  work somebody can do, and the checks are a smaller number beside it that
+  opens the list. When one is due, Swarm gives it to a free worker as a short
+  read. A pass is written on the finished task and nothing else happens. Only
+  one that fails makes a task, with what was read. The checks already on your
+  board move over by themselves when you update.
+- In a repository two or more workers share, waiting work that nobody has
+  started no longer carries one worker's name. It keeps what it waits for, and
+  goes to whichever worker is free when that clears. Work somebody has started
+  stays theirs.
 - Blocked work that turns out done can now be completed rather than
   abandoned, so it counts as done. Queen or you move it from Blocked to
   Completed once it has its evidence: usually its worker's nothing-to-deploy
-  claim, approved by Queen. A Check still closes only through its handoff.
+  claim, approved by Queen.
 - In a repository two or more workers share, started work no longer waits
   for its worker to finish something else. If it has waited 15 minutes
   behind a worker busy on another task, and every commit recorded on it is

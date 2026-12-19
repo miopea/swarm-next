@@ -65,7 +65,7 @@ pub struct LeftParked {
 ///
 /// Left out: a task another open card, an unfinished task or a date still
 /// holds; a wait that names who ends it, such as something the operator said
-/// they would do themselves, an outside party with its Recheck, or a Check;
+/// they would do themselves or an outside party with its Recheck;
 /// and a block entered from Draft, which goes back to Queen (ADR 0152).
 fn left_parked(
     connection: &Connection,

@@ -291,8 +291,7 @@ pub(crate) fn on_close(
 
 /// Another open task that waits on this one, or may: one linked to it, or one
 /// whose description, amendments or latest block name its id. Workers write a
-/// gate in words more often than they link it. A Check of this task is not
-/// one: it starts once this closes.
+/// gate in words more often than they link it.
 fn may_wait_on(transaction: &Transaction<'_>, task_id: TaskId) -> rusqlite::Result<Option<String>> {
     let id = task_id.to_string();
     transaction
@@ -300,8 +299,6 @@ fn may_wait_on(transaction: &Transaction<'_>, task_id: TaskId) -> rusqlite::Resu
             "SELECT other.id FROM tasks other
               WHERE other.id != ?1 AND other.removed_at IS NULL
                 AND other.state NOT IN ('completed', 'abandoned')
-                AND NOT EXISTS (SELECT 1 FROM task_checks watch
-                                 WHERE watch.task_id = other.id AND watch.checks_task_id = ?1)
                 AND (EXISTS (SELECT 1 FROM task_prerequisites link
                               WHERE link.task_id = other.id AND link.prerequisite_id = ?1)
                   OR instr(other.description, ?2) > 0

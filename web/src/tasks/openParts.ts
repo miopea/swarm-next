@@ -1,20 +1,19 @@
 import type { Task } from "../api";
 import { isOpenTaskState, prerequisiteOutstanding } from "../api/tasks";
-import { holdingCheck } from "./taskWait";
 
 /**
  * What the open work is, in the words of somebody asking how much there is to
  * do. The tabs say which state a task is in; a state is not an answer to that.
- * "323 open" read as 323 things to do, and 103 of them were.
+ * "323 open" read as 323 things to do, and 103 of them were. Follow-up checks
+ * are in no part: they are kept with finished tasks (ADR 0324).
  */
-export type OpenPart = "can_start" | "in_progress" | "waiting" | "check_later" | "built" | "draft";
+export type OpenPart = "can_start" | "in_progress" | "waiting" | "built" | "draft";
 
 /** Every part, in the order the line reads. */
 export const OPEN_PARTS: readonly { id: OpenPart; label: string; one?: string; help: string }[] = [
   { id: "can_start", label: "can start", help: "Ready, and waiting for nothing but a free worker" },
   { id: "in_progress", label: "being worked on", help: "A worker is on it now" },
   { id: "waiting", label: "waiting", help: "Waits on another task, a person or a date" },
-  { id: "check_later", label: "checks for later", one: "check for later", help: "Looks at finished work again once it has run for a while" },
   { id: "built", label: "built, not closed", help: "Finished, and in review or waiting for its release" },
   { id: "draft", label: "drafts", one: "draft", help: "Written down, and not accepted yet" },
 ];
@@ -38,15 +37,13 @@ export function partOf(task: Task): OpenPart | null {
       return "draft";
     case "ready":
       return (task.prerequisites ?? []).some(prerequisiteOutstanding) ? "waiting" : "can_start";
-    case "blocked":
-      return holdingCheck(task) ? "check_later" : "waiting";
     default:
       return "waiting";
   }
 }
 
 export function emptyParts(): Record<OpenPart, number> {
-  return { can_start: 0, in_progress: 0, waiting: 0, check_later: 0, built: 0, draft: 0 };
+  return { can_start: 0, in_progress: 0, waiting: 0, built: 0, draft: 0 };
 }
 
 /** How many of `tasks` each part holds. The parts add up to the open total. */

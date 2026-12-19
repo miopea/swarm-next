@@ -1,20 +1,24 @@
-//! Check tasks: the reading after a fix ships, as a task of its own
-//! (ADR 0222).
+//! Follow-up checks: the reading after a fix ships, kept with the work it
+//! reads (ADR 0222, ADR 0324).
 //!
-//! Finished work closes. What is left of it, "watch it run for a day", is
-//! filed from the handoff's Check line as a separate task for the same
-//! worker. Its clock starts when the named deployment is recorded, and it
-//! closes by quoting the bar it was filed with beside the numbers it read, so
-//! a miss cannot be reworded as a pass.
+//! Finished work closes. What is left of it, "watch it run for a day", is read
+//! from the handoff's Check line and kept with that task, not filed as another.
+//! Its clock starts when the named deployment is recorded, and when it is due
+//! Swarm gives it to a free worker of the repository as a short read. The
+//! answer quotes the bar it was written with beside the numbers read, so a
+//! miss cannot be reworded as a pass. Only a failed check makes a task.
 //!
 //! A bar that is a count read at one moment, such as "0 such tasks", needs no
 //! time to run: its Check line says "at once", and it is due when its
 //! deployment is recorded (ADR 0233).
 //!
-//! A bar that has broken cannot pass, so a fail is handed in once the Check
-//! has started, without waiting out its window. A pass before its time is the
-//! operator's call: the handoff cites their answer on a card on the Check
-//! (ADR 0235).
+//! A bar that has broken cannot pass, so a fail is recorded once the check has
+//! started, without waiting out its window. A pass before its time is the
+//! operator's call, on a card on the task it checks (ADR 0235).
+
+use std::{fmt, str::FromStr};
+
+use uuid::Uuid;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,40 +35,45 @@ pub const MAX_CHECK_AFTER_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// deployment is recorded (ADR 0233).
 pub const CHECK_AT_ONCE_SECONDS: i64 = 0;
 
-/// What a handoff writes to file a Check task.
+/// The longest an answer to a check may be, in characters.
+pub const MAX_CHECK_READING_CHARS: usize = 2000;
+
+/// What a handoff writes to have its work checked later.
 pub const CHECK_LINE_FORM: &str = "Check: <what to read>\n\
      After: <how long, or \"at once\" for a count> from the <development|production> deployment\n\
      Pass when: <the result that counts as the fix working>\n\
      Stays with me: <optional: what only you have that reading it needs>";
 
-/// What a Check task's own handoff writes to close it.
-pub const CHECK_RESULT_FORM: &str = "Read: <what you read, with its numbers>\n\
-     Pass when: <the bar, as it was filed>\n\
-     Result: pass|fail";
+/// A check's own id. One that was a Check task keeps that task's id, so a
+/// note that names it still finds it (ADR 0324).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CheckId(Uuid);
 
-/// The line a Check task's handoff adds to pass before its time, citing the
-/// operator's answer on a card on that Check (ADR 0235).
-pub const CHECK_EARLY_PASS_FORM: &str =
-    "Early: decision <id of the operator's answer, on a card on this Check, to passing it now>";
+impl CheckId {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
 
-/// An "Early:" line Swarm cannot read: it names no whole decision id.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EarlyLineUnreadable;
+impl Default for CheckId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
-/// Reads the "Early:" line a Check task's handoff cites to pass before its
-/// time (ADR 0235): the whole id of a decision, lowercased. None when the
-/// handoff has no such line.
-#[must_use]
-pub fn early_pass_decision(note: &str) -> Option<Result<String, EarlyLineUnreadable>> {
-    let value = labelled(note, "early")?;
-    let id = value
-        .get(..9)
-        .filter(|head| head.eq_ignore_ascii_case("decision "))
-        .map(|_| value[9..].trim().trim_end_matches('.'));
-    Some(match id {
-        Some(id) if crate::date_sources::is_full_id(id) => Ok(id.to_ascii_lowercase()),
-        _ => Err(EarlyLineUnreadable),
-    })
+impl fmt::Display for CheckId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl FromStr for CheckId {
+    type Err = uuid::Error;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Uuid::parse_str(value).map(Self)
+    }
 }
 
 /// Which deployment starts a Check's clock.
@@ -218,14 +227,6 @@ pub fn parse_check_line(note: &str) -> Result<Option<CheckRequest>, CheckLineErr
     }))
 }
 
-/// The "After:" line a note restates, read as a Check line's After: a Check
-/// task whose bar is a count is handed in before its time by restating it as
-/// "at once" (ADR 0233). None when the note has no "After:" line.
-#[must_use]
-pub fn restated_after(note: &str) -> Option<Result<(i64, CheckEnvironment), CheckLineError>> {
-    labelled(note, "after").map(parse_after)
-}
-
 /// "24 hours from the production deployment", "2d after the development
 /// deployment": a number, a unit, and the deployment it counts from. Or "at
 /// once from the production deployment", for a bar that is a count read at one
@@ -283,12 +284,16 @@ fn duration_seconds(words: &[String]) -> Option<i64> {
     })
 }
 
-/// How a Check came out.
+/// How a check came out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckResult {
     Pass,
     Fail,
+    /// Reading it took more than a read, so it became one task.
+    Task,
+    /// Nothing is left to read: its work was abandoned, or Queen closed it.
+    Dropped,
 }
 
 impl CheckResult {
@@ -297,42 +302,90 @@ impl CheckResult {
         match self {
             Self::Pass => "pass",
             Self::Fail => "fail",
+            Self::Task => "task",
+            Self::Dropped => "dropped",
         }
     }
+}
 
+/// Why a pass may be recorded before its check is due.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EarlyPass {
+    /// Its bar is a count read at one moment, filed with a time (ADR 0233).
+    Count,
+    /// The operator ruled that it has read enough, on a card on the task it
+    /// checks (ADR 0235). The card's full id.
+    Operator(String),
+}
+
+impl EarlyPass {
+    /// Reads "at once", or "decision <full id>". None when it is neither.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "pass" => Some(Self::Pass),
-            "fail" => Some(Self::Fail),
-            _ => None,
+        let value = value.trim().trim_end_matches('.');
+        if value.eq_ignore_ascii_case("at once") {
+            return Some(Self::Count);
         }
+        let id = value
+            .get(..9)
+            .filter(|head| head.eq_ignore_ascii_case("decision "))
+            .map(|_| value[9..].trim())?;
+        crate::date_sources::is_full_id(id).then(|| Self::Operator(id.to_ascii_lowercase()))
     }
 }
 
-/// Why a Check task's handoff was refused.
+/// What whoever read a check answers.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CheckResultError {
-    /// No "Read:" line, or one with no number in it.
-    NoReading,
-    /// The bar is not quoted as it was filed.
-    BarNotQuoted,
-    /// No "Result:" line saying pass or fail.
-    NoResult,
+pub enum CheckAnswer {
+    Pass {
+        early: Option<EarlyPass>,
+    },
+    Fail,
+    /// It cannot be read yet, so it comes back at this time, in unix seconds.
+    Later {
+        again_at: i64,
+    },
+    /// It takes more than a read: a change, a sign-in, somebody's answer.
+    NeedsWork,
+    /// Nothing is left to read. Queen's to say.
+    Dropped,
 }
 
-impl CheckResultError {
-    /// What the refusal says, with the bar to quote and the form that works.
+/// An answer to a check, with the words that carry it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckReport {
+    pub answer: CheckAnswer,
+    /// What was read, with its numbers; or why it was not.
+    pub read: String,
+    /// The bar, quoted as it was written. A pass or a fail needs it.
+    pub pass_when: Option<String>,
+}
+
+/// Why an answer to a check was refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckReportError {
+    /// Nothing was said, or a pass or fail with no number in it.
+    NoReading,
+    /// Longer than the limit.
+    TooLong,
+    /// The bar is not quoted as it was written.
+    BarNotQuoted,
+    /// It comes back under an hour or over thirty days from now.
+    AgainOutOfRange,
+}
+
+impl CheckReportError {
+    /// What the refusal says, with the bar to quote.
     #[must_use]
-    pub fn message(&self, pass_when: &str) -> String {
-        let why = match self {
-            Self::NoReading => "A Check closes on what it read: a \"Read:\" line with the numbers.",
-            Self::BarNotQuoted => {
-                "A Check closes by quoting its bar as it was filed, so a miss cannot be reworded as a pass."
-            }
-            Self::NoResult => "Say how it came out on a \"Result:\" line: pass or fail.",
-        };
-        format!("{why} Its bar is: {pass_when}\nWrite it as:\n{CHECK_RESULT_FORM}")
+    pub fn message(self, pass_when: &str) -> String {
+        match self {
+            Self::NoReading => "Say what you read, with its numbers. An answer that is not a pass or a fail says why instead.".to_owned(),
+            Self::TooLong => format!("Say it in at most {MAX_CHECK_READING_CHARS} characters."),
+            Self::BarNotQuoted => format!(
+                "Quote the bar as it was written, so a miss cannot be reworded as a pass. It is: {pass_when}"
+            ),
+            Self::AgainOutOfRange => "A check comes back between an hour and thirty days from now.".to_owned(),
+        }
     }
 }
 
@@ -346,70 +399,82 @@ fn bar_key(value: &str) -> String {
         .to_lowercase()
 }
 
-/// Reads a Check task's closing handoff against the bar it was filed with
-/// (ADR 0222).
-///
-/// # Errors
-/// Refuses a handoff with no reading carrying a number, one that does not
-/// quote the bar as filed, or one with no pass or fail.
-pub fn parse_check_result(note: &str, pass_when: &str) -> Result<CheckResult, CheckResultError> {
-    let reading = labelled(note, "read").filter(|value| value.chars().any(|c| c.is_ascii_digit()));
-    if reading.is_none() {
-        return Err(CheckResultError::NoReading);
-    }
-    let quoted =
-        labelled(note, "pass when").is_some_and(|value| bar_key(value) == bar_key(pass_when));
-    if !quoted {
-        return Err(CheckResultError::BarNotQuoted);
-    }
-    let result = labelled(note, "result").and_then(|value| {
-        let word = value
-            .split(|character: char| !character.is_ascii_alphabetic())
-            .find(|word| !word.is_empty())?
-            .to_ascii_lowercase();
-        match word.as_str() {
-            "pass" | "passed" => Some(CheckResult::Pass),
-            "fail" | "failed" => Some(CheckResult::Fail),
-            _ => None,
+impl CheckReport {
+    /// Reads the answer against the bar it was written with, at `now`.
+    ///
+    /// # Errors
+    /// Refuses a pass or a fail with no number read or whose bar is not quoted
+    /// as written, an answer that says nothing or too much, and a return
+    /// outside an hour to thirty days.
+    pub fn confirm(&self, pass_when: &str, now: i64) -> Result<(), CheckReportError> {
+        let read = self.read.trim();
+        if read.is_empty() {
+            return Err(CheckReportError::NoReading);
         }
-    });
-    result.ok_or(CheckResultError::NoResult)
+        if read.chars().count() > MAX_CHECK_READING_CHARS {
+            return Err(CheckReportError::TooLong);
+        }
+        match self.answer {
+            CheckAnswer::Pass { .. } | CheckAnswer::Fail => {
+                if !read.chars().any(|character| character.is_ascii_digit()) {
+                    return Err(CheckReportError::NoReading);
+                }
+                let quoted = self
+                    .pass_when
+                    .as_deref()
+                    .is_some_and(|bar| bar_key(bar) == bar_key(pass_when));
+                quoted.then_some(()).ok_or(CheckReportError::BarNotQuoted)
+            }
+            CheckAnswer::Later { again_at } => (MIN_CHECK_AFTER_SECONDS..=MAX_CHECK_AFTER_SECONDS)
+                .contains(&again_at.saturating_sub(now))
+                .then_some(())
+                .ok_or(CheckReportError::AgainOutOfRange),
+            CheckAnswer::NeedsWork | CheckAnswer::Dropped => Ok(()),
+        }
+    }
 }
 
-/// A Check task's check, as the board shows it.
+/// A check, as the task it belongs to shows it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TaskCheck {
-    /// The finished task it checks.
+    pub id: CheckId,
+    /// The task it reads the work of.
     pub checks_task_id: crate::TaskId,
     pub checks_task_title: String,
     pub what: String,
     pub after_seconds: i64,
     pub environment: CheckEnvironment,
     pub pass_when: String,
-    /// When the named deployment was recorded. None until then.
+    /// The one worker that can read it, when only one can (ADR 0282).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays_with: Option<crate::WorkerId>,
+    /// When the named deployment went live. None until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
-    /// When it comes back to be read: the deployment plus After.
+    /// When it is due to be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_at: Option<i64>,
+    /// The worker Swarm has given it to, until it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with_worker: Option<crate::WorkerId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<CheckResult>,
-    /// The task a failed check filed.
+    /// What was read, or why it was not. One that is to be read again carries
+    /// what was last said of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<i64>,
+    /// The task it filed: a failed check's, or the one it became.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up_task_id: Option<crate::TaskId>,
-    /// Whether the check still holds its task as the store read it: no result
-    /// yet, and its deployment not yet recorded or its time not yet come
-    /// (ADR 0222). Derived at each read, never stored.
-    #[serde(default)]
-    pub holding: bool,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CHECK_AT_ONCE_SECONDS, CheckEnvironment, CheckLineError, CheckResult, CheckResultError,
-        EarlyLineUnreadable, early_pass_decision, parse_check_line, parse_check_result,
-        restated_after,
+        CHECK_AT_ONCE_SECONDS, CheckAnswer, CheckEnvironment, CheckLineError, CheckReport,
+        CheckReportError, EarlyPass, parse_check_line,
     };
 
     const BAR: &str = "fewer than 5 refusals an hour across the day";
@@ -494,19 +559,6 @@ mod tests {
             assert_eq!(parse_check_line(&note), Err(error.clone()), "{after}");
             assert!(error.message().contains("at once"), "{after}");
         }
-    }
-
-    #[test]
-    fn a_hand_in_restates_its_after_line_only_when_it_has_one() {
-        assert_eq!(restated_after("Read: 0 tasks\nResult: pass"), None);
-        assert_eq!(
-            restated_after("Read: 0 tasks\nAfter: at once from the development deployment"),
-            Some(Ok((CHECK_AT_ONCE_SECONDS, CheckEnvironment::Development)))
-        );
-        assert_eq!(
-            restated_after("After: soon"),
-            Some(Err(CheckLineError::AfterUnreadable))
-        );
     }
 
     #[test]
@@ -603,59 +655,90 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_check_closes_only_by_quoting_its_bar_beside_its_numbers() {
-        let pass = "Read: 3 refusals an hour at most, 41 in 24 hours\n\
-             Pass when: Fewer than 5 refusals an hour across the day.\n\
-             Result: pass";
-        assert_eq!(parse_check_result(pass, BAR), Ok(CheckResult::Pass));
-        let fail = "Read: 9 refusals in the 14:00 hour\nPass when: fewer than 5 refusals an hour across the day\nResult: FAILED";
-        assert_eq!(parse_check_result(fail, BAR), Ok(CheckResult::Fail));
+    const NOW: i64 = 1_000_000;
 
-        for (note, error) in [
-            (
-                "Pass when: fewer than 5 refusals an hour across the day\nResult: pass",
-                CheckResultError::NoReading,
-            ),
-            (
-                "Read: looked fine\nPass when: fewer than 5 refusals an hour across the day\nResult: pass",
-                CheckResultError::NoReading,
-            ),
-            // Reworded bar: "fewer than 10" is not the bar it was filed with.
-            (
-                "Read: 9 an hour\nPass when: fewer than 10 refusals an hour\nResult: pass",
-                CheckResultError::BarNotQuoted,
-            ),
-            (
-                "Read: 3 an hour\nPass when: fewer than 5 refusals an hour across the day\nResult: mostly",
-                CheckResultError::NoResult,
-            ),
-        ] {
-            assert_eq!(parse_check_result(note, BAR), Err(error.clone()), "{note}");
-            assert!(error.message(BAR).contains(BAR), "{note}");
+    fn report(answer: CheckAnswer, read: &str, pass_when: Option<&str>) -> CheckReport {
+        CheckReport {
+            answer,
+            read: read.to_owned(),
+            pass_when: pass_when.map(str::to_owned),
         }
     }
 
     #[test]
-    fn an_early_pass_names_one_whole_decision() {
-        let id = "0190F1D2-3C4B-7A5E-8F60-112233445566";
-        let note = format!("Read: 0 misses in 21 hours\nEarly: Decision {id}.\nResult: pass");
-        assert_eq!(
-            early_pass_decision(&note),
-            Some(Ok(id.to_ascii_lowercase()))
-        );
-        assert_eq!(early_pass_decision("Read: 0\nResult: pass"), None);
-        // A prefix could match more than one record; a message is not a card.
-        for line in [
-            "Early: decision 0190f1d2-3c4b",
-            "Early: message 0190f1d2-3c4b-7a5e-8f60-112233445566",
-            "Early: the operator said so",
+    fn a_check_closes_only_by_quoting_its_bar_beside_its_numbers() {
+        let pass = || CheckAnswer::Pass { early: None };
+        let read = "3 refusals an hour at most, 41 in 24 hours";
+        let same_bar = "Fewer than 5 refusals an hour  across the day.";
+        for answer in [pass(), CheckAnswer::Fail] {
+            assert_eq!(
+                report(answer, read, Some(same_bar)).confirm(BAR, NOW),
+                Ok(())
+            );
+        }
+        for (read, pass_when, error) in [
+            ("looked fine", Some(BAR), CheckReportError::NoReading),
+            ("  ", Some(BAR), CheckReportError::NoReading),
+            // Reworded bar: "fewer than 10" is not the bar it was written with.
+            (
+                "9 an hour",
+                Some("fewer than 10 refusals an hour"),
+                CheckReportError::BarNotQuoted,
+            ),
+            ("9 an hour", None, CheckReportError::BarNotQuoted),
         ] {
             assert_eq!(
-                early_pass_decision(line),
-                Some(Err(EarlyLineUnreadable)),
-                "{line}"
+                report(pass(), read, pass_when).confirm(BAR, NOW),
+                Err(error),
+                "{read}"
             );
+        }
+        assert!(CheckReportError::BarNotQuoted.message(BAR).contains(BAR));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_a_reading_says_why_and_quotes_nothing() {
+        for answer in [
+            CheckAnswer::NeedsWork,
+            CheckAnswer::Dropped,
+            CheckAnswer::Later {
+                again_at: NOW + 3_600,
+            },
+        ] {
+            assert_eq!(
+                report(answer.clone(), "the page needs a sign-in", None).confirm(BAR, NOW),
+                Ok(())
+            );
+            assert_eq!(
+                report(answer, "", None).confirm(BAR, NOW),
+                Err(CheckReportError::NoReading)
+            );
+        }
+        for again_at in [NOW - 1, NOW + 3_599, NOW + 31 * 86_400] {
+            assert_eq!(
+                report(CheckAnswer::Later { again_at }, "too few yet", None).confirm(BAR, NOW),
+                Err(CheckReportError::AgainOutOfRange),
+                "{again_at}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_early_pass_is_a_count_or_names_one_whole_decision() {
+        let id = "0190F1D2-3C4B-7A5E-8F60-112233445566";
+        assert_eq!(
+            EarlyPass::parse(&format!("Decision {id}.")),
+            Some(EarlyPass::Operator(id.to_ascii_lowercase()))
+        );
+        assert_eq!(EarlyPass::parse(" At once"), Some(EarlyPass::Count));
+        // A prefix could match more than one record; a message is not a card.
+        for said in [
+            "decision 0190f1d2-3c4b",
+            "message 0190f1d2-3c4b-7a5e-8f60-112233445566",
+            "the operator said so",
+            "",
+        ] {
+            assert_eq!(EarlyPass::parse(said), None, "{said}");
         }
     }
 }

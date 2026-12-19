@@ -293,8 +293,7 @@ macro_rules! wait_cleared {
 pub(crate) use wait_cleared;
 
 /// Whether a typed wait still holds the task aliased `$task` at `$now`: an
-/// operator action not yet done, an outside or date wait before its time, or
-/// a Check task waiting for its deployment or its time (ADR 0222).
+/// operator action not yet done, or an outside or date wait before its time.
 /// Waits on a task or a decision are left to the gates themselves, which every
 /// caller already reads. One definition for Queen's wake count and the two
 /// blocked-work alarms, which exist to catch work nobody owns, and a typed wait
@@ -311,10 +310,7 @@ macro_rules! typed_wait_holds {
                AND ((wait.kind = 'operator_action' AND wait.done_at IS NULL)
                  OR (wait.kind IN ('outside','date') AND wait.resume_at > ",
             $now,
-            ")))
-             OR ",
-            crate::task_checks::check_holds!($task, $now),
-            ")"
+            "))))"
         )
     };
 }
@@ -1285,7 +1281,7 @@ impl TaskStore {
                         .into(),
                 )
             })?;
-        crate::date_sources::ensure_date_source(&transaction, task_id, note, actor, false)?;
+        crate::date_sources::ensure_date_source(&transaction, task_id, note, actor)?;
         // The old wait's silent-Recheck item goes with it (ON DELETE CASCADE).
         transaction.execute(
             "DELETE FROM task_waits WHERE task_id = ?1 AND block_sequence = ?2",
@@ -1542,8 +1538,8 @@ impl TaskStore {
     /// Starts work its worker blocked while Active, or a hand-back that
     /// waited (ADR 0304), now that it has come back from its wait to a worker
     /// free to take it (ADR 0298). Work blocked
-    /// before anyone started it, a Check among it, comes back Ready as before,
-    /// to be handed out (ADR 0282).
+    /// before anyone started it comes back Ready as before, to be handed out
+    /// (ADR 0282).
     ///
     /// The brief queued as it came back reaches the worker only when its
     /// terminal rests, and the move to Active waited on that brief. A worker
@@ -1665,7 +1661,7 @@ impl TaskStore {
     /// again without ever going Active.
     ///
     /// Only work that has not moved since it came back starts. Work its worker
-    /// set aside, and a Check nobody had started, stay as they are. The
+    /// set aside, and work nobody had started, stay as they are. The
     /// ordinary transition decides the rest, so a worker Active on other work
     /// still gets it Ready.
     ///

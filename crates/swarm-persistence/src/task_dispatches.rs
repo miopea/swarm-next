@@ -727,8 +727,7 @@ fn deliverable_briefings(
         swarm_domain::ProviderKind::NIGHT_WATCH_APPROVED.map(|provider| provider.to_string());
     let mut statement = transaction.prepare(concat!(
         "SELECT td.assignment_id, td.task_id, td.worker_id, a.worker_session_id,
-                    t.title, t.description, t.priority, t.workspace,
-                    t.operator_instruction,
+                    t.title, t.description, t.priority, t.workspace, t.operator_instruction,
                     (SELECT COALESCE(NULLIF(link.sender_name, ''), link.sender_address)
                      FROM email_message_links link
                      WHERE link.task_id = t.id
@@ -769,6 +768,8 @@ fn deliverable_briefings(
                      AND active.state = 'active' AND active.removed_at IS NULL
                      AND active.id <> t.id
                )
+               -- A worker with a check to read answers it first (ADR 0324).
+               AND (t.state = 'active' OR NOT ", crate::check_hand_outs::has_a_check!("td.worker_id"), ")
                -- Queue order governs work that is waiting. Work already
                -- under way is not waiting its turn.
                -- A briefing already delivered holds the queue only while

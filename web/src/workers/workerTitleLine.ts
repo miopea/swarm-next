@@ -1,4 +1,4 @@
-import type { DecisionRequest, Task, Worker } from "../api";
+import type { DecisionRequest, Task, TaskCheck, Worker } from "../api";
 import { needsOperatorDecision } from "../decisions/decisionAttention";
 import { sharedWith } from "../tasks/taskBoardModel";
 import { comesBackByItself, returnsAt } from "../tasks/taskWait";
@@ -21,13 +21,15 @@ function when(seconds: number) {
  * 1. its Active task's title;
  * 2. "Asking you: …", naming the permission prompt's tool, its oldest
  *    question, or a question in its terminal;
- * 3. "Finishing: <title>" when it is busy with no Active task but holds work
+ * 3. "Reading a check: <title>" while it has a check to read, naming the
+ *    finished task it is kept with (ADR 0324);
+ * 4. "Finishing: <title>" when it is busy with no Active task but holds work
  *    in Review or Awaiting release whose next move is its own, such as
  *    merging on Queen's GO or answering a returned review; the newest such
  *    task, with how many more there are;
- * 4. "Working with no task Active", flagged, when it is busy with nothing
+ * 5. "Working with no task Active", flagged, when it is busy with nothing
  *    the board can name, which is work the board cannot see;
- * 5. "Back <time>: <title>" for its soonest task that comes back by itself,
+ * 6. "Back <time>: <title>" for its soonest task that comes back by itself,
  *    or "Nothing waiting", when it rests. The state word beside its name
  *    already says Resting, and the rail is narrow. While its repository has
  *    shared work Ready, whose number is under this line, it says "Nothing of
@@ -40,6 +42,7 @@ export function workerTitleLine(
   worker: Worker,
   tasks: readonly Task[],
   decisions: readonly DecisionRequest[],
+  checks: readonly TaskCheck[] = [],
   now: number = Date.now(),
 ): WorkerTitleLine | undefined {
   if (!worker.running || worker.role === "queen") return undefined;
@@ -57,6 +60,8 @@ export function workerTitleLine(
       .sort((left, right) => left.created_at - right.created_at)[0];
     return { text: `Asking you: ${question ? question.title : "a question in its terminal"}` };
   }
+  const check = checks.find((one) => one.with_worker === worker.id);
+  if (check && (working || attention.state === "resting")) return { text: `Reading a check: ${check.checks_task_title}` };
   if (working) {
     // Finished work Queen sent back to it, to merge on her GO or to answer,
     // is work the board can name. Flagging it trained the operator to read

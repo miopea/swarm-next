@@ -1,5 +1,5 @@
 import type { Task, TaskWait } from "../api";
-import type { SharedRepository } from "../api/tasks";
+import type { SharedRepository, TaskCheck } from "../api/tasks";
 
 /**
  * A board the size of a real one, about two hundred tasks, for looking at the
@@ -186,19 +186,49 @@ function blockedShape(within: number, now: number): Partial<Task> {
       return within % 24 === 3
         ? { lane: "blocked", next_move_owner: "queen", wait: wait("queen", "which contract version this follows", null, null), lane_through: { task_id: "contract", title: "Land the API contract", returns_at: null } }
         : { lane: "blocked", next_move_owner: "blocked", wait: wait("task", "the API contract to land first", null, null), lane_through: { task_id: "contract", title: "Land the API contract", returns_at: null } };
-    default: {
-      // Check tasks (ADR 0222): one waiting for its deployment, one started.
-      const check = {
-        checks_task_id: "pacing", checks_task_title: "Measure the pacing change", what: "the export timings in the API log",
-        after_seconds: 86_400, environment: "production" as const, pass_when: "every export finishes inside 30 seconds",
-        holding: true,
-      };
-      if (within % 12 === 4) return { lane: "blocked", next_move_owner: "blocked", wait: null, check, lane_through: { task_id: "pacing", title: "Measure the pacing change", returns_at: null } };
-      if (within % 12 === 10) {
-        return { lane: "scheduled", next_move_owner: "blocked", blocked_until: back, wait: wait("date", "The check is due: the export timings in the API log", null, back),
-          check: { ...check, started_at: back - 86_400, due_at: back } };
-      }
+    default:
       return { lane: "scheduled", next_move_owner: "blocked", blocked_until: back, wait: wait("date", "the next billing cycle", null, back) };
-    }
   }
+}
+
+/** Checks of the large board's finished work (ADR 0324): one due and being
+ * read, one due with nobody free, some for later and one not started. */
+export function largeBoardChecks(now: number): TaskCheck[] {
+  return Array.from({ length: 14 }, (_, index) => {
+    const due = now + (index - 2) * 5 * HOUR;
+    const started = index < 12;
+    return {
+      id: `0199cccc-0000-7000-8000-0000000000${String(index).padStart(2, "0")}`,
+      checks_task_id: `0199dddd-0000-7000-8000-0000000000${String(index).padStart(2, "0")}`,
+      checks_task_title: `${VERBS[index % VERBS.length]} ${SUBJECTS[index % SUBJECTS.length]}${index % 5 === 1 ? LONG : ""}`,
+      what: index % 3 === 0 ? "the export timings in the API log" : "how many visitors reached the page after a slow sign-in, from the page-view counts of the two days after the release",
+      after_seconds: DAY,
+      environment: index % 4 === 0 ? "development" : "production",
+      pass_when: "every export finishes inside 30 seconds",
+      started_at: started ? due - DAY : null,
+      due_at: started ? due : null,
+      with_worker: index === 0 ? WORKERS[1] : null,
+    };
+  });
+}
+
+/** The finished tasks those checks are kept with. The second also keeps one
+ * that failed and filed a task. */
+export function largeBoardSettled(now: number): Task[] {
+  const shape = largeBoardTasks(now)[0];
+  return largeBoardChecks(now).map((check, index) => ({
+    ...shape,
+    id: check.checks_task_id,
+    title: check.checks_task_title,
+    state: "completed" as const,
+    next_move_owner: "nobody" as const,
+    assigned_worker_id: WORKERS[index % WORKERS.length],
+    position: 1_000 + index,
+    closed_on_evidence: true,
+    checks: index === 1 ? [{
+      ...check, id: "0199dddd-0000-7000-8000-000000000099", with_worker: null, result: "fail" as const,
+      reading: "2 of 41 exports took longer than 30 seconds, the slowest 48", closed_at: now - DAY,
+      follow_up_task_id: shape.id,
+    }, check] : [check],
+  }));
 }

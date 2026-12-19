@@ -4,6 +4,14 @@ Status: Agreed in the operator interviews of 2026-12-08. Partly built. Amends
 ADR 0210 (lanes) and ADR 0211 (tabs) when built; each numbered decision
 below needs its ADR then.
 
+**Changed on 2026-12-19 by ADR 0324:** a Check files no task. It is kept with
+the finished task it reads, Swarm gives it to a free worker when it is due, and
+only one that fails makes a task. Where a decision below says "Check task",
+read "check": its line, its clock, its bar and its early answers are as decided
+here. What was decided about where a Check task sits on the board (parts of
+decisions 2, 5 and 13, and the edge case of a deployment that never comes) no
+longer applies, because a check is not on it.
+
 ## What the states mean, in the operator's words
 
 - **Ready** is work queued up.
