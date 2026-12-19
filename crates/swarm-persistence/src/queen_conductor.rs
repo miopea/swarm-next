@@ -1320,8 +1320,8 @@ fn more_than_listed(board: &str, looked_at: &str) -> bool {
 ///
 /// ⚠️ AN ALARM ABOUT WORK ALREADY ON HER LIST IS NOT NEW WORK (ADR 0328). The
 /// task's own entry wakes her; the alarm says it is still there. In the day to
-/// 22:08Z on 2026-12-19 such an alarm woke her 37 times with nothing else new,
-/// 20 of them for a run with nothing done.
+/// 22:08Z on 2026-12-19 such alarms had nothing else new beside them in 36 of
+/// her runs, and she did nothing in 17 of those.
 fn unseen<'a>(board: &'a str, looked_at: &str) -> Vec<&'a str> {
     let (_, seen) = fingerprint_parts(looked_at);
     let seen: std::collections::HashSet<&str> = seen.collect();
@@ -1375,13 +1375,15 @@ fn new_to_her<'a>(
 /// Whether she has been given a task's entry other than in a review run (ADR
 /// 0328):
 ///
-/// - Swarm typed the handoff behind it to her. A review run followed it for
-///   the same task, and she closed 8 of 13 of those with nothing done.
+/// - Swarm typed the handoff behind it to her, and a review run followed for
+///   the same task.
 /// - It is on her list because she moved it there since her last look, and
 ///   only Swarm has written on it after: a draft she made Ready for a worker
-///   that is asleep. 20 runs in a day had nothing else new, and in one she
-///   acted on that task. A limit passing or a worker going to sleep later is
-///   after a look, so it is new.
+///   that is asleep. A limit that passes after she has looked again is new.
+///
+/// ⚠️ ONLY WHILE WHAT HOLDS IT HAS NOT CHANGED SINCE. A date hold passing or a
+/// prerequisite finishing writes nothing on the task, so the handoff is still
+/// its newest line, and it is hers for a new reason (ADR 0320).
 fn already_given(connection: &rusqlite::Connection, entry: &str) -> rusqlite::Result<bool> {
     let mut fields = entry.split(':');
     let (Some(task), Some(state), Some(sequence)) = (fields.next(), fields.next(), fields.next())
@@ -1392,22 +1394,32 @@ fn already_given(connection: &rusqlite::Connection, entry: &str) -> rusqlite::Re
         return Ok(false);
     };
     connection.query_row(
-        "SELECT EXISTS (
-                 SELECT 1 FROM task_outcome_deliveries outcome
-                 WHERE outcome.task_id = ?1 AND outcome.activity_sequence = ?3
-                   AND outcome.state = 'delivered')
-             OR (?2 IN ('ready','awaiting_release') AND EXISTS (
-                 SELECT 1 FROM task_activity moved
-                 JOIN worker_profiles queen ON queen.id = moved.actor_id AND queen.role = 'queen'
-                 WHERE moved.task_id = ?1 AND moved.kind = 'state_changed' AND moved.to_state = ?2
-                   AND moved.occurred_at >= COALESCE(
-                       (SELECT MAX(delivered_at) FROM queen_run_history), 0)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM task_activity later
-                       WHERE later.task_id = ?1 AND later.sequence > moved.sequence
-                         AND (later.kind = 'state_changed'
-                              OR (later.actor_kind != 'system'
-                                  AND later.actor_id IS NOT queen.id)))))",
+        "WITH given(at) AS (
+             SELECT outcome.delivered_at FROM task_outcome_deliveries outcome
+             WHERE outcome.task_id = ?1 AND outcome.activity_sequence = ?3
+               AND outcome.state = 'delivered'
+             UNION ALL
+             SELECT moved.occurred_at FROM task_activity moved
+             JOIN worker_profiles queen ON queen.id = moved.actor_id AND queen.role = 'queen'
+             WHERE ?2 IN ('ready','awaiting_release')
+               AND moved.task_id = ?1 AND moved.kind = 'state_changed' AND moved.to_state = ?2
+               AND moved.occurred_at >= COALESCE(
+                   (SELECT MAX(delivered_at) FROM queen_run_history), 0)
+               AND NOT EXISTS (
+                   SELECT 1 FROM task_activity later
+                   WHERE later.task_id = ?1 AND later.sequence > moved.sequence
+                     AND (later.kind = 'state_changed'
+                          OR (later.actor_kind != 'system'
+                              AND later.actor_id IS NOT queen.id))))
+         SELECT EXISTS (
+             SELECT 1 FROM given JOIN tasks task ON task.id = ?1
+             WHERE (task.blocked_until IS NULL OR task.blocked_until <= given.at)
+               AND NOT EXISTS (
+                   SELECT 1 FROM task_prerequisites gate
+                   JOIN task_activity ended ON ended.task_id = gate.prerequisite_id
+                   WHERE gate.task_id = ?1 AND ended.kind = 'state_changed'
+                     AND ended.to_state IN ('completed','abandoned')
+                     AND ended.occurred_at >= given.at))",
         params![task, state, sequence],
         |row| row.get(0),
     )
@@ -2968,6 +2980,80 @@ mod tests {
         assert!(
             store.observe_queen_automation(105).unwrap(),
             "what was written after it is new"
+        );
+    }
+
+    /// A handoff typed to her is old only while what holds its task has not
+    /// changed since (ADR 0328). A prerequisite finishing and a date hold
+    /// passing write nothing on the task, and bring it to her for a new reason
+    /// (ADR 0320).
+    #[test]
+    fn a_handoff_typed_to_her_is_new_again_when_what_held_it_clears() {
+        let (store, _, _, session) = after_her_look(100);
+        let upstream = store.create_task("The contract", "/contract").unwrap();
+        store
+            .transition_task(upstream.id, TaskState::Ready)
+            .unwrap();
+        store
+            .transition_task(upstream.id, TaskState::Active)
+            .unwrap();
+        let handed_over = |title: &str, state: TaskState, behind: bool| {
+            let task = store.create_task(title, "/workspace").unwrap();
+            store.transition_task(task.id, TaskState::Ready).unwrap();
+            store.assign_task(task.id, session).unwrap();
+            store.transition_task(task.id, TaskState::Active).unwrap();
+            if behind {
+                store
+                    .add_task_prerequisite(
+                        task.id,
+                        upstream.id,
+                        "Needs the contract",
+                        &TaskActivityActor::operator(),
+                        100,
+                    )
+                    .unwrap();
+            }
+            store
+                .transition_worker_task(task.id, state, "Handed over.", session)
+                .unwrap();
+            let handoff = store.claim_task_outcomes(101).unwrap().remove(0);
+            store.complete_task_outcome(&handoff.id, 102).unwrap();
+            task.id
+        };
+        handed_over("The consumer", TaskState::Review, true);
+        let dated = handed_over("Run it after the switch", TaskState::Blocked, false);
+        let hold_until = |at: i64| {
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE tasks SET blocked_until = ?2 WHERE id = ?1",
+                    params![dated.to_string(), at],
+                )
+                .unwrap();
+        };
+        hold_until(200);
+        assert!(
+            !store.observe_queen_automation(103).unwrap(),
+            "the premise: both are held"
+        );
+
+        assert!(
+            store.observe_queen_automation(200).unwrap(),
+            "the date hold passed after its handoff was typed"
+        );
+        hold_until(9_000);
+        assert!(store.claim_queen_automation(201).unwrap().is_none());
+
+        store
+            .transition_task(upstream.id, TaskState::Review)
+            .unwrap();
+        store
+            .transition_task(upstream.id, TaskState::Completed)
+            .unwrap();
+        assert!(
+            store.observe_queen_automation(202).unwrap(),
+            "its prerequisite finished after its handoff was typed"
         );
     }
 

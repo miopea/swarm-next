@@ -115,9 +115,10 @@ else the release carries.
   reach it. The first reload that does this is a few minutes slower.
 - Queen is no longer started on a review for something she already has: an
   alarm about a task that is on her list anyway, a worker's handoff Swarm has
-  just typed to her, or a task she has just moved herself. About one review in
-  six did nothing at all, and half of those came from these. The work stays on
-  her list, and she sees it in her next review, fifteen minutes later at most.
+  just typed to her, or a task she has just moved herself. In a day, about one
+  review in five did nothing at all, and a third of those came from these. The
+  work stays on her list, and she sees it in her next review, fifteen minutes
+  later at most.
 
 ## 1.37.0
 
