@@ -761,8 +761,10 @@ printf 'lock 1\n' > "$dev_checkout/pnpm-lock.yaml"
 cp "$dev_checkout/pnpm-lock.yaml" "$dev_checkout/node_modules/.pnpm/lock.yaml"
 printf 'first\n' > "$dev_checkout/$reload_source_file"
 printf 'old\n' > "$dev_checkout/crates/removed.rs"
+mkdir -p "$dev_checkout/docs"
+printf 'a guide\n' > "$dev_checkout/docs/guide.md"
 commit_checkout() {
-  git -C "$dev_checkout" add .gitignore crates web packaging pnpm-lock.yaml
+  git -C "$dev_checkout" add .gitignore crates docs web packaging pnpm-lock.yaml
   git -C "$dev_checkout" commit -qm "$1"
 }
 commit_checkout "a checkout with a web app"
@@ -839,15 +841,34 @@ built "read=edited again" "the copy did not follow the checkout to its next comm
 built "revision=$reload_revision" "a branch switched during a build reached it"
 built "gone=yes" "a file the commit removed is still in the copy"
 
-# 5. A copy a killed reload left unusable is made again.
-: > "$reload_copy/.git/index.lock"
+# 5. A copy a killed reload left unusable is made again, AND NOTHING IS DONE TO
+# THE CHECKOUT INSTEAD. The copy is inside it, so git, finding no repository in
+# a damaged copy, goes on up to the checkout's: a reset meant for the copy then
+# threw away a worker's unsaved work. A document is not a build input, so the
+# checkout still counts as having nothing unsaved.
 reload_revision=$(git -C "$dev_checkout" rev-parse --short=12 HEAD)
-reload_while :
-accepted "a half-made copy"
-built "in=$reload_copy" "a half-made copy was not made again"
-built "revision=$reload_revision" "the copy made again is not the checkout's commit"
+printf 'an unsaved guide\n' > "$dev_checkout/docs/guide.md"
+for damage in ': > .git/index.lock' 'rm .git/HEAD' ': > .git/HEAD' 'rm -r .git/objects' 'rm -r .git/refs' \
+  'rm -r .git && mkdir .git' 'rm -r .git'; do
+  (cd "$reload_copy" && sh -ec "$damage")
+  reload_while :
+  [ "$(cat "$dev_checkout/docs/guide.md")" = "an unsaved guide" ] \
+    || { echo "a copy damaged by '$damage' cost the worker an unsaved file" >&2; exit 1; }
+  accepted "a copy damaged by '$damage'"
+  built "in=$reload_copy" "a copy damaged by '$damage' was not made again"
+  built "revision=$reload_revision" "a copy damaged by '$damage' is not the checkout's commit"
+  built "read=first" "a copy damaged by '$damage' is missing the source"
+done
+git -C "$dev_checkout" diff --quiet -- crates web packaging || { echo "a damaged copy changed the checkout" >&2; exit 1; }
+printf 'a guide\n' > "$dev_checkout/docs/guide.md"
 
-# 6. Web packages that are not the commit's are for the checkout itself to put
+# 6. The copy reads the checkout's installed web packages, so other ones
+# installed while it builds are not what the commit's lock file names.
+reload_while "printf 'lock 2\n' > node_modules/.pnpm/lock.yaml"
+refused_as_moved "a build from the copy whose web packages were replaced"
+cp "$dev_checkout/pnpm-lock.yaml" "$dev_checkout/node_modules/.pnpm/lock.yaml"
+
+# 7. Web packages that are not the commit's are for the checkout itself to put
 # right. Built there, a branch switched during the build is seen and refused: it
 # leaves nothing unsaved, so it used to read as a checkout that had held still.
 printf 'lock 0\n' > "$dev_checkout/node_modules/.pnpm/lock.yaml"

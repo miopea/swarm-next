@@ -1500,14 +1500,24 @@ dev_source_fingerprint() {
 # Puts exactly commit $3 of checkout $1 in the folder $2, which borrows the
 # checkout's objects and nothing else. Only files that differ from what is
 # there are written, so cargo compiles again only what the commits changed.
+#
+# ITS REPOSITORY IS ALWAYS NAMED, NEVER FOUND. The copy is inside the checkout,
+# so git, finding none in a damaged copy, goes on up and takes the checkout's:
+# the reset would then throw away unsaved work, and report success.
 fill_reload_copy() {
   if [ ! -d "$2/.git" ]; then
     rm -rf -- "$2"
     mkdir -p -- "$(dirname -- "$2")" || return 1
     git clone --quiet --shared --no-checkout -- "$1" "$2" || return 1
   fi
-  git -C "$2" reset --quiet --hard "$3" || return 1
-  git -C "$2" clean --quiet -fd || return 1
+  git -C "$2" --git-dir=.git --work-tree=. reset --quiet --hard "$3" || return 1
+  git -C "$2" --git-dir=.git --work-tree=. clean --quiet -fd || return 1
+}
+
+# Whether the web packages installed in checkout $1 are the ones the lock file
+# of $2, the checkout or the copy, names. pnpm keeps the lock it installed.
+installed_web_packages_match() {
+  cmp -s "$2/pnpm-lock.yaml" "$1/node_modules/.pnpm/lock.yaml"
 }
 
 # Gives the copy $2 the web packages installed in checkout $1, as links to each
@@ -1533,7 +1543,7 @@ choose_reload_source() {
   unsaved=$(git -C "$1" status --porcelain -- $dev_build_inputs) || unsaved=unreadable
   if [ -n "$unsaved" ]; then
     build_in_place="it has unsaved changes, and they are part of this build"
-  elif ! cmp -s "$1/pnpm-lock.yaml" "$1/node_modules/.pnpm/lock.yaml"; then
+  elif ! installed_web_packages_match "$1" "$1"; then
     build_in_place="its installed web packages are not the ones pnpm-lock.yaml names"
   elif ! fill_reload_copy "$1" "$reload_copy" "$2"; then
     # What a reload killed half way leaves, such as git's own lock file, is
@@ -1640,12 +1650,13 @@ Build and migrate instead, which swaps the API and the host together. It STOPS E
   choose_reload_source "$dev_checkout" "$dev_reload_revision"
   # Only for the copy: a target/ of its own, inside the one prune-target.py
   # keeps under its bound, because two folders that share one link each other's
-  # crates. And no install by pnpm, which would follow the links and rewrite the
-  # checkout's packages.
+  # crates. No install by pnpm, which would follow the links and rewrite the
+  # checkout's packages. And no repository but the copy's own.
   set --
   [ "$dev_source" = "$dev_checkout" ] || set -- env \
     CARGO_TARGET_DIR="$dev_checkout/target/reload" \
     SWARM_RELOAD_CHECKOUT="$dev_checkout" \
+    GIT_CEILING_DIRECTORIES="$dev_checkout/target/reload" \
     pnpm_config_verify_deps_before_run=false
   # WHAT THE SOURCE LOOKED LIKE WHEN THE BUILD STARTED.
   #
@@ -1687,6 +1698,9 @@ Build and migrate instead, which swaps the API and the host together. It STOPS E
   # build, because a bundle of unknown provenance is only harmful once it is
   # serving people.
   dev_source_after=$(dev_source_fingerprint "$dev_source")
+  # The copy's web packages are the checkout's, so they can still change under it.
+  [ "$dev_source" = "$dev_checkout" ] || installed_web_packages_match "$dev_checkout" "$dev_source" \
+    || dev_source_after=other-web-packages
   if [ "$dev_source_before" != "$dev_source_after" ]; then
     fail_step=source-moved
     fail_changed=nothing

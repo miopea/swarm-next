@@ -30,12 +30,15 @@ way still lands.
    copy is a clone in `target/reload/source` that borrows the checkout's
    objects. Each reload moves it to the commit the checkout was on when the
    reload started. What happens in the checkout after that does not reach the
-   build.
+   build. The copy is inside the checkout, so its repository is always named to
+   git, never searched for: from a damaged copy, git would find the checkout's
+   and reset that.
 2. **The copy has its own cargo output, in `target/reload`.** Two folders that
    share one output link each other's crates. It sits inside the checkout's
    `target/`, so `prune-target.py` keeps both under one bound.
 3. **The copy uses the checkout's installed web packages, as links.** pnpm may
-   not install there, because it would follow the links and rewrite them.
+   not install there, because it would follow the links and rewrite them. A
+   build during which the checkout installed other packages is refused.
 4. **Unsaved changes are still built in the checkout itself,** because building
    them is what they are there for (ADR 0026). So is a checkout whose installed
    web packages are not the ones its lock file names, and one whose copy cannot
@@ -51,6 +54,7 @@ way still lands.
 - The first reload that uses the copy compiles everything: 5 min 24 s against
   about 3 min 45 s for the one after it, measured on one Hive with others
   working. It takes 1.1 GB of disk.
+- Installing other web packages during a reload still makes it refuse.
 - A worker who has unsaved changes when Reload is pressed, and goes on editing,
   still makes it refuse. A half-finished change is not something to install.
 - The reload that installs this change is still built the old way. The one
@@ -66,7 +70,8 @@ None.
   switches branch, and reads what was built, from where and at which commit. It
   fails on the script as it was, and when the commit, an untracked file's
   content, the copy's own package folder or the second try at a copy is taken
-  out.
+  out. It also damages the copy in seven ways and checks that a worker's unsaved
+  file is still there after each.
 - `test-development-builder.sh` covers the output folder and the bound.
 
 ## Check
