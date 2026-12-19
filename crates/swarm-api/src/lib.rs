@@ -13870,7 +13870,7 @@ mod tests {
         assert!(!message.contains(&0x1b));
     }
 
-    /// ADR 0315. Started work handed on from a busy worker is not in the new
+    /// ADR 0316. Started work Queen returned to shared work is not in the new
     /// worker's folder, so its brief names the branch its work was pushed to,
     /// and a set-aside line does not say the branch is as it was left.
     #[test]

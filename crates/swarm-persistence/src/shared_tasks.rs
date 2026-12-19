@@ -14,8 +14,8 @@
 //!
 //! Ready work nobody has started returns to Shared whatever gave it to one
 //! worker, unless the operator chose that worker or a pin on it still holds
-//! (ADR 0282). Started work returns only once it has waited behind a busy
-//! holder with its recorded commits pushed (ADR 0315, `handed_on_work`).
+//! (ADR 0282). Started work returns only when Queen returns it (ADR 0316):
+//! Swarm leaves it with the worker that started it (ADR 0325).
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;

@@ -18,8 +18,8 @@
 //! them, so the call refuses and says what to settle first. So does a pin or
 //! the operator's own choice of worker: Queen asks them, or assigns it on.
 //!
-//! Started work is handed on as ADR 0315 hands it on: the API reads git in the
-//! holder's folder, and refuses while a recorded commit is not on a remote
+//! Started work moves only with its recorded commits pushed: the API reads git
+//! in the holder's folder, and refuses while a recorded commit is not on a remote
 //! branch. The worker that takes it is told where the work is.
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -71,7 +71,7 @@ macro_rules! bound_to_holders_session {
 }
 pub(crate) use bound_to_holders_session;
 
-/// The most branches one return names, as for ADR 0315.
+/// The most branches one return names. A commit can be on many.
 const MAX_NAMED_BRANCHES: usize = 5;
 
 /// A task a worker holds that Queen may return to its repository's shared work.
@@ -336,7 +336,7 @@ impl TaskStore {
             ],
         )?;
         if started {
-            // The worker that takes it is told where the work is (ADR 0315).
+            // The worker that takes it is told where the work is (`handed_on`).
             transaction.execute(
                 "INSERT INTO task_handed_on_work (activity_sequence, task_id, from_worker_id, branches)
                  VALUES (?1, ?2, ?3, ?4)",
@@ -639,6 +639,36 @@ mod tests {
                 recorded: false,
             })
         );
+    }
+
+    /// What a brief to this worker would say of where the work is.
+    fn told(hive: &Hive, worker: &WorkerProfile) -> Option<HandedOn> {
+        let mut connection = hive.store.connection().unwrap();
+        let transaction = connection.transaction().unwrap();
+        crate::handed_on_work::handed_on(&transaction, hive.task, worker.id).unwrap()
+    }
+
+    /// Its branch is in its own worker's folder, so if that worker takes it
+    /// back it is told of nothing to fetch. Another worker is.
+    #[test]
+    fn a_worker_that_takes_its_own_work_back_is_told_of_nothing_to_fetch() {
+        let hive = hive(true);
+        give_back(&hive, &[BRANCH.to_owned()]).unwrap();
+        assert_eq!(told(&hive, &hive.first), None);
+        assert!(told(&hive, &hive.second).is_some());
+    }
+
+    /// Once its new worker has started it the work is in that worker's folder,
+    /// so a later brief no longer sends it to the old branch.
+    #[test]
+    fn a_worker_that_has_started_returned_work_is_not_sent_to_the_old_branch() {
+        let hive = hive(true);
+        give_back(&hive, &[BRANCH.to_owned()]).unwrap();
+        assert!(after_the_wait(&hive).is_some());
+        for state in [TaskState::Active, TaskState::Blocked, TaskState::Ready] {
+            hive.store.transition_task(hive.task, state).unwrap();
+        }
+        assert_eq!(told(&hive, &hive.second), None);
     }
 
     /// Why a task cannot go back to shared work, as the call says it.

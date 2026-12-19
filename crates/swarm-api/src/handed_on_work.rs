@@ -1,85 +1,14 @@
-//! Started work waiting behind a busy worker goes to a free one (ADR 0315).
-//!
-//! The store names the started work that has waited long enough behind a busy
-//! holder and binds nothing to it. This reads git in the holder's folder for
-//! each, and returns to shared work the ones whose recorded commits are all on
-//! a remote branch, whether or not a sibling is free now (ADR 0321). The
-//! delivery pass ranks them with the rest of the shared work and hands them to
-//! whoever comes to rest first.
-//!
-//! WHAT THIS WILL NOT DO:
+//! Where started work was pushed, read when Queen returns it to shared work
+//! (ADR 0316), so that the worker that takes it can fetch it.
 //!
 //! - **It never fetches.** Fetching writes to another worker's checkout while
 //!   it works. A push moves the remote branch in the pushing checkout anyway.
 //! - **It does not guess.** A commit git cannot place, or a local branch
-//!   holding one whose tip is on no remote branch, keeps the task with its
-//!   holder. The next pass asks again.
-//! - **It does not hold shutdown.** It is a background service, which shutdown
-//!   joins, so a pass is bounded: [`MAX_TASKS_PER_PASS`] tasks, every git call
-//!   capped at five seconds, and no task started once it has run
-//!   [`PASS_BUDGET`].
+//!   holding one whose tip is on no remote branch, is not pushed work.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
 
-use crate::AppState;
 use crate::workers::{default_branch, git};
-
-/// The most tasks one pass reads git for. A few wait at a time: over seven
-/// days, 249 waits of 99 minutes on average.
-const MAX_TASKS_PER_PASS: usize = 10;
-
-/// How long a pass starts new tasks for.
-const PASS_BUDGET: Duration = Duration::from_secs(60);
-
-impl AppState {
-    /// One pass: hands on every started task waiting behind a busy holder
-    /// whose recorded commits git shows pushed (ADR 0315).
-    pub async fn hand_on_waiting_started_work(&self) {
-        let Some(store) = self.task_store.as_ref() else {
-            return;
-        };
-        let now = chrono::Utc::now().timestamp();
-        let waiting = match store.started_work_waiting_on_busy_holders(now) {
-            Ok(waiting) => waiting,
-            Err(error) => {
-                tracing::warn!(%error, "could not list started work waiting behind a busy worker");
-                return;
-            }
-        };
-        let began = Instant::now();
-        let mut moved = 0;
-        for work in waiting.into_iter().take(MAX_TASKS_PER_PASS) {
-            if began.elapsed() >= PASS_BUDGET {
-                break;
-            }
-            let Some(branches) = pushed_branches(&work.workspace, &work.commits).await else {
-                tracing::debug!(task = %work.task_id, "started work waits for its holder: git does not show its commits pushed");
-                continue;
-            };
-            match store.hand_on_started_work(work.task_id, work.holder_id, &branches, now) {
-                Ok(true) => {
-                    moved += 1;
-                    tracing::info!(
-                        task = %work.task_id,
-                        from = %work.holder_name,
-                        ?branches,
-                        "started work waiting behind a busy worker went back to shared work"
-                    );
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(task = %work.task_id, %error, "could not hand on started work");
-                }
-            }
-        }
-        if moved > 0 {
-            self.control_room_notify.notify_waiters();
-            // A worker already resting is offered it now, not on the next tick.
-            self.coordination_wakeup.notify_one();
-        }
-    }
-}
 
 /// The remote branches that hold the task's work, in short form, or `None`
 /// when git cannot show every commit pushed.
@@ -242,7 +171,7 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
-    /// ADR 0315: a branch whose tip is on the remote is pushed, and named.
+    /// A branch whose tip is on the remote is pushed, and named.
     #[tokio::test]
     async fn a_pushed_branch_is_named_and_unpushed_work_is_not_pushed() {
         let repository = Repository::new();

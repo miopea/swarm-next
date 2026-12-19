@@ -1,6 +1,7 @@
 # 0315 — Started work waiting behind a busy worker goes to a free one
 
-- Status: Accepted
+- Status: Superseded by ADR 0325. The record of pushed branches stays, for
+  Queen's return (ADR 0316).
 - Date: 2026-12-18
 - Asked for by: the operator, on 2026-12-17, in chat: "Is there any reason a
   task should stay with a worker when it is moves to waiting or should always

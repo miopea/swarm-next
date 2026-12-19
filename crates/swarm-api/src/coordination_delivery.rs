@@ -2417,7 +2417,7 @@ const SET_ASIDE_BRIEF_CHARS: usize = 240;
 ///
 /// Its branch is as it was left only in the folder of the worker that set it
 /// aside. One it was `handed_on` to is told where the work is by
-/// [`handed_on_line`] instead (ADR 0315).
+/// [`handed_on_line`] instead (ADR 0316).
 fn set_aside_line(why: &str, handed_on: bool) -> String {
     let why = terminal_safe_text(why);
     let mut start = why.chars().take(SET_ASIDE_BRIEF_CHARS).collect::<String>();
@@ -2434,9 +2434,9 @@ fn set_aside_line(why: &str, handed_on: bool) -> String {
     }
 }
 
-/// The brief's line for started work handed on from another worker: by Swarm
-/// while that worker was busy (ADR 0315), or by Queen (ADR 0316). Its branch is
-/// not in this worker's folder, so the line names where the work was pushed.
+/// The brief's line for started work Queen returned from another worker
+/// (ADR 0316). Its branch is not in this worker's folder, so the line names
+/// where the work was pushed.
 fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
     let from = terminal_safe_text(&handed.from);
     let work = if !handed.recorded {
