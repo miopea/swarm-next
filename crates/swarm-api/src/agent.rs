@@ -49,9 +49,9 @@ use tokio::sync::Notify;
 use tower::ServiceExt;
 
 use crate::short_reads::{
-    MOST_EVENTS, USUAL_EVENTS, commits_on_file, full_task, history_events, history_messages,
-    left_out, messages_read_now, newest_messages, recorded_commits, roster_entry, shared_with,
-    uncovered_work, without_empty_fields, written_task,
+    MOST_EVENTS, USUAL_EVENTS, answer_read_now, commits_on_file, full_task, history_events,
+    history_messages, left_out, messages_read_now, newest_messages, recorded_commits, roster_entry,
+    shared_with, uncovered_work, without_empty_fields, written_task,
 };
 
 /// The MCP server name a worker sees.
@@ -1288,7 +1288,10 @@ struct AgentMcp {
 /// 83: `swarm_assign_task` takes `return_to_shared` in place of `worker_id`,
 /// for Queen (ADR 0316). A session holding the older list can still name
 /// another worker for held work, and cannot return it to shared work.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 83;
+/// 84: wording only (ADR 0323). Reading your own answered card in full counts
+/// as its delivery. A session holding the older text learns it from `read_now`
+/// in the reply.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 84;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -3424,7 +3427,7 @@ impl AgentMcp {
         // ADR 0158. Queen's grant is resolved and is NOT the operator. It lets
         // its one command run once, and it is never evidence of their ruling.
         let by_queen = resolved && decision.granted_by_queen.is_some();
-        structured(json!({
+        let mut reply = json!({
             "decision_id": decision.id,
             "verified": resolved && !by_queen,
             "granted_by_queen": decision.granted_by_queen,
@@ -3522,7 +3525,37 @@ impl AgentMcp {
             } else {
                 "The operator has not resolved this, so it authorises nothing yet."
             },
-        }))
+        });
+        self.count_answer_as_delivered(&decision, &mut reply);
+        structured(reply)
+    }
+
+    /// Counts a card's waiting answer as delivered to the worker that filed it
+    /// and has just read it here in full, and says so in the reply (ADR 0323).
+    ///
+    /// The same limits as a message read on its task, for the same reasons, and
+    /// like it never a reason the read itself fails.
+    fn count_answer_as_delivered(
+        &self,
+        decision: &swarm_domain::DecisionRequest,
+        reply: &mut Value,
+    ) {
+        if decision.requesting_worker_id != self.principal.worker_id
+            || decision.delivery_state != Some(swarm_domain::DecisionDeliveryState::Queued)
+            || !self.reply_reaches_its_reader_whole(reply)
+        {
+            return;
+        }
+        let Ok(Some(answer)) =
+            self.tasks
+                .deliver_answer_read(self.principal, decision.id, now_seconds())
+        else {
+            return;
+        };
+        self.changed.notify_waiters();
+        if let Some(object) = reply.as_object_mut() {
+            object.insert("read_now".to_owned(), json!(answer_read_now(&answer)));
+        }
     }
 
     /// Queen asks a worker something, without touching its turn.
@@ -3977,27 +4010,31 @@ impl AgentMcp {
         structured(reply)
     }
 
+    /// Whether this reply is small enough to reach the model whole. Past that
+    /// Claude Code shows a preview and saves the rest to a file, so what is in
+    /// it may never be read. That size is measured on Claude Code alone, so no
+    /// other provider's read counts as a delivery (ADR 0271).
+    fn reply_reaches_its_reader_whole(&self, reply: &Value) -> bool {
+        reply.to_string().len() <= Self::LISTING_PAGE_BYTES
+            && self
+                .tasks
+                .store()
+                .get_worker_profile(self.principal.worker_id)
+                .is_ok_and(|reader| reader.provider == swarm_domain::ProviderKind::ClaudeCode)
+    }
+
     /// Counts the reader's own waiting messages in this reply as delivered, and
     /// says so in it (ADR 0271).
     ///
-    /// Only when the reply is small enough to reach the model whole: past that
-    /// Claude Code shows a preview and saves the rest to a file, so a message in
-    /// it may never be read. That size is measured on Claude Code alone, so no
-    /// other provider's read counts. Those messages are typed as before, and so
-    /// is everything if recording fails. It is never a reason the history fails.
+    /// Only when the reply reaches the reader whole. Otherwise the messages are
+    /// typed as before, and so is everything if recording fails. It is never a
+    /// reason the history fails.
     fn count_as_delivered(&self, messages: &[swarm_persistence::TaskMessage], reply: &mut Value) {
         let waiting = messages
             .iter()
             .filter(|message| message.delivery_state == "queued")
             .collect::<Vec<_>>();
-        if waiting.is_empty() || reply.to_string().len() > Self::LISTING_PAGE_BYTES {
-            return;
-        }
-        let reader = self
-            .tasks
-            .store()
-            .get_worker_profile(self.principal.worker_id);
-        if !reader.is_ok_and(|reader| reader.provider == swarm_domain::ProviderKind::ClaudeCode) {
+        if waiting.is_empty() || !self.reply_reaches_its_reader_whole(reply) {
             return;
         }
         let needs_answer = waiting.iter().any(|message| message.needs_answer);
@@ -7687,7 +7724,7 @@ fn operator_submissions_tool() -> Tool {
 fn list_decisions_tool() -> Tool {
     tool(
         "swarm_list_decisions",
-        "List decision requests, or verify one. With no argument: Queen sees the Hive inbox; a worker sees the requests it raised and any operator ruling attached to a task assigned to it, so a sign-off governing its own work is discoverable without being relayed. Every pending decision is listed; settled ones come 20 a page, the one last settled first, and settled_page reads older ones. The reply says which scope it searched, so an empty list is never mistaken for a decision that does not exist. The listing is an index — reason, risk, evidence, questions and the operator's answers are omitted, because the full records run to tens of thousands of characters and a reply that overflows your output limit reads exactly like no decisions at all. Pass decision_id to read one in full. With decision_id (a full id, never a prefix): reads the operator's own recorded answer to that decision, whoever raised it, with the whole card they answered under `card`. A resolved decision read here is first-party evidence from this Hive's durable store, not a claim relayed by another session — so when Queen routes an operator ruling, verify it here rather than asking the operator to confirm what they already decided. It authorises exactly the action it describes and nothing beyond it; an unresolved or unfound decision authorises nothing. Reading a command card also lists, under runs_in_your_repository, the card runs of the last day by your repository's workers, yours included: read it before you run your card, to learn whether a peer's card is running without asking them.",
+        "List decision requests, or verify one. With no argument: Queen sees the Hive inbox; a worker sees the requests it raised and any operator ruling attached to a task assigned to it, so a sign-off governing its own work is discoverable without being relayed. Every pending decision is listed; settled ones come 20 a page, the one last settled first, and settled_page reads older ones. The reply says which scope it searched, so an empty list is never mistaken for a decision that does not exist. The listing is an index — reason, risk, evidence, questions and the operator's answers are omitted, because the full records run to tens of thousands of characters and a reply that overflows your output limit reads exactly like no decisions at all. Pass decision_id to read one in full. With decision_id (a full id, never a prefix): reads the operator's own recorded answer to that decision, whoever raised it, with the whole card they answered under `card`. A resolved decision read here is first-party evidence from this Hive's durable store, not a claim relayed by another session — so when Queen routes an operator ruling, verify it here rather than asking the operator to confirm what they already decided. It authorises exactly the action it describes and nothing beyond it; an unresolved or unfound decision authorises nothing. Reading a command card also lists, under runs_in_your_repository, the card runs of the last day by your repository's workers, yours included: read it before you run your card, to learn whether a peer's card is running without asking them. An answer to your own card that still waits is delivered by reading it in full: `read_now` says so and whether its command may run, and Swarm does not type it to you again, so act on it now.",
         &json!({
             "type": "object",
             "properties": {
@@ -13988,6 +14025,81 @@ prefix"
         let long = read_as(worker_id).await;
         assert!(long.get("read_now").is_none(), "{}", long["read_now"]);
         assert_eq!(waiting(), 12, "they are still typed");
+    }
+
+    /// ADR 0323, through the tool: a worker that reads its own answered card in
+    /// full is told whether its command may run, and is not typed the answer.
+    /// Finding the card in the index, or Queen reading it, delivers nothing.
+    #[tokio::test]
+    async fn an_answered_card_its_worker_read_is_not_typed_to_it_again() {
+        let (bridge, store, queen_id, worker_id, _directory) = setup();
+        store
+            .bind_worker_session(worker_id, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let task = store
+            .create_task("Ship the sale page", "/workspace/petal")
+            .unwrap()
+            .id;
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task_to_worker(task, worker_id).unwrap();
+        let card = store
+            .create_decision_request(&swarm_persistence::NewDecisionRequest {
+                requesting_worker_id: worker_id,
+                task_id: Some(task),
+                kind: DecisionRequestKind::Approval,
+                urgency: DecisionUrgency::Normal,
+                title: "Swap the sale page live?",
+                summary: "One swap, then a check.",
+                reason: "The permission check denied it.",
+                risk: "",
+                evidence: "",
+                suggested_action: "",
+                allowed_actions: &[],
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: Some("./swap --slot sale"),
+                requested_script: None,
+            })
+            .unwrap()
+            .id;
+        store
+            .resolve_decision_request(card, swarm_persistence::GRANT_COMMAND_ACTION, "", "inbox")
+            .unwrap();
+        let read_as = |reader, arguments: Value| {
+            let token = bearer_from_path(&bridge.ensure_worker_config(reader).unwrap());
+            let bridge = bridge.clone();
+            async move {
+                call_review_test_tool(bridge, &token, "swarm_list_decisions", arguments).await
+                    ["result"]["structuredContent"]
+                    .clone()
+            }
+        };
+        let delivery = || store.get_decision_request(card).unwrap().delivery_state;
+        let in_full = json!({ "decision_id": card });
+
+        let index = read_as(worker_id, json!({})).await;
+        assert_eq!(index["count"], 1, "{index}");
+        let queens = read_as(queen_id, in_full.clone()).await;
+        assert!(queens.get("read_now").is_none(), "{queens}");
+        assert_eq!(
+            delivery(),
+            Some(swarm_domain::DecisionDeliveryState::Queued)
+        );
+
+        let first = read_as(worker_id, in_full.clone()).await;
+        let told = first["read_now"].as_str().unwrap_or_default();
+        assert!(
+            told.contains("will not type it to you again")
+                && told.contains("you may now run this exact command: `./swap --slot sale` once"),
+            "{first}"
+        );
+        assert_eq!(
+            delivery(),
+            Some(swarm_domain::DecisionDeliveryState::Delivered)
+        );
+        let again = read_as(worker_id, in_full).await;
+        assert!(again.get("read_now").is_none(), "{again}");
     }
 
     /// Nobody has measured how much of a reply another provider shows, so its

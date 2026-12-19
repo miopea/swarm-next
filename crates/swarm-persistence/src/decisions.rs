@@ -336,6 +336,47 @@ const LIVE_GRANT: &str = "g.consumed_at IS NULL AND EXISTS (
   AND EXISTS (SELECT 1 FROM worker_sessions s
               WHERE s.session_id = g.session_id AND s.ended_at IS NULL)";
 
+/// A resolved decision as its requester is told it, in the session it has open.
+pub(crate) const DECISION_DISPATCH: &str = "SELECT dd.decision_id, dd.worker_id, ws.session_id,
+            d.resolution_action, d.resolution_note, d.resolution_answers,
+            d.requested_command, g.decision_id IS NOT NULL, g.consumed_at,
+            d.kind = 'approval', d.granted_by_queen IS NOT NULL,
+            (SELECT COUNT(*) FROM decision_images i
+             WHERE i.decision_id = d.id AND i.clarification_id IS NULL)
+     FROM decision_deliveries dd
+     JOIN decision_requests d ON d.id = dd.decision_id
+     JOIN worker_sessions ws ON ws.worker_id = dd.worker_id AND ws.ended_at IS NULL
+     LEFT JOIN decision_command_grants g ON g.decision_id = d.id";
+
+/// Reads one [`DECISION_DISPATCH`] row.
+pub(crate) fn decision_dispatch_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<DecisionDispatch> {
+    let command = match (
+        row.get::<_, Option<String>>(6)?,
+        row.get::<_, bool>(7)?,
+        row.get::<_, Option<i64>>(8)?,
+    ) {
+        (None, _, _) => CommandGrantOutcome::NotRequested,
+        (Some(command), false, _) => CommandGrantOutcome::NotGranted { command },
+        (Some(command), true, None) => CommandGrantOutcome::Granted { command },
+        (Some(command), true, Some(at)) => CommandGrantOutcome::Used { command, at },
+    };
+    Ok(DecisionDispatch {
+        decision_id: parse_id(&row.get::<_, String>(0)?)?,
+        worker_id: parse_id(&row.get::<_, String>(1)?)?,
+        session_id: parse_id(&row.get::<_, String>(2)?)?,
+        action: row.get(3)?,
+        note: row.get(4)?,
+        answers: serde_json::from_str(&row.get::<_, String>(5)?)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        command,
+        approval: row.get(9)?,
+        granted_by_queen: row.get(10)?,
+        image_count: row.get(11)?,
+    })
+}
+
 /// What let a command run once: a granted card, or Queen's GO.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommandGrantSource {
@@ -373,6 +414,9 @@ pub enum CommandGrantOutcome {
     NotRequested,
     /// The operator pressed the grant and a grant was recorded.
     Granted { command: String },
+    /// A grant was recorded, and the worker's command started under it at
+    /// this time, before it was told (ADR 0323).
+    Used { command: String, at: i64 },
     /// The request named a command and the resolution recorded no grant.
     NotGranted { command: String },
 }
@@ -1548,46 +1592,21 @@ impl TaskStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let candidates = {
-            let mut statement = transaction.prepare(
-                "SELECT dd.decision_id, dd.worker_id, ws.session_id,
-                        d.resolution_action, d.resolution_note, d.resolution_answers,
-                        d.requested_command,
-                        EXISTS (SELECT 1 FROM decision_command_grants g
-                                WHERE g.decision_id = d.id),
-                        d.kind = 'approval', d.granted_by_queen IS NOT NULL,
-                        (SELECT COUNT(*) FROM decision_images i
-                         WHERE i.decision_id = d.id AND i.clarification_id IS NULL)
-                 FROM decision_deliveries dd
-                 JOIN decision_requests d ON d.id = dd.decision_id
-                 JOIN worker_sessions ws ON ws.worker_id = dd.worker_id AND ws.ended_at IS NULL
+            let mut statement = transaction.prepare(&format!(
+                "{DECISION_DISPATCH}
                  WHERE dd.state = 'queued'
                    AND NOT EXISTS (
                        SELECT 1 FROM worker_engagements e
                        WHERE e.worker_id = dd.worker_id AND e.expires_at > ?1
                    )
                  ORDER BY dd.updated_at, dd.decision_id
-                 LIMIT ?2",
-            )?;
+                 LIMIT ?2"
+            ))?;
             statement
-                .query_map(params![now, MAX_DELIVERY_CLAIMS], |row| {
-                    Ok(DecisionDispatch {
-                        decision_id: parse_id(&row.get::<_, String>(0)?)?,
-                        worker_id: parse_id(&row.get::<_, String>(1)?)?,
-                        session_id: parse_id(&row.get::<_, String>(2)?)?,
-                        action: row.get(3)?,
-                        note: row.get(4)?,
-                        answers: serde_json::from_str(&row.get::<_, String>(5)?)
-                            .map_err(|_| rusqlite::Error::InvalidQuery)?,
-                        command: match (row.get::<_, Option<String>>(6)?, row.get::<_, bool>(7)?) {
-                            (None, _) => CommandGrantOutcome::NotRequested,
-                            (Some(command), true) => CommandGrantOutcome::Granted { command },
-                            (Some(command), false) => CommandGrantOutcome::NotGranted { command },
-                        },
-                        approval: row.get(8)?,
-                        granted_by_queen: row.get(9)?,
-                        image_count: row.get(10)?,
-                    })
-                })?
+                .query_map(
+                    params![now, MAX_DELIVERY_CLAIMS],
+                    decision_dispatch_from_row,
+                )?
                 .collect::<Result<Vec<_>, _>>()?
         };
         for delivery in &candidates {

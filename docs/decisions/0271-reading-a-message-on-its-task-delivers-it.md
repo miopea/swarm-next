@@ -6,6 +6,7 @@
   are still seeing friction at the transition points for tasks, so we need to
   make sure that works more smoothly".
 - Amends: ADR 0067, where a message was delivered only by being typed.
+- Extended by: ADR 0323, to the answer of a worker's own card.
 - Builds on: ADR 0145 and ADR 0147 (how much of an answer reaches an agent),
   ADR 0173 (Swarm settles its own unconfirmed writes), ADR 0254 and ADR 0269 (a
   message that needs an answer moves the task to its worker).

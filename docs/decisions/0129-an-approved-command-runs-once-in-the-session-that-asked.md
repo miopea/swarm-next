@@ -14,6 +14,7 @@
   has answered in 30 minutes. It grants nothing by it.
 - Amended by: ADR 0289. A spent grant is also the start of a run Swarm
   watches, and the workers of its repository read it beside their own cards.
+- Amended by: ADR 0323. A grant already used is not given to its worker as new.
 - Amended by: ADR 0276. The mod answers yes to a prompt of a kind the operator
   switched on in Settings.
 

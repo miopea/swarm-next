@@ -13324,6 +13324,23 @@ mod tests {
         assert!(declined.contains("do not run it or retry it"), "{declined}");
         assert!(!declined.contains("Granted:"));
 
+        // ADR 0323: an answer typed after its command ran is not a new grant.
+        let used = say(
+            CommandGrantOutcome::Used {
+                command: command.into(),
+                at: 1_797_674_979,
+            },
+            true,
+        );
+        assert!(
+            used.contains(
+                "This grant is already used: this exact command: `cd /srv/app && ./release --slot staging` started at 2026-12-19 10:09Z."
+            ),
+            "{used}"
+        );
+        assert!(used.contains("do not run it again"), "{used}");
+        assert!(!used.contains("you may now run"), "{used}");
+
         let script = say(
             CommandGrantOutcome::Granted {
                 command: "set -e\n./release".into(),
@@ -13347,7 +13364,7 @@ mod tests {
             !ruling.contains("grant"),
             "an ordinary ruling says nothing about commands: {ruling}"
         );
-        for message in [granted, declined, script, approval, ruling] {
+        for message in [granted, declined, used, script, approval, ruling] {
             assert!(message.ends_with('\r'));
             assert!(!message[..message.len() - 1].contains(['\n', '\r']));
         }
