@@ -27,6 +27,7 @@ use swarm_domain::{
     TaskState, WorkerId, WorkerSessionId,
 };
 
+use crate::returned_to_shared::{answered_by_queen_to_holder, bound_to_holders_session};
 use crate::{TaskStore, TaskStoreError, assign_task_within, insert_control_room_event};
 
 /// The longest reason a pin may carry, in characters.
@@ -780,7 +781,8 @@ struct HeldUnstarted {
 
 impl HeldUnstarted {
     /// Why it goes back to its repository's shared work, or `None` when its
-    /// holder keeps it. Three things keep it (ADR 0282):
+    /// holder keeps it. What waits on Queen's answer or runs in its holder's
+    /// session was left out before this. Three more things keep it (ADR 0282):
     ///
     /// - the operator chose the worker;
     /// - Queen pinned it where the workers differ in kind (ADR 0200);
@@ -809,7 +811,9 @@ impl HeldUnstarted {
     }
 }
 
-/// Every task [`HeldUnstarted`] describes, in board order.
+/// Every task [`HeldUnstarted`] describes, in board order, but for what only
+/// its holder can settle (ADR 0316): a wait on Queen's answer, which goes to
+/// its holder, and a command card, grant or GO, which runs in its session.
 fn held_unstarted_work(
     transaction: &rusqlite::Transaction<'_>,
 ) -> Result<Vec<HeldUnstarted>, TaskStoreError> {
@@ -839,7 +843,11 @@ fn held_unstarted_work(
            AND NOT EXISTS (SELECT 1 FROM task_activity started
                WHERE started.task_id = t.id AND started.kind = 'state_changed'
                  AND started.to_state IN ('active', 'review', 'awaiting_release'))
-           AND (SELECT count(*) FROM worker_profiles other
+           AND NOT ",
+        answered_by_queen_to_holder!("t"),
+        " AND NOT ",
+        bound_to_holders_session!("t"),
+        " AND (SELECT count(*) FROM worker_profiles other
                 WHERE other.repository = profile.repository AND ",
         sharer!("other"),
         ") >= 2
@@ -2731,6 +2739,63 @@ mod tests {
                 Some(family.first.id)
             );
         }
+    }
+
+    /// ADR 0316, decision 4: what only its holder can settle keeps its holder.
+    /// Queen answers a wait on her to the worker that asked, and a GO runs in
+    /// that worker's session. Once it is settled, the task is shared.
+    #[test]
+    fn unstarted_work_that_waits_on_queen_keeps_the_worker_she_answers() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        live(&store, &family.first);
+        let task = ready_task(&store, "Which of the two pages moves?").id;
+        store.assign_task_to_worker(task, family.first.id).unwrap();
+        store
+            .transition_task_with_note(
+                task,
+                TaskState::Blocked,
+                "Waiting on: Queen\nNeeds: which of the two pages moves first",
+            )
+            .unwrap();
+        let held_by = || store.get_task(task).unwrap().assigned_worker_id;
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert!(pass.returned.is_empty(), "{pass:?}");
+        assert_eq!(held_by(), Some(family.first.id));
+        store
+            .send_queen_worker_message(
+                task,
+                family.first.id,
+                swarm_domain::WorkerMessagePurpose::AssignedTask,
+                "The events page first.",
+                None,
+                now(&store),
+            )
+            .expect("her answer reaches the worker that asked");
+        store.resume_cleared_waits(now(&store)).unwrap();
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Ready);
+
+        store.set_queen_grants(true, 1).unwrap();
+        let go = |at| {
+            store.send_queen_go(
+                task,
+                family.first.id,
+                "Go ahead.",
+                "gh workflow run deploy.yml --repo example/petal",
+                at,
+            )
+        };
+        go(now(&store)).unwrap();
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert!(pass.returned.is_empty(), "its GO has not run: {pass:?}");
+        store
+            .connection()
+            .unwrap()
+            .execute("UPDATE queen_go_commands SET consumed_at = unixepoch()", [])
+            .unwrap();
+        let pass = store.settle_shared_work(1, &HashSet::new()).unwrap();
+        assert_eq!(pass.returned, [task]);
+        assert_eq!(held_by(), None);
     }
 
     /// ADR 0282: a hand-over holds while its worker is about to start. Once

@@ -9,7 +9,7 @@
 //!
 //! A check never disappears by going unanswered. One whose message did not
 //! arrive, or that a worker left, is given out again, and after three workers
-//! left it it becomes one task.
+//! left it or did not wake for it, it becomes one task.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,8 +31,8 @@ use crate::{
 const ARRIVES_WITHIN: i64 = 30 * 60;
 /// The same for a worker its message has to wake first.
 const WAKES_WITHIN: i64 = 2 * 60 * 60;
-/// How long after a check arrived its worker may rest without having answered
-/// it. A worker rests between the calls of a slow read.
+/// How long a worker that has a check may rest without answering it. A worker
+/// rests between the calls of a slow read.
 const RESTS_WITHIN: i64 = 10 * 60;
 /// The longest one worker has a check. The slowest read of 362 took 68
 /// minutes, and nine in ten took under four.
@@ -100,6 +100,7 @@ pub(crate) fn end_for_check(
 
 /// An open hand-out, and how far its message got.
 struct HandOut {
+    id: i64,
     check: String,
     wakes: bool,
     handed_at: i64,
@@ -109,20 +110,31 @@ struct HandOut {
     there: bool,
     /// Its worker's session now.
     session: Option<String>,
+    /// When its worker, the check delivered, last came to rest.
+    rests_since: Option<i64>,
 }
 
 impl HandOut {
-    fn ends(&self, now: i64, resting: &HashSet<WorkerSessionId>) -> Option<HandOutEnd> {
+    /// Since when its worker rests with it, from what the last pass saw. One
+    /// that worked since starts over: it may still be reading.
+    fn rests_since(&self, now: i64, resting: &HashSet<WorkerSessionId>) -> Option<i64> {
+        let rests = self.delivery == "delivered"
+            && self
+                .session
+                .as_deref()
+                .and_then(|live| live.parse().ok())
+                .is_some_and(|live| resting.contains(&live));
+        rests.then(|| self.rests_since.unwrap_or(now))
+    }
+
+    fn ends(&self, now: i64) -> Option<HandOutEnd> {
         match self.delivery.as_str() {
             "delivered" => {
                 let arrived = self.delivered_at.unwrap_or(self.handed_at);
-                let rests = self
-                    .session
-                    .as_deref()
-                    .and_then(|live| live.parse().ok())
-                    .is_some_and(|live| resting.contains(&live));
                 (!self.there
-                    || (rests && arrived + RESTS_WITHIN <= now)
+                    || self
+                        .rests_since
+                        .is_some_and(|since| since + RESTS_WITHIN <= now)
                     || arrived + ANSWERS_WITHIN <= now)
                     .then_some(HandOutEnd::Unanswered)
             }
@@ -150,7 +162,7 @@ fn end_stale(
 ) -> Result<bool, TaskStoreError> {
     let open = transaction
         .prepare(
-            "SELECT hand.check_id, hand.wakes, hand.handed_at, COALESCE(d.state, 'cancelled'),
+            "SELECT hand.id, hand.rests_since, hand.check_id, hand.wakes, hand.handed_at, COALESCE(d.state, 'cancelled'),
                     m.delivered_at,
                     EXISTS (SELECT 1 FROM worker_sessions there
                             WHERE there.session_id = m.delivered_session_id
@@ -164,19 +176,29 @@ fn end_stale(
         )?
         .query_map([], |row| {
             Ok(HandOut {
-                check: row.get(0)?,
-                wakes: row.get(1)?,
-                handed_at: row.get(2)?,
-                delivery: row.get(3)?,
-                delivered_at: row.get(4)?,
-                there: row.get(5)?,
-                session: row.get(6)?,
+                id: row.get(0)?,
+                rests_since: row.get(1)?,
+                check: row.get(2)?,
+                wakes: row.get(3)?,
+                handed_at: row.get(4)?,
+                delivery: row.get(5)?,
+                delivered_at: row.get(6)?,
+                there: row.get(7)?,
+                session: row.get(8)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut ended = false;
-    for hand_out in open {
-        if let Some(how) = hand_out.ends(now, resting) {
+    for mut hand_out in open {
+        let rests_since = hand_out.rests_since(now, resting);
+        if rests_since != hand_out.rests_since {
+            transaction.execute(
+                "UPDATE check_hand_outs SET rests_since = ?2 WHERE id = ?1",
+                params![hand_out.id, rests_since],
+            )?;
+            hand_out.rests_since = rests_since;
+        }
+        if let Some(how) = hand_out.ends(now) {
             end_for_check(transaction, parse_check_id(&hand_out.check)?, how, now)?;
             ended = true;
         }
@@ -205,7 +227,7 @@ struct DueCheck {
     finished_by: Option<String>,
     stays_with: Option<String>,
     repository: Option<String>,
-    /// Workers that left it since it came due.
+    /// Workers that left it, or were not woken for it, since it came due.
     left: i64,
 }
 
@@ -219,8 +241,9 @@ fn due_checks(transaction: &Transaction<'_>, now: i64) -> Result<Vec<DueCheck>, 
             "), ",
             home_repository!("t.workspace"),
             ", (SELECT count(*) FROM check_hand_outs gone
-                WHERE gone.check_id = c.id AND gone.ended_as = 'unanswered'
-                  AND gone.handed_at >= c.due_at)
+                WHERE gone.check_id = c.id AND gone.handed_at >= c.due_at
+                  AND (gone.ended_as = 'unanswered'
+                       OR (gone.ended_as = 'withdrawn' AND gone.wakes)))
              FROM kept_checks c JOIN tasks t ON t.id = c.checks_task_id AND t.removed_at IS NULL
              WHERE c.result IS NULL AND c.due_at <= ?1
                AND NOT EXISTS (SELECT 1 FROM check_hand_outs open
@@ -311,7 +334,9 @@ pub(crate) fn next(
         let chosen = match free_reader(transaction, &due, &readers, free)? {
             Some(id) => Some((id, false)),
             // Nobody who could read it runs, so the main worker is woken, or
-            // the one it stays with. A spare worker never is (ADR 0250).
+            // the one it stays with. Any other spare worker never is, and
+            // whether a named one may be is its operator's limits' to say
+            // (ADR 0250).
             None if readers.iter().all(|reader| !reader.live) => readers
                 .first()
                 .filter(|main| main.may_be_woken)

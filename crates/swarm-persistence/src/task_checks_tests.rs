@@ -428,6 +428,31 @@ fn a_closing_settles_a_check_no_deployment_started() {
     let check = given_up.check();
     assert_eq!(check.result, Some(CheckResult::Dropped));
     assert!(check.reading.unwrap().contains("nothing to check"));
+
+    // One already counting a real deployment runs on.
+    let shipped = self::hive();
+    shipped.hand_in(&handoff("production"));
+    shipped.deploy("production", shipped.now() - 3600);
+    shipped
+        .store
+        .transition_task(shipped.task, TaskState::Abandoned)
+        .unwrap();
+    assert_eq!(shipped.check().result, None);
+}
+
+/// A go-live recorded after the task closed still counts (ADR 0232).
+#[test]
+fn a_deployment_recorded_after_the_closing_moves_its_check_back() {
+    let hive = hive();
+    hive.hand_in(&handoff("production"));
+    hive.store
+        .transition_task_with_note(hive.task, TaskState::Completed, "Read the rows back.")
+        .unwrap();
+    let due = hive.check().due_at.unwrap();
+    let went_live = hive.now() - 3 * 3600;
+    hive.deploy("production", went_live);
+    assert_eq!(hive.check().due_at, Some(went_live + DAY));
+    assert!(went_live + DAY < due);
 }
 
 fn card_on(hive: &Hive, task: TaskId) -> String {
@@ -744,6 +769,7 @@ fn a_check_nobody_answers_is_given_out_again_then_becomes_a_task() {
     );
     for _ in 0..2 {
         assert_eq!(hive.deliver(at).len(), 1, "only the open hand-out's");
+        assert!(hive.pass_at(at, &resting).is_empty());
         assert!(hive.pass_at(at + 9 * 60, &resting).is_empty());
         at += 10 * 60;
         assert!(matches!(
@@ -752,6 +778,7 @@ fn a_check_nobody_answers_is_given_out_again_then_becomes_a_task() {
         ));
     }
     assert_eq!(hive.deliver(at).len(), 1);
+    assert!(hive.pass_at(at, &resting).is_empty());
     at += 10 * 60;
     let [CheckMove::Filed(task)] = hive.pass_at(at, &resting)[..] else {
         panic!("three workers left it");
@@ -760,6 +787,56 @@ fn a_check_nobody_answers_is_given_out_again_then_becomes_a_task() {
     assert_eq!(check.result, Some(CheckResult::Task));
     assert_eq!(check.follow_up_task_id, Some(task));
     assert_eq!(hive.tasks(), 2);
+}
+
+/// Its ten minutes count from when its worker came to rest, and start over
+/// when it works again, so a long read is not taken from under it.
+#[test]
+fn a_check_stays_with_a_worker_still_reading_it() {
+    let hive = Hive::due_for(60);
+    let at = hive.now();
+    let sibling = live(&hive.store, hive.second.id);
+    hive.pass_at(at, &[hive.session]);
+    assert_eq!(hive.deliver(at).len(), 1);
+    for (minute, resting) in [(11, true), (20, true), (22, false), (25, true), (34, true)] {
+        let resting = if resting {
+            vec![hive.session, sibling]
+        } else {
+            vec![sibling]
+        };
+        assert!(hive.pass_at(at + minute * 60, &resting).is_empty());
+        assert_eq!(
+            hive.check().with_worker,
+            Some(hive.first.id),
+            "minute {minute}"
+        );
+    }
+    assert_eq!(
+        hive.pass_at(at + 35 * 60, &[hive.session, sibling]),
+        [CheckMove::Given(hive.check().id, hive.second.id)]
+    );
+}
+
+/// The worker a check names may be a spare one the operator's limits keep
+/// asleep. After three wakes it did not answer, the check is a task.
+#[test]
+fn a_check_its_worker_never_wakes_for_becomes_a_task() {
+    let hive = hive();
+    hive.hand_in(&check_line(
+        "24 hours from the production deployment",
+        BAR,
+        "\nStays with me: the signed-in browser profile",
+    ));
+    let mut at = hive.now();
+    hive.deploy("production", at - DAY);
+    hive.store.release_worker_session(hive.session).unwrap();
+    let id = hive.check().id;
+    for _ in 0..3 {
+        assert_eq!(hive.pass_at(at, &[]), [CheckMove::Given(id, hive.first.id)]);
+        assert!(hive.pass_at(at + 2 * 3600 - 1, &[]).is_empty());
+        at += 2 * 3600;
+    }
+    assert!(matches!(hive.pass_at(at, &[])[..], [CheckMove::Filed(_)]));
 }
 
 #[test]

@@ -51,18 +51,22 @@ worker's.
 5. **An unanswered check never disappears.** One whose message did not arrive in
    30 minutes goes to somebody else, and counts against nobody. One a worker
    rested on for 10 minutes, or had for two hours, is given out again. After
-   three workers left it, it becomes a task. So does one in a repository nobody
-   works in.
+   three workers left it or did not wake for it, it becomes a task. So does one
+   in a repository nobody works in.
 6. **With nobody of the repository running, its main worker is woken,** or the
-   one worker the check names. A spare worker is never woken for a check (ADR
-   0250), and neither is one put to sleep on purpose (ADR 0295).
+   one worker the check names. No other spare worker is woken for a check, the
+   operator's limits still decide about a named one (ADR 0250), and one put to
+   sleep on purpose sleeps on (ADR 0295).
 7. **The open total counts no check.** The board shows them as a number of their
    own that opens the list, and `swarm_list_tasks` counts them apart.
    `swarm_list_checks` lists them.
 8. **Blocked work nobody has started returns to shared work at once,** with its
    wait, and comes back Ready for whoever is free. Started work keeps its
    worker's name, and so does work the operator gave to one worker (the
-   operator's word, through Queen).
+   operator's word, through Queen). So does what only its holder can settle, as
+   when Queen returns a task herself (ADR 0316): a wait on her answer, which she
+   sends to the worker that asked, and a command card, grant or GO, which runs
+   in that worker's session.
 
 ## What happens to the Checks already open
 

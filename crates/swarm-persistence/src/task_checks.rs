@@ -118,20 +118,8 @@ pub(crate) fn migrate_check_at_once(
     transaction.pragma_update(None, "user_version", version)
 }
 
-/// Checks kept with the work they read, and who has been given one
-/// (ADR 0324).
-///
-/// Every Check task's check moves over under its task's id, so a note that
-/// names it still finds it, and every open one closes its task. One with an
-/// unanswered card on it, or that other open work waits for, stays a task: an
-/// answer or a wait would otherwise lead nowhere.
-///
-/// Written out here rather than through this module's functions, which follow
-/// the schema of the day.
-pub(crate) fn migrate_kept_checks(
-    transaction: &Transaction<'_>,
-    version: i64,
-) -> rusqlite::Result<()> {
+/// The tables ADR 0324 adds.
+fn make_kept_checks(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS kept_checks (
              id TEXT PRIMARY KEY,
@@ -165,6 +153,8 @@ pub(crate) fn migrate_kept_checks(
              -- Its worker was asleep, so its message wakes it first.
              wakes INTEGER NOT NULL CHECK (wakes IN (0,1)),
              handed_at INTEGER NOT NULL,
+             -- When its worker last came to rest with it.
+             rests_since INTEGER,
              ended_at INTEGER,
              ended_as TEXT CHECK (ended_as IN ('answered','unanswered','withdrawn')),
              CHECK ((ended_at IS NULL) = (ended_as IS NULL))
@@ -172,9 +162,27 @@ pub(crate) fn migrate_kept_checks(
          CREATE UNIQUE INDEX IF NOT EXISTS check_hand_outs_one_per_check
              ON check_hand_outs(check_id) WHERE ended_at IS NULL;
          CREATE UNIQUE INDEX IF NOT EXISTS check_hand_outs_one_per_worker
-             ON check_hand_outs(worker_id) WHERE ended_at IS NULL;
+             ON check_hand_outs(worker_id) WHERE ended_at IS NULL;",
+    )
+}
 
-         CREATE TEMP TABLE moving_checks AS
+/// Checks kept with the work they read, and who has been given one
+/// (ADR 0324).
+///
+/// Every Check task's check moves over under its task's id, so a note that
+/// names it still finds it, and every open one closes its task. One with an
+/// unanswered card on it, or that other open work waits for, stays a task: an
+/// answer or a wait would otherwise lead nowhere.
+///
+/// Written out here rather than through this module's functions, which follow
+/// the schema of the day.
+pub(crate) fn migrate_kept_checks(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    make_kept_checks(transaction)?;
+    transaction.execute_batch(
+        "CREATE TEMP TABLE moving_checks AS
          SELECT c.task_id AS id, t.state AS state,
                 c.result IS NULL AND t.removed_at IS NULL
                   AND t.state NOT IN ('completed','abandoned') AS open,
