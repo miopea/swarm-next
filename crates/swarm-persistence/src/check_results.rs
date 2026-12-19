@@ -77,11 +77,12 @@ fn reader(
                         OR EXISTS (SELECT 1 FROM check_hand_outs hand
                                    WHERE hand.check_id = ?2 AND hand.worker_id = reader.id
                                      AND hand.ended_at IS NULL)
-                        OR (",
+                        -- Neither, where its folder is in no repository.
+                        OR coalesce(",
                 sharer!("reader"),
                 " AND reader.repository = ",
                 home_repository!("t.workspace"),
-                ")
+                ", 0)
                  FROM worker_profiles reader JOIN tasks t ON t.id = ?3
                  WHERE reader.id = ?1"
             ),
@@ -204,15 +205,14 @@ fn early_words(
 }
 
 /// Files the one task a check may leave behind: what its failure found, or
-/// what it takes to read it. Ready and held by nobody, so its repository's
-/// workers take it like any other work.
+/// what it takes to read it. Ready, Normal and held by nobody, so its
+/// repository's workers take it like any other work.
 fn file_task(
     transaction: &Transaction<'_>,
     check: &TaskCheck,
     title: &str,
     opening: &str,
     read: &str,
-    priority: Option<TaskPriority>,
     why: &str,
 ) -> Result<TaskId, TaskStoreError> {
     let origin = origin(transaction, check.checks_task_id)?;
@@ -226,7 +226,7 @@ fn file_task(
         origin.hive_id,
         &clip(title, MAX_TASK_TITLE_BYTES),
         &clip(&description, MAX_TASK_DESCRIPTION_BYTES),
-        priority.unwrap_or(origin.priority),
+        TaskPriority::Normal,
         &origin.workspace,
         &swarm_domain::TaskActivityActor::system(),
     )?;
@@ -266,7 +266,6 @@ pub(crate) fn turn_into_task(
              left to fix."
         ),
         &format!("What it needs: {needs}{stays}"),
-        Some(TaskPriority::Normal),
         &format!(
             "Filed because check {} takes more than a read (ADR 0324).",
             check.id
@@ -488,7 +487,6 @@ fn answer(
                      what it was for. Find out why and fix it."
                 ),
                 &format!("What {name} read: {read}"),
-                None,
                 &format!("Filed because check {id} failed (ADR 0222)."),
             )?;
             close(

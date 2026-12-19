@@ -39,8 +39,9 @@ worker's.
 2. **Swarm gives a due check to a free worker** of the repository, as a message
    on the finished task. First the worker that did the work, when it is free. It
    goes out after work somebody placed first or that is urgent, and before the
-   rest, where ADR 0291 ranked a due Check. A worker has one at a time, and is
-   handed and briefed on nothing else until it answers.
+   rest. Overdue work comes after it too, unlike in ADR 0291, because a check
+   takes a minute. A worker has one at a time, and is handed and briefed on
+   nothing else until it answers.
 3. **`swarm_record_check_result` answers it.** A pass is a line on the finished
    task and nothing else happens. A fail files one Ready task, with what was
    read, for the repository's workers. The bar is still quoted as written beside
@@ -91,7 +92,13 @@ repositories.
 
 - A worker reads production for a check as it did for a Check task assigned to
   it, where the operator has that on. The paragraph that says so now names a
-  check too. No permission setting changes.
+  check too. The auto-mode rule behind it (ADR 0146) still names only the task
+  a worker is assigned, and is not changed: a wider permission is the
+  operator's to give. In throwaway sessions on Claude Code 2.1.353, the check's
+  message with a fictional production read in it ran 4 of 4 with that rule, and
+  also 2 of 2 without it, so nothing refused the read, and this does not show
+  that the rule covers it. A read that is refused goes to a command card, as
+  for a task.
 - A folder that is not a git repository has no shared work, so its due checks
   become tasks, as every check was before.
 - A check is read by whichever worker is free, who may not have done the work.

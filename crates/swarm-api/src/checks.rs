@@ -95,7 +95,7 @@ pub(crate) fn answered(check: &TaskCheck) -> Value {
         "due_at": check.result.is_none().then(|| check.due_at.map(utc)).flatten(),
         "follow_up_task_id": check.follow_up_task_id,
         "recorded": format!(
-            "Written on task {}, which stays closed. {came_to} Your own work goes on: \
+            "Written on task {}. {came_to} Your own work goes on: \
              swarm_list_tasks has it.",
             check.checks_task_id
         ),

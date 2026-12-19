@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use rusqlite::params;
 use swarm_domain::{
     CheckAnswer, CheckId, CheckReport, CheckResult, DecisionRequestKind, DecisionUrgency,
-    EarlyPass, ProviderKind, TaskCheck, TaskId, TaskState, WorkerId, WorkerProfile,
+    EarlyPass, ProviderKind, TaskCheck, TaskId, TaskPriority, TaskState, WorkerId, WorkerProfile,
     WorkerSessionId,
 };
 
@@ -287,6 +287,14 @@ fn a_check_line_files_no_task_and_its_pass_is_a_line_on_the_finished_task() {
 #[test]
 fn a_failed_check_files_one_task_the_repository_shares() {
     let hive = Hive::due_for(60);
+    hive.store
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET priority = 'high' WHERE id = ?1",
+            [hive.task.to_string()],
+        )
+        .unwrap();
     let failed = hive
         .answer(
             hive.first.id,
@@ -299,6 +307,11 @@ fn a_failed_check_files_one_task_the_repository_shares() {
     let task = hive.store.get_task(follow_up).unwrap();
     assert_eq!(task.state, TaskState::Ready);
     assert_eq!(task.assigned_worker_id, None);
+    assert_eq!(
+        task.priority,
+        TaskPriority::Normal,
+        "not the checked task's"
+    );
     assert_eq!(
         task.title,
         "Follow-up: Stop the refusal storm failed its check"
@@ -604,6 +617,37 @@ fn a_check_that_takes_more_than_a_read_becomes_one_task() {
     assert!(hive.says(&["takes more than a read", &filed.id.to_string()]));
 }
 
+/// A release closes its task, and a check on development that nobody recorded
+/// counts from it.
+#[test]
+fn a_release_starts_the_check_its_environment_never_reached() {
+    let hive = hive();
+    hive.hand_in(&handoff("development"));
+    hive.park();
+    let live = hive.now() - 600;
+    hive.deploy("production", live);
+    assert_eq!(hive.state(hive.task), TaskState::Completed);
+    assert_eq!(hive.check().due_at, Some(live + DAY));
+}
+
+/// Whoever is given a check may read the finished task it is kept with, until
+/// it answers.
+#[test]
+fn the_worker_given_a_check_may_read_its_task() {
+    let hive = Hive::due_for(60);
+    let sibling = live(&hive.store, hive.second.id);
+    let reads = || {
+        hive.store
+            .worker_reads_linked_task(hive.second.id, hive.task)
+            .unwrap()
+    };
+    assert!(!reads());
+    assert_eq!(hive.pass_at(hive.now(), &[sibling]).len(), 1);
+    assert!(reads());
+    hive.answer(hive.second.id, PASS, READ).unwrap();
+    assert!(!reads());
+}
+
 #[test]
 fn one_that_cannot_be_read_yet_comes_back_at_its_time() {
     let hive = Hive::due_for(60);
@@ -850,6 +894,8 @@ fn a_check_in_a_repository_nobody_works_in_becomes_a_task_for_queen() {
             [hive.task.to_string()],
         )
         .unwrap();
+    // Its own worker may still answer it, and nobody else's is told so.
+    assert!(refusal(hive.answer(hive.second.id, PASS, READ)).contains("do not work in"));
     let [CheckMove::Filed(task)] = hive.pass_at(hive.now(), &[hive.session])[..] else {
         panic!("nobody can read it");
     };

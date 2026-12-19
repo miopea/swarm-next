@@ -1168,7 +1168,8 @@ pub(crate) struct FreeWorker {
 }
 
 /// Whether work ranked in this step goes before a due check: somebody put it
-/// first, or it is urgent (ADR 0291).
+/// first, or it is urgent. A check is a minute's read, so work that is only
+/// due, or overdue, comes after it (ADR 0324).
 fn goes_before_a_check(tier: Option<&str>) -> bool {
     matches!(tier, Some("placed" | "urgent"))
 }

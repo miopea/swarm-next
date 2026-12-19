@@ -328,7 +328,8 @@ pub(crate) fn next(
         }
         let readers = candidates(transaction, &due)?;
         if readers.is_empty() {
-            let needs = "a worker to read it: none works in the repository of its task.";
+            let needs =
+                "a worker to read it: Swarm knows none whose repository holds its task's folder.";
             return Ok(Some(file(transaction, due.id, needs, now)?));
         }
         let chosen = match free_reader(transaction, &due, &readers, free)? {
