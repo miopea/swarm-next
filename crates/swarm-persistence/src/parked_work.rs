@@ -144,7 +144,7 @@ fn unsourced_date_holds(
             id: actor_id,
         };
         // ADR 0223's own check, run over the note that made the hold.
-        match crate::date_sources::ensure_date_source(transaction, task_id, &note, &actor, false) {
+        match crate::date_sources::ensure_date_source(transaction, task_id, &note, &actor) {
             Ok(()) => continue,
             Err(TaskStoreError::InvalidTaskWait(_)) => {}
             Err(TaskStoreError::Sql(error)) => return Err(error),

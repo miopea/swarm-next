@@ -131,7 +131,8 @@ pub struct SpareWorker {
     pub facts: SpareWorkerFacts,
     /// Whether it has a live session.
     pub running: bool,
-    /// Whether it holds Active work, which no stand-down interrupts.
+    /// Whether it holds Active work or a check to read, which no stand-down
+    /// interrupts.
     pub holds_active: bool,
 }
 
@@ -192,9 +193,11 @@ fn spare_workers_at(
                 EXISTS (SELECT 1 FROM tasks active
                         WHERE active.assigned_worker_id = worker.id
                           AND active.state = 'active' AND active.removed_at IS NULL)
+                  OR {}
          FROM worker_profiles worker
          WHERE {} AND (?2 IS NULL OR worker.id = ?2)
          ORDER BY worker.created_at, worker.id LIMIT {}",
+        crate::check_hand_outs::has_a_check!("worker.id"),
         spare!("worker"),
         MAX_SPARE_WORKERS + 1
     ))?;

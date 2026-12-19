@@ -186,7 +186,11 @@ fn cancel_undeliverable_worker_messages(
              WHERE m.recipient = 'worker' AND m.delivered_at IS NULL
                AND (w.id IS NULL OR w.archived_at IS NOT NULL
                  OR t.id IS NULL OR t.removed_at IS NOT NULL
-                 OR t.state IN ('completed','abandoned')
+                 -- A check is read once its task has finished (ADR 0324), so
+                 -- only its hand-out ending takes its message back.
+                 OR NOT EXISTS(SELECT 1 FROM check_hand_outs hand
+                     WHERE hand.message_id = m.id AND hand.ended_at IS NULL)
+                 AND (t.state IN ('completed','abandoned')
                  -- Swarm's release reminder has nothing to say once the task
                  -- has left Awaiting release (ADR 0180). Its nudge to a resting
                  -- worker (ADR 0308) is about an Active task too, and has
@@ -197,7 +201,7 @@ fn cancel_undeliverable_worker_messages(
                      AND NOT EXISTS(SELECT 1 FROM task_amendment_relays relay
                          WHERE relay.message_id = m.id)
                      AND NOT (t.state = 'active' AND EXISTS(
-                         SELECT 1 FROM resting_nudges nudge WHERE nudge.message_id = m.id)))))",
+                         SELECT 1 FROM resting_nudges nudge WHERE nudge.message_id = m.id))))))",
         [now],
     )?;
     Ok(handed_back + cancelled)

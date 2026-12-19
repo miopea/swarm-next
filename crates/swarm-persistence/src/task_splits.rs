@@ -44,7 +44,6 @@ pub(crate) fn read_handoff(
     target: TaskState,
     note: &str,
     has_check_line: bool,
-    is_check_task: bool,
 ) -> Result<Option<Vec<TaskId>>, TaskStoreError> {
     if target != TaskState::Review {
         return Ok(None);
@@ -54,11 +53,6 @@ pub(crate) fn read_handoff(
     else {
         return Ok(None);
     };
-    if is_check_task {
-        return Err(refused(
-            "A Check task closes on its result, not by a split.",
-        ));
-    }
     if has_check_line {
         return Err(refused(
             "Each piece carries its own Check: put the Check line on the handoff of the piece \

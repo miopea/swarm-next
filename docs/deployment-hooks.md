@@ -127,8 +127,8 @@ folder:
   that prints none counts as failed. The line itself is not shown. After three
   failures it is tried every hour for a day, until you name the entry.
 
-- **It keeps no task open for a look.** A block, a Check or a step left after
-  a release that waits for people to check is refused, with the form above.
+- **It keeps no task open for a look.** A block, a Check line or a step left
+  after a release that waits for people to check is refused, with the form above.
 
 **A deployment's run can repeat.** When the entry comes after your program has
 run, such as on a task handed back and in again, it runs again with the entry.

@@ -1197,6 +1197,9 @@ test("creates a persisted task draft from the task board", async () => {
     if (String(url).includes("/api/v1/tasks/settled")) {
       return Promise.resolve(ok([]));
     }
+    if (String(url).includes("/api/v1/checks")) {
+      return Promise.resolve(ok([]));
+    }
     // Conversation freshness reads Claude's transcripts, outside the control
     // room snapshot. Named for the same reason as the routes above: the queue
     // is consumed in call order.

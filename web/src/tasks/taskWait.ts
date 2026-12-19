@@ -48,27 +48,11 @@ export function returnsAt(task: Task): number | null {
 }
 
 /**
- * A Check task's check while it is the task's own wait: it still holds, and
- * nobody's wait was set on top of it (ADR 0222).
- */
-export function holdingCheck(task: Task) {
-  const check = task.check;
-  if (!check?.holding) return null;
-  return !task.wait || task.wait.kind === "date" ? check : null;
-}
-
-/**
  * One line for a blocked task's card: the task or who it waits on, and when
  * it is back (ADR 0240). A task that waits on another task and a person names
  * both. Null when nothing is recorded.
  */
 export function cardWaitLabel(task: Task): string | null {
-  const check = holdingCheck(task);
-  if (check) {
-    return check.due_at
-      ? `Check due ${when(check.due_at)}`
-      : `Blocked by “${check.checks_task_title}” until its ${check.environment} deployment`;
-  }
   const through = task.lane_through;
   if (through) {
     const blockedBy = `Blocked by “${through.title}”${through.returns_at ? `, back ${when(through.returns_at)}` : ""}`;
@@ -109,8 +93,6 @@ function personLine(wait: TaskWait): string | null {
  */
 export function waitLine(task: Task): string | null {
   if (task.state !== "blocked") return null;
-  const check = holdingCheck(task);
-  if (check) return check.due_at ? `Check due ${shortDate(check.due_at)}` : `Blocked by “${check.checks_task_title}” until its ${check.environment} deployment`;
   const wait = task.wait;
   const person = wait ? personLine(wait) : null;
   // A server without lane_through still sends the prerequisites. Abandoned or

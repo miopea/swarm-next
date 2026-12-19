@@ -422,8 +422,6 @@ impl TaskStore {
                     " = ",
                     release_line!("parked.workspace"),
                     ")
-                       AND NOT EXISTS(SELECT 1 FROM task_checks own
-                           WHERE own.task_id = needed.id AND own.checks_task_id = parked.id)
                        AND NOT EXISTS(SELECT 1 FROM release_holds recorded
                            WHERE recorded.needed_id = needed.id AND ",
                     release_hold_covers!("recorded", "parked.id", "parked.workspace"),

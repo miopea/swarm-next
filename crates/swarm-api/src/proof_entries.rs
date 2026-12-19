@@ -23,15 +23,15 @@ fn how_to_write_one() -> String {
     )
 }
 
-/// Whether a handoff still owes its proof entry: not a Check, which closes on
-/// its reading, and not a task whose earlier handoff answered.
+/// Whether a handoff still owes its proof entry: not one whose earlier handoff
+/// answered.
 fn owes_an_entry(store: &TaskStore, task: &Task) -> Result<bool, TaskStoreError> {
-    Ok(task.check.is_none() && !store.answers_for_a_look(task.id)?)
+    Ok(!store.answers_for_a_look(task.id)?)
 }
 
 impl AppState {
     /// Refuses a worker's handoff that says nothing of what a person checks,
-    /// and a block or a Check that waits on people checking.
+    /// and a block or a Check line that waits on people checking.
     ///
     /// # Errors
     /// The refusal, with the form that works.

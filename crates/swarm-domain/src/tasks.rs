@@ -111,7 +111,7 @@ impl TaskState {
                 | (Self::Active, Self::Ready | Self::Blocked | Self::Review)
                 // BLOCKED WORK THAT TURNS OUT DONE COMPLETES (ADR 0311). Closing
                 // it as Abandoned recorded finished work as given up. The store
-                // admits the move only on evidence, and never for a Check.
+                // admits the move only on evidence.
                 | (Self::Blocked, Self::Ready | Self::Active | Self::Completed)
                 | (
                     Self::Review,
@@ -736,10 +736,10 @@ pub struct Task {
     /// (ADR 0248). Left out otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane_through: Option<crate::LaneThrough>,
-    /// What a Check task checks, and where it stands (ADR 0222). Left out
-    /// on every other task.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub check: Option<crate::TaskCheck>,
+    /// The follow-up checks kept with it, oldest first, and where each stands
+    /// (ADR 0222, ADR 0324). Left out when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<crate::TaskCheck>,
     /// The tasks its work was split into, which its close links to
     /// (ADR 0227). Left out on every other task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

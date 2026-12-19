@@ -93,3 +93,15 @@ test("a resting worker whose repository has shared work Ready does not say nothi
   expect(workerTitleLine({ ...worker, shared_repository: shop }, [shared], [])).toEqual({ text: "Nothing of its own waiting" });
   expect(workerTitleLine(worker, [shared], [])).toEqual({ text: "Nothing waiting" });
 });
+
+test("a check it has been given is named, and only for the worker that has it", () => {
+  const check = {
+    id: "check", checks_task_id: "storm", checks_task_title: "Stop the refusal storm", what: "the refusal count",
+    after_seconds: 0, environment: "production", pass_when: "0 refusals", with_worker: worker.id,
+  } as const;
+  const reading = { text: "Reading a check: Stop the refusal storm" };
+  expect(workerTitleLine({ ...worker, attention_state: "buzzing" }, [], [], [check])).toEqual(reading);
+  expect(workerTitleLine(worker, [], [], [check])).toEqual(reading);
+  expect(workerTitleLine(worker, [], [], [{ ...check, with_worker: "other" }])).toEqual({ text: "Nothing waiting" });
+  expect(workerTitleLine(worker, [task("mine", { state: "active", title: "Ship the export" })], [], [check])).toEqual({ text: "Ship the export" });
+});

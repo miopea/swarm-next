@@ -56,6 +56,7 @@ export {
   fetchRemovedTasks,
   fetchTaskActivity,
   fetchTasks,
+  fetchOpenChecks,
   fetchSettledTasks,
   reorderTasks,
   placeTask,

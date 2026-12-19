@@ -28,8 +28,6 @@ fn step_of(task: &Task) -> LaneStep {
             .filter(|prerequisite| prerequisite.outstanding())
             .map(|prerequisite| prerequisite.prerequisite_id)
             .collect(),
-        check_holds: task.check.as_ref().is_some_and(|check| check.holding),
-        checks: task.check.as_ref().map(|check| check.checks_task_id),
         next_move_owner: task.next_move_owner,
         assigned_worker_id: task.assigned_worker_id,
         workspace: task.workspace.clone(),

@@ -217,9 +217,10 @@ impl TaskStore {
 
     /// Whether this worker holds, or finished, a task that lets it read
     /// `task`. Two things do: a read link, which only Queen or the operator
-    /// sets, and a Check. Any worker of a shared repository may take a Check
-    /// (ADR 0282), so its holder reads the task it checks, and the holder of a
-    /// failed Check's follow-up reads both.
+    /// sets, and a check. Any worker of a shared repository may be given one
+    /// (ADR 0282), so the worker that has it reads the task it checks, and so
+    /// does the holder of the task it became. A check that was a task of its
+    /// own, before ADR 0324, kept that task's id, which they read too.
     ///
     /// # Errors
     /// Returns an error when persistence is unavailable.
@@ -236,13 +237,16 @@ impl TaskStore {
                    AND holder.assigned_worker_id = ?2
                    AND holder.removed_at IS NULL
                    AND readable.removed_at IS NULL)
-                 OR EXISTS(SELECT 1 FROM task_checks chk
-                 JOIN tasks holder ON holder.id IN (chk.task_id, chk.follow_up_task_id)
-                 JOIN tasks readable ON readable.id IN (chk.checks_task_id, chk.task_id)
-                 WHERE readable.id = ?1
-                   AND holder.assigned_worker_id = ?2
-                   AND holder.removed_at IS NULL
-                   AND readable.removed_at IS NULL)",
+                 OR EXISTS(SELECT 1 FROM kept_checks chk
+                 JOIN tasks readable ON readable.id IN (chk.checks_task_id, chk.id)
+                 WHERE readable.id = ?1 AND readable.removed_at IS NULL
+                   AND (EXISTS(SELECT 1 FROM check_hand_outs hand
+                            WHERE hand.check_id = chk.id AND hand.worker_id = ?2
+                              AND hand.ended_at IS NULL)
+                     OR EXISTS(SELECT 1 FROM tasks holder
+                            WHERE holder.id = chk.follow_up_task_id
+                              AND holder.assigned_worker_id = ?2
+                              AND holder.removed_at IS NULL)))",
             params![task.to_string(), worker.to_string()],
             |row| row.get(0),
         )?)

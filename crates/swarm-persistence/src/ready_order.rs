@@ -70,7 +70,7 @@ pub(crate) use ready_place;
 /// when it differs from the last one. Whether it differed.
 pub(crate) fn refresh(transaction: &Transaction<'_>, now: i64) -> Result<bool, TaskStoreError> {
     let at = ranked_at(transaction, now)?;
-    let ranked = rank_ready_work(&open_work(transaction, now)?, &open_waits(transaction)?, at)
+    let ranked = rank_ready_work(&open_work(transaction)?, &open_waits(transaction)?, at)
         .into_iter()
         .map(|(task_id, place)| Ok((task_id.to_string(), place.place, details(&place)?)))
         .collect::<Result<Vec<_>, TaskStoreError>>()?;
@@ -140,13 +140,8 @@ macro_rules! holds_up_others {
 /// Ready, Active and Blocked work, and finished work that has not closed: in
 /// Review (ADR 0283), or merged while its release waits for a task (ADR 0280).
 /// A Draft lends nothing to what it waits on: Queen has not accepted its
-/// priority. A Check whose time has come by `now` carries the day it came due,
-/// on the operator's clock (ADR 0291).
-pub(crate) fn open_work(
-    transaction: &Transaction<'_>,
-    now: i64,
-) -> Result<Vec<RankedWork>, TaskStoreError> {
-    let clock = crate::night_watch::operators_clock(transaction)?;
+/// priority.
+pub(crate) fn open_work(transaction: &Transaction<'_>) -> Result<Vec<RankedWork>, TaskStoreError> {
     let mut statement = transaction.prepare(concat!(
         "SELECT t.id, t.priority, placing.placed_by, placing.sequence,
                 CASE WHEN t.state = 'ready'
@@ -172,10 +167,7 @@ pub(crate) fn open_work(
                         JOIN tasks needed ON needed.id = link.prerequisite_id
                         WHERE link.task_id = t.id AND ",
         holds_up_others!("needed"),
-        "), 0)) END,
-                (SELECT min(check_row.due_at) FROM task_checks check_row
-                 WHERE check_row.task_id = t.id AND check_row.result IS NULL
-                   AND check_row.due_at <= ?1)
+        "), 0)) END
          FROM tasks t LEFT JOIN task_placings placing ON placing.task_id = t.id
          LEFT JOIN task_importance known ON known.task_id = t.id
          WHERE t.removed_at IS NULL AND (t.state IN ('ready', 'active', 'blocked', 'review')
@@ -184,7 +176,7 @@ pub(crate) fn open_work(
         "))"
     ))?;
     let rows = statement
-        .query_map([now], |row| {
+        .query_map([], |row| {
             let finished = if row.get(8)? {
                 Some(FinishedWork::InHeldRelease)
             } else {
@@ -199,41 +191,29 @@ pub(crate) fn open_work(
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, Option<String>>(5)?,
                 (row.get(6)?, row.get(7)?, finished),
-                row.get::<_, Option<i64>>(10)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(
-            |(id, priority, placed_by, sequence, since, queue, known, check_due_at)| {
-                let check_due_on = check_due_at
-                    .map(|due_at| {
-                        let day = clock.local_day(due_at.clamp(0, LAST_CALENDAR_MOMENT))?;
-                        day.to_string().parse().map_err(|_| {
-                            TaskStoreError::IntegrityFailure(format!("no calendar day at {due_at}"))
-                        })
-                    })
-                    .transpose()?;
-                Ok(RankedWork {
-                    id: parse_task_id(&id)?,
-                    priority: TaskPriority::from_str(&priority)
-                        .map_err(|_| TaskStoreError::IntegrityFailure("task priority".into()))?,
-                    due_on: read_due_date(known.0)?,
-                    check_due_on,
-                    impact: read_impact(known.1)?,
-                    placing: placed_by.zip(sequence).map(|(by, sequence)| ReadyPlacing {
-                        by: if by == "operator" {
-                            ReadyPlacedBy::Operator
-                        } else {
-                            ReadyPlacedBy::Queen
-                        },
-                        sequence,
-                    }),
-                    ready: since.map(|since| ReadyEntry { since, queue }),
-                    finished: known.2,
-                })
-            },
-        )
+        .map(|(id, priority, placed_by, sequence, since, queue, known)| {
+            Ok(RankedWork {
+                id: parse_task_id(&id)?,
+                priority: TaskPriority::from_str(&priority)
+                    .map_err(|_| TaskStoreError::IntegrityFailure("task priority".into()))?,
+                due_on: read_due_date(known.0)?,
+                impact: read_impact(known.1)?,
+                placing: placed_by.zip(sequence).map(|(by, sequence)| ReadyPlacing {
+                    by: if by == "operator" {
+                        ReadyPlacedBy::Operator
+                    } else {
+                        ReadyPlacedBy::Queen
+                    },
+                    sequence,
+                }),
+                ready: since.map(|since| ReadyEntry { since, queue }),
+                finished: known.2,
+            })
+        })
         .collect()
 }
 
