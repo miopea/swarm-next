@@ -3,7 +3,8 @@
 - Status: Accepted
 - Date: 2026-12-17
 - Amended: 2026-12-17, the nudge is delivered; and a card holds only the work
-  it is about (both below).
+  it is about. 2026-12-19, the five minutes are counted with the work (all
+  below).
 - Decided by: the operator, 2026-12-17 (UTC). They reported that they had just
   told three workers holding Awaiting release work or tasks to get back to
   work, because the workers were sitting idle. Asked what Swarm should do when
@@ -204,6 +205,38 @@ Evidence:
   - the old rule put back;
   - the card on no task no longer counted;
   - the stay's own-card clause removed.
+
+## Amendment, 2026-12-19: the five minutes are counted with the work
+
+Decided by Swarm's own worker, on a task Queen routed to it.
+
+Decision 1 counted the five minutes from the terminal's last output alone. A
+worker rests properly while its task is Blocked. When that task came back and
+Swarm started it (ADR 0298), the worker had already rested long enough, so it
+was nudged at once. The line said nothing was on its way to it, seconds before
+its brief or its card's answer was typed.
+
+Measured on this Hive from the first delivered nudge, 2026-12-17 02:32Z, to
+2026-12-19 14:55Z: 34 nudges were about Active work. 9 of them were filed 0 to 2
+seconds after Swarm started the task. None was filed between then and five
+minutes.
+
+What holds now:
+
+- **The five minutes count from the later of two moments:** the terminal's last
+  output, and the last time the work moved, as Decision 4 reads it. The same
+  figure is what the nudge tells the worker.
+- **A queued delivery still does not hold the nudge,** a card's answer
+  included. An answer is typed within seconds of the task starting, so five
+  minutes cover it. One still queued after that is held up, and the worker
+  should hear something.
+
+Evidence:
+
+- `rest_before_the_work_moved_does_not_count`, in `resting_nudge`: a worker at
+  rest for 11 minutes whose task starts now is not nudged, and is once five
+  minutes pass.
+- The other rest tests pass unchanged, with work that moved long before.
 
 ## Not proven
 
