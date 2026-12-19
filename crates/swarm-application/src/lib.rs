@@ -4276,6 +4276,27 @@ impl TaskService {
             .deliver_messages_read_on_task(principal.worker_id, session, &waiting, now)?)
     }
 
+    /// Counts an answered card as delivered to the worker that filed it and
+    /// has just read it, so it is not typed to it again (ADR 0323). Returns
+    /// what the typed line would have told it, or `None` when this read
+    /// delivered nothing.
+    ///
+    /// # Errors
+    /// Propagates persistence failures; the answer is then typed as before.
+    pub fn deliver_answer_read(
+        &self,
+        principal: AgentPrincipal,
+        decision: DecisionRequestId,
+        now: i64,
+    ) -> Result<Option<swarm_persistence::DecisionDispatch>, ApplicationError> {
+        let Some(session) = principal.active_session_id else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .deliver_answer_read(principal.worker_id, session, decision, now)?)
+    }
+
     /// Reads the completion evidence that sits BESIDE a task's activity log.
     ///
     /// Same visibility rule as the history it accompanies. Separate because it

@@ -2347,7 +2347,7 @@ pub(super) fn decision_delivery_message(delivery: &DecisionDispatch) -> Coordina
 
 /// Says the operator sent images and how to see them (ADR 0174). A worker
 /// told only the text would act on half of what they said.
-fn images_sentence(count: usize, decision: DecisionRequestId) -> String {
+pub(super) fn images_sentence(count: usize, decision: DecisionRequestId) -> String {
     match count {
         0 => String::new(),
         1 => format!(
@@ -2366,14 +2366,27 @@ fn images_sentence(count: usize, decision: DecisionRequestId) -> String {
 /// carrying a command on the operator's Hive (measured 2026-10-28) were
 /// resolved on a button the worker wrote. The resolution named only that
 /// button, so nothing told the worker its command was still not allowed.
-fn command_grant_sentence(delivery: &DecisionDispatch) -> String {
+///
+/// ⚠️ A GRANT ALREADY USED READ AS A NEW ONE. A worker reads its grant while it
+/// works and runs the command; the same answer is typed once its terminal
+/// rests. 181 of the 864 grants used in the week to 2026-12-19 were typed after
+/// their command had started, as "you may now run" (ADR 0323).
+pub(super) fn command_grant_sentence(delivery: &DecisionDispatch) -> String {
     match &delivery.command {
         CommandGrantOutcome::Granted { command } => format!(
             " Granted: you may now run {} once, exactly as written; any other text is not covered. The grant ends when it is used, when the task leaves the board, or when this session ends. If it is still denied, do not retry it or ask again: move the task to Blocked and quote the denial.",
             named_command(command)
         ),
+        CommandGrantOutcome::Used { command, at } => format!(
+            " This grant is already used: {} started {}. This is that same answer arriving late, not a new grant, so do not run it again. If you need it once more, file a new card.",
+            named_command(command),
+            chrono::DateTime::from_timestamp(*at, 0).map_or_else(
+                || "earlier".to_owned(),
+                |at| at.format("at %Y-%m-%d %H:%MZ").to_string()
+            ),
+        ),
         CommandGrantOutcome::NotGranted { command } => format!(
-            " No grant was made: {} is still not approved, so do not run it or retry it. If the operator's words below tell you to run it anyway, ask once more with the same command field so they can press the grant.",
+            " No grant was made: {} is still not approved, so do not run it or retry it. If the operator's words tell you to run it anyway, ask once more with the same command field so they can press the grant.",
             named_command(command)
         ),
         CommandGrantOutcome::NotRequested if delivery.approval => " This answer granted no command. If a permission check blocks a command you now need, ask with swarm_request_decision and its command field; only Swarm's grant button lets a command run.".to_owned(),

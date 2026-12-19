@@ -13,7 +13,11 @@
 
 use serde_json::{Map, Value, json};
 use swarm_domain::{QueenRunUncovered, Task, TaskCommit, TaskCommitReport, WorkerProfile};
-use swarm_persistence::{PermissionPrompt, SharedTaskMark, TaskMessage, WorkerSleep};
+use swarm_persistence::{
+    DecisionDispatch, PermissionPrompt, SharedTaskMark, TaskMessage, WorkerSleep,
+};
+
+use crate::coordination_delivery::{command_grant_sentence, images_sentence};
 
 /// The most events one history read returns.
 pub(crate) const MOST_EVENTS: usize = 200;
@@ -317,6 +321,17 @@ pub(crate) fn messages_read_now(count: usize, needs_answer: bool) -> String {
         said.push_str(" Queen waits for an answer: your next swarm_message_queen here is it.");
     }
     said
+}
+
+/// What a worker is told about its card's answer when this read delivered it
+/// (ADR 0323): whether its command may run, as the typed line would have said.
+pub(crate) fn answer_read_now(answer: &DecisionDispatch) -> String {
+    format!(
+        "This answer was still waiting to reach you. Reading counts as delivery: Swarm will not \
+         type it to you again, so act on it now.{}{}",
+        command_grant_sentence(answer),
+        images_sentence(answer.image_count, answer.decision_id),
+    )
 }
 
 /// Who a shared task waits for, as a listing row says it.

@@ -95,6 +95,12 @@ else the release carries.
   the worker to send it again without naming the hand-back. Now it goes as an
   ordinary message, and the worker is told the hand-back is still owed until
   the task comes back.
+- A worker is no longer told to run an approved command it has already run. It
+  read the approval while it worked and ran the command, and Swarm then typed
+  the same approval to it as if it were new: for one in five approved commands
+  in a week. No command ran twice. Now reading its card counts as being told,
+  and an approval that still arrives late says the command already started, and
+  when.
 
 ## 1.37.0
 
