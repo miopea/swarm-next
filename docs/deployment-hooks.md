@@ -2,7 +2,8 @@
 
 A deployment hook is a program Swarm runs when work ships. Set one when
 something outside Swarm should hear that a task reached production, such as a
-tracker that still says the work is being built. The decision is ADR 0317.
+tracker that still says the work is being built. The decisions are ADR 0317,
+and ADR 0322 for what people check.
 
 ## When a hook runs
 
@@ -41,6 +42,7 @@ on every pass, so a change takes effect within 30 seconds, with no restart.
 - `sha256`: the program's SHA-256, from `sha256sum <program>`. A program
   that does not match does not run, and the task's history says so. Change it
   whenever you change the program.
+- `proof_entries`: optional, `true` or `false`. See "What people check" below.
 
 A file that cannot be used, such as one that is malformed or names a hook
 without its digest, holds every run until it is fixed, and the API's log says
@@ -60,6 +62,7 @@ It runs in the task's folder with a cleared environment, then:
 | `SWARM_DEPLOYMENT_ENVIRONMENT`, `SWARM_DEPLOYMENT_REFERENCE` | What its recorder wrote |
 | `SWARM_DEPLOYED_AT` | When it went live, in Unix seconds |
 | `SWARM_HOOK_ATTEMPT` | 1, 2 or 3 |
+| `SWARM_PROOF_ENTRY` | What a person checks, as JSON. Only with `proof_entries`, and only when the task has one |
 
 None of Swarm's tokens reach it. A program that needs a key fetches it itself.
 
@@ -77,3 +80,59 @@ None of Swarm's tokens reach it. A program that needs a key fetches it itself.
 **Make each write only when it is still needed.** A run can happen twice: a
 run that failed after it wrote, or one the API stopped during, runs again.
 Read the state first and leave it as it is when it is already done.
+
+## What people check
+
+Set `"proof_entries": true` on a hook when your program keeps a board of
+finished work for people to check. Swarm then does three things in that
+folder:
+
+- **It asks for an entry.** A worker's handoff has to say what a person
+  checks, or that nobody has anything to:
+
+  ```text
+  Proof entry: The recipe page keeps your place
+  Page: https://kitchen.example/recipes/soup
+  Do: Scroll halfway down, tap a step, then press Back.
+  Right when: The page opens where you left it.
+  Sign in: no one
+  Design: https://design.example/soup
+  ```
+
+  `Design` is optional. The other form is one line: "Proof entry: none,
+  because only a log line changed".
+
+- **It gives your program the entry**, in `SWARM_PROOF_ENTRY`:
+
+  ```json
+  {
+    "title": "The recipe page keeps your place",
+    "page": "https://kitchen.example/recipes/soup",
+    "steps": "Scroll halfway down, tap a step, then press Back.",
+    "right_when": "The page opens where you left it.",
+    "sign_in": "no one",
+    "design": "https://design.example/soup"
+  }
+  ```
+
+  Add it to your board, or link the task to an entry that already covers it.
+  Then print the entry's key on a line of its own:
+
+  ```text
+  proof-entry: soup-1
+  ```
+
+  A key is 1 to 100 letters, digits, dots, hyphens or underscores. Print it on
+  every run that was given an entry, also when an earlier run added it. A run
+  that prints none counts as failed. The line itself is not shown.
+
+- **It keeps no task open for a look.** A block, a Check or a step left after
+  a release that waits for people to check is refused, with the form above.
+
+**One more kind of run.** Finished work that built nothing has no deployment,
+so your program runs before the task closes, with the four
+`SWARM_DEPLOYMENT_…` and `SWARM_DEPLOYED_AT` variables absent. Swarm closes
+the task once your program names the entry.
+
+Add the field after installing a build that knows it. An older one cannot read
+the file, and holds every run until the field is gone.

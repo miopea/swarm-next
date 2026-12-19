@@ -5,7 +5,10 @@
 //! closes with links to them, instead of waiting in Awaiting release for
 //! something no release will bring.
 
-use crate::{TaskId, TaskWait, TaskWaitError, TaskWaitKind, parse_block_wait};
+use crate::{
+    ProofAnswer, ProofEntry, ProofEntryError, TaskId, TaskWait, TaskWaitError, TaskWaitKind,
+    parse_block_wait, parse_proof_entry,
+};
 
 /// The most steps one deployment record may name.
 pub const MAX_STEPS_LEFT: usize = 8;
@@ -39,6 +42,9 @@ pub enum StepLeft {
         text: String,
         wait: Option<TaskWait>,
     },
+    /// People check it: it becomes the released task's proof entry, and no
+    /// task waits for them (ADR 0322).
+    Look(ProofEntry),
 }
 
 /// Why the steps named beside a deployment were refused.
@@ -54,6 +60,12 @@ pub enum StepsLeftError {
     OnlyADate,
     /// One names a wait and gets it wrong.
     Wait(TaskWaitError),
+    /// One is a proof entry and gets it wrong.
+    Look(ProofEntryError),
+    /// One says that a person has nothing to check, which is no step.
+    NothingToCheck,
+    /// More than one is a proof entry. A task has one.
+    TwoLooks,
 }
 
 impl std::fmt::Display for StepsLeftError {
@@ -75,6 +87,16 @@ impl std::fmt::Display for StepsLeftError {
                  on, with a Recheck. {STEPS_LEFT_FORM}"
             ),
             Self::Wait(error) => write!(formatter, "{error}"),
+            Self::Look(error) => write!(formatter, "{}", error.message()),
+            Self::NothingToCheck => write!(
+                formatter,
+                "A step that says a person has nothing to check is no step. Leave it out."
+            ),
+            Self::TwoLooks => write!(
+                formatter,
+                "A task has one proof entry. Put everything a person checks in one, with each \
+                 thing to do on its \"Do:\" line."
+            ),
         }
     }
 }
@@ -92,6 +114,11 @@ pub fn read_steps_left(steps: &[String], now: i64) -> Result<Vec<StepLeft>, Step
     for step in steps {
         let step = read_step(step.trim(), now)?;
         if !read.contains(&step) {
+            if matches!(step, StepLeft::Look(_))
+                && read.iter().any(|other| matches!(other, StepLeft::Look(_)))
+            {
+                return Err(StepsLeftError::TwoLooks);
+            }
             read.push(step);
         }
     }
@@ -110,6 +137,11 @@ fn read_step(text: &str, now: i64) -> Result<StepLeft, StepsLeftError> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .ok_or(StepsLeftError::Empty)?;
+    match parse_proof_entry(text).map_err(StepsLeftError::Look)? {
+        Some(ProofAnswer::Entry(entry)) => return Ok(StepLeft::Look(entry)),
+        Some(ProofAnswer::Nothing { .. }) => return Err(StepsLeftError::NothingToCheck),
+        None => {}
+    }
     let wait = parse_block_wait(text, now).map_err(StepsLeftError::Wait)?;
     if wait
         .as_ref()
@@ -183,6 +215,30 @@ mod tests {
                 (TaskWaitKind::OperatorAction, None)
             ]
         );
+    }
+
+    #[test]
+    fn a_step_people_check_is_the_tasks_proof_entry() {
+        let look = |title: &str| {
+            format!(
+                "Proof entry: {title}\nPage: https://kitchen.example/soup\nDo: Open it.\n\
+                 Right when: The soup shows.\nSign in: no one"
+            )
+        };
+        let steps = read(&[&look("The soup page"), "Load the 20 regions"]).unwrap();
+        assert!(matches!(&steps[0], StepLeft::Look(entry) if entry.title == "The soup page"));
+        assert_eq!(
+            read(&[&look("The soup page"), &look("The salad page")]),
+            Err(StepsLeftError::TwoLooks)
+        );
+        assert_eq!(
+            read(&["Proof entry: none, because nothing shows"]),
+            Err(StepsLeftError::NothingToCheck)
+        );
+        assert!(matches!(
+            read(&["Proof entry: The soup page"]),
+            Err(StepsLeftError::Look(_))
+        ));
     }
 
     #[test]

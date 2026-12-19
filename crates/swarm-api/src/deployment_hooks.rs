@@ -1,8 +1,10 @@
 //! Runs the operator's deployment hooks (ADR 0317).
 //!
-//! The store queues one run for each whole-task production deployment. This
-//! pass claims a run, picks the hook whose folder holds the task's folder,
-//! runs its program in the task's folder and tells the store how it went.
+//! The store queues one run for each whole-task production deployment, and one
+//! for finished work that built nothing and has a proof entry to file (ADR
+//! 0322). This pass claims a run, picks the hook whose folder holds the task's
+//! folder, runs its program in the task's folder and tells the store how it
+//! went.
 //! The hooks are in an operator's file (docs/deployment-hooks.md), read again
 //! on every pass.
 //!
@@ -18,6 +20,7 @@
 //!   starts no run after [`PASS_BUDGET`] or past [`MAX_RUNS_PER_PASS`], so
 //!   shutdown never waits long on this background service.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -71,6 +74,10 @@ struct Hook {
     workspaces_under: PathBuf,
     program: PathBuf,
     sha256: String,
+    /// Whether the hook files what a person checks, so that a handoff in its
+    /// folder must say what that is (ADR 0322).
+    #[serde(default)]
+    proof_entries: bool,
 }
 
 /// What the hooks file says.
@@ -93,14 +100,15 @@ impl Hooks {
     }
 }
 
-async fn read_hooks(path: &Path) -> Hooks {
-    let file = match tokio::fs::File::open(path).await {
+/// Reads a small local file, so a tool call that asks about a folder can.
+fn read_hooks(path: &Path) -> Hooks {
+    let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Hooks::None,
         Err(error) => return Hooks::Unusable(format!("it cannot be opened: {error}")),
     };
     let mut bytes = Vec::new();
-    if let Err(error) = file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).await {
+    if let Err(error) = file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
         return Hooks::Unusable(format!("it cannot be read: {error}"));
     }
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -134,6 +142,17 @@ fn unusable(hook: &Hook) -> Option<&'static str> {
 }
 
 impl AppState {
+    /// Whether the hook for this folder files what a person checks (ADR 0322).
+    /// A hooks file that cannot be used asks nothing of a handoff: it already
+    /// holds every run, and says so in the log.
+    pub(crate) fn keeps_proof_entries(&self, workspace: &str) -> bool {
+        self.deployment_hooks_path.as_deref().is_some_and(|path| {
+            read_hooks(path)
+                .for_workspace(workspace)
+                .is_some_and(|hook| hook.proof_entries)
+        })
+    }
+
     /// One pass: runs the hooks that production deployments queued
     /// (ADR 0317).
     pub async fn run_deployment_hooks(&self) {
@@ -143,7 +162,7 @@ impl AppState {
         ) else {
             return;
         };
-        let hooks = read_hooks(path).await;
+        let hooks = read_hooks(path);
         if let Hooks::Unusable(why) = &hooks {
             tracing::warn!(path = %path.display(), why, "deployment hooks wait: the hooks file cannot be used");
             return;
@@ -160,15 +179,18 @@ impl AppState {
                 }
             };
             let outcome = match hooks.for_workspace(&run.workspace) {
+                // Nothing shipped, and this hook files no proof entries.
+                Some(hook) if run.deployment.is_none() && !hook.proof_entries => {
+                    HookRunOutcome::NoHook
+                }
                 Some(hook) => run_hook(hook, &run).await,
                 None => HookRunOutcome::NoHook,
             };
             if !matches!(outcome, HookRunOutcome::NoHook) {
-                tracing::info!(task = %run.task_id, deployment = run.deployment_id, attempt = run.attempt, ?outcome, "a deployment hook ran");
+                tracing::info!(task = %run.task_id, run = run.id, attempt = run.attempt, ?outcome, "a deployment hook ran");
             }
             let now = chrono::Utc::now().timestamp();
-            if let Err(error) = store.finish_deployment_hook_run(&run.deployment_id, &outcome, now)
-            {
+            if let Err(error) = store.finish_deployment_hook_run(&run.id, &outcome, now) {
                 tracing::warn!(task = %run.task_id, %error, "could not record a deployment hook run");
                 return;
             }
@@ -178,6 +200,35 @@ impl AppState {
             self.control_room_notify.notify_waiters();
         }
     }
+}
+
+/// The hook's program, with the run's own variables and no others of ours.
+fn command_for(hook: &Hook, run: &DeploymentHookRun, entry: Option<&String>) -> Command {
+    let mut command = Command::new(&hook.program);
+    command
+        .current_dir(&run.workspace)
+        .env_clear()
+        .envs(
+            PASSED_THROUGH
+                .iter()
+                .filter_map(|name| std::env::var_os(name).map(|value| (*name, value))),
+        )
+        .env("SWARM_TASK_ID", run.task_id.to_string())
+        .env("SWARM_TASK_WORKSPACE", &run.workspace)
+        .env("SWARM_HOOK_ATTEMPT", run.attempt.to_string())
+        .envs(entry.map(|entry| ("SWARM_PROOF_ENTRY", entry)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(deployment) = &run.deployment {
+        command
+            .env("SWARM_DEPLOYMENT_ID", &deployment.id)
+            .env("SWARM_DEPLOYMENT_ENVIRONMENT", &deployment.environment)
+            .env("SWARM_DEPLOYMENT_REFERENCE", &deployment.reference)
+            .env("SWARM_DEPLOYED_AT", deployment.deployed_at.to_string());
+    }
+    command
 }
 
 async fn run_hook(hook: &Hook, run: &DeploymentHookRun) -> HookRunOutcome {
@@ -203,27 +254,8 @@ async fn run_hook(hook: &Hook, run: &DeploymentHookRun) -> HookRunOutcome {
         }
         Err(why) => return refused(why),
     }
-    let mut command = Command::new(&hook.program);
-    command
-        .current_dir(&run.workspace)
-        .env_clear()
-        .envs(
-            PASSED_THROUGH
-                .iter()
-                .filter_map(|name| std::env::var_os(name).map(|value| (*name, value))),
-        )
-        .env("SWARM_TASK_ID", run.task_id.to_string())
-        .env("SWARM_TASK_WORKSPACE", &run.workspace)
-        .env("SWARM_DEPLOYMENT_ID", &run.deployment_id)
-        .env("SWARM_DEPLOYMENT_ENVIRONMENT", &run.environment)
-        .env("SWARM_DEPLOYMENT_REFERENCE", &run.reference)
-        .env("SWARM_DEPLOYED_AT", run.deployed_at.to_string())
-        .env("SWARM_HOOK_ATTEMPT", run.attempt.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = match command.spawn() {
+    let entry = run.proof_entry.as_ref().filter(|_| hook.proof_entries);
+    let mut child = match command_for(hook, run, entry).spawn() {
         Ok(child) => child,
         Err(error) => return failed(format!("it could not start: {error}")),
     };
@@ -251,6 +283,14 @@ async fn run_hook(hook: &Hook, run: &DeploymentHookRun) -> HookRunOutcome {
     };
     let (stdout, stderr) = (text(stdout), text(stderr));
     match status {
+        // Taken as filed, it would be lost: the task closes on that word.
+        Ok(status)
+            if status.success()
+                && entry.is_some()
+                && !swarm_persistence::names_a_proof_entry(&stdout) =>
+        {
+            failed("it did not say where it filed the task's proof entry".to_owned())
+        }
         Ok(status) if status.success() => HookRunOutcome::Ran {
             hook: hook.name.clone(),
             said: stdout,

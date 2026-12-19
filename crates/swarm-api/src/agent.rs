@@ -4089,11 +4089,14 @@ impl AgentMcp {
         )
     }
 
-    async fn transition_task(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
-        let input = parse::<TransitionTaskInput>(arguments)?;
-        let task_id = TaskId::from_str(&input.task_id)
-            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
-        if self.principal.role != WorkerRole::Queen
+    /// The task as it stands, when this caller may move it as asked.
+    fn movable_task(
+        &self,
+        task_id: TaskId,
+        input: &TransitionTaskInput,
+    ) -> Result<swarm_domain::Task, ApplicationError> {
+        let by_queen = self.principal.role == WorkerRole::Queen;
+        if !by_queen
             && !matches!(
                 input.state,
                 TaskState::Ready | TaskState::Active | TaskState::Blocked | TaskState::Review
@@ -4116,6 +4119,22 @@ impl AgentMcp {
                 TaskStoreError::InvalidTaskActivityNote,
             ));
         }
+        if !by_queen {
+            self.state.ensure_people_check_on_the_board(
+                self.tasks.store(),
+                &current,
+                input.state,
+                &input.note,
+            )?;
+        }
+        Ok(current)
+    }
+
+    async fn transition_task(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<TransitionTaskInput>(arguments)?;
+        let task_id = TaskId::from_str(&input.task_id)
+            .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
+        let current = self.movable_task(task_id, &input)?;
         let store = self.tasks.store();
         let blocker = named_blocker(&input)?;
         let task = if input.names_a_release(blocker.is_some()) {
@@ -4149,6 +4168,9 @@ impl AgentMcp {
             && let Some(object) = payload.as_object_mut()
         {
             object.insert("description".to_owned(), json!(task.description));
+            if let Some(owed) = self.state.proof_entry_owed(store, &task) {
+                object.insert("handoff_note".to_owned(), json!(owed));
+            }
         }
         if let (Some(next_step), Some(object)) = (next_step, payload.as_object_mut()) {
             object.insert("next_step".to_owned(), json!(next_step));
@@ -4732,6 +4754,8 @@ impl AgentMcp {
         let deployed_at = deployment_went_live(input.deployed_at.as_deref(), now)?;
         let steps = self.tasks.steps_left(&input.steps_left, now)?;
         if !steps.is_empty() {
+            let workspace = self.tasks.store().get_task(task_id)?.workspace;
+            self.state.ensure_looks_are_entries(&workspace, &steps)?;
             return self.record_released_task(task_id, &input, deployed_at, &steps);
         }
         let store = self.tasks.store();
@@ -5616,6 +5640,18 @@ time, or read again before calling it current."
         structured(Self::listing_page(entries, page, every_page, first_page))
     }
 
+    /// What this worker's Active task owes its handoff about what a person
+    /// checks (ADR 0322). Swarm starts most work as its brief arrives, so the
+    /// listing the brief asks for is where a worker reads it in time.
+    fn proof_entry_note(&self, own: &[swarm_domain::Task]) -> Option<String> {
+        own.iter()
+            .find(|task| {
+                task.state == TaskState::Active
+                    && task.assigned_worker_id == Some(self.principal.worker_id)
+            })
+            .and_then(|task| self.state.proof_entry_owed(self.tasks.store(), task))
+    }
+
     /// How many crowded release holds page 0 of a whole-board listing names.
     const CROWDED_HOLD_ENTRIES: usize = 10;
 
@@ -5944,12 +5980,11 @@ a task, hold them on its card with swarm_hold_release_for_card.",
             {
                 every_page.insert("brief_note".into(), json!(BRIEF_NOTE));
             }
-            return structured(Self::listing_page(
-                entries,
-                page,
-                every_page,
-                serde_json::Map::new(),
-            ));
+            let mut first_page = serde_json::Map::new();
+            if let Some(owed) = self.proof_entry_note(tasks) {
+                first_page.insert("handoff_note".into(), json!(owed));
+            }
+            return structured(Self::listing_page(entries, page, every_page, first_page));
         }
         let finished = self.tasks.tasks_this_worker_finished(self.principal)?;
         let Some(latest) = finished.first() else {
@@ -19308,6 +19343,220 @@ prefix"
             store.get_task(step.parse().unwrap()).unwrap().state,
             TaskState::Ready
         );
+    }
+
+    const PROOF_ENTRY: &str = "Proof entry: The soup page keeps your place\n\
+        Page: https://kitchen.example/soup\n\
+        Do: Scroll down, open a step, press Back.\n\
+        Right when: The page opens where you left it.\n\
+        Sign in: no one";
+
+    /// Petal with an Active task, and an installation whose hook for Petal's
+    /// folder does or does not keep proof entries.
+    struct ProofBoard {
+        bridge: AgentBridge,
+        store: TaskStore,
+        worker: WorkerId,
+        token: String,
+        state: Arc<crate::AppState>,
+        _directory: tempfile::TempDir,
+    }
+
+    fn proof_board(kept: bool) -> ProofBoard {
+        let (bridge, store, _, worker, directory) = setup();
+        let token = bearer_from_path(&bridge.ensure_worker_config(worker).unwrap());
+        store
+            .bind_worker_session(worker, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let hooks = directory.path().join("deployment-hooks.json");
+        std::fs::write(
+            &hooks,
+            json!({ "hooks": [{
+                "name": "board",
+                "workspaces_under": "/workspace",
+                "program": "/workspace/board.py",
+                "sha256": "0".repeat(64),
+                "proof_entries": kept,
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        ProofBoard {
+            bridge,
+            store,
+            worker,
+            token,
+            state: Arc::new(crate::AppState::default().with_deployment_hooks_path(hooks)),
+            _directory: directory,
+        }
+    }
+
+    impl ProofBoard {
+        fn active_task(&self, title: &str) -> TaskId {
+            let task = self
+                .store
+                .create_task(title, "/workspace/petal")
+                .unwrap()
+                .id;
+            self.store.transition_task(task, TaskState::Ready).unwrap();
+            self.store.assign_task_to_worker(task, self.worker).unwrap();
+            self.store.transition_task(task, TaskState::Active).unwrap();
+            task
+        }
+
+        async fn call(&self, name: &str, arguments: Value) -> Value {
+            let request = mcp_request(
+                Some(&self.token),
+                "tools/call",
+                &json!({ "name": name, "arguments": arguments }),
+            );
+            response_json(handle(self.bridge.clone(), Arc::clone(&self.state), request).await).await
+        }
+
+        /// Moves the task and answers the refusal, or `None` when it moved.
+        async fn refused(&self, task: TaskId, state: &str, note: &str) -> Option<String> {
+            let answer = self
+                .call(
+                    "swarm_transition_task",
+                    json!({ "task_id": task.to_string(), "state": state, "note": note }),
+                )
+                .await;
+            (answer["result"]["isError"] == true).then(|| {
+                answer["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+        }
+    }
+
+    /// Where the folder's hook keeps a proof board, a handoff says what a
+    /// person checks or that there is nothing, and a worker is told before it
+    /// hands in (ADR 0322). Anywhere else nothing is asked.
+    #[tokio::test]
+    async fn a_handoff_says_what_a_person_checks_where_a_board_is_kept() {
+        let board = proof_board(true);
+        let task = board.active_task("The soup page");
+        let listed = board.call("swarm_list_tasks", json!({})).await;
+        assert!(
+            listed["result"]["structuredContent"]["handoff_note"]
+                .as_str()
+                .unwrap()
+                .contains(swarm_domain::PROOF_ENTRY_FORM),
+            "{listed}"
+        );
+
+        let refused = board.refused(task, "review", "Built and pushed.").await;
+        assert!(
+            refused
+                .as_deref()
+                .unwrap()
+                .contains(swarm_domain::PROOF_ENTRY_FORM),
+            "{refused:?}"
+        );
+        assert_eq!(board.store.get_task(task).unwrap().state, TaskState::Active);
+        assert_eq!(
+            board
+                .refused(task, "review", &format!("Built.\n\n{PROOF_ENTRY}"))
+                .await,
+            None
+        );
+
+        // Handed back and in again, it has answered already.
+        board
+            .store
+            .transition_task(task, TaskState::Active)
+            .unwrap();
+        let listed = board.call("swarm_list_tasks", json!({})).await;
+        assert!(listed["result"]["structuredContent"]["handoff_note"].is_null());
+        assert_eq!(board.refused(task, "review", "Fixed the note.").await, None);
+
+        let quiet = board.active_task("Trim the log");
+        assert_eq!(
+            board
+                .refused(
+                    quiet,
+                    "review",
+                    "Proof entry: none, because only a log line changed"
+                )
+                .await,
+            None
+        );
+
+        let elsewhere = proof_board(false);
+        let task = elsewhere.active_task("The soup page");
+        assert_eq!(elsewhere.refused(task, "review", "Built.").await, None);
+    }
+
+    /// Nothing waits on the people who check: not a block, not a Check line
+    /// and not a step left after a release. One that has to says why.
+    #[tokio::test]
+    async fn nothing_waits_on_people_checking_where_a_board_is_kept() {
+        let board = proof_board(true);
+        let task = board.active_task("The soup page");
+        let wait = format!(
+            "Waiting on: a proofer\nNeeds: a pass on the soup page\nRecheck: {}",
+            swarm_domain::format_rfc3339_seconds(crate::unix_timestamp() + 2 * 86_400)
+        );
+        let refused = board.refused(task, "blocked", &wait).await.unwrap();
+        assert!(
+            refused.contains(swarm_domain::NOT_A_PROOF_ENTRY_FORM),
+            "{refused}"
+        );
+        assert_eq!(board.store.get_task(task).unwrap().state, TaskState::Active);
+
+        let check = format!(
+            "Built.\n{PROOF_ENTRY}\n\nCheck: a person opens the soup page\n\
+             After: 24 hours from the production deployment\nPass when: 1 of 1 opens"
+        );
+        let refused = board.refused(task, "review", &check).await.unwrap();
+        assert!(refused.contains("Check line"), "{refused}");
+        assert_eq!(
+            board
+                .refused(
+                    task,
+                    "review",
+                    "Built.\nProof entry: none, because the page is not linked yet"
+                )
+                .await,
+            None
+        );
+
+        let record = |steps: Value| {
+            board.call(
+                "swarm_record_deployment",
+                json!({
+                    "task_id": task.to_string(),
+                    "environment": "production",
+                    "reference": "main 3333cccc",
+                    "steps_left": steps,
+                }),
+            )
+        };
+        let refused = record(json!(["A person opens the soup page on a phone"])).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(board.store.task_deployments(task).unwrap().is_empty());
+        let recorded = record(json!([PROOF_ENTRY])).await;
+        assert_eq!(recorded["result"]["isError"], false, "{recorded}");
+        assert_eq!(
+            recorded["result"]["structuredContent"]["steps_left"],
+            json!([])
+        );
+        let run = board
+            .store
+            .claim_deployment_hook_run(crate::unix_timestamp())
+            .unwrap()
+            .unwrap();
+        assert!(
+            run.proof_entry
+                .unwrap()
+                .contains("The soup page keeps your place")
+        );
+
+        let gate = board.active_task("The stew page");
+        let gated =
+            format!("{wait}\nNot for the proof board: the next release waits for the answer");
+        assert_eq!(board.refused(gate, "blocked", &gated).await, None);
     }
 
     /// BOTH PARTIES' EVIDENCE SURVIVES, when they write seconds apart.

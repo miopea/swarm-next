@@ -19,7 +19,7 @@ use swarm_domain::{StepLeft, TaskActivityActor, TaskId, TaskPrerequisite, TaskSt
 use crate::task_checks::{clip, note_on, origin, record_state};
 use crate::{
     MAX_TASK_DESCRIPTION_BYTES, MAX_TASK_TITLE_BYTES, TaskStore, TaskStoreError, insert_draft,
-    ready_routing, task_prerequisites, task_waits,
+    proof_entries, ready_routing, task_prerequisites, task_waits,
 };
 
 /// Whether a production deployment recorded on the Awaiting release task
@@ -141,6 +141,11 @@ pub(crate) fn file(
     let mut carriers = Vec::with_capacity(leaving.steps.len());
     for step in leaving.steps {
         let carrier = match step {
+            // Nothing to carry: the task's hook files it (ADR 0322).
+            StepLeft::Look(entry) => {
+                proof_entries::record_step(transaction, task_id, entry, now)?;
+                continue;
+            }
             StepLeft::CarriedBy(piece) => existing(transaction, task_id, *piece)?,
             StepLeft::File { title, text, wait } => {
                 let title = clip(title, MAX_TASK_TITLE_BYTES);
@@ -167,6 +172,18 @@ pub(crate) fn file(
              VALUES (?1, ?2, ?3) ON CONFLICT(task_id, piece_task_id) DO NOTHING",
             params![task_id.to_string(), carrier.to_string(), now],
         )?;
+    }
+    if carriers.is_empty() {
+        note_on(
+            transaction,
+            task_id,
+            &format!(
+                "Its own work is in {}. What is left is for people to check, as its proof entry \
+                 (ADR 0322).",
+                release.environment
+            ),
+        )?;
+        return Ok(carriers);
     }
     let named = carriers
         .iter()

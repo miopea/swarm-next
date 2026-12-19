@@ -79,6 +79,7 @@ mod presence;
 mod presentation;
 mod private_store;
 mod prompt_passes;
+mod proof_entries;
 mod provider_activity;
 mod provider_updates;
 mod provider_usage;
@@ -12598,6 +12599,13 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::InvalidStepsLeft(_) => ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_steps_left",
+            error.to_string(),
+        ),
+        // What a person checks, written wrongly or left out where the task's
+        // folder asks for it (ADR 0322). The message gives the form.
+        TaskStoreError::InvalidProofEntry(_) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_proof_entry",
             error.to_string(),
         ),
         // Queen deciding without naming what she relies on (ADR 0257). The

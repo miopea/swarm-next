@@ -45,6 +45,12 @@ else the release carries.
   recorded on one of those tasks, in the task's folder and without Swarm's
   tokens, and what it prints goes on the task's history. A failure is tried
   twice more. docs/deployment-hooks.md has the details.
+- That program can also keep a board of finished work for people to check.
+  Set "proof_entries": true on it, and each worker's handoff in that folder
+  says what a person should look at: the page, what to do, what shows it is
+  right and who signs in. Swarm gives that to your program once the work is
+  live, and closes a task that only needed a look once its entry is on the
+  board. No task there is left waiting for someone to check.
 
 ### Fixes
 
