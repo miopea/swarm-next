@@ -7,24 +7,28 @@
 //! of shared repositories: 249 such returns waited 99 minutes on average.
 //!
 //! So started work that has waited 15 minutes behind a busy holder returns to
-//! its repository's shared work, when a sibling is free to take it and every
-//! commit recorded on the task is pushed. Git is read by the API, which asks
-//! this store for the candidates and then moves the ones whose commits it
-//! found on a remote branch. The move checks every condition again, so work
-//! that started meanwhile stays.
+//! its repository's shared work once every commit recorded on the task is
+//! pushed. Git is read by the API, which asks this store for the candidates
+//! and then moves the ones whose commits it found on a remote branch. The move
+//! checks every condition again, so work that started meanwhile stays.
+//!
+//! ⚠️ IT DOES NOT WAIT FOR A SIBLING TO BE FREE (ADR 0321). A free worker is
+//! handed shared work within seconds, and git is read once a minute, so a
+//! pass rarely found one: in a day, 9 hand-outs went to a free worker while
+//! such work waited, and the pass moved one. Shared, the work is ranked with
+//! the rest of the shared work and goes to whoever is free first, its holder
+//! included, so the holder's own choice is what the ranking already made it.
 //!
 //! ⚠️ NOTHING BOUND TO THE HOLDER MOVES WITH THE TASK. A hand-back it owes, a
 //! grant or GO for its session, a pending card, or a pin keeps the task where
 //! it is. A task with no recorded commit stays too: Swarm cannot show that
 //! its work is anywhere but the holder's folder.
 
-use std::collections::HashSet;
-
 use rusqlite::{OptionalExtension, Transaction, params};
-use swarm_domain::{ControlRoomEventKind, TaskId, WorkerId, WorkerSessionId};
+use swarm_domain::{ControlRoomEventKind, TaskId, WorkerId};
 
 use crate::shared_tasks::{
-    free_workers, parse_task_id, parse_worker_id, release_pinned_holder, repository_label, sharer,
+    parse_task_id, parse_worker_id, release_pinned_holder, repository_label, sharer,
 };
 use crate::{TaskStore, TaskStoreError, insert_control_room_event};
 
@@ -55,8 +59,8 @@ pub(crate) fn migrate_handed_on_work(
     transaction.pragma_update(None, "user_version", version)
 }
 
-/// Started work that has waited behind its busy holder long enough, with a
-/// sibling free to take it. Whether its commits are pushed is git's to say.
+/// Started work that has waited behind its busy holder long enough. Whether
+/// its commits are pushed is git's to say.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WaitingStartedWork {
     pub task_id: TaskId,
@@ -82,8 +86,7 @@ pub struct HandedOn {
 }
 
 /// Every started task, or just `?2`, that may be handed on at `?1`, with its
-/// holder, repository, folder and ranked place. Whether a sibling is free is
-/// read after, from the resting sessions.
+/// holder, repository and folder, best placed first.
 const WAITING_STARTED_WORK: &str = concat!(
     "SELECT t.id, t.assigned_worker_id, profile.name, profile.repository, profile.workspace, ",
     crate::ready_order::ready_place!("t"),
@@ -156,65 +159,47 @@ struct Waiting {
     holder_name: String,
     repository: String,
     workspace: String,
-    place: i64,
 }
 
-/// The rows of [`WAITING_STARTED_WORK`] a free sibling of the repository
-/// would take before its own work.
+/// The rows of [`WAITING_STARTED_WORK`].
 fn waiting(
     transaction: &Transaction<'_>,
     now: i64,
-    resting: &HashSet<WorkerSessionId>,
     only: Option<TaskId>,
 ) -> Result<Vec<Waiting>, TaskStoreError> {
-    let rows = {
-        let mut statement = transaction.prepare(WAITING_STARTED_WORK)?;
-        statement
-            .query_map(
-                params![now, only.map(|id| id.to_string()), HAND_ON_AFTER_SECONDS],
-                |row| {
-                    Ok(Waiting {
-                        task_id: row.get(0)?,
-                        holder_id: row.get(1)?,
-                        holder_name: row.get(2)?,
-                        repository: row.get(3)?,
-                        workspace: row.get(4)?,
-                        place: row.get(5)?,
-                    })
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    if rows.is_empty() {
-        return Ok(rows);
-    }
-    // The holder is Active, so it is never among the free workers.
-    let free = free_workers(transaction, now, resting)?;
-    Ok(rows
-        .into_iter()
-        .filter(|row| {
-            free.get(&row.repository)
-                .is_some_and(|workers| workers.iter().any(|worker| worker.takes(row.place)))
-        })
-        .collect())
+    let mut statement = transaction.prepare(WAITING_STARTED_WORK)?;
+    let rows = statement
+        .query_map(
+            params![now, only.map(|id| id.to_string()), HAND_ON_AFTER_SECONDS],
+            |row| {
+                Ok(Waiting {
+                    task_id: row.get(0)?,
+                    holder_id: row.get(1)?,
+                    holder_name: row.get(2)?,
+                    repository: row.get(3)?,
+                    workspace: row.get(4)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 impl TaskStore {
     /// Started work that has waited [`HAND_ON_AFTER_SECONDS`] behind its busy
-    /// holder, binds nothing to it, and that a resting sibling in `resting`
-    /// would take now (ADR 0315). Whether its recorded commits are pushed is
-    /// for the caller to read from git in `workspace`.
+    /// holder and binds nothing to it (ADR 0315), whether or not a sibling is
+    /// free now (ADR 0321). Whether its recorded commits are pushed is for the
+    /// caller to read from git in `workspace`.
     ///
     /// # Errors
     /// Returns an error when storage is unavailable.
     pub fn started_work_waiting_on_busy_holders(
         &self,
         now: i64,
-        resting: &HashSet<WorkerSessionId>,
     ) -> Result<Vec<WaitingStartedWork>, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let rows = waiting(&transaction, now, resting, None)?;
+        let rows = waiting(&transaction, now, None)?;
         let mut found = Vec::with_capacity(rows.len());
         for row in rows {
             let commits = {
@@ -251,11 +236,10 @@ impl TaskStore {
         holder_id: WorkerId,
         branches: &[String],
         now: i64,
-        resting: &HashSet<WorkerSessionId>,
     ) -> Result<bool, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let Some(row) = waiting(&transaction, now, resting, Some(task_id))?
+        let Some(row) = waiting(&transaction, now, Some(task_id))?
             .into_iter()
             .find(|row| row.holder_id == holder_id.to_string())
         else {
@@ -374,6 +358,7 @@ mod tests {
     struct Hive {
         store: TaskStore,
         first: WorkerProfile,
+        first_session: WorkerSessionId,
         second: WorkerProfile,
         second_session: WorkerSessionId,
         task: TaskId,
@@ -479,6 +464,7 @@ mod tests {
         Hive {
             store,
             first,
+            first_session,
             second,
             second_session,
             task,
@@ -507,7 +493,7 @@ mod tests {
 
     fn waiting(hive: &Hive, at: i64) -> Vec<TaskId> {
         hive.store
-            .started_work_waiting_on_busy_holders(at, &HashSet::from([hive.second_session]))
+            .started_work_waiting_on_busy_holders(at)
             .unwrap()
             .into_iter()
             .map(|work| work.task_id)
@@ -546,16 +532,7 @@ mod tests {
             Vec::<TaskId>::new(),
             "ten minutes is not long enough"
         );
-        assert_eq!(
-            store
-                .started_work_waiting_on_busy_holders(at, &HashSet::new())
-                .unwrap(),
-            Vec::new(),
-            "nobody is resting to take it"
-        );
-        let found = store
-            .started_work_waiting_on_busy_holders(at, &resting)
-            .unwrap();
+        let found = store.started_work_waiting_on_busy_holders(at).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].task_id, hive.task);
         assert_eq!(found[0].holder_id, hive.first.id);
@@ -565,7 +542,7 @@ mod tests {
         let branch = vec!["origin/feat/petal".to_owned()];
         assert!(
             store
-                .hand_on_started_work(hive.task, hive.first.id, &branch, at, &resting)
+                .hand_on_started_work(hive.task, hive.first.id, &branch, at)
                 .unwrap()
         );
         let returned = store.get_task(hive.task).unwrap();
@@ -586,7 +563,7 @@ mod tests {
         );
         assert!(
             !store
-                .hand_on_started_work(hive.task, hive.first.id, &branch, at, &resting)
+                .hand_on_started_work(hive.task, hive.first.id, &branch, at)
                 .unwrap(),
             "once"
         );
@@ -673,19 +650,86 @@ mod tests {
         assert!(
             !freed
                 .store
-                .hand_on_started_work(
-                    freed.task,
-                    freed.first.id,
-                    &[],
-                    at,
-                    &HashSet::from([freed.second_session]),
-                )
+                .hand_on_started_work(freed.task, freed.first.id, &[], at)
                 .unwrap(),
             "its holder is free again, and the move reads that"
         );
         assert_eq!(
             freed.store.get_task(freed.task).unwrap().assigned_worker_id,
             Some(freed.first.id)
+        );
+    }
+
+    /// ADR 0321: with nobody free, started work goes back to shared work all
+    /// the same, so the sibling that comes to rest next is offered it ranked
+    /// with the rest, and takes it before fresh shared work placed behind it.
+    /// A pass that waited for a free sibling rarely saw one: the hand-over
+    /// gave it something within seconds.
+    #[test]
+    fn a_sibling_coming_to_rest_is_offered_started_work_ranked_with_shared_work() {
+        let hive = hive(Back::FromBlock, true);
+        let store = &hive.store;
+        let at = after_the_wait(store);
+        let queen = TaskActivityActor::worker(store.ensure_queen("/projects/hive").unwrap().id);
+        let fresh = ready(store, "Fresh shared work, placed behind");
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET priority = 'low' WHERE id = ?1",
+                [fresh.to_string()],
+            )
+            .unwrap();
+        store
+            .route_task_as(fresh, hive.first.id, None, &queen)
+            .unwrap();
+        assert_eq!(shared_repository(store, fresh).as_deref(), Some(REPOSITORY));
+
+        assert!(
+            store
+                .hand_on_started_work(hive.task, hive.first.id, &[], at)
+                .unwrap(),
+            "nobody is free, and it goes back to shared work all the same"
+        );
+        let nobody = store.settle_shared_work(at, &HashSet::new()).unwrap();
+        assert_eq!(nobody.handed_over, Vec::new(), "nobody rests yet");
+
+        let pass = store
+            .settle_shared_work(at, &HashSet::from([hive.second_session]))
+            .unwrap();
+        assert_eq!(pass.handed_over, vec![(hive.task, hive.second.id)]);
+        assert_eq!(
+            shared_repository(store, fresh).as_deref(),
+            Some(REPOSITORY),
+            "the fresh work waits its turn"
+        );
+    }
+
+    /// ADR 0321: shared started work goes back to its holder when the holder
+    /// is the first to come to rest, briefed as its own work, so nothing the
+    /// holder has is lost by sharing it early.
+    #[test]
+    fn its_holder_coming_to_rest_first_takes_its_started_work_back() {
+        let hive = hive(Back::FromBlock, true);
+        let store = &hive.store;
+        let at = after_the_wait(store);
+        assert!(
+            store
+                .hand_on_started_work(hive.task, hive.first.id, &[], at)
+                .unwrap()
+        );
+
+        store
+            .transition_task(hive.other, TaskState::Review)
+            .unwrap();
+        let pass = store
+            .settle_shared_work(at, &HashSet::from([hive.first_session]))
+            .unwrap();
+        assert_eq!(pass.handed_over, vec![(hive.task, hive.first.id)]);
+        assert_eq!(
+            handed_on_to(store, hive.task, &hive.first),
+            None,
+            "its own work, with nothing to fetch"
         );
     }
 
