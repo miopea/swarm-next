@@ -641,6 +641,36 @@ mod tests {
         );
     }
 
+    /// What a brief to this worker would say of where the work is.
+    fn told(hive: &Hive, worker: &WorkerProfile) -> Option<HandedOn> {
+        let mut connection = hive.store.connection().unwrap();
+        let transaction = connection.transaction().unwrap();
+        crate::handed_on_work::handed_on(&transaction, hive.task, worker.id).unwrap()
+    }
+
+    /// Its branch is in its own worker's folder, so if that worker takes it
+    /// back it is told of nothing to fetch. Another worker is.
+    #[test]
+    fn a_worker_that_takes_its_own_work_back_is_told_of_nothing_to_fetch() {
+        let hive = hive(true);
+        give_back(&hive, &[BRANCH.to_owned()]).unwrap();
+        assert_eq!(told(&hive, &hive.first), None);
+        assert!(told(&hive, &hive.second).is_some());
+    }
+
+    /// Once its new worker has started it the work is in that worker's folder,
+    /// so a later brief no longer sends it to the old branch.
+    #[test]
+    fn a_worker_that_has_started_returned_work_is_not_sent_to_the_old_branch() {
+        let hive = hive(true);
+        give_back(&hive, &[BRANCH.to_owned()]).unwrap();
+        assert!(after_the_wait(&hive).is_some());
+        for state in [TaskState::Active, TaskState::Blocked, TaskState::Ready] {
+            hive.store.transition_task(hive.task, state).unwrap();
+        }
+        assert_eq!(told(&hive, &hive.second), None);
+    }
+
     /// Why a task cannot go back to shared work, as the call says it.
     fn refused(hive: &Hive) -> String {
         hive.store

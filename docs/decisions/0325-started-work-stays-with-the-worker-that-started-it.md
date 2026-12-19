@@ -50,8 +50,10 @@ None.
 - In the store: work with recorded commits, back from a block or set aside,
   stays with its busy worker for seven days while a sibling rests, and the
   sibling is given the work nobody started.
-- The count of background services the API may own is one lower, so the pass
-  cannot come back without that line being changed.
+- That test covers the store, which never moved started work by itself. It would
+  not catch the old pass coming back, because that ran in the API. Its code is
+  deleted, and the API now starts as many background services as it may own, so
+  one more stops it at boot.
 
 ## Check
 

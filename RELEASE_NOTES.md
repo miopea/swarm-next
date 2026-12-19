@@ -68,13 +68,6 @@ else the release carries.
   it waited for someone free: 12 times in five days, once for something
   broken for people. Now the worker's own task waits for its turn unless it
   matters more.
-- Started work stuck behind a busy worker now reaches a free one. Swarm
-  waited for a free worker to appear, but checked only once a minute, and new
-  work reached a free worker within seconds. In a week, 49 times a free
-  worker got new work while such started work waited, by then for two and a
-  half hours on the median. Now it joins the shared work as soon as its
-  commits are pushed, and whoever is free first takes it by its place in the
-  order.
 - A worker reading or listing an artifact now asks you at once. Swarm no
   longer answers those prompts yes: Claude refused every yes it gave, so each
   one only made you wait for a refused try first. Settings drops the switch for
