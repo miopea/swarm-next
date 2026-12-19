@@ -2464,6 +2464,32 @@ fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
     )
 }
 
+/// The operator answered what this task last waited for in their own words,
+/// instead of doing it (ADR 0196) or for somebody who never answered
+/// (ADR 0221). Their answer is how the work goes on, so it is stated with the
+/// work, as the instruction is. A long one is pointed to rather than shown: a
+/// brief is typed into a terminal.
+fn operator_answer_line(told: &swarm_persistence::OperatorAnswer) -> String {
+    let what = told.party.as_deref().map_or_else(
+        || "what this task last waited on them for in their own words, instead of doing it".into(),
+        |party| {
+            format!(
+                "for {}, who this task last waited on, in their own words",
+                terminal_safe_text(party)
+            )
+        },
+    );
+    if told.answer.chars().count() <= swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
+        let answer = terminal_safe_text(&told.answer);
+        format!(" The operator answered {what}: \"{answer}\".")
+    } else {
+        format!(
+            " The operator answered {what}, at more length than a brief carries: read it in \
+             swarm_read_task_history before going on."
+        )
+    }
+}
+
 pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMessage {
     let title = terminal_safe_text(&delivery.title);
     // The operator's instruction governs how the work is approached, so it is
@@ -2474,27 +2500,10 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
     } else {
         format!(" Operator instruction for this task: {instruction}.")
     };
-    // The operator answered what this task last waited on them for in their
-    // own words, instead of doing it (ADR 0196). Their answer is how the work
-    // goes on, so it is stated with the work, as the instruction is. A long
-    // one is pointed to rather than shown: a brief is typed into a terminal.
     let answer = delivery
         .operator_wait_answer
-        .as_deref()
-        .map_or_else(String::new, |answer| {
-            if answer.chars().count() <= swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
-                format!(
-                    " The operator answered what this task last waited on them for in their own \
-                     words, instead of doing it: \"{}\".",
-                    terminal_safe_text(answer)
-                )
-            } else {
-                " The operator answered what this task last waited on them for in their own \
-                 words, instead of doing it, at more length than a brief carries: read it in \
-                 swarm_read_task_history before going on."
-                    .to_owned()
-            }
-        });
+        .as_ref()
+        .map_or_else(String::new, operator_answer_line);
     let set_aside = delivery
         .set_aside
         .as_deref()
