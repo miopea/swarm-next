@@ -154,8 +154,8 @@ pub struct TaskDispatch {
     pub operator_wait_answer: Option<String>,
     /// Why the task was set aside after it started, when it was (ADR 0270).
     pub set_aside: Option<String>,
-    /// The worker that started it and where its work is, when Swarm handed it
-    /// on from a busy worker and this one has yet to start it (ADR 0315).
+    /// The worker that started it and where its work is, when Queen returned it
+    /// to shared work and this one has yet to start it (ADR 0316).
     pub handed_on: Option<crate::HandedOn>,
     /// Swarm starts this work Active as the brief lands, so the brief says the
     /// worker need not: shared work Swarm handed to the worker (ADR 0287), or

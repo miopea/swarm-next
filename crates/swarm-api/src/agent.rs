@@ -5374,7 +5374,7 @@ impl AgentMcp {
     /// Returns a task its worker holds to its repository's shared work, with
     /// its state and wait as they are (ADR 0316). Started work with recorded
     /// commits moves only when git in its holder's folder shows them pushed,
-    /// as for ADR 0315, and the worker that takes it is told where.
+    /// and the worker that takes it is told where.
     async fn return_task_to_shared(
         &self,
         task_id: &str,

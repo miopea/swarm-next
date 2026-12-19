@@ -176,7 +176,7 @@ pub use coordinator::{
 pub use deployment_hooks::{
     DeploymentHookRun, HookDeployment, HookRunOutcome, MAX_HOOK_ATTEMPTS, names_a_proof_entry,
 };
-pub use handed_on_work::{HAND_ON_AFTER_SECONDS, HandedOn, WaitingStartedWork};
+pub use handed_on_work::HandedOn;
 pub use passkeys::RegisteredPasskey;
 pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind};
 pub use ready_routing::ReadyRouting;
@@ -744,8 +744,8 @@ const TURN_CONTEXT_HOLDS_SCHEMA_MARKER: i64 = 272;
 const RESTING_NUDGES_SCHEMA_MARKER: i64 = 273;
 /// Which message carried an amendment to the worker holding its task (ADR 0309).
 const AMENDMENT_RELAYS_SCHEMA_MARKER: i64 = 274;
-/// The branches started work was pushed to when it went to a free worker
-/// (ADR 0315).
+/// The branches started work was pushed to when it went back to shared work
+/// (ADR 0315, and since ADR 0325 only by Queen's return, ADR 0316).
 const HANDED_ON_WORK_SCHEMA_MARKER: i64 = 275;
 /// The queue of hook runs that production deployments cause (ADR 0317).
 const DEPLOYMENT_HOOKS_SCHEMA_MARKER: i64 = 276;

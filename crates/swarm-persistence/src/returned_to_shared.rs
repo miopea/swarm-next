@@ -18,8 +18,8 @@
 //! them, so the call refuses and says what to settle first. So does a pin or
 //! the operator's own choice of worker: Queen asks them, or assigns it on.
 //!
-//! Started work is handed on as ADR 0315 hands it on: the API reads git in the
-//! holder's folder, and refuses while a recorded commit is not on a remote
+//! Started work moves only with its recorded commits pushed: the API reads git
+//! in the holder's folder, and refuses while a recorded commit is not on a remote
 //! branch. The worker that takes it is told where the work is.
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -71,7 +71,7 @@ macro_rules! bound_to_holders_session {
 }
 pub(crate) use bound_to_holders_session;
 
-/// The most branches one return names, as for ADR 0315.
+/// The most branches one return names. A commit can be on many.
 const MAX_NAMED_BRANCHES: usize = 5;
 
 /// A task a worker holds that Queen may return to its repository's shared work.
@@ -336,7 +336,7 @@ impl TaskStore {
             ],
         )?;
         if started {
-            // The worker that takes it is told where the work is (ADR 0315).
+            // The worker that takes it is told where the work is (`handed_on`).
             transaction.execute(
                 "INSERT INTO task_handed_on_work (activity_sequence, task_id, from_worker_id, branches)
                  VALUES (?1, ?2, ?3, ?4)",

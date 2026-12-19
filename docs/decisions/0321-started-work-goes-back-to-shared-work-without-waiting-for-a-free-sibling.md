@@ -1,6 +1,6 @@
 # 0321 — Started work goes back to shared work without waiting for a free sibling
 
-- Status: Accepted
+- Status: Superseded by ADR 0325
 - Date: 2026-12-19
 - Asked for by: Swarm's own records, read while watching a shared
   repository's workers. Queen routed the draft to be built.
