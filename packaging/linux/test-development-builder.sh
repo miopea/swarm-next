@@ -40,12 +40,13 @@ if [ -n "${SWARM_TEST_CARGO_EXIT:-}" ]; then
   echo "error: could not compile \`swarm-api\` (lib) due to 1 previous error" >&2
   exit "$SWARM_TEST_CARGO_EXIT"
 fi
-mkdir -p target/release
+target=${CARGO_TARGET_DIR:-target}
+mkdir -p "$target/release"
 # A real program of this machine, because the builder reads the platform from
 # the compiled program's own header (ADR 0242). Not cp: the stub cp below
 # fails the copy a test names, and this is compiling, not copying.
 for binary in swarm-api swarm-terminal-host swarmctl; do
-  cat "$SWARM_TEST_PROGRAM" > "target/release/$binary"
+  cat "$SWARM_TEST_PROGRAM" > "$target/release/$binary"
 done
 EOF
 cat > "$stubs/pnpm" <<'EOF'
@@ -156,6 +157,25 @@ cp "$scratch/prune-target.py" "$checkout/scripts/prune-target.py"
 grep -q '^prune-target: exited 3; target/ was not pruned$' "$scratch/stderr" \
   || fail "a failed prune did not say so"
 ! grep -q '^swarm-build:' "$scratch/stderr" || fail "a failed prune was reported as a build failure"
+
+# 8. A reload builds a copy of a commit into the target/ of the checkout it was
+# made from (ADR 0326). The programs come from there, not from a target/ in the
+# copy, and what is kept under the bound is that checkout's whole target/.
+other="$scratch/reloaded"
+mkdir -p "$other/scripts"
+cp "$repo_root/scripts/prune-target.py" "$other/scripts/"
+stale="$other/target/release/.fingerprint/swarm-api-0123456789abcdef"
+mkdir -p "$stale"
+printf 'fingerprint\n' > "$stale/bin-swarm-api"
+touch -d '2026-01-01 00:00:00' "$stale/bin-swarm-api" "$stale"
+rm -rf -- "$checkout/target"
+export CARGO_TARGET_DIR="$other/target/reload" SWARM_RELOAD_CHECKOUT="$other" SWARM_TARGET_LIMIT_GIB=0.000001
+build "$scratch/out"
+unset CARGO_TARGET_DIR SWARM_RELOAD_CHECKOUT SWARM_TARGET_LIMIT_GIB
+[ "$build_status" -eq 0 ] || fail "a build into another checkout's target/ exited $build_status"
+[ -f "$(cat "$scratch/stdout")/bin/swarm-api" ] || fail "a build into another checkout's target/ left out its programs"
+[ ! -e "$checkout/target" ] || fail "a build into another checkout's target/ also wrote one of its own"
+[ ! -e "$stale" ] || fail "the checkout a copy was made from was left over its bound"
 
 echo "development builder names and records the platform its build is for"
 echo "development builder tells a write failure from a compile failure"

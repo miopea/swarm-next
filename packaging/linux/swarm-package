@@ -1471,18 +1471,95 @@ disable_development() {
   printf 'Development reload disabled; the current release remains active.\n'
 }
 
+# Everything a development build reads: the paths whose unsaved changes a
+# reload has to carry, and that must hold still while it builds in place.
+dev_build_inputs="Cargo.toml Cargo.lock crates web packaging package.json pnpm-lock.yaml pnpm-workspace.yaml rust-toolchain.toml .cargo .npmrc"
+
 # A cheap signature of everything a development build will read.
 #
 # `status --porcelain` covers added, deleted and untracked files and respects
 # .gitignore, so build output under target/, dist/ and node_modules/ does not
 # register as a change. `diff HEAD` covers edits to tracked files, which is the
 # case that actually bit: a file rewritten in place has the same name, the same
-# mode and often the same length.
+# mode and often the same length. Both are relative to HEAD, so `ls-tree` covers
+# HEAD itself: a clean checkout that switched branch mid-build read as clean
+# before and after, and on 2026-12-17 such a build was installed. An untracked
+# file is only a name to all three, so its content is read as well.
 dev_source_fingerprint() {
-  {
-    git -C "$1" status --porcelain
-    git -C "$1" diff HEAD
-  } 2>/dev/null | sha256sum | cut -d' ' -f1
+  # Deliberate word splitting: the inputs are fixed paths without spaces.
+  # shellcheck disable=SC2086
+  (
+    cd "$1" || exit 1
+    git ls-tree HEAD -- $dev_build_inputs
+    git status --porcelain -- $dev_build_inputs
+    git diff HEAD -- $dev_build_inputs
+    git ls-files --others --exclude-standard -z -- $dev_build_inputs | xargs -0 -r sha256sum
+  ) 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+
+# Puts exactly commit $3 of checkout $1 in the folder $2, which borrows the
+# checkout's objects and nothing else. Only files that differ from what is
+# there are written, so cargo compiles again only what the commits changed.
+#
+# ITS REPOSITORY IS ALWAYS NAMED, NEVER FOUND. The copy is inside the checkout,
+# so git, finding none in a damaged copy, goes on up and takes the checkout's:
+# the reset would then throw away unsaved work, and report success.
+fill_reload_copy() {
+  if [ ! -d "$2/.git" ]; then
+    rm -rf -- "$2"
+    mkdir -p -- "$(dirname -- "$2")" || return 1
+    git clone --quiet --shared --no-checkout -- "$1" "$2" || return 1
+  fi
+  git -C "$2" --git-dir=.git --work-tree=. reset --quiet --hard "$3" || return 1
+  git -C "$2" --git-dir=.git --work-tree=. clean --quiet -fd || return 1
+}
+
+# Whether the web packages installed in checkout $1 are the ones the lock file
+# of $2, the checkout or the copy, names. pnpm keeps the lock it installed.
+installed_web_packages_match() {
+  cmp -s "$2/pnpm-lock.yaml" "$1/node_modules/.pnpm/lock.yaml"
+}
+
+# Gives the copy $2 the web packages installed in checkout $1, as links to each
+# one. The folder itself is the copy's own, so what a build writes beside the
+# packages stays in the copy.
+link_web_packages() {
+  rm -rf -- "$2/web/node_modules"
+  mkdir -p -- "$2/web/node_modules" || return 1
+  for package in "$1"/web/node_modules/* "$1"/web/node_modules/.bin; do
+    [ -e "$package" ] || continue
+    ln -s -- "$package" "$2/web/node_modules/" || return 1
+  done
+}
+
+# Chooses the folder a reload builds, in dev_source: a copy of commit $2 that
+# nobody edits, or the checkout $1 itself when only that can give the right
+# build (ADR 0326). The journal says which, and why when it is the checkout.
+choose_reload_source() {
+  dev_source=$1
+  reload_copy="$1/target/reload/source"
+  build_in_place=
+  # shellcheck disable=SC2086
+  unsaved=$(git -C "$1" status --porcelain -- $dev_build_inputs) || unsaved=unreadable
+  if [ -n "$unsaved" ]; then
+    build_in_place="it has unsaved changes, and they are part of this build"
+  elif ! installed_web_packages_match "$1" "$1"; then
+    build_in_place="its installed web packages are not the ones pnpm-lock.yaml names"
+  elif ! fill_reload_copy "$1" "$reload_copy" "$2"; then
+    # What a reload killed half way leaves, such as git's own lock file, is
+    # cured by making the copy again.
+    rm -rf -- "$reload_copy"
+    fill_reload_copy "$1" "$reload_copy" "$2" || build_in_place="a copy of its commit could not be made"
+  fi
+  if [ -z "$build_in_place" ] && ! link_web_packages "$1" "$reload_copy"; then
+    build_in_place="its web packages could not be linked into the copy"
+  fi
+  if [ -n "$build_in_place" ]; then
+    printf 'swarm-package: building in the checkout itself: %s\n' "$build_in_place" >&2
+    return 0
+  fi
+  printf 'swarm-package: building commit %s from a copy of it\n' "$2" >&2
+  dev_source=$reload_copy
 }
 
 reload_development() {
@@ -1566,12 +1643,27 @@ Build and migrate instead, which swaps the API and the host together. It STOPS E
   # only way to learn otherwise was journalctl. The operator: "it is taking a
   # lot of work to find errors."
   dev_log="$state_root/development-reload.log"
-  # WHAT THE TREE LOOKED LIKE WHEN THE BUILD STARTED.
+  # WHAT IS BUILT IS THE COMMIT, FROM A COPY NOBODY EDITS (ADR 0326).
   #
-  # The revision above is `git rev-parse HEAD`, but the build reads the WORKING
-  # TREE — so the stamp names a commit while the bundle contains whatever is on
-  # disk. That is usually the point of a development reload and is fine while
-  # the disk holds still.
+  # The build reads files for minutes, and the checkout is somebody's working
+  # folder. On 2026-12-19 a worker's edits during a build made the reload
+  # refuse, and the operator had to press it again.
+  choose_reload_source "$dev_checkout" "$dev_reload_revision"
+  # Only for the copy: a target/ of its own, inside the one prune-target.py
+  # keeps under its bound, because two folders that share one link each other's
+  # crates. No install by pnpm, which would follow the links and rewrite the
+  # checkout's packages. And no repository but the copy's own.
+  set --
+  [ "$dev_source" = "$dev_checkout" ] || set -- env \
+    CARGO_TARGET_DIR="$dev_checkout/target/reload" \
+    SWARM_RELOAD_CHECKOUT="$dev_checkout" \
+    GIT_CEILING_DIRECTORIES="$dev_checkout/target/reload" \
+    pnpm_config_verify_deps_before_run=false
+  # WHAT THE SOURCE LOOKED LIKE WHEN THE BUILD STARTED.
+  #
+  # A build in place is stamped with HEAD, but contains whatever is on disk.
+  # That is the point of reloading unsaved work and is fine while the disk holds
+  # still.
   #
   # It did not hold still on 2026-08-30. A file was edited during a five-minute
   # build, vite read it mid-edit, and the operator's control room came up
@@ -1579,10 +1671,10 @@ Build and migrate instead, which swaps the API and the host together. It STOPS E
   # dead zone throw from a half-applied change. The status said
   # revision=42f5f7b5470a, the author's disk typechecked clean, and the running
   # bundle matched neither. Nothing anywhere could have told them apart.
-  dev_source_before=$(dev_source_fingerprint "$dev_checkout")
+  dev_source_before=$(dev_source_fingerprint "$dev_source")
   fail_step=build
   build_status=0
-  bundle_path=$("$dev_checkout/packaging/linux/build-development-release.sh" "$dev_build_root" 2>"$dev_log") \
+  bundle_path=$("$@" "$dev_source/packaging/linux/build-development-release.sh" "$dev_build_root" 2>"$dev_log") \
     || build_status=$?
   # A BUNDLE THAT COULD NOT BE WRITTEN IS NOT A COMPILE ERROR. On 2026-11-05 the
   # disk filled while the compiled binaries were being copied in, and this said
@@ -1606,7 +1698,10 @@ Build and migrate instead, which swaps the API and the host together. It STOPS E
   # AND WHETHER IT HELD STILL. Checked before INSTALL rather than before the
   # build, because a bundle of unknown provenance is only harmful once it is
   # serving people.
-  dev_source_after=$(dev_source_fingerprint "$dev_checkout")
+  dev_source_after=$(dev_source_fingerprint "$dev_source")
+  # The copy's web packages are the checkout's, so they can still change under it.
+  [ "$dev_source" = "$dev_checkout" ] || installed_web_packages_match "$dev_checkout" "$dev_source" \
+    || dev_source_after=other-web-packages
   if [ "$dev_source_before" != "$dev_source_after" ]; then
     fail_step=source-moved
     fail_changed=nothing

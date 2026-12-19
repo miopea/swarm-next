@@ -728,6 +728,161 @@ grep -q '^state=deferred$' "$SWARM_STATE_ROOT/development-reload.status"
 [ -f "$SWARM_STATE_ROOT/protocol-migration.pending" ]
 rm "$SWARM_STATE_ROOT/protocol-migration.pending" "$HOME/running-sessions"
 
+# A WORKER AT WORK IN THE CHECKOUT DOES NOT SPOIL A RELOAD (ADR 0326).
+#
+# On 2026-12-19 a worker's edits during a build made the reload refuse, and on
+# 2026-12-17 a branch switched during one went unseen and was installed. The
+# builder here does to the checkout what a test asks of a worker, then records
+# what it read and where, so each case reads the build and not the status alone.
+reload_copy="$dev_checkout/target/reload/source"
+reload_source_file="crates/swarm-terminal/src/built.rs"
+cat > "$dev_checkout/packaging/linux/build-development-release.sh" <<'EOF'
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+(cd "$HOME/projects/swarm-next" && sh -ec "${SWARM_TEST_MID_BUILD:-:}")
+{
+  printf 'in=%s\n' "$root"
+  printf 'read=%s\n' "$(cat "$root/crates/swarm-terminal/src/built.rs")"
+  printf 'revision=%s\n' "$(git -C "$root" rev-parse --short=12 HEAD)"
+  printf 'target=%s\n' "${CARGO_TARGET_DIR:-}"
+  printf 'package=%s\n' "$(cat "$root/web/node_modules/vite/package.json")"
+  printf 'gone=%s\n' "$([ -e "$root/crates/removed.rs" ] || echo yes)"
+} > "$HOME/reload-build"
+printf 'left by a build\n' > "$root/web/node_modules/.build-leftover"
+cp -R "$SWARM_TEST_PENDING_BUNDLE" "$1/prepared"
+printf '%s\n' "$1/prepared"
+EOF
+printf '/target/\nnode_modules/\n' > "$dev_checkout/.gitignore"
+mkdir -p "$dev_checkout/web/node_modules/vite" "$dev_checkout/node_modules/.pnpm"
+printf '<!doctype html>\n' > "$dev_checkout/web/index.html"
+printf 'installed vite\n' > "$dev_checkout/web/node_modules/vite/package.json"
+printf 'lock 1\n' > "$dev_checkout/pnpm-lock.yaml"
+cp "$dev_checkout/pnpm-lock.yaml" "$dev_checkout/node_modules/.pnpm/lock.yaml"
+printf 'first\n' > "$dev_checkout/$reload_source_file"
+printf 'old\n' > "$dev_checkout/crates/removed.rs"
+mkdir -p "$dev_checkout/docs"
+printf 'a guide\n' > "$dev_checkout/docs/guide.md"
+commit_checkout() {
+  git -C "$dev_checkout" add .gitignore crates docs web packaging pnpm-lock.yaml
+  git -C "$dev_checkout" commit -qm "$1"
+}
+commit_checkout "a checkout with a web app"
+export SWARM_TEST_PENDING_BUNDLE="$test_root/bundle-4.0.0"
+printf '3\n' > "$HOME/running-sessions"
+# Runs one reload while a worker does $1 in the checkout, and says how it ended.
+reload_while() {
+  rm -f "$HOME/reload-build" "$SWARM_STATE_ROOT/protocol-migration.pending"
+  printf 'request\n' > "$SWARM_STATE_ROOT/development-reload.request"
+  if SWARM_TEST_MID_BUILD=$1 "$package" reload-development > "$HOME/reload-output" 2>&1; then
+    reload_ended=accepted
+  else
+    reload_ended=refused
+  fi
+}
+built() {
+  grep -qxF "$1" "$HOME/reload-build" \
+    || { echo "$2: expected $1" >&2; cat "$HOME/reload-build" "$HOME/reload-output" >&2; exit 1; }
+}
+accepted() {
+  [ "$reload_ended" = accepted ] || { echo "$1 stopped a reload" >&2; cat "$HOME/reload-output" >&2; exit 1; }
+}
+refused_as_moved() {
+  [ "$reload_ended" = refused ] && grep -q '^step=source-moved$' "$SWARM_STATE_ROOT/development-reload.status" \
+    || { echo "$1 was not refused as a source that moved" >&2; cat "$HOME/reload-output" >&2; exit 1; }
+}
+
+# 1. Edited while it builds: the commit is built, and the edit stays the worker's.
+reload_revision=$(git -C "$dev_checkout" rev-parse --short=12 HEAD)
+reload_while "printf 'edited\n' > $reload_source_file"
+accepted "an edit during a build"
+built "in=$reload_copy" "a clean checkout was not built from a copy"
+built "read=first" "an edit during a build reached it"
+built "revision=$reload_revision" "the copy is not the commit the reload started from"
+built "target=$dev_checkout/target/reload" "the copy does not have a target folder of its own"
+built "package=installed vite" "the copy does not have the checkout's web packages"
+grep -qxF "swarm-package: building commit $reload_revision from a copy of it" "$HOME/reload-output" \
+  || { echo "a build from the copy did not say so" >&2; exit 1; }
+grep -qxF "revision=$reload_revision" "$SWARM_STATE_ROOT/development-reload.status" \
+  || { echo "the status does not name the commit that was built" >&2; exit 1; }
+[ "$(cat "$dev_checkout/$reload_source_file")" = edited ] \
+  || { echo "a reload changed the worker's own file" >&2; exit 1; }
+[ ! -e "$dev_checkout/web/node_modules/.build-leftover" ] \
+  || { echo "a build from the copy wrote into the checkout's web packages" >&2; exit 1; }
+
+# 2. Unsaved changes are still what a reload builds, in the checkout itself.
+reload_while :
+accepted "unsaved changes that held still"
+built "in=$dev_checkout" "unsaved changes were not built in the checkout"
+built "read=edited" "unsaved changes were left out of the build"
+grep -q '^swarm-package: building in the checkout itself: it has unsaved changes' "$HOME/reload-output" \
+  || { echo "a build in the checkout did not say why" >&2; exit 1; }
+
+# 3. And they must still hold still, as they have had to since 2026-08-30.
+reload_while "printf 'edited again\n' > $reload_source_file"
+refused_as_moved "an edit to unsaved work that was being built"
+# A file git does not know yet is only a name to git, so its content counts too.
+printf 'new\n' > "$dev_checkout/crates/untracked.rs"
+reload_while "printf 'new and edited\n' > crates/untracked.rs"
+refused_as_moved "an edit to a new file that was being built"
+rm "$dev_checkout/crates/untracked.rs"
+# What a build never reads may change under it.
+reload_while "printf 'a note\n' > NOTES.md"
+accepted "a note written beside the source"
+rm "$dev_checkout/NOTES.md"
+
+# 4. The copy follows the checkout to its next commit, and a file that commit
+# removes goes. A worker who then switches branch does not reach it either.
+git -C "$dev_checkout" rm -q crates/removed.rs
+commit_checkout "the edit, and a file removed"
+reload_revision=$(git -C "$dev_checkout" rev-parse --short=12 HEAD)
+reload_while "git switch -q -c other HEAD~1"
+accepted "a branch switched during a build"
+built "in=$reload_copy" "the second clean reload was not built from the copy"
+built "read=edited again" "the copy did not follow the checkout to its next commit"
+built "revision=$reload_revision" "a branch switched during a build reached it"
+built "gone=yes" "a file the commit removed is still in the copy"
+
+# 5. A copy a killed reload left unusable is made again, AND NOTHING IS DONE TO
+# THE CHECKOUT INSTEAD. The copy is inside it, so git, finding no repository in
+# a damaged copy, goes on up to the checkout's: a reset meant for the copy then
+# threw away a worker's unsaved work. A document is not a build input, so the
+# checkout still counts as having nothing unsaved.
+reload_revision=$(git -C "$dev_checkout" rev-parse --short=12 HEAD)
+printf 'an unsaved guide\n' > "$dev_checkout/docs/guide.md"
+for damage in ': > .git/index.lock' 'rm .git/HEAD' ': > .git/HEAD' 'rm -r .git/objects' 'rm -r .git/refs' \
+  'rm -r .git && mkdir .git' 'rm -r .git'; do
+  (cd "$reload_copy" && sh -ec "$damage")
+  reload_while :
+  [ "$(cat "$dev_checkout/docs/guide.md")" = "an unsaved guide" ] \
+    || { echo "a copy damaged by '$damage' cost the worker an unsaved file" >&2; exit 1; }
+  accepted "a copy damaged by '$damage'"
+  built "in=$reload_copy" "a copy damaged by '$damage' was not made again"
+  built "revision=$reload_revision" "a copy damaged by '$damage' is not the checkout's commit"
+  built "read=first" "a copy damaged by '$damage' is missing the source"
+done
+git -C "$dev_checkout" diff --quiet -- crates web packaging || { echo "a damaged copy changed the checkout" >&2; exit 1; }
+printf 'a guide\n' > "$dev_checkout/docs/guide.md"
+
+# 6. The copy reads the checkout's installed web packages, so other ones
+# installed while it builds are not what the commit's lock file names.
+reload_while "printf 'lock 2\n' > node_modules/.pnpm/lock.yaml"
+refused_as_moved "a build from the copy whose web packages were replaced"
+cp "$dev_checkout/pnpm-lock.yaml" "$dev_checkout/node_modules/.pnpm/lock.yaml"
+
+# 7. Web packages that are not the commit's are for the checkout itself to put
+# right. Built there, a branch switched during the build is seen and refused: it
+# leaves nothing unsaved, so it used to read as a checkout that had held still.
+printf 'lock 0\n' > "$dev_checkout/node_modules/.pnpm/lock.yaml"
+reload_while :
+accepted "web packages of another lock file"
+built "in=$dev_checkout" "web packages of another lock file were built from the copy"
+reload_while "git switch -q -"
+refused_as_moved "a branch switched under a build in the checkout"
+
+rm -f "$SWARM_STATE_ROOT/protocol-migration.pending" "$HOME/running-sessions" "$HOME/reload-build" "$HOME/reload-output"
+unset SWARM_TEST_PENDING_BUNDLE
+
 # Restore the failure fixture after proving a successful build can be deferred.
 cat > "$dev_checkout/packaging/linux/build-development-release.sh" <<'EOF'
 #!/bin/sh

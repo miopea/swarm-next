@@ -102,6 +102,10 @@ else the release carries.
   in a week. No command ran twice. Now reading its card counts as being told,
   and an approval that still arrives late says the command already started, and
   when.
+- In developer mode, a reload is no longer spoiled by a worker editing the
+  checkout while it builds. With nothing unsaved when you press Reload, it
+  builds the commit the checkout was on, from a copy. Edits after that do not
+  reach it. The first reload that does this is a few minutes slower.
 
 ## 1.37.0
 
