@@ -370,8 +370,12 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
           : worker);
       }
       // Two workers of one repository, which show its shared Ready number.
+      // With keptOut=1 the second is kept out of shared work (ADR 0330), and
+      // says so in place of the number on the rail and in the phone list.
       if (new URLSearchParams(window.location.search).get("board") === "large") {
-        return demoWorkers.map((worker) => LARGE_BOARD_SHARERS.includes(worker.id) ? { ...worker, shared_repository: LARGE_BOARD_SHARED } : worker);
+        const keptOut = new URLSearchParams(window.location.search).get("keptOut") === "1" ? LARGE_BOARD_SHARERS[1] : null;
+        return demoWorkers.map((worker) => LARGE_BOARD_SHARERS.includes(worker.id)
+          ? { ...worker, shared_repository: LARGE_BOARD_SHARED, ...(worker.id === keptOut ? { no_shared_work: true } : {}) } : worker);
       }
       return demoWorkers;
     // Transcribed from the real measurement that prompted this panel
