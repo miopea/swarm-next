@@ -32,6 +32,8 @@ else the release carries.
   tasks and checks, even while it rests with nothing to do. It still does the
   work you give it yourself. Use it for a worker you run on a costlier model
   for one job, so it does not pick up everyday work when that job is done.
+  Its card in the worker list then says "Kept out of shared work" instead of
+  counting shared work it will never be given.
 - A follow-up check is no longer a task of its own. "Look at this again in a
   day" now stays with the finished work it is about, so the board counts only
   work somebody can do, and the checks are a smaller number beside it that

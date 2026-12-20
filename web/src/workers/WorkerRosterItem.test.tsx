@@ -273,9 +273,26 @@ test("a worker that shares a repository shows its shared Ready number and opens 
   expect(screen.getByText("70 ready")).toHaveAttribute("title", expect.stringContaining("every worker of shop"));
   expect(screen.getByText("7 waiting")).toHaveAttribute("title", expect.stringContaining("5 on another task · 2 not yet routed"));
   expect(screen.queryByText(/no worker$/)).not.toBeInTheDocument();
+  // Without the operator's switch, nothing says it is kept out (ADR 0330).
+  expect(screen.queryByText("Kept out of shared work")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Actions for Daisy" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Show its Ready tasks" }));
   expect(onOpenReady).toHaveBeenCalledOnce();
+});
+
+// The operator, Dec 20: "I turned off shared work for P3, but the worker shows
+// this. It should be clear it isn't taking shared work."
+test("a worker kept out of shared work says so in place of the shared counts", () => {
+  const daisy: Worker = { ...queen, id: "worker", name: "Daisy", role: "worker", running: true, no_shared_work: true };
+  render(<WorkerRosterItem worker={daisy} selected={false} detail="Resting" workSummary="1 active · 3 ready" sharedWork={{ ready: 0, waiting: 8, waitingDetail: "8 on a date", repository: "shop" }} busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} />);
+
+  const line = screen.getByText("Kept out of shared work").parentElement;
+  expect(line).toHaveAttribute("title", expect.stringContaining("Swarm hands it no shared task"));
+  expect(line).toHaveAttribute("title", expect.stringContaining("The shared work of shop, 8 waiting, goes to its other workers."));
+  expect(screen.queryByText(/Shared:/)).not.toBeInTheDocument();
+  expect(screen.queryByText("8 waiting")).not.toBeInTheDocument();
+  // Its own work is counted as before.
+  expect(screen.getByText("3 ready")).toBeInTheDocument();
 });
 
 test("a worker with no shared Ready work has no such line", () => {
