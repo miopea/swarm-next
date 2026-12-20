@@ -152,6 +152,8 @@ pub(super) async fn list_workers(
     let open_work = task_store(&state)?
         .workers_with_open_work()
         .map_err(|error| task_store_error(&error))?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let projects_root = crate::provider_usage::claude_projects_root();
     let workers = profiles
         .into_iter()
         .map(|profile| {
@@ -184,6 +186,15 @@ pub(super) async fn list_workers(
                 .active_session_id
                 .and_then(|session_id| live.get(&session_id).copied())
                 .flatten();
+            // Only a running worker: a sleeping one runs no model, and the
+            // model its last session ended on is no promise about its next
+            // start (ADR 0334).
+            let reply_model = match (running, &projects_root, &home) {
+                (true, Some(projects_root), Some(home)) => {
+                    state.reply_models.latest(&profile, projects_root, home)
+                }
+                _ => None,
+            };
             let mut view = worker_view(
                 profile,
                 WorkerViewFacts {
@@ -220,6 +231,7 @@ pub(super) async fn list_workers(
             view.return_attention = return_status;
             view.shared_repository = shared.remove(&profile_id);
             view.permission_prompt = permission_prompts.remove(&profile_id);
+            view.reply_model = reply_model;
             view
         })
         .collect::<Vec<_>>();

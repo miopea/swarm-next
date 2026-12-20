@@ -820,7 +820,7 @@ fn expand_home(workspace: &str) -> String {
     expand_home_against(workspace, &home)
 }
 
-fn expand_home_against(workspace: &str, home: &Path) -> String {
+pub(crate) fn expand_home_against(workspace: &str, home: &Path) -> String {
     if workspace == "~" {
         home.to_string_lossy().into_owned()
     } else if let Some(relative) = workspace.strip_prefix("~/") {

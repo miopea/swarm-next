@@ -202,6 +202,7 @@ import { terminalWorkspace } from "./terminal/TerminalWorkspace";
 import WorkerRosterItem from "./workers/WorkerRosterItem";
 import WorkerAvatar from "./workers/WorkerAvatar";
 import WorkerContextBar from "./workers/WorkerContextBar";
+import ModelTag from "./workers/ModelTag";
 import SharedWorkLine from "./workers/SharedWorkLine";
 import { workerTitleLine } from "./workers/workerTitleLine";
 import { sharedWork, workerWork } from "./workers/workerWork";
@@ -2653,7 +2654,7 @@ export function App() {
                 the operator's ruling. The heading names one surface; the rail
                 lists them all, which is where a per-surface action belongs. */}
             <div className="workspace-heading">
-              <h2>{surface === "decisions" ? "Needs you" : surface === "queues" ? "Queues" : surface === "tasks" ? "Task board" : surface === "apiary" ? keeper ? "Keeper" : "Member Hive" : surface === "notices" ? "Notices" : surface === "settings" ? "Settings" : activeSession ? activeWorker?.name ?? workerName(activeSession.session_id) : "Worker terminal"}</h2>
+              <h2>{surface === "decisions" ? "Needs you" : surface === "queues" ? "Queues" : surface === "tasks" ? "Task board" : surface === "apiary" ? keeper ? "Keeper" : "Member Hive" : surface === "notices" ? "Notices" : surface === "settings" ? "Settings" : activeSession ? activeWorker?.name ?? workerName(activeSession.session_id) : "Worker terminal"}{surface === "workers" && activeSession ? <> <ModelTag model={activeWorker?.reply_model} /></> : null}</h2>
 
             </div>
             <HiveContextIndicator identity={hiveIdentity} compact />
@@ -2832,6 +2833,7 @@ export function App() {
                       <span className="mobile-worker-choice-copy">
                         <span>
                           <strong>{worker.name}</strong>
+                          <ModelTag model={worker.reply_model} />
                           <small>{worker.role === "queen" ? "Queen" : repositoryName(worker.workspace)}</small>
                           {/* SAID, NOT IMPLIED BY A BACKGROUND COLOUR. The row
                               already carried aria-current="page", so a screen

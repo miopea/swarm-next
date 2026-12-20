@@ -21,6 +21,11 @@ else the release carries.
 
 ### New features
 
+- A worker on a costly model now shows it beside its name, as in "Petal 2
+  (Fable 5.2)": on its card, in the phone's worker switcher, and at the top
+  of its terminal. Swarm reads it from the worker's latest reply, so a worker
+  you moved with /model shows it after it next answers. Workers on the
+  everyday model, and sleeping workers, show no model.
 - When you name the worker for a task, that worker keeps it. A worker whose
   word counts as yours can name it as it files the task, and Queen can pin a
   task to the worker you named by citing your message or decision, even

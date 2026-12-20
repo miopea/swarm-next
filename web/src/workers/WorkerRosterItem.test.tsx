@@ -116,6 +116,24 @@ test("keeps the row on the three columns its grid defines", () => {
   expect(row?.children).toHaveLength(3);
 });
 
+test("a worker on a costly model shows it beside its name, and one on the everyday model does not", () => {
+  // The operator: "It would be good if workers had the model next to their
+  // name when expensive models like Fable so like .. Member Services 2 (Fable 5.2)"
+  const card = (reply_model: string) => render(
+    <WorkerRosterItem worker={{ ...queen, id: "worker", name: "Member Services 2", role: "worker", reply_model }} selected={false} detail="Running" busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} />,
+  );
+  card("claude-fable-5-2");
+  const name = screen.getByText("Member Services 2");
+  expect(name.parentElement).toHaveTextContent(/^Member Services 2\(Fable 5\.2\)$/);
+  // Still the row's three columns: the tag rides beside the name.
+  expect(document.querySelector(".worker-button")?.children).toHaveLength(3);
+  cleanup();
+
+  card("claude-opus-5-5");
+  expect(screen.getByText("Member Services 2").parentElement).toHaveTextContent(/^Member Services 2$/);
+  expect(document.querySelector(".worker-model")).toBeNull();
+});
+
 test("marks a worker whose briefing Swarm could not confirm", () => {
   render(
     <WorkerRosterItem

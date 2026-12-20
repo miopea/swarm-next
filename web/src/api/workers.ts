@@ -72,6 +72,12 @@ export type Worker = {
    * reason as `operator_word`.
    */
   no_shared_work?: boolean;
+  /**
+   * The model a running Claude worker's latest reply came from, as Claude
+   * names it ("claude-fable-5-2"), read from its transcript (ADR 0334). Absent
+   * for a worker that is not running or whose reply could not be read.
+   */
+  reply_model?: string;
   /** How far into the machine this worker may reach without being asked. */
   system_access: SystemAccess;
   position: number;

@@ -4,6 +4,7 @@ import { TEMPORARY_PROVIDERS, type Worker } from "../api";
 import WorkerAvatar from "./WorkerAvatar";
 import CursorMenu, { pointFromElement, type MenuPoint } from "../shared/CursorMenu";
 import { heldForAnswer, workerAttention, workerSilence } from "./workerAttention";
+import ModelTag from "./ModelTag";
 import SharedWorkLine from "./SharedWorkLine";
 import type { SharedWork } from "./workerWork";
 
@@ -95,7 +96,7 @@ export default function WorkerRosterItem({ worker, selected, detail, untracked =
       >
         <WorkerAvatar worker={worker} />
         <span className="worker-copy">
-          <span className="worker-copy-heading"><strong>{worker.name}</strong><span className="worker-attention-label">{attention.word ?? attention.label}{silence ? <span className="worker-silence"> · {silence}</span> : null}{worker.answer_overdue ? <span className="worker-overdue" title="This request passed the deadline its asker set. The worker is still holding."> · overdue</span> : null}{worker.unconfirmed_delivery ? (
+          <span className="worker-copy-heading"><span className="worker-name-line"><strong>{worker.name}</strong><ModelTag model={worker.reply_model} /></span><span className="worker-attention-label">{attention.word ?? attention.label}{silence ? <span className="worker-silence"> · {silence}</span> : null}{worker.answer_overdue ? <span className="worker-overdue" title="This request passed the deadline its asker set. The worker is still holding."> · overdue</span> : null}{worker.unconfirmed_delivery ? (
             <span
               className="worker-unconfirmed"
               role="img"
