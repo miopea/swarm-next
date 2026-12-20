@@ -63,6 +63,12 @@ else the release carries.
 
 ### Fixes
 
+- A worker is no longer told to release work that another worker is already
+  releasing. When a spare worker held a granted card to release its merged
+  work, Swarm still reminded the main worker, twice, that nothing held the
+  release, and the main worker could not run that card. Now a granted release
+  card that can still run holds the release for a day, until it has run and
+  been read back.
 - One worker's command running out of memory no longer stops every worker.
   When the system killed such a command, Swarm's worker engine stopped with
   it and took every worker's session down: three times in one afternoon, for

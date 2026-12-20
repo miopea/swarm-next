@@ -290,6 +290,9 @@ fn resting_holders_within(
         its_own_card_holds_the_stay!("holder.worker_id", "task"),
         "
            AND NOT ",
+        crate::release_waits::granted_card_holds_release!("task", "?1"),
+        "
+           AND NOT ",
         crate::release_waits::operator_holds_release!("task"),
         "
            AND NOT ",
@@ -415,7 +418,9 @@ mod tests {
 
     use super::*;
     use crate::decisions::NewDecisionRequest;
-    use crate::release_waits::tests::{WORKSPACE, another_worker, hive, park};
+    use crate::release_waits::tests::{
+        WORKSPACE, another_worker, hive, park, park_by, release_card_by, run_and_read_back,
+    };
 
     /// Real time, since a task's `updated_at` is the database's clock.
     fn now(store: &TaskStore) -> i64 {
@@ -806,6 +811,41 @@ mod tests {
         let holders = hive.store.resting_holders(t + 60).unwrap();
         assert_eq!(holders.len(), 1);
         assert_eq!(holders[0].held.task_id(), task);
+    }
+
+    /// ADR 0331: a spare worker's granted release card that can still run
+    /// holds the merged work the main worker releases for it (ADR 0252), the
+    /// card's task and its sibling alike. A refused card holds nothing, and
+    /// once the card has run and been read back the main worker is nudged.
+    #[test]
+    fn a_spares_granted_release_card_holds_the_main_workers_release_nudge() {
+        let hive = hive();
+        let (spare, spare_session) = another_worker(&hive, "Petal 2", WORKSPACE);
+        for worker in [hive.worker, spare] {
+            hive.store
+                .set_worker_repository(worker, Some("petal"))
+                .unwrap();
+        }
+        let t = now(&hive.store);
+        let carded = park_by(&hive, spare_session, "Ship the callback", t - 3_600);
+        park_by(&hive, spare_session, "Ship the writes", t - 600);
+        let main_holds_both = |at: i64| {
+            let holders = hive.store.resting_holders(at).unwrap();
+            holders.len() == 1
+                && holders[0].worker_id == hive.worker
+                && matches!(holders[0].held, HeldWork::AwaitingRelease { count: 2, .. })
+        };
+        assert!(main_holds_both(t));
+
+        release_card_by(&hive, spare, carded, None);
+        assert!(main_holds_both(t), "a refused card holds nothing");
+
+        let card = release_card_by(&hive, spare, carded, Some(t - 60));
+        let holders = hive.store.resting_holders(t).unwrap();
+        assert!(holders.is_empty(), "{holders:?}");
+
+        run_and_read_back(&hive, spare, card);
+        assert!(main_holds_both(t + 60));
     }
 
     #[test]
