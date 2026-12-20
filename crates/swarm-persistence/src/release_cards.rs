@@ -248,7 +248,7 @@ impl TaskStore {
         let mut lines: HashMap<String, Vec<(crate::release_waits::WaitingRow, i64, bool)>> =
             HashMap::new();
         let mut held_for_operator: HashMap<String, Vec<TaskId>> = HashMap::new();
-        for row in waiting_rows(&connection)? {
+        for row in waiting_rows(&connection, now)? {
             if covered.contains(&row.workspace) {
                 continue;
             }

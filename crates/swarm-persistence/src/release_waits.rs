@@ -27,7 +27,6 @@ use swarm_domain::{
 use uuid::Uuid;
 
 use crate::messages::MessageEnd;
-use crate::release_holds::release_is_held;
 use crate::spare_workers::{main_of, spare};
 use crate::{TaskStore, TaskStoreError};
 
@@ -333,6 +332,53 @@ macro_rules! operator_holds_release {
     };
 }
 pub(crate) use operator_holds_release;
+
+/// Whether the release of the task aliased `$task`, read at `$now`, is in the
+/// hands of a granted command card that can still run (ADR 0331).
+///
+/// The card sits on work of the same repository that waits in Awaiting
+/// release: this task, or another whose card a worker of the task's
+/// repository filed. Its grant is less than a day old, the window
+/// `COMMAND_RUN_WINDOW_SECONDS` watches a run for, and the card can still run
+/// or is running and not yet read back (`card_still_to_run!`, ADR 0296). One
+/// release ships everything merged on the repository's main, so the card
+/// holds the whole line, not only the task it was filed on.
+///
+/// Neither Swarm's reminder nor its resting nudge goes to the releaser while
+/// one stands. On 2026-12-20 a spare worker held such a card for its two
+/// merged tasks, and both told the main worker, who releases a spare's work
+/// (ADR 0252), that nothing recorded held them. A grant runs only in the
+/// session that asked, so the main worker could do nothing with either.
+macro_rules! granted_card_holds_release {
+    ($task:literal, $now:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM decision_command_grants release_grant
+              JOIN decision_requests granted_card
+                ON granted_card.id = release_grant.decision_id
+              JOIN tasks carded ON carded.id = release_grant.task_id
+              JOIN worker_profiles card_worker ON card_worker.id = release_grant.worker_id
+              WHERE release_grant.created_at > ",
+            $now,
+            " - 86400
+                AND carded.state = 'awaiting_release' AND carded.removed_at IS NULL
+                AND (carded.id = ",
+            $task,
+            ".id OR card_worker.repository = (SELECT assignee.repository
+                     FROM worker_profiles assignee
+                     WHERE assignee.id = ",
+            $task,
+            ".assigned_worker_id))
+                AND ",
+            $crate::release_card_holds::card_still_to_run!("granted_card"),
+            ")"
+        )
+    };
+}
+pub(crate) use granted_card_holds_release;
+
+// The day `granted_card_holds_release!` writes out, since `concat!` takes no
+// constant.
+const _: () = assert!(crate::COMMAND_RUN_WINDOW_SECONDS == 86_400);
 
 /// What last started the wait of the stay aliased `$wait` again, during that
 /// stay: the operator's answer to a card linked to it, or the end of a hold on
@@ -942,7 +988,7 @@ impl TaskStore {
     ) -> Result<Vec<MergedWorkWaitingCandidate>, TaskStoreError> {
         let connection = self.connection()?;
         let tails = slow_tails(&connection, now)?;
-        let rows = waiting_rows(&connection)?;
+        let rows = waiting_rows(&connection, now)?;
         // The operator holds a release line whose release card is pending, as
         // they hold a task whose own card is (ADR 0205).
         let carded = crate::release_cards::workspaces_with_a_release_card(&connection)?;
@@ -951,8 +997,10 @@ impl TaskStore {
         let mut held_for_operator: HashMap<String, Vec<TaskId>> = HashMap::new();
         for row in rows {
             // Queen named the task this waits for, so she is not asked what it
-            // waits for, nor its releaser to release it (ADR 0280).
-            if row.held_by == "task" || carded.contains(&row.workspace) {
+            // waits for, nor its releaser to release it (ADR 0280). A granted
+            // card that can still run is the release in hand (ADR 0331).
+            if row.held_by == "task" || row.held_by == "granted" || carded.contains(&row.workspace)
+            {
                 continue;
             }
             // The operator already has its card in Needs you: neither Queen
@@ -1164,7 +1212,8 @@ pub(crate) struct WaitingRow {
     reminded: bool,
     workspace_held_by: Option<String>,
     /// What its release waits for: the operator's card, a task Queen named
-    /// (ADR 0280), a card that is Queen's to grant, or nothing recorded.
+    /// (ADR 0280), a granted card that can still run (ADR 0331), a card that
+    /// is Queen's to grant, or nothing recorded.
     pub(crate) held_by: String,
     pub(crate) restarted_at: Option<i64>,
     /// The spare worker the main worker releases it for (ADR 0252).
@@ -1256,8 +1305,40 @@ pub(crate) fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
-/// Every live stay whose work has merged, with what deciding on it needs.
-pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<WaitingRow>> {
+/// What the release of the task aliased `$task`, read at `$now`, waits for, as
+/// `WaitingRow::held_by` names it.
+macro_rules! what_holds_release {
+    ($task:literal, $now:literal) => {
+        concat!(
+            "CASE
+                WHEN ",
+            $crate::release_waits::operator_holds_release!($task),
+            " THEN 'operator'
+                WHEN ",
+            $crate::release_holds::release_is_held!($task),
+            " THEN 'task'
+                WHEN ",
+            $crate::release_waits::granted_card_holds_release!($task, $now),
+            " THEN 'granted'
+                WHEN EXISTS(SELECT 1 FROM decision_requests d
+                     WHERE d.id IN (SELECT decision_id FROM task_decision_membership
+                                    WHERE task_id = ",
+            $task,
+            ".id)
+                       AND d.state = 'pending' AND ",
+            $crate::queen_grants::queen_card!("d"),
+            ") THEN 'queen'
+                ELSE 'none' END"
+        )
+    };
+}
+
+/// Every live stay whose work has merged, with what deciding on it needs,
+/// read at `now`.
+pub(crate) fn waiting_rows(
+    connection: &rusqlite::Connection,
+    now: i64,
+) -> rusqlite::Result<Vec<WaitingRow>> {
     let mut statement = connection.prepare(concat!(
         "SELECT task.id, task.title, wait.parked_sequence, task.updated_at, wait.workspace,
                 releaser.id, releaser.name, named_worker.id IS NOT NULL,
@@ -1281,20 +1362,9 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
         merged_row_stands!("action", "held"),
         "
                  ORDER BY action.id LIMIT 1),
-                CASE
-                    WHEN ",
-        operator_holds_release!("task"),
-        " THEN 'operator'
-                    WHEN ",
-        release_is_held!("task"),
-        " THEN 'task'
-                    WHEN EXISTS(SELECT 1 FROM decision_requests d
-                         WHERE d.id IN (SELECT decision_id FROM task_decision_membership
-                                        WHERE task_id = task.id)
-                           AND d.state = 'pending' AND ",
-        crate::queen_grants::queen_card!("d"),
-        ") THEN 'queen'
-                    ELSE 'none' END,
+                ",
+        what_holds_release!("task", "?1"),
+        ",
                 ",
         wait_restarted_during_stay!("wait"),
         ",
@@ -1332,7 +1402,7 @@ pub(crate) fn waiting_rows(connection: &rusqlite::Connection) -> rusqlite::Resul
          ORDER BY wait.workspace, task.id"
     ))?;
     statement
-        .query_map([], |row| {
+        .query_map([now], |row| {
             Ok(WaitingRow {
                 task_id: row.get(0)?,
                 task_title: row.get(1)?,
@@ -2782,6 +2852,154 @@ pub(crate) mod tests {
                 .is_err(),
             "only while the stay lasts"
         );
+    }
+
+    /// A spare worker's release card, filed on one of its merged tasks and
+    /// granted to it, at `granted_at`. `None` refuses it instead.
+    pub(crate) fn release_card_by(
+        hive: &Hive,
+        worker: WorkerId,
+        task: TaskId,
+        granted_at: Option<i64>,
+    ) -> DecisionRequestId {
+        let card = hive
+            .store
+            .create_decision_request(&NewDecisionRequest {
+                requesting_worker_id: worker,
+                task_id: Some(task),
+                kind: DecisionRequestKind::Approval,
+                urgency: DecisionUrgency::Normal,
+                title: "Release main",
+                summary: "One release of the merged work.",
+                reason: "It deploys production.",
+                risk: "",
+                evidence: "",
+                suggested_action: "",
+                allowed_actions: &[],
+                operator_actions: &[],
+                questions: &[],
+                deadline: None,
+                requested_command: Some(GRANTED_RELEASE),
+                requested_script: None,
+            })
+            .unwrap()
+            .id;
+        let Some(granted_at) = granted_at else {
+            hive.store
+                .resolve_decision_request(
+                    card,
+                    crate::decisions::OPERATOR_DISMISS_ACTION,
+                    "Not now.",
+                    "inbox",
+                )
+                .unwrap();
+            return card;
+        };
+        hive.store
+            .resolve_decision_request(card, crate::GRANT_COMMAND_ACTION, "", "inbox")
+            .unwrap();
+        hive.store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE decision_command_grants SET created_at = ?2 WHERE decision_id = ?1",
+                params![card.to_string(), granted_at],
+            )
+            .unwrap();
+        card
+    }
+
+    const GRANTED_RELEASE: &str = "bash scripts/release.sh --sha 5c45d04c";
+
+    /// The card's command started, Swarm saw the run end, and its worker
+    /// wrote on the card's task after it started (ADR 0296).
+    pub(crate) fn run_and_read_back(hive: &Hive, worker: WorkerId, card: DecisionRequestId) {
+        let grant = hive
+            .store
+            .live_command_grant(worker, GRANTED_RELEASE)
+            .unwrap()
+            .expect("the grant can run");
+        assert!(hive.store.spend_command_grant(&grant.source).unwrap());
+        let connection = hive.store.connection().unwrap();
+        connection
+            .execute(
+                "UPDATE decision_command_grants SET consumed_at = consumed_at - 60
+                 WHERE decision_id = ?1",
+                [card.to_string()],
+            )
+            .unwrap();
+        let (task, started): (String, i64) = connection
+            .query_row(
+                "SELECT task_id, consumed_at FROM decision_command_grants WHERE decision_id = ?1",
+                [card.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        drop(connection);
+        assert!(hive.store.settle_command_run(card, started + 5).unwrap());
+        hive.store
+            .record_task_note(
+                TaskId::from_str(&task).unwrap(),
+                worker,
+                "The release ran; production does not serve it yet.",
+            )
+            .unwrap();
+    }
+
+    /// ADR 0331: a spare worker's granted release card that can still run is
+    /// the release in hand. The main worker, who releases a spare's work (ADR
+    /// 0252), is reminded of neither merged task, and Queen is not asked.
+    /// A refused card holds nothing, a grant a day old holds nothing, and
+    /// once the card has run and been read back the reminder goes out.
+    #[test]
+    fn a_granted_release_card_that_can_still_run_holds_the_spares_whole_release_line() {
+        let hive = hive();
+        let (spare, spare_session) = another_worker(&hive, "Petal 2", WORKSPACE);
+        for worker in [hive.worker, spare] {
+            hive.store
+                .set_worker_repository(worker, Some("petal"))
+                .unwrap();
+        }
+        let carded = park_by(&hive, spare_session, "Ship the callback", PARKED);
+        let sibling = park_by(&hive, spare_session, "Ship the writes", PARKED);
+        for task in [carded, sibling] {
+            let waiting = hive.store.create_task("Builds on it", WORKSPACE).unwrap();
+            waits_on(&hive, waiting.id, task);
+            record_merge(&hive, task, MERGED, MERGED + 60);
+        }
+        let now = MERGED + 3_600;
+
+        release_card_by(&hive, spare, carded, None);
+        let refused = hive.store.merged_work_waiting_candidates(now).unwrap();
+        assert_eq!(refused.len(), 1, "a refused card holds nothing");
+        assert_eq!(refused[0].releaser, hive.worker);
+
+        let card = release_card_by(&hive, spare, carded, Some(MERGED + 120));
+        assert!(
+            hive.store
+                .merged_work_waiting_candidates(MERGED + 120 + 86_401)
+                .unwrap()
+                .len()
+                == 1,
+            "a grant a day old is past what Swarm watches"
+        );
+        assert!(raise_all(&hive, now).is_empty());
+        assert!(swarm_messages(&hive, carded).is_empty());
+        assert!(swarm_messages(&hive, sibling).is_empty());
+        assert!(waiting_rows(&hive, now).is_empty());
+
+        run_and_read_back(&hive, spare, card);
+        raise_all(&hive, now);
+        let reminded = [carded, sibling]
+            .into_iter()
+            .flat_map(|task| swarm_messages(&hive, task))
+            .collect::<Vec<_>>();
+        assert_eq!(reminded.len(), 1, "one reminder for the line");
+        assert_eq!(
+            reminded[0].recipient_worker_id,
+            Some(hive.worker.to_string())
+        );
+        assert_eq!(waiting_rows(&hive, now).len(), 1);
     }
 
     #[test]
