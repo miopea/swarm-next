@@ -12634,6 +12634,19 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "queen_source_refused",
             error.to_string(),
         ),
+        // The operator chose the worker that holds it (ADR 0333). The message
+        // names the worker and says to ask them.
+        TaskStoreError::OperatorsChoiceHolds { .. } => ApiError::new(
+            StatusCode::CONFLICT,
+            "operators_choice_holds",
+            error.to_string(),
+        ),
+        // A choice of worker Swarm cannot confirm is the operator's (ADR 0333).
+        TaskStoreError::OperatorsWordUnproven(_) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "operators_word_unproven",
+            error.to_string(),
+        ),
         // A hand-back naming a wait it does not link (ADR 0248). The message
         // names each task and the field that takes it.
         TaskStoreError::HandBackWait(refused) => ApiError::new(

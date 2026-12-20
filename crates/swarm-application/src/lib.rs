@@ -4427,6 +4427,22 @@ impl TaskService {
         principal: AgentPrincipal,
         request: &TaskRequest<'_>,
     ) -> Result<Task, ApplicationError> {
+        self.file_task_for(principal, request, None)
+    }
+
+    /// Files a draft as [`TaskService::file_task`] does, held from the start
+    /// by the worker the operator chose for it (ADR 0333), so going Ready
+    /// never shares it.
+    ///
+    /// # Errors
+    /// As [`TaskService::file_task`], and refuses a choice of worker Swarm
+    /// cannot confirm is the operator's.
+    pub fn file_task_for(
+        &self,
+        principal: AgentPrincipal,
+        request: &TaskRequest<'_>,
+        choice: Option<swarm_persistence::FiledChoice<'_>>,
+    ) -> Result<Task, ApplicationError> {
         let patterns =
             validate_must_not_touch(request.must_not_touch).map_err(ApplicationError::Refused)?;
         if let Some(proposal) = request.importance {
@@ -4440,6 +4456,7 @@ impl TaskService {
                 workspace: request.workspace,
                 must_not_touch: &patterns,
                 importance: request.importance,
+                choice,
             },
             &TaskActivityActor::worker(principal.worker_id),
         )?;
@@ -4495,6 +4512,41 @@ impl TaskService {
                 task_id,
                 worker_id,
                 pin_reason,
+                &TaskActivityActor::worker(principal.worker_id),
+            )
+            .map_err(Into::into)
+    }
+
+    /// Pins a task to the worker the operator chose, on their word that
+    /// `source` cites: `message <full id>` or `decision <full id>`. It holds
+    /// whatever kind of workers the repository has and whatever that worker
+    /// is doing, and only the operator moves it after (ADR 0333).
+    ///
+    /// # Errors
+    /// Rejects non-Queen principals, unknown workers, and a source that is not
+    /// a message or decision Swarm confirms carries the operator's word.
+    pub fn pin_by_operators_word(
+        &self,
+        principal: AgentPrincipal,
+        task_id: TaskId,
+        worker_id: WorkerId,
+        source: &str,
+    ) -> Result<(Task, swarm_persistence::TaskRouting), ApplicationError> {
+        require_queen(principal)?;
+        self.store.get_worker_profile(worker_id)?;
+        let word = swarm_persistence::OperatorsWord::cited(source).ok_or_else(|| {
+            ApplicationError::Refused(
+                "operator_source cites the operator's word naming the worker: \"message <full \
+                 id>\" for a message Swarm marks operator_word, or \"decision <full id>\" for a \
+                 decision they resolved (ADR 0333)."
+                    .to_owned(),
+            )
+        })?;
+        self.store
+            .pin_by_operators_word_as(
+                task_id,
+                worker_id,
+                word,
                 &TaskActivityActor::worker(principal.worker_id),
             )
             .map_err(Into::into)

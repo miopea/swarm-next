@@ -118,9 +118,10 @@ const HOLDING: &str = concat!(
             EXISTS (SELECT 1 FROM task_activity started
                 WHERE started.task_id = t.id AND started.kind = 'state_changed'
                   AND started.to_state IN ('active', 'review', 'awaiting_release')),
-            (SELECT CASE WHEN route.route = 'pinned' THEN 'pinned'
-                         WHEN routed.actor_kind = 'operator' AND routed.kind = 'assigned'
-                         THEN 'operator' END
+            (SELECT CASE WHEN route.operators_choice = 1
+                              OR (routed.actor_kind = 'operator' AND routed.kind = 'assigned')
+                         THEN 'operator'
+                         WHEN route.route = 'pinned' THEN 'pinned' END
              FROM task_activity routed
              LEFT JOIN task_routes route ON route.activity_sequence = routed.sequence
              WHERE routed.sequence = (SELECT max(entry.sequence) FROM task_activity entry
@@ -755,14 +756,25 @@ mod tests {
             .unwrap();
         assert!(refused(&chosen).starts_with("The operator chose Petal"));
 
+        // Queen's pin holds where the workers differ in kind (ADR 0200). The
+        // operator's own pin is their choice, above (ADR 0333).
         let pinned = hive(true);
+        pinned
+            .store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE worker_profiles SET provider = 'codex' WHERE id = ?1",
+                [pinned.second.id.to_string()],
+            )
+            .unwrap();
         pinned
             .store
             .route_task_as(
                 pinned.task,
                 pinned.first.id,
                 Some("Only Petal has the signed-in browser"),
-                &TaskActivityActor::operator(),
+                &pinned.queen,
             )
             .unwrap();
         assert!(refused(&pinned).starts_with("It is pinned to Petal"));

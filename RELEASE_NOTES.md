@@ -21,6 +21,12 @@ else the release carries.
 
 ### New features
 
+- When you name the worker for a task, that worker keeps it. A worker whose
+  word counts as yours can name it as it files the task, and Queen can pin a
+  task to the worker you named by citing your message or decision, even
+  where all of a repository's workers are alike. Such a task never goes to
+  shared work. Queen and Swarm cannot move it to another worker afterwards;
+  only you can. Your earlier pins on the board count as your choice too.
 - You can keep a worker out of shared work. Turn on "Keep out of shared
   work" in its settings, and Swarm stops handing it its repository's shared
   tasks and checks, even while it rests with nothing to do. It still does the
