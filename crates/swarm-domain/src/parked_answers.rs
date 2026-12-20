@@ -119,10 +119,11 @@ const HAPPENED: [&str; 19] = [
 
 /// What "I" has done where the verb does not end in "-ed".
 ///
-/// "Read", "put" and "cut" are left out: "I read it" may be now.
-const I_DID: [&str; 17] = [
-    "did", "done", "ran", "set", "reset", "sent", "made", "told", "gave", "got", "took", "found",
-    "wrote", "built", "bought", "brought", "paid",
+/// "Read", "put" and "cut" are left out: "I read it" may be now. So is "did":
+/// "I did half of it".
+const I_DID: [&str; 16] = [
+    "done", "ran", "set", "reset", "sent", "made", "told", "gave", "got", "took", "found", "wrote",
+    "built", "bought", "brought", "paid",
 ];
 
 /// What "I" has done that leaves the thing itself undone: "I decided to run it
@@ -146,9 +147,15 @@ const STILL_TO_COME: [&str; 13] = [
 /// operator's step shows nowhere, which is what ADR 0106 ended. So an answer
 /// counts only when it starts by saying so, and not when any of it is still
 /// to come.
+///
+/// A note may follow the label on lines of its own. It is the operator's own
+/// prose, and is not read.
 #[must_use]
-pub fn answer_says_done(action: &str) -> bool {
-    let words = action
+pub fn answer_says_done(answer: &str) -> bool {
+    let words = answer
+        .lines()
+        .next()
+        .unwrap_or_default()
         .split(|character: char| !character.is_alphanumeric() && !matches!(character, '\'' | '’'))
         .filter(|word| !word.is_empty())
         .map(|word| word.replace('’', "'").to_lowercase())
@@ -157,11 +164,15 @@ pub fn answer_says_done(action: &str) -> bool {
     if words.iter().any(|word| STILL_TO_COME.contains(word)) {
         return false;
     }
-    match words.as_slice() {
+    let words = match words.as_slice() {
+        ["already", said @ ..] => said,
+        words => words,
+    };
+    match words {
         ["i" | "i've", said @ ..] => i_did(said),
         // "Both released", "All three worked".
         ["both" | "all", said @ ..] => said.iter().take(2).any(|word| HAPPENED.contains(word)),
-        ["nothing" | "none", ..] | [] => false,
+        ["nothing" | "none" | "nobody" | "neither", ..] | [] => false,
         // "Chrome is connected and signed in".
         [_, "is" | "are", word, ..] | [word, ..] => HAPPENED.contains(word),
     }
@@ -249,6 +260,8 @@ mod tests {
             "Both released",
             "All three worked",
             "Chrome is connected and signed in",
+            "Already ran it: worker does the rest",
+            "I ran the command\nTheir note: the other half will follow tomorrow",
         ] {
             assert!(answer_says_done(done), "{done}");
         }
@@ -278,6 +291,9 @@ mod tests {
             "I sent it to the editor; waiting on them",
             "Done when the editor signs",
             "Nothing is done",
+            "Neither is done",
+            "I did half of it",
+            "Already handling it off-board",
             "Allow them",
             "Published apps only",
             "",

@@ -2469,22 +2469,28 @@ fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
 /// (ADR 0221). Their answer is how the work goes on, so it is stated with the
 /// work, as the instruction is. A long one is pointed to rather than shown: a
 /// brief is typed into a terminal.
+///
+/// An answer that says the operator did it is not said to be one instead of
+/// doing it (ADR 0329).
 fn operator_answer_line(told: &swarm_persistence::OperatorAnswer) -> String {
-    let what = told.party.as_deref().map_or_else(
-        || "what this task last waited on them for in their own words, instead of doing it".into(),
-        |party| {
-            format!(
-                "for {}, who this task last waited on, in their own words",
-                terminal_safe_text(party)
-            )
-        },
-    );
+    let said = match told.party.as_deref() {
+        Some(party) => format!(
+            "answered for {}, who this task last waited on, in their own words",
+            terminal_safe_text(party)
+        ),
+        None if swarm_domain::answer_says_done(&told.answer) => {
+            "has done what this task last waited on them for, and said so".into()
+        }
+        None => "answered what this task last waited on them for in their own words, instead of \
+                 doing it"
+            .into(),
+    };
     if told.answer.chars().count() <= swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
         let answer = terminal_safe_text(&told.answer);
-        format!(" The operator answered {what}: \"{answer}\".")
+        format!(" The operator {said}: \"{answer}\".")
     } else {
         format!(
-            " The operator answered {what}, at more length than a brief carries: read it in \
+            " The operator {said}, at more length than a brief carries: read it in \
              swarm_read_task_history before going on."
         )
     }

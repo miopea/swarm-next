@@ -983,6 +983,15 @@ impl SettledDecisions {
 fn operator_move(needs: &str, answer: Option<&str>) -> String {
     match answer {
         None => format!("the operator pressed Done on \"{needs}\""),
+        // "I ran the command" is not an answer instead of doing it (ADR 0329).
+        Some(answer) if swarm_domain::answer_says_done(answer) => {
+            let did = format!("the operator did what \"{needs}\" asked, and said");
+            if answer.chars().count() <= crate::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
+                format!("{did}: \"{answer}\"")
+            } else {
+                format!("{did} so at length: their answer is the history line just before this one")
+            }
+        }
         Some(answer) if answer.chars().count() <= crate::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS => {
             format!(
                 "instead of pressing Done on \"{needs}\", the operator answered in their own \

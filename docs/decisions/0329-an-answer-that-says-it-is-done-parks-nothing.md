@@ -56,6 +56,10 @@ So on a card somebody else filed, a Ready or Active task goes the way Done sends
 it, in the same press: Blocked, then Ready with the answer and the operator's
 note in its brief, and started again if its worker is free.
 
+The brief and the history say the operator did it. They used to say "answered
+instead of doing it", which is for an answer in words (ADR 0196) and contradicts
+"I ran the command".
+
 Nothing moves otherwise:
 - on the worker's own card, because the answer is typed to that worker;
 - in Review or Awaiting release, because the work is not the worker's to go on
@@ -86,7 +90,9 @@ Nothing moves otherwise:
   `an_answer_that_leaves_something_to_do_is_not_read_as_done` hold the wording.
 - `an_answer_that_says_it_is_already_done_parks_nothing` presses both kinds: the
   first brings the task back Ready with nothing under Parked, the second parks.
-- `an_answer_that_says_it_is_done_reaches_the_worker_in_its_brief` holds the
-  answer and the note.
+- `an_answer_that_says_it_is_done_reaches_the_worker_in_its_brief` and
+  `an_answer_that_says_it_is_done_takes_the_longest_note` hold the answer and
+  the note, and `a_brief_quotes_the_operators_answer_to_what_it_waited_on` the
+  words they arrive in.
 - `an_answer_that_says_it_is_done_leaves_work_that_needs_no_telling` holds the
   worker's own card, Review and Awaiting release.

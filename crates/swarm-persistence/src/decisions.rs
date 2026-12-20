@@ -2605,7 +2605,11 @@ fn hand_back_what_is_done(
         "" => action.to_owned(),
         note => format!("{action}\nTheir note: {note}"),
     };
-    let answer = bounded(&answer, crate::MAX_OPERATOR_WAIT_ANSWER_CHARS);
+    // Cut, not marked as cut: the wait refuses one character more.
+    let answer: String = answer
+        .chars()
+        .take(crate::MAX_OPERATOR_WAIT_ANSWER_CHARS)
+        .collect();
     let task: TaskId = crate::parse_domain_id(&task_id)?;
     let sequence = block_on_the_operator(
         transaction,
@@ -5168,6 +5172,54 @@ mod tests {
         assert_eq!(
             told.answer,
             "I ran the command\nTheir note: It printed two warnings."
+        );
+        let back: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1 AND to_state = 'ready'
+                 ORDER BY sequence DESC LIMIT 1",
+                [task_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            back,
+            "Came back by itself: the operator did what \"Choose the rollout window\" asked, and \
+             said: \"I ran the command\nTheir note: It printed two warnings.\". Go on from their \
+             answer."
+        );
+    }
+
+    /// The longest note the operator can write goes with the answer, cut to
+    /// what a wait holds, and never makes the press fail.
+    #[test]
+    fn an_answer_that_says_it_is_done_takes_the_longest_note() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        let (worker, task_id) = parked_fixture(&store);
+        let actions = vec!["I ran the command".to_owned(), "Leave it".to_owned()];
+        let mine = vec!["I ran the command".to_owned()];
+        let created = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(task_id),
+                operator_actions: &mine,
+                ..request(queen.id, &actions)
+            })
+            .unwrap();
+        let note = "x".repeat(super::MAX_RESOLUTION_NOTE_BYTES);
+        store
+            .resolve_decision_request(created.id, "I ran the command", &note, "control_room")
+            .unwrap();
+
+        let told = store.take_untold_answer(task_id, worker).unwrap().unwrap();
+        assert_eq!(
+            told.answer.chars().count(),
+            crate::MAX_OPERATOR_WAIT_ANSWER_CHARS
+        );
+        assert!(
+            told.answer
+                .starts_with("I ran the command\nTheir note: xxx")
         );
     }
 
