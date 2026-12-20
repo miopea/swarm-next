@@ -13,14 +13,25 @@ use crate::workers::{default_branch, git};
 /// The remote branches that hold the task's work, in short form, or `None`
 /// when git cannot show every commit pushed.
 ///
-/// Each local branch holding a recorded commit must have its tip on a remote
-/// branch, so later work on it is pushed too. A commit on no local branch
-/// must be on a remote branch itself. What the default branch already holds
-/// is pushed and not named: the worker taking it has that branch.
+/// A recorded commit the remote default branch already holds is pushed, and
+/// not named: the worker taking it has that branch. Every branch cut from the
+/// default branch since holds it too, and none of them is the task's work, so
+/// none is read.
+///
+/// For any other commit, each local branch holding it must have its tip on a
+/// remote branch, so later work on it is pushed too. A commit on no local
+/// branch must be on a remote branch itself.
 pub(crate) async fn pushed_branches(workspace: &str, commits: &[String]) -> Option<Vec<String>> {
     let default = default_branch(workspace).await;
     let mut named = BTreeSet::new();
     for sha in commits {
+        if let Some(branch) = &default
+            && refs_holding(workspace, sha, "refs/remotes")
+                .await?
+                .contains(branch)
+        {
+            continue;
+        }
         let local = refs_holding(workspace, sha, "refs/heads").await?;
         let tips = if local.is_empty() {
             vec![sha.clone()]
@@ -221,8 +232,20 @@ mod tests {
         let recorded = repository.commit("merged");
         repository.git(&["push", "--quiet", "origin", "main"]);
         assert_eq!(
-            pushed_branches(repository.path(), &[recorded]).await,
+            pushed_branches(repository.path(), std::slice::from_ref(&recorded)).await,
             Some(Vec::new())
+        );
+
+        // Dec 20: two merged tasks could not be returned, because 38 other
+        // tasks' branches cut from main since held their commits and were
+        // ahead of their upstream or had none.
+        repository.git(&["switch", "--quiet", "-c", "feat/someone-else"]);
+        repository.commit("their unpushed work");
+        repository.git(&["switch", "--quiet", "main"]);
+        assert_eq!(
+            pushed_branches(repository.path(), std::slice::from_ref(&recorded)).await,
+            Some(Vec::new()),
+            "another task's branch holding merged work is not this task's work"
         );
     }
 }
