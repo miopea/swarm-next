@@ -1295,7 +1295,10 @@ struct AgentMcp {
 /// 85: `swarm_record_check_result` and `swarm_list_checks` (ADR 0324). A check
 /// is no task, so a session holding the older list cannot answer the one it is
 /// given: it is given out again, and its answer is taken from whoever can.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 85;
+/// 86: `worker_id` and `operator_source` on `swarm_create_task`, and
+/// `operator_source` on `swarm_assign_task` (ADR 0333). A session holding the
+/// older list cannot name the worker the operator chose.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 86;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1315,7 +1318,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 85;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "926a0b953e27d2dcc6cc4e7bccc6223f90cf56b6721e76c414760553ea6c0eaf";
+    "a5984ce578441bf798d2df7121599fda7046a95f09b15b06923457e9fea07967";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///

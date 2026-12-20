@@ -756,14 +756,25 @@ mod tests {
             .unwrap();
         assert!(refused(&chosen).starts_with("The operator chose Petal"));
 
+        // Queen's pin holds where the workers differ in kind (ADR 0200). The
+        // operator's own pin is their choice, above (ADR 0333).
         let pinned = hive(true);
+        pinned
+            .store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE worker_profiles SET provider = 'codex' WHERE id = ?1",
+                [pinned.second.id.to_string()],
+            )
+            .unwrap();
         pinned
             .store
             .route_task_as(
                 pinned.task,
                 pinned.first.id,
                 Some("Only Petal has the signed-in browser"),
-                &TaskActivityActor::operator(),
+                &pinned.queen,
             )
             .unwrap();
         assert!(refused(&pinned).starts_with("It is pinned to Petal"));
