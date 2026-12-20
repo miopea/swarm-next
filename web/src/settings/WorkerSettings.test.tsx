@@ -361,6 +361,60 @@ test("the operator can let a worker speak for them to Queen, and only that chang
 });
 
 /**
+ * ADR 0330. The operator keeps a worker running a costlier model out of shared
+ * work. The setting is sent only when it changed, its row says so, and an
+ * unrelated edit leaves it alone.
+ */
+test("the operator can keep a worker out of shared work, and only that change is sent", async () => {
+  const onUpdate = vi.fn().mockResolvedValue(undefined);
+  const settings = (worker: Worker) => (
+    <WorkerSettings
+      workers={[queen, worker]}
+      workspaces={[]}
+      busy={false}
+      providers={{ claude_code: true, codex: true }}
+      onCreate={vi.fn()} onUpdate={onUpdate} onChooseMark={vi.fn()} onRemove={vi.fn()}
+      onDraftDescription={vi.fn().mockResolvedValue("")}
+      onReorder={vi.fn()}
+    />
+  );
+  const rendered = render(settings(budget));
+  expect(screen.queryByText("kept out of shared work")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const toggle = screen.getByLabelText(/Keep out of shared work/);
+  expect(toggle).not.toBeChecked();
+  expect(screen.getByText(/still gets the work you give it yourself/)).toBeInTheDocument();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Save worker" }));
+  expect(onUpdate).toHaveBeenLastCalledWith(
+    budget.id, budget.name, budget.description ?? "", budget.provider, budget.autostart,
+    undefined, false, false, false, "none", undefined, true,
+  );
+
+  rendered.rerender(settings({ ...budget, no_shared_work: true }));
+  expect(await screen.findByText("kept out of shared work")).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(screen.getByLabelText(/Keep out of shared work/)).toBeChecked();
+  const again = screen.getByRole("form", { name: "Edit Daisy" });
+  fireEvent.change(within(again).getByLabelText("Worker name"), { target: { value: "Marigold" } });
+  fireEvent.click(within(again).getByRole("button", { name: "Save worker" }));
+  expect(onUpdate).toHaveBeenLastCalledWith(
+    budget.id, "Marigold", budget.description ?? "", budget.provider, budget.autostart,
+    undefined, false, false, false, "none",
+  );
+
+  // Turned off again on its own.
+  rendered.rerender(settings({ ...budget, name: "Marigold", no_shared_work: true }));
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByLabelText(/Keep out of shared work/));
+  fireEvent.click(screen.getByRole("button", { name: "Save worker" }));
+  expect(onUpdate).toHaveBeenLastCalledWith(
+    budget.id, "Marigold", budget.description ?? "", budget.provider, budget.autostart,
+    undefined, false, false, false, "none", undefined, false,
+  );
+});
+
+/**
  * ⚠️ PRIVILEGE YOU CANNOT SEE IS PRIVILEGE YOU CANNOT AUDIT.
  *
  * The editor gained two capability controls and the roster gained nothing, so

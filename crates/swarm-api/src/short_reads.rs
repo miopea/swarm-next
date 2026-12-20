@@ -189,7 +189,13 @@ pub(crate) fn roster_entry(
         for known in ["hive_id", "position", "updated_at", "mark"] {
             fields.remove(known);
         }
-        for mark in ["autostart", "ephemeral", "board_read", "operator_word"] {
+        for mark in [
+            "autostart",
+            "ephemeral",
+            "board_read",
+            "operator_word",
+            "no_shared_work",
+        ] {
             remove_when(fields, mark, &Value::Bool(false));
         }
     }

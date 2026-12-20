@@ -240,6 +240,7 @@ mod tests {
             mark: None,
             board_read: false,
             operator_word: false,
+            no_shared_work: false,
             system_access: swarm_domain::SystemAccess::None,
         }
     }

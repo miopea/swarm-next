@@ -80,6 +80,9 @@ pub(super) struct UpdateWorkerRequest {
     /// every agent on the machine shares the loopback trust the rest accepts,
     /// and this is the one setting by which one could speak for the operator.
     operator_word: Option<bool>,
+    /// Whether Swarm keeps this worker out of shared work (ADR 0330): it hands
+    /// it no shared task and no due check of its repository.
+    no_shared_work: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1544,6 +1547,7 @@ pub(super) async fn update_worker(
         && request.provider.is_none()
         && request.autostart.is_none()
         && request.board_read.is_none()
+        && request.no_shared_work.is_none()
         && request.system_access.is_none()
         && workspace.is_none();
     let profile = if already_set {
@@ -1561,6 +1565,7 @@ pub(super) async fn update_worker(
                     autostart: request.autostart,
                     workspace: workspace.as_deref(),
                     board_read: request.board_read,
+                    no_shared_work: request.no_shared_work,
                     system_access: request.system_access.map(|level| (level, "operator")),
                 },
             )

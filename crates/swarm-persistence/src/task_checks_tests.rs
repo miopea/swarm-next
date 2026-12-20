@@ -792,6 +792,36 @@ fn a_check_nobody_running_can_read_wakes_the_main_worker() {
     assert_eq!(hive.check().with_worker, Some(hive.first.id));
 }
 
+/// ADR 0330: a worker the operator keeps out of shared work is given no due
+/// check of its repository, though it rests and did the work. The other
+/// worker is woken for it, as when nobody who could read it runs.
+#[test]
+fn a_worker_kept_out_of_shared_work_is_given_no_check_of_its_repository() {
+    let hive = Hive::due_for(60);
+    let now = hive.now();
+    hive.store
+        .update_worker_profile(
+            hive.first.id,
+            &crate::WorkerProfileEdit {
+                no_shared_work: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        hive.pass_at(now, &[hive.session]),
+        [CheckMove::Given(hive.check().id, hive.second.id)],
+        "it rests and did the work, so it would have had it"
+    );
+    assert_eq!(
+        hive.store
+            .workers_owed_a_waiting_delivery(now + 600, 600)
+            .unwrap(),
+        [hive.second.id],
+        "the other is woken for it"
+    );
+}
+
 /// A check never disappears: left by three workers it becomes one task, and
 /// one whose message never arrived counts against nobody.
 #[test]

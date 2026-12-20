@@ -65,10 +65,12 @@ pub(crate) use sharer;
 /// `$now` (ADR 0244). Shared work is Swarm's to hand over while one of its
 /// repository's workers is live (ADR 0198), with two exceptions:
 ///
-/// - no worker of its repository is live, so nobody Swarm could hand it to;
+/// - no worker of its repository that takes shared work is live, so nobody
+///   Swarm could hand it to (a worker the operator keeps out of shared work
+///   takes none, ADR 0330);
 /// - it heads its repository's queue, something in that queue has waited
-///   Ready two hours, and a worker of that repository is asleep that Swarm
-///   would let her wake (ADR 0273). Queen decides whether that worker wakes.
+///   Ready two hours, and a worker of that repository that takes shared work
+///   is asleep that Swarm would let her wake (ADR 0273). Queen decides whether that worker wakes.
 ///   The head is the one Swarm hands over next (ADR 0262), and the wait is the
 ///   queue's longest, so important work that keeps arriving does not start the
 ///   two hours again.
@@ -97,7 +99,7 @@ macro_rules! shared_work_for_queen {
                          ON live.worker_id = sharer.id AND live.ended_at IS NULL
                        WHERE sharer.repository = ",
             $task,
-            ".shared_repository AND ",
+            ".shared_repository AND sharer.no_shared_work = 0 AND ",
             $crate::shared_tasks::sharer!("sharer"),
             ")
                    OR ((SELECT MIN(",
@@ -111,7 +113,7 @@ macro_rules! shared_work_for_queen {
                        AND EXISTS (SELECT 1 FROM worker_profiles sleeper
                            WHERE sleeper.repository = ",
             $task,
-            ".shared_repository AND ",
+            ".shared_repository AND sleeper.no_shared_work = 0 AND ",
             $crate::shared_tasks::sharer!("sleeper"),
             " AND NOT EXISTS (SELECT 1 FROM worker_sessions awake
                                   WHERE awake.worker_id = sleeper.id
@@ -410,9 +412,9 @@ impl TaskStore {
     /// Ready work nobody holds is routed by its repository (ADR 0201), so what
     /// it shares is handed over in the same pass. Then each Shared Ready task,
     /// in ranked order (ADR 0262), goes to the first of its repository's
-    /// workers that is live, in `resting`, unengaged, admitted by presence,
-    /// holds no Active task, and has no Ready task of its own that is briefed
-    /// or placed better (ADR 0265). A due check is given out the same way,
+    /// workers that takes shared work (ADR 0330), is live, in `resting`,
+    /// unengaged, admitted by presence, holds no Active task, and has no Ready
+    /// task of its own that is briefed or placed better (ADR 0265). A due check is given out the same way,
     /// after placed and urgent work and before the rest (ADR 0324).
     /// Each hand-over is its own transaction, and it takes the task only where
     /// the task is still Shared, so two passes cannot both take one task.
@@ -775,8 +777,9 @@ struct HeldUnstarted {
     /// Whether a pin Queen made still holds: its repository's workers run more
     /// than one kind of provider.
     pin_holds: bool,
-    /// Whether its holder is at work on another task.
-    holder_is_busy: bool,
+    /// `busy` at work on another task, `free`, or `kept_out` of shared work
+    /// by the operator (ADR 0330), whatever it is doing.
+    holder_is: String,
 }
 
 impl HeldUnstarted {
@@ -786,7 +789,9 @@ impl HeldUnstarted {
     ///
     /// - the operator chose the worker;
     /// - Queen pinned it where the workers differ in kind (ADR 0200);
-    /// - Swarm has just handed it over, and the worker is about to start it.
+    /// - Swarm has just handed it over, and the worker is about to start it,
+    ///   unless the operator has since kept that worker out of shared work
+    ///   (ADR 0330).
     fn returns(&self) -> Option<String> {
         let label = repository_label(&self.repository);
         let worker = &self.holder_name;
@@ -799,7 +804,11 @@ impl HeldUnstarted {
                 "untouched work is no longer pinned to {worker}. Every worker of {label} is the \
                  same kind, so any of them can take it (ADR 0200)."
             )),
-            Some("handed_over") if !self.moved_since => self.holder_is_busy.then(|| {
+            Some("handed_over") if self.holder_is == "kept_out" => Some(format!(
+                "the operator keeps {worker} out of shared work, so whoever is free takes it \
+                 (ADR 0330)."
+            )),
+            Some("handed_over") if !self.moved_since => (self.holder_is == "busy").then(|| {
                 format!(
                     "{worker} started other work before it, so whoever is free takes it (ADR 0282)."
                 )
@@ -827,9 +836,11 @@ fn held_unstarted_work(
                  WHERE other.repository = profile.repository AND ",
         sharer!("other"),
         ") > 1,
-                EXISTS (SELECT 1 FROM tasks busy
-                    WHERE busy.assigned_worker_id = t.assigned_worker_id
-                      AND busy.state = 'active' AND busy.removed_at IS NULL)
+                CASE WHEN profile.no_shared_work = 1 THEN 'kept_out'
+                     WHEN EXISTS (SELECT 1 FROM tasks busy
+                         WHERE busy.assigned_worker_id = t.assigned_worker_id
+                           AND busy.state = 'active' AND busy.removed_at IS NULL) THEN 'busy'
+                     ELSE 'free' END
          FROM tasks t
          JOIN worker_profiles profile ON profile.id = t.assigned_worker_id AND ",
         sharer!("profile"),
@@ -864,11 +875,26 @@ fn held_unstarted_work(
                 routed_by: row.get(5)?,
                 moved_since: row.get(6)?,
                 pin_holds: row.get(7)?,
-                holder_is_busy: row.get(8)?,
+                holder_is: row.get(8)?,
             })
         })?
         .collect::<Result<_, _>>()
         .map_err(Into::into)
+}
+
+/// The operator's setting that keeps a worker out of shared work (ADR 0330).
+/// Off for every worker already there: each took shared work before.
+pub(crate) fn migrate_no_shared_work(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    crate::add_column_once(
+        transaction,
+        "worker_profiles",
+        "no_shared_work",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (no_shared_work IN (0, 1))",
+        version,
+    )
 }
 
 /// Gives a task to one worker alone, with the reason on its card and in its
@@ -1165,6 +1191,9 @@ pub(crate) struct FreeWorker {
     own_next: Option<i64>,
     /// The step that work is ranked in.
     own_tier: Option<String>,
+    /// Whether it takes shared work. One the operator keeps out of it is free
+    /// only for a check that stays with it (ADR 0330).
+    takes_shared_work: bool,
 }
 
 /// Whether work ranked in this step goes before a due check: somebody put it
@@ -1185,16 +1214,18 @@ impl FreeWorker {
         self.own_next.unwrap_or(i64::MAX)
     }
 
-    /// Shared work goes to a worker only before the worker's own next task,
-    /// so the ranking decides between the two (ADR 0265).
+    /// Shared work goes to a worker that takes it, and only before the
+    /// worker's own next task, so the ranking decides between the two
+    /// (ADR 0265, ADR 0330).
     fn takes(&self, place: i64) -> bool {
-        self.own_next.is_none_or(|own| place < own)
+        self.takes_shared_work && self.own_next.is_none_or(|own| place < own)
     }
 }
 
 /// The resting workers of each shared repository that hold no Active task,
 /// have been briefed on none they have yet to start, have no check to read, and
-/// are not being stood down.
+/// are not being stood down. One the operator keeps out of shared work is
+/// listed, marked, for a check that stays with it (ADR 0330).
 ///
 /// ⚠️ A BRIEFED TASK IS TAKEN, though it still reads Ready. Handing its worker
 /// a second one would brief it twice before it started either.
@@ -1215,7 +1246,8 @@ fn free_workers(
                 (SELECT json_extract(held.details, '$.tier') FROM ready_places held
                  JOIN tasks own ON own.id = held.task_id
                  WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
-                   AND own.state = 'ready' ORDER BY held.place LIMIT 1)
+                   AND own.state = 'ready' ORDER BY held.place LIMIT 1),
+                profile.no_shared_work = 0
          FROM worker_profiles profile
          JOIN worker_sessions live ON live.worker_id = profile.id AND live.ended_at IS NULL
          WHERE ",
@@ -1259,6 +1291,7 @@ fn free_workers(
                         name: row.get(3)?,
                         own_next: row.get(4)?,
                         own_tier: row.get(5)?,
+                        takes_shared_work: row.get(6)?,
                     },
                 ))
             },
@@ -2988,6 +3021,132 @@ mod tests {
         store.release_worker_session(first).unwrap();
         assert_eq!(actionable(&store), asleep);
         assert_eq!(owner(&store), NextMoveOwner::Queen);
+    }
+
+    /// The operator keeps `worker` out of shared work, from its editor
+    /// (ADR 0330).
+    fn keep_out(store: &TaskStore, worker: &swarm_domain::WorkerProfile) {
+        let kept = store
+            .update_worker_profile(
+                worker.id,
+                &crate::WorkerProfileEdit {
+                    no_shared_work: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(kept.no_shared_work);
+    }
+
+    /// ADR 0330, done-when: a worker the operator keeps out of shared work is
+    /// never handed it, though it rests with nothing of its own and is first
+    /// in profile order. What the operator names for it still reaches it.
+    /// Seen 2026-12-20: a worker running a costlier model for one pass was
+    /// handed shared coding work under a minute after its pinned work ran out.
+    #[test]
+    fn a_worker_kept_out_of_shared_work_is_never_handed_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        keep_out(&store, &family.first);
+        let first = live(&store, &family.first);
+        let shared = shared_task(&store, &family, "Coding work", "high");
+        let now = now(&store);
+
+        let alone = store
+            .settle_shared_work(now, &HashSet::from([first]))
+            .unwrap();
+        assert_eq!(alone.handed_over, Vec::new(), "only the kept-out one rests");
+        assert_eq!(
+            shared_repository(&store, shared.id).as_deref(),
+            Some(REPOSITORY)
+        );
+
+        let second = live(&store, &family.second);
+        let pass = store
+            .settle_shared_work(now, &HashSet::from([first, second]))
+            .unwrap();
+        assert_eq!(
+            pass.handed_over,
+            vec![(shared.id, family.second.id)],
+            "the first in profile order would have had it"
+        );
+
+        let named = own_task(&store, &family.first, "The operator's pass", "normal");
+        let pass = store
+            .settle_shared_work(now, &HashSet::from([first]))
+            .unwrap();
+        assert!(!pass.returned.contains(&named.id), "{pass:?}");
+        assert_eq!(
+            store.get_task(named.id).unwrap().assigned_worker_id,
+            Some(family.first.id)
+        );
+    }
+
+    /// ADR 0330: work Swarm handed a worker before the operator kept it out
+    /// of shared work goes back, if it has not started it.
+    #[test]
+    fn unstarted_shared_work_leaves_a_worker_once_it_is_kept_out() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let shared = shared_task(&store, &family, "Coding work", "normal");
+        let now = now(&store);
+        let pass = store
+            .settle_shared_work(now, &HashSet::from([first]))
+            .unwrap();
+        assert_eq!(pass.handed_over, vec![(shared.id, family.first.id)]);
+
+        keep_out(&store, &family.first);
+        let pass = store
+            .settle_shared_work(now, &HashSet::from([first]))
+            .unwrap();
+
+        assert_eq!(pass.returned, vec![shared.id]);
+        assert_eq!(pass.handed_over, Vec::new(), "not straight back to it");
+        assert_eq!(
+            last_note(&store, shared.id),
+            "Returned to the shared work of petal: the operator keeps Petal out of shared work, \
+             so whoever is free takes it (ADR 0330)."
+        );
+    }
+
+    /// ADR 0330: a worker kept out of shared work is nobody Swarm could hand
+    /// it to, live or asleep. With only it live the work is Queen's, as with
+    /// nobody live; asleep it is no worker she could wake for a long queue.
+    #[test]
+    fn a_worker_kept_out_of_shared_work_does_not_count_as_one_to_take_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let task = ready_task(&store, "Waiting for a worker");
+        store
+            .route_task_as(task.id, family.first.id, None, &family.queen)
+            .unwrap();
+        let owner = |store: &TaskStore| store.get_task(task.id).unwrap().next_move_owner;
+        keep_out(&store, &family.second);
+        let second = live(&store, &family.second);
+        assert_eq!(
+            owner(&store),
+            NextMoveOwner::Queen,
+            "only the kept-out one is live"
+        );
+
+        store.release_worker_session(second).unwrap();
+        live(&store, &family.first);
+        assert_eq!(owner(&store), NextMoveOwner::Worker);
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = unixepoch() - 3 * 3600
+                 WHERE task_id = ?1 AND to_state = 'ready'",
+                [task.id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            owner(&store),
+            NextMoveOwner::Worker,
+            "the one asleep would not take it, so waking it is no answer"
+        );
     }
 
     /// ADR 0244: a queue whose head has waited past its limit while one of

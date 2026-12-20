@@ -195,6 +195,8 @@ pub struct WorkerProfileEdit<'a> {
     /// Whether this worker may READ the whole board. Reading only: it confers
     /// no authority over anything it can then see.
     pub board_read: Option<bool>,
+    /// Whether Swarm keeps this worker out of shared work (ADR 0330).
+    pub no_shared_work: Option<bool>,
     /// A new system-access level AND who is setting it, which is one field on
     /// purpose.
     ///
@@ -204,6 +206,20 @@ pub struct WorkerProfileEdit<'a> {
     /// unseparable is cheaper than a runtime check that fires long after the
     /// caller was written.
     pub system_access: Option<(SystemAccess, &'a str)>,
+}
+
+impl WorkerProfileEdit<'_> {
+    /// Whether it changes nothing.
+    const fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.description.is_none()
+            && self.provider.is_none()
+            && self.autostart.is_none()
+            && self.workspace.is_none()
+            && self.board_read.is_none()
+            && self.no_shared_work.is_none()
+            && self.system_access.is_none()
+    }
 }
 
 impl TaskStore {
@@ -460,17 +476,8 @@ impl TaskStore {
         edit: &WorkerProfileEdit<'_>,
     ) -> Result<WorkerProfile, TaskStoreError> {
         let (name, description) = (edit.name, edit.description);
-        let (provider, autostart) = (edit.provider, edit.autostart);
-        let (workspace, board_read) = (edit.workspace, edit.board_read);
-        let system_access = edit.system_access;
-        if name.is_none()
-            && description.is_none()
-            && provider.is_none()
-            && autostart.is_none()
-            && workspace.is_none()
-            && board_read.is_none()
-            && system_access.is_none()
-        {
+        let (provider, workspace) = (edit.provider, edit.workspace);
+        if edit.is_empty() {
             return Err(TaskStoreError::EmptyWorkerUpdate);
         }
         let name = name.map(str::trim);
@@ -552,8 +559,8 @@ impl TaskStore {
                 params![worker_id.to_string(), provider.to_string()],
             )?;
         }
-        write_worker_flags(&transaction, worker_id, autostart, board_read)?;
-        write_system_access(&transaction, worker_id, system_access)?;
+        write_worker_flags(&transaction, worker_id, edit)?;
+        write_system_access(&transaction, worker_id, edit.system_access)?;
         move_worker_repository(&transaction, worker_id, workspace, running)?;
         transaction.execute(
             "UPDATE worker_profiles SET updated_at = unixepoch() WHERE id = ?1",
@@ -997,7 +1004,7 @@ impl TaskStore {
                    p.created_at, p.updated_at, p.description, p.ephemeral,
                    p.mark, p.board_read, p.system_access, ",
             word_counts!("p.id"),
-            "
+            ", p.no_shared_work
             FROM worker_profiles p
             LEFT JOIN worker_sessions s
               ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -1091,7 +1098,7 @@ impl TaskStore {
                        p.created_at, p.updated_at, p.description, p.ephemeral,
                    p.mark, p.board_read, p.system_access, ",
                     word_counts!("p.id"),
-                    "
+                    ", p.no_shared_work
                 FROM worker_profiles p
                 LEFT JOIN worker_sessions s
                   ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -2330,7 +2337,7 @@ impl TaskStore {
                        p.created_at, p.updated_at, p.description, p.ephemeral,
                    p.mark, p.board_read, p.system_access, ",
                     word_counts!("p.id"),
-                    "
+                    ", p.no_shared_work
                 FROM worker_profiles p
                 LEFT JOIN worker_sessions s
                   ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -2532,20 +2539,23 @@ fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerProfile> 
         // by a newer build must never read as a WIDER grant than it says.
         system_access: SystemAccess::from_stored(&row.get::<_, String>(18)?),
         operator_word: row.get(19)?,
+        // 20, appended for the same reason (ADR 0330).
+        no_shared_work: row.get(20)?,
     })
 }
 
-/// The two independent on/off settings, written together.
+/// The independent on/off settings, written together.
 ///
 /// Lifted out for the same reason `move_worker_repository` was: the caller had
 /// grown past what one function should hold, and clippy said so at 113 lines.
-/// Neither flag interacts with the other or with anything else in that function.
+/// No flag interacts with another or with anything else in that function.
 fn write_worker_flags(
     transaction: &rusqlite::Transaction<'_>,
     worker_id: WorkerId,
-    autostart: Option<bool>,
-    board_read: Option<bool>,
+    edit: &WorkerProfileEdit<'_>,
 ) -> Result<(), TaskStoreError> {
+    let (autostart, board_read) = (edit.autostart, edit.board_read);
+    let no_shared_work = edit.no_shared_work;
     if let Some(autostart) = autostart {
         transaction.execute(
             "UPDATE worker_profiles SET autostart = ?2 WHERE id = ?1",
@@ -2558,6 +2568,14 @@ fn write_worker_flags(
         transaction.execute(
             "UPDATE worker_profiles SET board_read = ?2 WHERE id = ?1",
             params![worker_id.to_string(), board_read],
+        )?;
+    }
+    if let Some(no_shared_work) = no_shared_work {
+        // Read by every delivery pass, so it takes effect on the next one,
+        // running or not (ADR 0330).
+        transaction.execute(
+            "UPDATE worker_profiles SET no_shared_work = ?2 WHERE id = ?1",
+            params![worker_id.to_string(), no_shared_work],
         )?;
     }
     Ok(())

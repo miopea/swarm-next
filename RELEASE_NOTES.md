@@ -21,6 +21,11 @@ else the release carries.
 
 ### New features
 
+- You can keep a worker out of shared work. Turn on "Keep out of shared
+  work" in its settings, and Swarm stops handing it its repository's shared
+  tasks and checks, even while it rests with nothing to do. It still does the
+  work you give it yourself. Use it for a worker you run on a costlier model
+  for one job, so it does not pick up everyday work when that job is done.
 - A follow-up check is no longer a task of its own. "Look at this again in a
   day" now stays with the finished work it is about, so the board counts only
   work somebody can do, and the checks are a smaller number beside it that
