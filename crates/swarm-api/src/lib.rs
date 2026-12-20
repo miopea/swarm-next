@@ -90,6 +90,7 @@ mod queen_run_history;
 mod release;
 mod released_tasks;
 mod reload_backup;
+mod reply_model;
 mod resting_nudge;
 mod runtime;
 mod runtime_storage;
@@ -486,6 +487,9 @@ pub struct AppState {
     review_settlement_cursor: Arc<Mutex<Option<swarm_domain::TaskId>>>,
     worker_description_improvement_limit: Arc<Semaphore>,
     conversation_scan_limit: Arc<Semaphore>,
+    /// How far each running worker's transcript has been read for the model
+    /// of its latest reply (ADR 0334).
+    reply_models: Arc<reply_model::ReplyModels>,
     /// Whether a provider-usage pass is in flight. A flag rather than a lock
     /// held across the work: a request arriving mid-pass is told a scan is
     /// running and handed the stored numbers, not made to wait minutes for
@@ -766,6 +770,7 @@ impl AppState {
                 MAX_WORKER_DESCRIPTION_IMPROVEMENTS,
             )),
             conversation_scan_limit: Arc::new(Semaphore::new(1)),
+            reply_models: Arc::default(),
             provider_usage_scanning: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             database_export_limit: Arc::new(Semaphore::new(1)),
             database_probe_limit: Arc::new(Semaphore::new(1)),
@@ -4591,6 +4596,11 @@ struct WorkerView {
     engaged_device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engaged_device_class: Option<String>,
+    /// The model a running Claude worker's latest reply came from, as Claude
+    /// names it (`claude-fable-5-2`), read from its transcript (ADR 0334). Not
+    /// the model it started with: `/model` inside the session moves it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_model: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -4982,6 +4992,7 @@ fn worker_view(profile: WorkerProfile, facts: WorkerViewFacts) -> WorkerView {
         unconfirmed_delivery,
         engaged_device_id,
         engaged_device_class,
+        reply_model: None,
     }
 }
 

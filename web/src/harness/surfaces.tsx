@@ -1363,8 +1363,9 @@ export const SURFACES: Surface[] = [
           { ...demoWorkers[2], id: "orchard-api", name: "Orchard API", running: true, turn_failure: "rate_limit" as const },
           { ...demoWorkers[2], id: "orchard-web", name: "Orchard Web", running: true, attention_state: "buzzing" as const, auto_mode_denial: { tool: "Bash", reason: "[Irreversible Local Destruction]" } },
           { ...demoWorkers[2], id: "orchard-ops", name: "Orchard Ops", running: true, tools_disconnected: true },
-          // ADR 0330: kept out of its repository's shared work by the operator.
-          { ...demoWorkers[2], id: "orchard-review", name: "Orchard Review", running: true, no_shared_work: true },
+          // ADR 0330: kept out of its repository's shared work by the operator,
+          // and on a costly model for its one job (ADR 0334).
+          { ...demoWorkers[2], id: "orchard-review", name: "Orchard Review", running: true, no_shared_work: true, reply_model: "claude-fable-5-2" },
         ].map((worker, index) => (
           <WorkerRosterItem
             key={worker.id}

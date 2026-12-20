@@ -372,10 +372,12 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
       // Two workers of one repository, which show its shared Ready number.
       // With keptOut=1 the second is kept out of shared work (ADR 0330), and
       // says so in place of the number on the rail and in the phone list.
+      // With fable=1 the first replies on a costly model (ADR 0334).
       if (new URLSearchParams(window.location.search).get("board") === "large") {
         const keptOut = new URLSearchParams(window.location.search).get("keptOut") === "1" ? LARGE_BOARD_SHARERS[1] : null;
+        const fable = new URLSearchParams(window.location.search).get("fable") === "1" ? LARGE_BOARD_SHARERS[0] : null;
         return demoWorkers.map((worker) => LARGE_BOARD_SHARERS.includes(worker.id)
-          ? { ...worker, shared_repository: LARGE_BOARD_SHARED, ...(worker.id === keptOut ? { no_shared_work: true } : {}) } : worker);
+          ? { ...worker, shared_repository: LARGE_BOARD_SHARED, ...(worker.id === keptOut ? { no_shared_work: true } : {}), ...(worker.id === fable ? { reply_model: "claude-fable-5-2" } : {}) } : worker);
       }
       return demoWorkers;
     // Transcribed from the real measurement that prompted this panel
