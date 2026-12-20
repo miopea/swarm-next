@@ -191,6 +191,18 @@ impl TaskStore {
         if changed {
             insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
         }
+        if changed && failure.is_none() {
+            // She has been told, so a review run for the same task has nothing
+            // to add (ADR 0328).
+            let (task, reported): (String, String) = transaction.query_row(
+                "SELECT task_id, target_state FROM task_outcome_deliveries WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let reported = TaskState::from_str(&reported)
+                .map_err(|_| TaskStoreError::IntegrityFailure("invalid handoff state".into()))?;
+            crate::queen_conductor::mark_given(&transaction, &task, reported, now)?;
+        }
         transaction.commit()?;
         Ok(changed)
     }

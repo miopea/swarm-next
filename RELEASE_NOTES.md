@@ -113,6 +113,15 @@ else the release carries.
   checkout while it builds. With nothing unsaved when you press Reload, it
   builds the commit the checkout was on, from a copy. Edits after that do not
   reach it. The first reload that does this is a few minutes slower.
+- Queen is no longer started on a review for something she already has: an
+  alarm that a task on her list is still waiting, a worker's handoff Swarm has
+  just typed to her, or a task she has just moved herself. In a day, about one
+  review in five did nothing at all, and a third of those came from these. The
+  work stays on her list, and she sees it in her next review, fifteen minutes
+  later at most.
+- A command a worker asks Queen to allow now starts a review for her also
+  when she had already seen the task. It used to wait until something else
+  started one.
 
 ## 1.37.0
 

@@ -3,7 +3,8 @@ use std::str::FromStr;
 use rusqlite::{OptionalExtension, params};
 use swarm_domain::{
     ControlRoomEventKind, PresenceMode, QueenActionClass, QueenAutomationOutcome,
-    QueenAutomationState, QueenAutomationStatus, QueenAutomationTrigger, WorkerId, WorkerSessionId,
+    QueenAutomationState, QueenAutomationStatus, QueenAutomationTrigger, TaskId, TaskState,
+    WorkerId, WorkerSessionId,
 };
 use uuid::Uuid;
 
@@ -82,6 +83,9 @@ pub struct QueenAutomationDelivery {
     pub trigger: QueenAutomationTrigger,
     pub actionable_count: usize,
     pub presence: PresenceMode,
+    /// What on her list is new to her (ADR 0328), for the log: none on a
+    /// recheck of an unchanged list, or when the operator asked for the run.
+    pub woke_for: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -482,8 +486,10 @@ impl TaskStore {
             state.as_str(),
             "queued" | "delivering" | "running" | "uncertain"
         );
-        let something_new = holds_something_new(&fingerprint, &delivered);
-        let queued = enabled && count > 0 && !in_flight && (something_new || !looked_recently);
+        let queued = enabled
+            && count > 0
+            && !in_flight
+            && (!looked_recently || holds_something_new(&fingerprint, &delivered));
         if queued {
             queue_run(
                 &transaction,
@@ -494,6 +500,26 @@ impl TaskStore {
         }
         transaction.commit()?;
         Ok(queued)
+    }
+
+    /// Records that Queen has a task as her own move has just left it, so it
+    /// does not wake her (ADR 0328): a draft she makes Ready for a worker that
+    /// is asleep comes straight back to her list, and the answer to her call
+    /// has told her so.
+    ///
+    /// # Errors
+    /// Returns persistence failures.
+    pub fn queen_has_seen_her_move(
+        &self,
+        task: TaskId,
+        state: TaskState,
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        mark_given(&transaction, &task.to_string(), state, now)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Whether a review is queued for Queen and not yet delivered (ADR 0234).
@@ -556,10 +582,10 @@ impl TaskStore {
         // look at yesterday's queue.
         let count = actionable_count(&transaction, now)?;
         let (fingerprint, _) = actionable_fingerprint(&transaction, now)?;
-        let (looked_at, woke_for): (String, Option<String>) = transaction.query_row(
-            "SELECT delivered_fingerprint, pending_fingerprint FROM queen_automation WHERE id = 1",
+        let looked_at: String = transaction.query_row(
+            "SELECT delivered_fingerprint FROM queen_automation WHERE id = 1",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )?;
         let seen = remembered(&fingerprint, &looked_at);
         // A manual run is the operator asking, and an empty board is not a
@@ -572,21 +598,14 @@ impl TaskStore {
             // is idle" complaint, so the run closes itself instead. Recorded as
             // a real outcome rather than discarded: it did finish, and the
             // fingerprint it finishes on is the empty board it actually found.
-            transaction.execute(
-                "UPDATE queen_automation
-                    SET state = 'completed', outcome = 'no_action', finished_at = ?2,
-                        delivered_fingerprint = ?3, pending_fingerprint = NULL,
-                        actionable_count = 0, updated_at = ?2
-                  WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
-                params![run_id, now, seen],
-            )?;
-            insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
+            close_unneeded_run(&transaction, &run_id, Some(now), &seen, 0, now)?;
             transaction.commit()?;
             return Ok(None);
         }
-        // What woke her has gone, and nothing she has not looked at came in
-        // its place: a draft filed and routed within two seconds woke her 24
-        // seconds later, for a run she closed in four (ADR 0312). The run
+        // What woke her has gone, or she has been given it another way since
+        // (ADR 0328), and nothing she has not looked at came in its place: a
+        // draft filed and routed within two seconds woke her 24 seconds
+        // later, for a run she closed in four (ADR 0312). The run
         // closes itself, unless the unchanged-board recheck is due anyway. It
         // does not count as a look, so the recheck keeps its time.
         let last_look: Option<i64> = transaction.query_row(
@@ -595,22 +614,11 @@ impl TaskStore {
             |row| row.get(0),
         )?;
         if trigger != QueenAutomationTrigger::Manual.to_string()
-            && woke_for
-                .as_deref()
-                .is_some_and(|woke_for| holds_something_new(woke_for, &looked_at))
             && !holds_something_new(&fingerprint, &looked_at)
             && last_look
                 .is_some_and(|looked| now.saturating_sub(looked) < RECHECK_UNCHANGED_BOARD_SECONDS)
         {
-            transaction.execute(
-                "UPDATE queen_automation
-                    SET state = 'completed', outcome = 'no_action', finished_at = ?2,
-                        delivered_fingerprint = ?3, pending_fingerprint = NULL,
-                        actionable_count = ?4, updated_at = ?5
-                  WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
-                params![run_id, last_look, seen, count, now],
-            )?;
-            insert_control_room_event(&transaction, ControlRoomEventKind::WorkersChanged)?;
+            close_unneeded_run(&transaction, &run_id, last_look, &seen, count, now)?;
             transaction.commit()?;
             return Ok(None);
         }
@@ -626,6 +634,10 @@ impl TaskStore {
                 "Queen automation claim lost atomic ownership".into(),
             ));
         }
+        let woke_for = unseen(&fingerprint, &looked_at)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let presence = operator_presence_from_connection(&transaction, now)?.mode;
         // Internal delivery ownership does not mean Queen accepted the work.
         // Still publish a changed board count while a run was waiting.
@@ -646,6 +658,7 @@ impl TaskStore {
             })?,
             actionable_count: usize::try_from(count).unwrap_or_default(),
             presence,
+            woke_for,
         }))
     }
 
@@ -993,6 +1006,28 @@ impl TaskStore {
     }
 }
 
+/// Ends a queued run Queen has no use for, without it reaching her.
+/// `finished_at` is the look the next recheck counts from.
+fn close_unneeded_run(
+    transaction: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    finished_at: Option<i64>,
+    seen: &str,
+    count: i64,
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    transaction.execute(
+        "UPDATE queen_automation
+            SET state = 'completed', outcome = 'no_action', finished_at = ?2,
+                delivered_fingerprint = ?3, pending_fingerprint = NULL,
+                actionable_count = ?4, updated_at = ?5
+          WHERE id = 1 AND run_id = ?1 AND state = 'queued'",
+        params![run_id, finished_at, seen, count, now],
+    )?;
+    insert_control_room_event(transaction, ControlRoomEventKind::WorkersChanged)?;
+    Ok(())
+}
+
 fn queue_run(
     transaction: &rusqlite::Transaction<'_>,
     fingerprint: &str,
@@ -1233,6 +1268,27 @@ fn actionable_fingerprint(
             },
         )?
         .collect::<Result<Vec<_>, _>>()?;
+    // ⚠️ A COMMAND CARD IS NEW WHEN IT IS FILED (ADR 0158, 0328). Filing one
+    // writes nothing on its task, so one on a task she had seen changed no
+    // entry and did not wake her. In the day to 2026-12-19, 85 of the 236 she
+    // granted were on a task an earlier card had shown her as it still stood.
+    // One entry a card, however many tasks it is linked to.
+    let mut cards = connection.prepare(concat!(
+        "SELECT card.id FROM decision_requests card
+         WHERE card.state = 'pending' AND ",
+        crate::queen_grants::queen_card!("card"),
+        " AND EXISTS (SELECT 1 FROM task_decision_membership membership
+             JOIN tasks task ON task.id = membership.task_id AND task.removed_at IS NULL
+             WHERE membership.decision_id = card.id)
+         ORDER BY card.id LIMIT ?1"
+    ))?;
+    rows.extend(
+        cards
+            .query_map([MAX_FINGERPRINT_TASKS], |row| {
+                Ok(format!("card:{}", row.get::<_, String>(0)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?,
+    );
     let mut attention_statement = connection.prepare(&format!(
         "SELECT action.kind, action.id, task.id, action.evidence_revision
          {source}
@@ -1285,17 +1341,106 @@ fn actionable_fingerprint(
 /// run came only from what her own last run had settled leaving it, and she
 /// closed it in four seconds.
 fn holds_something_new(board: &str, looked_at: &str) -> bool {
+    more_than_listed(board, looked_at) || !unseen(board, looked_at).is_empty()
+}
+
+/// Whether a board too large to list whole holds more work than she saw.
+///
+/// Within the caps every piece of work has its entry, and the count says
+/// nothing more: a count above what she last saw is work coming back. A card
+/// is not counted apart from its task.
+fn more_than_listed(board: &str, looked_at: &str) -> bool {
     let (count, entries) = fingerprint_parts(board);
-    let (looked_count, seen) = fingerprint_parts(looked_at);
+    let counted = entries.filter(|entry| !entry.starts_with("card:")).count();
+    let listed_whole = usize::try_from(count).is_ok_and(|count| count <= counted);
+    !listed_whole && count > fingerprint_parts(looked_at).0
+}
+
+/// The entries of `board` she has not looked at, less those she only sees at
+/// the recheck.
+///
+/// ⚠️ AN ALARM THAT WORK STILL WAITS IS NOT NEW WORK WHILE THE WORK IS ON HER
+/// LIST (ADR 0328): the task's own entry wakes her. See `STILL_WAITING`.
+fn unseen<'a>(board: &'a str, looked_at: &str) -> Vec<&'a str> {
+    let (_, seen) = fingerprint_parts(looked_at);
     let seen: std::collections::HashSet<&str> = seen.collect();
+    let (_, entries) = fingerprint_parts(board);
     let entries: Vec<&str> = entries.collect();
-    // Within the caps every piece of work has its entry, and the count says
-    // nothing more: a count above what she last saw is work coming back.
-    let listed_whole = usize::try_from(count).is_ok_and(|count| count <= entries.len());
-    (!listed_whole && count > looked_count)
-        || entries
-            .iter()
-            .any(|entry| wakes_her(entry) && !seen.contains(entry))
+    let listed: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter(|entry| alarm_task(entry).is_none())
+        .map(|entry| entry_key(entry))
+        .collect();
+    entries
+        .into_iter()
+        .filter(|entry| {
+            wakes_her(entry)
+                && !seen.contains(entry)
+                && !(still_waiting(entry)
+                    && alarm_task(entry).is_some_and(|task| listed.contains(task)))
+        })
+        .collect()
+}
+
+/// Alarms that say only that a task is still where she saw it: finished work
+/// fifteen minutes in Review, with its evidence or without, and a draft a
+/// worker filed. In the day to 22:08Z on 2026-12-19 they had nothing else new
+/// beside them in 34 of her runs, and she did nothing in 17 of those. The
+/// other alarms say something happened, such as a worker that exited.
+const STILL_WAITING: &[&str] = &[
+    "attention:reviewed_work_without_evidence_attention:",
+    "attention:evidenced_work_not_closed_attention:",
+    "attention:worker_filed_draft_attention:",
+];
+
+fn still_waiting(entry: &str) -> bool {
+    STILL_WAITING.iter().any(|kind| entry.starts_with(kind))
+}
+
+/// The task an attention entry is about: `attention:kind:id:task:revision`.
+fn alarm_task(entry: &str) -> Option<&str> {
+    entry.strip_prefix("attention:")?.split(':').nth(2)
+}
+
+/// Adds a task, as it stands on her list now, to what she has seen: she has
+/// just been given it other than in a review run (ADR 0328).
+///
+/// Only while it is in `state` and on her list. Work that something still
+/// holds is not on it, so it wakes her when that clears. A card filed later
+/// has an entry of its own, and anybody else's writing changes the task's.
+///
+/// A run she is in finishes on the board it was claimed with, so that board
+/// takes the entry too, or finishing would forget it. A queued run has no such
+/// board yet: it takes one when it is claimed.
+pub(crate) fn mark_given(
+    connection: &rusqlite::Connection,
+    task: &str,
+    state: TaskState,
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    let (board, _) = actionable_fingerprint(connection, now)?;
+    let as_it_stands = format!("{task}:{state}:");
+    let Some(entry) = fingerprint_parts(&board)
+        .1
+        .find(|entry| entry.starts_with(&as_it_stands))
+    else {
+        return Ok(());
+    };
+    let (looked_at, given): (String, Option<String>) = connection.query_row(
+        "SELECT delivered_fingerprint, pending_fingerprint FROM queen_automation WHERE id = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let with_entry = |fingerprint: &str| {
+        let (count, _) = fingerprint_parts(fingerprint);
+        remembered(&format!("{count}|{entry}"), fingerprint)
+    };
+    connection.execute(
+        "UPDATE queen_automation SET delivered_fingerprint = ?1, pending_fingerprint = ?2
+         WHERE id = 1",
+        params![with_entry(&looked_at), given.as_deref().map(with_entry)],
+    )?;
+    Ok(())
 }
 
 /// Entries that are hers to see and not to be woken for (ADR 0320): a worker
@@ -1341,11 +1486,11 @@ fn remembered(board: &str, looked_at: &str) -> String {
 }
 
 /// What an entry is about, without its version: a task's id, an attention
-/// record's kind and id, a message delivery's id.
+/// record's kind and id, a message delivery's id, a command card's id.
 fn entry_key(entry: &str) -> &str {
     let fields = if entry.starts_with("attention:") {
         3
-    } else if entry.starts_with("message:") {
+    } else if entry.starts_with("message:") || entry.starts_with("card:") {
         2
     } else {
         1
@@ -1601,7 +1746,7 @@ pub(super) fn migrate_queen_delivery_session(
 mod tests {
     use super::*;
     use crate::queen_review::tests::{hold, start_review};
-    use swarm_domain::{ProviderKind, TaskActivityActor, TaskPriority, TaskState};
+    use swarm_domain::{ProviderKind, TaskActivityActor, TaskPriority};
 
     fn idle_review_observation() -> swarm_domain::QueenReviewContinuationObservation {
         swarm_domain::QueenReviewContinuationObservation {
@@ -2732,6 +2877,464 @@ mod tests {
         );
     }
 
+    /// A Hive with Queen at rest and one worker, whose first review run has
+    /// ended, for the wakes ADR 0328 leaves out.
+    fn after_her_look(delivered_at: i64) -> (TaskStore, WorkerId, WorkerId, WorkerSessionId) {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace/queen").unwrap();
+        store
+            .bind_worker_session(queen.id, WorkerSessionId::new())
+            .unwrap();
+        let worker = store
+            .create_worker("Petal", ProviderKind::ClaudeCode, "/workspace", false, 1)
+            .unwrap();
+        let session = WorkerSessionId::new();
+        store.bind_worker_session(worker.id, session).unwrap();
+        store
+            .create_task("Waiting on Spectrum", "/workspace")
+            .unwrap();
+        store.set_queen_automation_enabled(true, 1).unwrap();
+        look(&store, delivered_at);
+        (store, queen.id, worker.id, session)
+    }
+
+    /// One whole review run of hers, and what on her list was new to her.
+    fn look(store: &TaskStore, delivered_at: i64) -> Vec<String> {
+        let run = store.claim_queen_automation(delivered_at).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, delivered_at)
+            .unwrap();
+        store
+            .finish_queen_automation_run(
+                &run.run_id,
+                QueenAutomationOutcome::Incomplete,
+                delivered_at,
+            )
+            .unwrap();
+        run.woke_for
+    }
+
+    /// An alarm about a task whose own entry she has seen is not new work (ADR
+    /// 0328): a review she had read woke her again when it had waited fifteen
+    /// minutes. About a task that is not on her list, it still wakes her.
+    #[test]
+    fn an_alarm_wakes_her_only_for_a_task_that_is_not_on_her_list() {
+        let (store, _, _, session) = after_her_look(100);
+        let task = store
+            .create_task("Show the translated page", "/workspace")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task(task.id, session).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        store.transition_task(task.id, TaskState::Review).unwrap();
+        assert!(store.observe_queen_automation(101).unwrap());
+        let woke_for = look(&store, 102);
+        assert_eq!(woke_for.len(), 1, "{woke_for:?}");
+        assert!(woke_for[0].starts_with(&format!("{}:review:", task.id)));
+
+        let now = 4_000_000_000;
+        let review = store
+            .reviewed_work_without_evidence_candidates(now, 60)
+            .unwrap()
+            .remove(0);
+        store
+            .record_reviewed_work_without_evidence_attention(&review, now, 60)
+            .unwrap();
+        let board = actionable_fingerprint(&store.connection().unwrap(), 103)
+            .unwrap()
+            .0;
+        assert!(
+            board.contains("attention:reviewed_work_without_evidence_attention:"),
+            "the premise: the alarm is on her list"
+        );
+        assert!(
+            !store.observe_queen_automation(103).unwrap(),
+            "she has seen the review it is about"
+        );
+
+        for (kind, wakes) in [
+            ("worker_filed_draft", false),
+            ("evidenced_work_not_closed", false),
+            ("owned_work_worker_exited", true),
+            ("blocked_work_unattended", true),
+        ] {
+            let alarm = format!("attention:{kind}_attention:a1:t1:7");
+            assert_eq!(
+                holds_something_new(&format!("2|t1:review:4::0|{alarm}"), "1|t1:review:4::0"),
+                wakes,
+                "{kind}, about a task she has seen"
+            );
+            assert!(
+                holds_something_new(&format!("1|{alarm}"), "0|"),
+                "{kind}, about a task that is not on her list"
+            );
+        }
+    }
+
+    /// A task its worker hands over, with the handoff typed to her at 102.
+    fn typed_handoff(
+        store: &TaskStore,
+        session: WorkerSessionId,
+        state: TaskState,
+        note: &str,
+    ) -> TaskId {
+        let task = started(store, session);
+        hand_over(store, session, task, state, note);
+        task
+    }
+
+    fn started(store: &TaskStore, session: WorkerSessionId) -> TaskId {
+        let task = store
+            .create_task("Show the translated page", "/workspace")
+            .unwrap()
+            .id;
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task(task, session).unwrap();
+        store.transition_task(task, TaskState::Active).unwrap();
+        task
+    }
+
+    fn hand_over(
+        store: &TaskStore,
+        session: WorkerSessionId,
+        task: TaskId,
+        state: TaskState,
+        note: &str,
+    ) {
+        store
+            .transition_worker_task(task, state, note, session)
+            .unwrap();
+        let handoff = store.claim_task_outcomes(101).unwrap().remove(0);
+        store.complete_task_outcome(&handoff.id, 102).unwrap();
+    }
+
+    fn correct(store: &TaskStore, task: TaskId, worker: WorkerId) {
+        store
+            .append_task_correction(
+                task,
+                "The Spanish page is wrong",
+                &TaskActivityActor::worker(worker),
+            )
+            .unwrap();
+    }
+
+    fn file_card(
+        store: &TaskStore,
+        task: TaskId,
+        worker: WorkerId,
+    ) -> swarm_domain::DecisionRequestId {
+        store
+            .create_command_request(
+                &crate::NewDecisionRequest {
+                    requesting_worker_id: worker,
+                    task_id: Some(task),
+                    kind: swarm_domain::DecisionRequestKind::Approval,
+                    urgency: swarm_domain::DecisionUrgency::Normal,
+                    title: "Run the reviewed release once",
+                    summary: "One release of the reviewed work.",
+                    reason: "Queen reviewed the work.",
+                    risk: "",
+                    evidence: "",
+                    suggested_action: "",
+                    allowed_actions: &[],
+                    operator_actions: &[],
+                    questions: &[],
+                    deadline: None,
+                    requested_command: Some("./release.sh --once"),
+                    requested_script: None,
+                },
+                &[],
+            )
+            .unwrap()
+            .id
+    }
+
+    fn put_to_sleep(store: &TaskStore, session: WorkerSessionId) {
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE worker_sessions SET ended_at = 1 WHERE session_id = ?1",
+                [session.to_string()],
+            )
+            .unwrap();
+    }
+
+    /// A handoff Swarm typed to her is not typed to her again as a review run
+    /// (ADR 0328). One queued before it arrived closes itself; until it has
+    /// arrived, and after anybody else writes on the task, the run stands.
+    #[test]
+    fn a_handoff_typed_to_her_does_not_wake_her_as_well() {
+        let (store, _, worker, session) = after_her_look(100);
+        let task = started(&store, session);
+        store
+            .transition_worker_task(task, TaskState::Review, "Built and pushed.", session)
+            .unwrap();
+        let handoff = store.claim_task_outcomes(101).unwrap().remove(0);
+        assert!(
+            store.observe_queen_automation(101).unwrap(),
+            "still on its way, so the review wakes her"
+        );
+        store.complete_task_outcome(&handoff.id, 102).unwrap();
+        assert!(
+            store.claim_queen_automation(103).unwrap().is_none(),
+            "she has it, so the queued run closes itself"
+        );
+        assert!(!store.observe_queen_automation(104).unwrap());
+
+        correct(&store, task, worker);
+        assert!(
+            store.observe_queen_automation(105).unwrap(),
+            "what was written after it is new"
+        );
+    }
+
+    /// What a handoff says is all she was given: a task that has moved on
+    /// while it was being typed is new as it stands now.
+    #[test]
+    fn a_handoff_typed_after_its_task_moved_on_says_nothing_of_where_it_is_now() {
+        let (store, _, _, session) = after_her_look(100);
+        let task = started(&store, session);
+        store
+            .transition_worker_task(task, TaskState::Review, "Built and pushed.", session)
+            .unwrap();
+        let handoff = store.claim_task_outcomes(101).unwrap().remove(0);
+        put_to_sleep(&store, session);
+        store.transition_task(task, TaskState::Ready).unwrap();
+        assert!(store.complete_task_outcome(&handoff.id, 102).unwrap());
+        assert!(
+            store.observe_queen_automation(103).unwrap(),
+            "it is hers to wake the worker for"
+        );
+    }
+
+    /// One that reaches her inside a run is still seen when that run finishes
+    /// on the board it was claimed with, which held the task as a draft.
+    #[test]
+    fn a_handoff_typed_during_her_run_is_seen_when_the_run_ends() {
+        let (store, _, worker, session) = after_her_look(100);
+        let task = store
+            .create_task("Show the translated page", "/workspace")
+            .unwrap()
+            .id;
+        assert!(store.observe_queen_automation(101).unwrap());
+        let run = store.claim_queen_automation(101).unwrap().unwrap();
+        store
+            .complete_queen_automation_delivery(&run.run_id, 101)
+            .unwrap();
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store.assign_task(task, session).unwrap();
+        store.transition_task(task, TaskState::Active).unwrap();
+        hand_over(&store, session, task, TaskState::Review, "Built.");
+        store
+            .finish_queen_automation_run(&run.run_id, QueenAutomationOutcome::Incomplete, 103)
+            .unwrap();
+        assert!(!store.observe_queen_automation(104).unwrap());
+
+        correct(&store, task, worker);
+        assert!(store.observe_queen_automation(105).unwrap());
+    }
+
+    /// A handoff of work that something still holds is not hers yet, so it
+    /// wakes her when that clears, whatever clears it (ADR 0320, 0328): a date
+    /// passing, a prerequisite finishing and one being removed write nothing
+    /// on the task.
+    #[test]
+    fn a_held_handoff_typed_to_her_wakes_her_when_what_holds_it_clears() {
+        for clears in ["date", "finished", "removed"] {
+            let (store, _, _, session) = after_her_look(100);
+            let upstream = store.create_task("The contract", "/contract").unwrap().id;
+            store.transition_task(upstream, TaskState::Ready).unwrap();
+            store.transition_task(upstream, TaskState::Active).unwrap();
+            let task = started(&store, session);
+            if clears == "date" {
+                store
+                    .transition_worker_task(task, TaskState::Blocked, "After the switch.", session)
+                    .unwrap();
+                store
+                    .connection()
+                    .unwrap()
+                    .execute(
+                        "UPDATE tasks SET blocked_until = 200 WHERE id = ?1",
+                        [task.to_string()],
+                    )
+                    .unwrap();
+                let handoff = store.claim_task_outcomes(101).unwrap().remove(0);
+                store.complete_task_outcome(&handoff.id, 102).unwrap();
+            } else {
+                store
+                    .add_task_prerequisite(
+                        task,
+                        upstream,
+                        "Needs the contract",
+                        &TaskActivityActor::operator(),
+                        100,
+                    )
+                    .unwrap();
+                hand_over(&store, session, task, TaskState::Review, "Built.");
+            }
+            assert!(
+                !store.observe_queen_automation(103).unwrap(),
+                "the premise: it is held"
+            );
+
+            if clears == "finished" {
+                store.transition_task(upstream, TaskState::Review).unwrap();
+                store
+                    .transition_task(upstream, TaskState::Completed)
+                    .unwrap();
+            } else if clears == "removed" {
+                store
+                    .connection()
+                    .unwrap()
+                    .execute(
+                        "UPDATE tasks SET removed_at = 150 WHERE id = ?1",
+                        [upstream.to_string()],
+                    )
+                    .unwrap();
+            }
+            assert!(
+                store.observe_queen_automation(200).unwrap(),
+                "what held it cleared: {clears}"
+            );
+        }
+    }
+
+    /// A command card she grants wakes her when it is filed (ADR 0158),
+    /// whatever she has seen of its task: filing one writes nothing on it
+    /// (ADR 0328). So does the next one on the same task.
+    #[test]
+    fn a_command_card_wakes_her_on_a_task_she_has_seen() {
+        let outside =
+            "Waiting on: App Review\nNeeds: the build approved\nRecheck: 2026-12-21T23:17:31Z";
+        for (state, note) in [
+            (TaskState::Review, "Built and pushed."),
+            (TaskState::Blocked, outside),
+        ] {
+            let (store, queen, worker, session) = after_her_look(100);
+            store.set_queen_grants(true, 10).unwrap();
+            let task = typed_handoff(&store, session, state, note);
+            assert!(!store.observe_queen_automation(103).unwrap(), "{state}");
+
+            for at in [110, 120] {
+                let card = file_card(&store, task, worker);
+                assert!(
+                    store.observe_queen_automation(at).unwrap(),
+                    "a card filed at {at} on {state} work"
+                );
+                let woke_for = look(&store, at + 1);
+                assert!(
+                    woke_for
+                        .iter()
+                        .any(|entry| entry == &format!("card:{card}")),
+                    "{woke_for:?}"
+                );
+                assert!(
+                    !store.observe_queen_automation(at + 2).unwrap(),
+                    "she has seen it"
+                );
+                store
+                    .grant_command_as_queen(queen, card, "Reviewed the release and its checks.")
+                    .unwrap();
+                assert!(
+                    !store.observe_queen_automation(at + 4).unwrap(),
+                    "her own grant is not news to her"
+                );
+            }
+        }
+    }
+
+    /// One card linked to two tasks is one thing to grant. With an entry for
+    /// each task, what she had seen kept only one of them, and the other woke
+    /// her again after every run until the card was settled.
+    #[test]
+    fn a_card_on_two_tasks_wakes_her_once() {
+        let (store, _, worker, session) = after_her_look(100);
+        store.set_queen_grants(true, 10).unwrap();
+        let [first, second] = [(); 2]
+            .map(|()| typed_handoff(&store, session, TaskState::Review, "Built and pushed."));
+        assert!(!store.observe_queen_automation(103).unwrap());
+        let card = file_card(&store, first, worker);
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO task_decision_links(task_id, decision_id, reason, actor_kind, created_at)
+                 VALUES (?1, ?2, 'Ships both', 'operator', 104)",
+                [second.to_string(), card.to_string()],
+            )
+            .unwrap();
+
+        assert!(store.observe_queen_automation(105).unwrap());
+        assert_eq!(look(&store, 106), [format!("card:{card}")]);
+        assert!(!store.observe_queen_automation(107).unwrap());
+    }
+
+    /// Her own move is not news to her (ADR 0328): a draft she makes Ready for
+    /// a worker that is asleep comes back to her list as Ready. Somebody
+    /// else's word on it is, and so is a worker that goes to sleep after it,
+    /// also on work whose handoff was typed to her before she sent it back.
+    #[test]
+    fn her_own_move_does_not_wake_her() {
+        for (handed_over, asleep_at_her_move, worker_writes, wakes) in [
+            (false, true, false, false),
+            (false, true, true, true),
+            (false, false, false, true),
+            (true, false, false, true),
+        ] {
+            let (store, queen, worker, session) = after_her_look(100);
+            let task = if handed_over {
+                typed_handoff(&store, session, TaskState::Review, "Built and pushed.")
+            } else {
+                let task = store.create_task("Route me", "/workspace").unwrap().id;
+                assert!(store.observe_queen_automation(101).unwrap());
+                look(&store, 102);
+                task
+            };
+            if asleep_at_her_move {
+                put_to_sleep(&store, session);
+            }
+            store
+                .transition_task_with_note_as(
+                    task,
+                    TaskState::Ready,
+                    "Clear scope.",
+                    &TaskActivityActor::worker(queen),
+                )
+                .unwrap();
+            if !handed_over {
+                store
+                    .assign_task_to_worker_as(task, worker, &TaskActivityActor::system())
+                    .unwrap();
+            }
+            store
+                .queen_has_seen_her_move(task, TaskState::Ready, 103)
+                .unwrap();
+            if !asleep_at_her_move {
+                assert!(
+                    !store.observe_queen_automation(104).unwrap(),
+                    "the premise: its worker is awake to take it"
+                );
+                put_to_sleep(&store, session);
+            }
+            if worker_writes {
+                correct(&store, task, worker);
+            }
+            let board = actionable_fingerprint(&store.connection().unwrap(), 105)
+                .unwrap()
+                .0;
+            assert!(
+                board.contains(&format!("{task}:ready:")),
+                "the premise: it is on her list"
+            );
+            assert_eq!(
+                store.observe_queen_automation(105).unwrap(),
+                wakes,
+                "handed over: {handed_over}, asleep at her move: {asleep_at_her_move}, its worker wrote: {worker_writes}"
+            );
+        }
+    }
+
     /// What she has seen keeps one version of each entry, the newest first,
     /// and is bounded (ADR 0320). Within the caps, a count above the one she
     /// saw is work coming back; past them, it is all that shows new work.
@@ -2755,6 +3358,10 @@ mod tests {
         assert!(!holds_something_new("2|a|b", "1|a|b|c"));
         assert!(holds_something_new("300|a|b", "299|a|b"));
         assert!(holds_something_new("1|d", "1|a|b|c"));
+        assert!(
+            holds_something_new("2|a|card:c1", "1|a|card:c1"),
+            "a card does not stand in for work the list was cut before"
+        );
     }
 
     /// A draft filed and routed within two seconds woke her 24 seconds later,
