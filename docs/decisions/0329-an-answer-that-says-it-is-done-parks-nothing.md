@@ -1,6 +1,6 @@
 # ADR 0329: An answer that says it is done parks nothing
 
-Status: Accepted, 2026-12-19. Amends ADR 0106.
+Status: Accepted, 2026-12-19. Amends ADR 0106, and the wording of ADR 0196.
 
 When the operator presses an option marked as theirs to carry out, the task
 parks as theirs (ADR 0106). It no longer does when the option says the thing is
@@ -56,9 +56,10 @@ So on a card somebody else filed, a Ready or Active task goes the way Done sends
 it, in the same press: Blocked, then Ready with the answer and the operator's
 note in its brief, and started again if its worker is free.
 
-The brief and the history say the operator did it. They used to say "answered
-instead of doing it", which is for an answer in words (ADR 0196) and contradicts
-"I ran the command".
+The brief and the return note now only quote an answer. They used to add that it
+came "instead of doing it" (ADR 0196), which contradicts "I ran the command".
+They do not say "the operator did it" either: the rule is for a button somebody
+worded, and it misread 3 of the 146 answers the operator had typed.
 
 Nothing moves otherwise:
 - on the worker's own card, because the answer is typed to that worker;
@@ -92,7 +93,6 @@ Nothing moves otherwise:
   first brings the task back Ready with nothing under Parked, the second parks.
 - `an_answer_that_says_it_is_done_reaches_the_worker_in_its_brief` and
   `an_answer_that_says_it_is_done_takes_the_longest_note` hold the answer and
-  the note, and `a_brief_quotes_the_operators_answer_to_what_it_waited_on` the
-  words they arrive in.
+  the note.
 - `an_answer_that_says_it_is_done_leaves_work_that_needs_no_telling` holds the
   worker's own card, Review and Awaiting release.

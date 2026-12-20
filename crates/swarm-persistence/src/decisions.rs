@@ -1452,7 +1452,9 @@ impl TaskStore {
         transaction.commit()?;
         drop(connection);
         if handed_back {
-            self.resume_cleared_waits(crate::decision_images::now())?;
+            // The answer is recorded, so this never fails it. The coordination
+            // pass brings back what this cannot, and says why.
+            let _ = self.resume_cleared_waits(crate::decision_images::now());
         }
         self.get_decision_request(id)
     }
@@ -5185,9 +5187,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             back,
-            "Came back by itself: the operator did what \"Choose the rollout window\" asked, and \
-             said: \"I ran the command\nTheir note: It printed two warnings.\". Go on from their \
-             answer."
+            "Came back by itself: the operator answered \"Choose the rollout window\": \"I ran \
+             the command\nTheir note: It printed two warnings.\". Go on from their answer."
         );
     }
 

@@ -128,14 +128,20 @@ const I_DID: [&str; 16] = [
 
 /// What "I" has done that leaves the thing itself undone: "I decided to run it
 /// myself".
-const ONLY_MEANT: [&str; 6] = [
-    "decided", "planned", "wanted", "needed", "agreed", "started",
+const ONLY_MEANT: [&str; 7] = [
+    "decided",
+    "planned",
+    "wanted",
+    "needed",
+    "agreed",
+    "started",
+    "scheduled",
 ];
 
 /// Words that leave something still to come, whatever was done before them.
-const STILL_TO_COME: [&str; 13] = [
-    "will", "i'll", "going", "waiting", "when", "once", "later", "yet", "until", "still", "soon",
-    "tonight", "tomorrow",
+const STILL_TO_COME: [&str; 15] = [
+    "need", "except", "will", "i'll", "going", "waiting", "when", "once", "later", "yet", "until",
+    "still", "soon", "tonight", "tomorrow",
 ];
 
 /// Whether the button an operator pressed says they have already done the
@@ -148,14 +154,11 @@ const STILL_TO_COME: [&str; 13] = [
 /// counts only when it starts by saying so, and not when any of it is still
 /// to come.
 ///
-/// A note may follow the label on lines of its own. It is the operator's own
-/// prose, and is not read.
+/// For a button somebody worded, never for what the operator typed: "I signed
+/// in and there is nothing there, what do you want me to check?"
 #[must_use]
-pub fn answer_says_done(answer: &str) -> bool {
-    let words = answer
-        .lines()
-        .next()
-        .unwrap_or_default()
+pub fn answer_says_done(action: &str) -> bool {
+    let words = action
         .split(|character: char| !character.is_alphanumeric() && !matches!(character, '\'' | '’'))
         .filter(|word| !word.is_empty())
         .map(|word| word.replace('’', "'").to_lowercase())
@@ -171,7 +174,9 @@ pub fn answer_says_done(answer: &str) -> bool {
     match words {
         ["i" | "i've", said @ ..] => i_did(said),
         // "Both released", "All three worked".
-        ["both" | "all", said @ ..] => said.iter().take(2).any(|word| HAPPENED.contains(word)),
+        ["both" | "all", said @ ..] => {
+            said.first() != Some(&"not") && said.iter().take(2).any(|word| HAPPENED.contains(word))
+        }
         ["nothing" | "none" | "nobody" | "neither", ..] | [] => false,
         // "Chrome is connected and signed in".
         [_, "is" | "are", word, ..] | [word, ..] => HAPPENED.contains(word),
@@ -261,7 +266,6 @@ mod tests {
             "All three worked",
             "Chrome is connected and signed in",
             "Already ran it: worker does the rest",
-            "I ran the command\nTheir note: the other half will follow tomorrow",
         ] {
             assert!(answer_says_done(done), "{done}");
         }
@@ -292,6 +296,10 @@ mod tests {
             "Done when the editor signs",
             "Nothing is done",
             "Neither is done",
+            "Both not done",
+            "Done, except the key",
+            "I opened it, need to finish the rest",
+            "I scheduled it for Monday",
             "I did half of it",
             "Already handling it off-board",
             "Allow them",

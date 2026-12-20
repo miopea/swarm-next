@@ -2,6 +2,8 @@
 
 Status: Accepted from the operator interview of 2026-09-20, recorded in
 `docs/specs/operator-owed-work-parks-itself.md`.
+Amended by: ADR 0329. An answer that says the thing is already done parks
+nothing.
 
 When a decision resolves with an action the operator marked as theirs to carry
 out, the linked task PARKS instead of reverting to its worker.

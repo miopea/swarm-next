@@ -2464,33 +2464,29 @@ fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
     )
 }
 
-/// The operator answered what this task last waited for in their own words,
-/// instead of doing it (ADR 0196) or for somebody who never answered
-/// (ADR 0221). Their answer is how the work goes on, so it is stated with the
-/// work, as the instruction is. A long one is pointed to rather than shown: a
-/// brief is typed into a terminal.
+/// The operator answered what this task last waited on them for (ADR 0196), or
+/// for somebody who never answered (ADR 0221). Their answer is how the work goes
+/// on, so it is stated with the work, as the instruction is. A long one is
+/// pointed to rather than shown: a brief is typed into a terminal.
 ///
-/// An answer that says the operator did it is not said to be one instead of
-/// doing it (ADR 0329).
+/// It is only quoted. It may say that they did it, "I ran the command", or that
+/// they did not (ADR 0329).
 fn operator_answer_line(told: &swarm_persistence::OperatorAnswer) -> String {
-    let said = match told.party.as_deref() {
-        Some(party) => format!(
-            "answered for {}, who this task last waited on, in their own words",
-            terminal_safe_text(party)
-        ),
-        None if swarm_domain::answer_says_done(&told.answer) => {
-            "has done what this task last waited on them for, and said so".into()
-        }
-        None => "answered what this task last waited on them for in their own words, instead of \
-                 doing it"
-            .into(),
-    };
+    let what = told.party.as_deref().map_or_else(
+        || "what this task last waited on them for".into(),
+        |party| {
+            format!(
+                "for {}, who this task last waited on, in their own words",
+                terminal_safe_text(party)
+            )
+        },
+    );
     if told.answer.chars().count() <= swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
         let answer = terminal_safe_text(&told.answer);
-        format!(" The operator {said}: \"{answer}\".")
+        format!(" The operator answered {what}: \"{answer}\".")
     } else {
         format!(
-            " The operator {said}, at more length than a brief carries: read it in \
+            " The operator answered {what}, at more length than a brief carries: read it in \
              swarm_read_task_history before going on."
         )
     }

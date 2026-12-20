@@ -13757,8 +13757,8 @@ mod tests {
         ));
         assert!(
             short.contains(
-                "in their own words, instead of doing it: \"Drive a browser [31m yourself. Then \
-                 read the three values.\""
+                "The operator answered what this task last waited on them for: \"Drive a browser \
+                 [31m yourself. Then read the three values.\"."
             ),
             "{short}"
         );
@@ -13767,17 +13767,6 @@ mod tests {
             "{short}"
         );
         assert!(short.ends_with('\r'), "one line, sent with one Enter");
-        // An answer that says they did it is told as done (ADR 0329).
-        let done = render(&dispatch(
-            "I ran the command\nTheir note: it will need a retry.",
-        ));
-        assert!(
-            done.contains(
-                "The operator has done what this task last waited on them for, and said so: \"I ran \
-                 the command Their note: it will need a retry.\"."
-            ) && !done.contains("instead of doing it"),
-            "{done}"
-        );
         // Answered for somebody who never did (ADR 0221).
         let mut for_them = dispatch("Use the old account.");
         for_them.operator_wait_answer.as_mut().unwrap().party = Some("the bank".into());
