@@ -3,6 +3,9 @@
 //! An answer ends the wait on its question. The work goes back to the queue,
 //! because that is what the operator chose on every card that ever asked: 79
 //! answers of 79. The one exception is an answer that itself says to wait.
+//!
+//! An answer that takes the step on themselves parks the work as theirs
+//! (ADR 0106), unless it says the step is already done (ADR 0329).
 
 /// Words that tell somebody to wait, each on its own.
 const WAIT_WORDS: [&str; 16] = [
@@ -88,6 +91,85 @@ fn clause_says_to_wait(clause: &str) -> bool {
         })
 }
 
+/// What a button says when the thing has happened, with nobody named.
+///
+/// Words that as often describe a thing are left out: "Published apps only",
+/// "Saved draft first".
+const HAPPENED: [&str; 19] = [
+    "done",
+    "finished",
+    "signed",
+    "submitted",
+    "connected",
+    "reconnected",
+    "checked",
+    "looked",
+    "tried",
+    "installed",
+    "uploaded",
+    "exported",
+    "pasted",
+    "supplied",
+    "sent",
+    "ran",
+    "turned",
+    "released",
+    "worked",
+];
+
+/// What "I" has done where the verb does not end in "-ed".
+///
+/// "Read", "put" and "cut" are left out: "I read it" may be now.
+const I_DID: [&str; 17] = [
+    "did", "done", "ran", "set", "reset", "sent", "made", "told", "gave", "got", "took", "found",
+    "wrote", "built", "bought", "brought", "paid",
+];
+
+/// Words that leave something still to come, whatever was done before them.
+const STILL_TO_COME: [&str; 9] = [
+    "will", "i'll", "later", "yet", "until", "still", "soon", "tonight", "tomorrow",
+];
+
+/// Whether the button an operator pressed says they have already done the
+/// thing: "Done: I signed in", "I ran the command", "Both released".
+///
+/// ⚠️ THE TWO MISTAKES COST DIFFERENT THINGS. Missed, the operator is asked to
+/// press Done on what they just said they did, as before. Read as done when
+/// it was not, the work goes back to a worker that cannot do it and the
+/// operator's step shows nowhere, which is what ADR 0106 ended. So an answer
+/// counts only when it starts by saying so, and not when any of it is still
+/// to come.
+#[must_use]
+pub fn answer_says_done(action: &str) -> bool {
+    let words = action
+        .split(|character: char| !character.is_alphanumeric() && !matches!(character, '\'' | '’'))
+        .filter(|word| !word.is_empty())
+        .map(|word| word.replace('’', "'").to_lowercase())
+        .collect::<Vec<_>>();
+    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    if words.iter().any(|word| STILL_TO_COME.contains(word)) {
+        return false;
+    }
+    match words.as_slice() {
+        ["i" | "i've", said @ ..] => i_did(said),
+        // "Both released", "All three worked".
+        ["both" | "all", said @ ..] => said.iter().take(2).any(|word| HAPPENED.contains(word)),
+        // "Chrome is connected and signed in".
+        [_, "is" | "are", word, ..] | [word, ..] => HAPPENED.contains(word),
+        [] => false,
+    }
+}
+
+/// Whether what follows "I" is something already done: "ran it", "have just
+/// signed in". "Need more time" and "did not run it" are not.
+fn i_did(said: &[&str]) -> bool {
+    match said {
+        ["have" | "just" | "already" | "now" | "re", rest @ ..] => i_did(rest),
+        [_, "not", ..] | [] => false,
+        [word, ..] => (word.ends_with("ed") && !word.ends_with("eed")) || I_DID.contains(word),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +216,60 @@ mod tests {
             "",
         ] {
             assert!(!answer_says_to_wait(answer, ""), "{answer}");
+        }
+    }
+
+    /// ADR 0329: labels as cards really worded them. Each says the operator has
+    /// done the thing, so nothing is left for them.
+    #[test]
+    fn an_answer_that_says_it_is_done_is_read_as_done() {
+        for done in [
+            "Done",
+            "Done: I signed in and checked",
+            "I ran the command: the environment has DATABASE_URL",
+            "I re-ran the merge myself",
+            "I've just submitted what was missing",
+            "I’ve exported it",
+            "I have signed in",
+            "I set it to 0",
+            "I tried it and it failed",
+            "I checked it myself: it is NOT there",
+            "Signed in, go ahead",
+            "Submitted, here's the ID",
+            "Reconnected",
+            "Installed, but it never asked about notifications",
+            "Both released",
+            "All three worked",
+            "Chrome is connected and signed in",
+        ] {
+            assert!(answer_says_done(done), "{done}");
+        }
+    }
+
+    /// What still leaves the operator something, or only might, is not done.
+    #[test]
+    fn an_answer_that_leaves_something_to_do_is_not_read_as_done() {
+        for open in [
+            "I will run it tonight",
+            "I'll reload now",
+            "I’ll press Test in the portal",
+            "An editor will do it",
+            "Open its logs",
+            "Reload when quiet",
+            "Release now; I will run the sign-in checks right after",
+            "I've sent it, or will myself",
+            "Done: limit set at $500/month; key later",
+            "Not done yet",
+            "I did not run it",
+            "I have not signed in",
+            "I need more time",
+            "I check the device list myself",
+            "I read the settings and reply",
+            "Allow them",
+            "Published apps only",
+            "",
+        ] {
+            assert!(!answer_says_done(open), "{open}");
         }
     }
 }

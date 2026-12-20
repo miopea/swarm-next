@@ -1418,7 +1418,8 @@ impl TaskStore {
         }
         // ⚠️ THE PARK, AND IT FIRES ONLY ON THE OPERATOR'S OWN CHOICE. Same
         // shape as the grant above and for the same reason: an EQUALITY check
-        // against a label the operator pressed, never a reading of prose. The
+        // against a label the operator pressed. Its wording is read only to
+        // leave the park out when it says the step is done (ADR 0329). The
         // requesting worker marked which options mean "I will do this myself",
         // but marking alone parks nothing -- so a worker cannot park its own
         // task and cannot silence its own stale-work attention.
@@ -2433,7 +2434,9 @@ fn park_when_operator_owes_the_action(
     };
     let marked: Vec<String> = serde_json::from_str(&marked)
         .map_err(|error| TaskStoreError::IntegrityFailure(error.to_string()))?;
-    if !marked.iter().any(|candidate| candidate == action) {
+    // "I ran the command" leaves them nothing, whatever the card's author
+    // marked, so the work goes back to its worker at once (ADR 0329).
+    if swarm_domain::answer_says_done(action) || !marked.iter().any(|label| label == action) {
         return Ok(());
     }
     // Finished work has nothing left to owe, and blocked work is already
@@ -4991,6 +4994,55 @@ mod tests {
             Some(worker),
             "parked work is resting, not reassigned"
         );
+    }
+
+    /// ADR 0329: pressing "I ran the command" used to park the task as theirs
+    /// and ask them for it again. It goes back to its worker at once. The
+    /// other option on the same card leaves them the step, and still parks.
+    #[test]
+    fn an_answer_that_says_it_is_already_done_parks_nothing() {
+        for (pressed, owed) in [
+            ("I ran the command: the environment has it", false),
+            ("Done", false),
+            ("I will run it tonight", true),
+            ("An editor will do it", true),
+        ] {
+            let store = TaskStore::in_memory().unwrap();
+            let queen = store.ensure_queen("/workspace").unwrap();
+            let (worker, task_id) = parked_fixture(&store);
+            let actions = vec![pressed.to_owned(), "Leave it".to_owned()];
+            let mine = vec![pressed.to_owned()];
+            let created = store
+                .create_decision_request(&NewDecisionRequest {
+                    task_id: Some(task_id),
+                    operator_actions: &mine,
+                    ..request(queen.id, &actions)
+                })
+                .unwrap();
+            store
+                .resolve_decision_request(created.id, pressed, "", "control_room")
+                .unwrap();
+
+            let task = store.get_task(task_id).unwrap();
+            assert_eq!(
+                (
+                    task.state,
+                    task.park,
+                    store.operator_waits(0).unwrap().len()
+                ),
+                if owed {
+                    (
+                        swarm_domain::TaskState::Blocked,
+                        Some(swarm_domain::TaskPark::OperatorDeferral),
+                        1,
+                    )
+                } else {
+                    (swarm_domain::TaskState::Active, None, 0)
+                },
+                "{pressed}"
+            );
+            assert_eq!(task.assigned_worker_id, Some(worker), "{pressed}");
+        }
     }
 
     /// ⚠️ THE PARK MUST BE READABLE BY THE REVIEW IT RESTS IN, and it was not.
