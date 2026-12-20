@@ -2684,25 +2684,74 @@ impl AppState {
     }
 
     async fn run_deterministic_coordinator(&self, store: &TaskStore) {
-        self.close_reviewed_work_that_shipped(store);
-        self.observe_overdue_decisions(store);
-        self.observe_exited_worker_owned_work(store);
-        self.observe_assigned_ready_work_not_started(store).await;
-        self.observe_reviewed_work_without_evidence(store);
-        self.observe_evidenced_work_not_closed(store);
-        self.observe_unattended_blocks(store);
-        self.observe_merged_work_waiting(store);
-        self.observe_due_work(store);
-        self.observe_workers_that_cannot_start(store);
-        self.observe_workers_owed_a_delivery(store).await;
-        self.observe_stale_owned_work(store).await;
+        // Each step is timed under its own name, so a slow pass says which
+        // step made it slow (`/api/v1/runtime/coordination-passes`).
+        macro_rules! timed {
+            ($step:literal, $run:expr) => {{
+                let started = std::time::Instant::now();
+                $run;
+                self.coordination_passes
+                    .record_step($step, started.elapsed());
+            }};
+        }
+        timed!(
+            "close_reviewed_work_that_shipped",
+            self.close_reviewed_work_that_shipped(store)
+        );
+        timed!(
+            "observe_overdue_decisions",
+            self.observe_overdue_decisions(store)
+        );
+        timed!(
+            "observe_exited_worker_owned_work",
+            self.observe_exited_worker_owned_work(store)
+        );
+        timed!(
+            "observe_assigned_ready_work_not_started",
+            self.observe_assigned_ready_work_not_started(store).await
+        );
+        timed!(
+            "observe_reviewed_work_without_evidence",
+            self.observe_reviewed_work_without_evidence(store)
+        );
+        timed!(
+            "observe_evidenced_work_not_closed",
+            self.observe_evidenced_work_not_closed(store)
+        );
+        timed!(
+            "observe_unattended_blocks",
+            self.observe_unattended_blocks(store)
+        );
+        timed!(
+            "observe_merged_work_waiting",
+            self.observe_merged_work_waiting(store)
+        );
+        timed!("observe_due_work", self.observe_due_work(store));
+        timed!(
+            "observe_workers_that_cannot_start",
+            self.observe_workers_that_cannot_start(store)
+        );
+        timed!(
+            "observe_workers_owed_a_delivery",
+            self.observe_workers_owed_a_delivery(store).await
+        );
+        timed!(
+            "observe_stale_owned_work",
+            self.observe_stale_owned_work(store).await
+        );
         // After the alarms, so a worker they already raise is read as it
         // stands now (ADR 0308).
-        self.nudge_resting_holders(store).await;
+        timed!(
+            "nudge_resting_holders",
+            self.nudge_resting_holders(store).await
+        );
         let admission = runtime::coordinator_start_admission(self).await;
         self.coordinator_start_admission
             .store(admission.code(), Ordering::Relaxed);
-        self.run_deterministic_worker_wakes(store, admission).await;
+        timed!(
+            "run_deterministic_worker_wakes",
+            self.run_deterministic_worker_wakes(store, admission).await
+        );
     }
 
     /// Closes reviewed work that recorded where it is running.
