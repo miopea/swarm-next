@@ -161,10 +161,9 @@ pub fn answer_says_done(action: &str) -> bool {
         ["i" | "i've", said @ ..] => i_did(said),
         // "Both released", "All three worked".
         ["both" | "all", said @ ..] => said.iter().take(2).any(|word| HAPPENED.contains(word)),
-        ["nothing" | "none", ..] => false,
+        ["nothing" | "none", ..] | [] => false,
         // "Chrome is connected and signed in".
         [_, "is" | "are", word, ..] | [word, ..] => HAPPENED.contains(word),
-        [] => false,
     }
 }
 
