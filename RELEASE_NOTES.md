@@ -63,6 +63,14 @@ else the release carries.
 
 ### Fixes
 
+- A worker no longer sits idle behind a task it set aside and did not go
+  back to. When a worker set its top task aside, for example to wait its turn
+  for a pull request, and rested without starting it again, Swarm handed it
+  none of its repository's shared work, because that task still came first:
+  over an hour, twice in one morning, while shared work waited. Now a task
+  left unstarted 30 minutes after its brief reached the worker stops keeping
+  shared work away, as it already stopped holding up the worker's own
+  queue. The task stays with that worker.
 - A worker is no longer told to release work that another worker is already
   releasing. When a spare worker held a granted card to release its merged
   work, Swarm still reminded the main worker, twice, that nothing held the
