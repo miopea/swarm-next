@@ -5,7 +5,7 @@
 //! answers of 79. The one exception is an answer that itself says to wait.
 //!
 //! An answer that takes the step on themselves parks the work as theirs
-//! (ADR 0106), unless it says the step is already done (ADR 0329).
+//! (ADR 0106). One that says the step is already done does not (ADR 0329).
 
 /// Words that tell somebody to wait, each on its own.
 const WAIT_WORDS: [&str; 16] = [
@@ -93,8 +93,8 @@ fn clause_says_to_wait(clause: &str) -> bool {
 
 /// What a button says when the thing has happened, with nobody named.
 ///
-/// Words that as often describe a thing are left out: "Published apps only",
-/// "Saved draft first".
+/// Words that no real label used this way, and that often describe a thing,
+/// are left out: "Published apps only", "Saved draft first".
 const HAPPENED: [&str; 19] = [
     "done",
     "finished",
@@ -125,9 +125,16 @@ const I_DID: [&str; 17] = [
     "wrote", "built", "bought", "brought", "paid",
 ];
 
+/// What "I" has done that leaves the thing itself undone: "I decided to run it
+/// myself".
+const ONLY_MEANT: [&str; 6] = [
+    "decided", "planned", "wanted", "needed", "agreed", "started",
+];
+
 /// Words that leave something still to come, whatever was done before them.
-const STILL_TO_COME: [&str; 9] = [
-    "will", "i'll", "later", "yet", "until", "still", "soon", "tonight", "tomorrow",
+const STILL_TO_COME: [&str; 13] = [
+    "will", "i'll", "going", "waiting", "when", "once", "later", "yet", "until", "still", "soon",
+    "tonight", "tomorrow",
 ];
 
 /// Whether the button an operator pressed says they have already done the
@@ -154,6 +161,7 @@ pub fn answer_says_done(action: &str) -> bool {
         ["i" | "i've", said @ ..] => i_did(said),
         // "Both released", "All three worked".
         ["both" | "all", said @ ..] => said.iter().take(2).any(|word| HAPPENED.contains(word)),
+        ["nothing" | "none", ..] => false,
         // "Chrome is connected and signed in".
         [_, "is" | "are", word, ..] | [word, ..] => HAPPENED.contains(word),
         [] => false,
@@ -166,6 +174,7 @@ fn i_did(said: &[&str]) -> bool {
     match said {
         ["have" | "just" | "already" | "now" | "re", rest @ ..] => i_did(rest),
         [_, "not", ..] | [] => false,
+        [word, ..] if ONLY_MEANT.contains(word) => false,
         [word, ..] => (word.ends_with("ed") && !word.ends_with("eed")) || I_DID.contains(word),
     }
 }
@@ -265,6 +274,11 @@ mod tests {
             "I need more time",
             "I check the device list myself",
             "I read the settings and reply",
+            "I decided to run it myself",
+            "I ran step 1, I'm going to run step 2",
+            "I sent it to the editor; waiting on them",
+            "Done when the editor signs",
+            "Nothing is done",
             "Allow them",
             "Published apps only",
             "",
