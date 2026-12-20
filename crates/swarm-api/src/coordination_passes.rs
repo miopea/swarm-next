@@ -81,6 +81,19 @@ pub struct PassSummary {
     /// retained records are not counted, whatever the window says.
     pub oldest_at: Option<i64>,
     pub kinds: Vec<PassKindSummary>,
+    /// The deterministic coordinator's steps since this API started, the one
+    /// that has taken longest first. Not cut to the window: a step is named
+    /// here to be found, and a slow one is slow on every pass.
+    pub steps: Vec<PassStepSummary>,
+}
+
+/// How long one step of the deterministic coordinator has taken.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PassStepSummary {
+    pub step: &'static str,
+    pub runs: u64,
+    pub total_ms: u64,
+    pub max_ms: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,6 +115,8 @@ pub struct CoordinationPasses {
     started: AtomicU64,
     completed_through: AtomicU64,
     records: Mutex<VecDeque<PassRecord>>,
+    /// One entry for each step the coordinator names, so it cannot grow.
+    steps: Mutex<Vec<PassStepSummary>>,
     held: Mutex<HashMap<String, String>>,
 }
 
@@ -137,6 +152,24 @@ impl CoordinationPasses {
             millis: u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX),
             coalesced: false,
         });
+    }
+
+    /// One step of the deterministic coordinator, timed as it ran.
+    pub(crate) fn record_step(&self, step: &'static str, elapsed: Duration) {
+        let millis = u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX);
+        let mut steps = self.steps.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = steps.iter_mut().find(|known| known.step == step) {
+            known.runs += 1;
+            known.total_ms += u64::from(millis);
+            known.max_ms = known.max_ms.max(millis);
+        } else {
+            steps.push(PassStepSummary {
+                step,
+                runs: 1,
+                total_ms: u64::from(millis),
+                max_ms: millis,
+            });
+        }
     }
 
     pub(crate) fn record_coalesced(&self, kind: PassKind, now: i64) {
@@ -192,7 +225,18 @@ impl CoordinationPasses {
             capacity: MAX_PASS_RECORDS,
             oldest_at: recent.iter().map(|record| record.ended_at).min(),
             kinds,
+            steps: self.step_summary(),
         }
+    }
+
+    fn step_summary(&self) -> Vec<PassStepSummary> {
+        let mut steps = self
+            .steps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        steps.sort_by_key(|step| std::cmp::Reverse(step.total_ms));
+        steps
     }
 
     /// Whether to log this hold: true when `subject` starts being held, and
@@ -333,6 +377,34 @@ mod tests {
     /// ADR 0204: a pass asked for after a change stands down only when a pass
     /// that began after it asked has finished, never for one already running
     /// when it asked, and never for one that stopped early.
+    /// A slow pass names its slow step: each step adds up under its own name,
+    /// and the one that has taken longest is read first.
+    #[test]
+    fn each_step_adds_up_under_its_own_name_and_the_slowest_reads_first() {
+        let passes = CoordinationPasses::default();
+        passes.record_step("observe_due_work", Duration::from_millis(40));
+        passes.record_step("nudge_resting_holders", Duration::from_millis(900));
+        passes.record_step("nudge_resting_holders", Duration::from_millis(1_300));
+        passes.record_step("observe_due_work", Duration::from_millis(10));
+        assert_eq!(
+            passes.summary(0).steps,
+            vec![
+                PassStepSummary {
+                    step: "nudge_resting_holders",
+                    runs: 2,
+                    total_ms: 2_200,
+                    max_ms: 1_300,
+                },
+                PassStepSummary {
+                    step: "observe_due_work",
+                    runs: 2,
+                    total_ms: 50,
+                    max_ms: 40,
+                },
+            ]
+        );
+    }
+
     #[test]
     fn only_a_later_finished_pass_covers_a_change() {
         let passes = CoordinationPasses::default();
