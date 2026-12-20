@@ -109,6 +109,11 @@ else the release carries.
   what you said, and lets it through if it still holds. An answer you give for
   somebody who never replied now reaches the worker the same way, and no
   answer is repeated once its worker has heard it.
+- Pressing "I ran the command" no longer asks you for the same thing again.
+  Swarm took any option marked as yours to do as still owed, parked the task
+  and showed it to you a second time, even when the button said you had done
+  it. Now such an answer sends the work straight back to its worker. "I will
+  run it tonight" still keeps it with you.
 - In developer mode, a reload is no longer spoiled by a worker editing the
   checkout while it builds. With nothing unsaved when you press Reload, it
   builds the commit the checkout was on, from a copy. Edits after that do not

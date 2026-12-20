@@ -976,22 +976,20 @@ impl SettledDecisions {
 /// What the operator did about a wait on them, for the note that brings its
 /// task back.
 ///
-/// Done says the operator did it; an answer says what they said instead, and
-/// the worker goes on from that (ADR 0196). A long answer is pointed to: the
+/// Done says the operator did it. An answer is only quoted, since it may say
+/// that they did it or that they did not (ADR 0329), and the worker goes on
+/// from it (ADR 0196). A long answer is pointed to: the
 /// note is bounded, and the history line the operator's answer wrote keeps it
 /// whole.
 fn operator_move(needs: &str, answer: Option<&str>) -> String {
     match answer {
         None => format!("the operator pressed Done on \"{needs}\""),
         Some(answer) if answer.chars().count() <= crate::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS => {
-            format!(
-                "instead of pressing Done on \"{needs}\", the operator answered in their own \
-                 words: \"{answer}\""
-            )
+            format!("the operator answered \"{needs}\": \"{answer}\"")
         }
         Some(_) => format!(
-            "instead of pressing Done on \"{needs}\", the operator answered in their own \
-             words, at length: their answer is the history line just before this one"
+            "the operator answered \"{needs}\" at length: their answer is the history line just \
+             before this one"
         ),
     }
 }
@@ -2709,9 +2707,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             back,
-            "Came back by itself: instead of pressing Done on \"Connect the browser extension and \
-             sign in to the payments dashboard\", the operator answered in their own words: \
-             \"Drive a browser yourself.\". Go on from their answer."
+            "Came back by itself: the operator answered \"Connect the browser extension and sign \
+             in to the payments dashboard\": \"Drive a browser yourself.\". Go on from their answer."
         );
         drop(connection);
         assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);

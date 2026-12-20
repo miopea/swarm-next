@@ -13757,8 +13757,8 @@ mod tests {
         ));
         assert!(
             short.contains(
-                "in their own words, instead of doing it: \"Drive a browser [31m yourself. Then \
-                 read the three values.\""
+                "The operator answered what this task last waited on them for: \"Drive a browser \
+                 [31m yourself. Then read the three values.\"."
             ),
             "{short}"
         );

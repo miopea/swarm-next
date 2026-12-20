@@ -1387,12 +1387,7 @@ impl TaskStore {
             images,
             crate::decision_images::now(),
         )?;
-        let how = if action == OPERATOR_DISMISS_ACTION {
-            "dismissed it".to_owned()
-        } else {
-            format!("chose \"{action}\"")
-        };
-        clear_waits_in_its_place(&transaction, id, &how, note)?;
+        clear_waits_in_its_place(&transaction, id, &what_they_did(action), note)?;
         // The grant, and the whole safety of it is that this is an EQUALITY
         // check rather than a reading of the operator's prose. It fires only
         // when they pressed the button naming the exact command, so what they
@@ -1418,7 +1413,9 @@ impl TaskStore {
         }
         // ⚠️ THE PARK, AND IT FIRES ONLY ON THE OPERATOR'S OWN CHOICE. Same
         // shape as the grant above and for the same reason: an EQUALITY check
-        // against a label the operator pressed, never a reading of prose. The
+        // against a label the operator pressed. Its wording is read only to
+        // tell "I ran it", which is the park and its Done in one press
+        // (ADR 0329). The
         // requesting worker marked which options mean "I will do this myself",
         // but marking alone parks nothing -- so a worker cannot park its own
         // task and cannot silence its own stale-work attention.
@@ -1431,7 +1428,7 @@ impl TaskStore {
         // API-unreachable, and six hours later it was still Active and firing
         // stale_owned_work_attention -- one of the two live recovery
         // obligations forcing EVERY Queen run to Incomplete.
-        park_when_operator_owes_the_action(&transaction, id, action)?;
+        let handed_back = park_or_hand_back(&transaction, id, action, note)?;
         // ADR 0247: the same equality check, on the order card's own button.
         crate::operator_orders::record_when_pressed(
             &transaction,
@@ -1454,6 +1451,11 @@ impl TaskStore {
         settle_work_it_stops(&transaction, id, action, note)?;
         transaction.commit()?;
         drop(connection);
+        if handed_back {
+            // The answer is recorded, so this never fails it. The coordination
+            // pass brings back what this cannot, and says why.
+            let _ = self.resume_cleared_waits(crate::decision_images::now());
+        }
         self.get_decision_request(id)
     }
 
@@ -1859,6 +1861,15 @@ fn admit_terminal_choice(
         Ok(())
     } else {
         Err(TaskStoreError::InvalidDecisionResolution)
+    }
+}
+
+/// What the operator did on a card of buttons, to complete "the operator …".
+fn what_they_did(action: &str) -> String {
+    if action == OPERATOR_DISMISS_ACTION {
+        "dismissed it".to_owned()
+    } else {
+        format!("chose \"{action}\"")
     }
 }
 
@@ -2387,6 +2398,22 @@ fn settle_work_it_stops(
     Ok(())
 }
 
+/// What an option marked as the operator's does to the linked task: it waits
+/// for them, or goes back to its worker when they say it is done (ADR 0329).
+/// Returns whether it goes back, which happens once the answer is recorded.
+fn park_or_hand_back(
+    transaction: &rusqlite::Transaction<'_>,
+    id: DecisionRequestId,
+    action: &str,
+    note: &str,
+) -> Result<bool, TaskStoreError> {
+    if swarm_domain::answer_says_done(action) {
+        return hand_back_what_is_done(transaction, id, action, note);
+    }
+    park_when_operator_owes_the_action(transaction, id, action)?;
+    Ok(false)
+}
+
 /// Park the linked task when the operator's chosen action is one they marked as
 /// theirs to perform.
 ///
@@ -2441,39 +2468,19 @@ fn park_when_operator_owes_the_action(
     if matches!(state.as_str(), "" | "completed" | "abandoned" | "blocked") {
         return Ok(());
     }
-    transaction.execute(
-        "UPDATE tasks SET state = 'blocked', blocked_until = NULL, updated_at = unixepoch()
-         WHERE id = ?1",
-        [&task_id],
-    )?;
-    transaction.execute(
-        "INSERT INTO task_activity (task_id, kind, from_state, to_state, note, actor_kind, actor_id)
-         VALUES (?1, 'state_changed', ?2, 'blocked', ?3, 'operator', NULL)",
-        params![
-            &task_id,
-            &state,
-            format!(
-                "Parked by the operator's own answer \"{action}\" on decision {id}, which is an \
-                 action they carry out themselves. Held here, still assigned, until they clear it \
-                 from Parked. Recorded from that resolution, not asserted by a worker."
-            )
-        ],
-    )?;
-    let recorded_sequence = transaction.last_insert_rowid();
     let parsed: TaskId = crate::parse_domain_id(&task_id)?;
     // The park is an operator action the task waits on (ADR 0119), so it is a
     // Needs you item with Done rather than a separate Parked list.
-    crate::task_waits::record_block_wait(
+    let recorded_sequence = block_on_the_operator(
         transaction,
         parsed,
-        recorded_sequence,
-        Some(&swarm_domain::TaskWait {
-            kind: swarm_domain::TaskWaitKind::OperatorAction,
-            needs: park_needs(&title, action),
-            party: None,
-            resume_at: None,
-        }),
-        &swarm_domain::TaskActivityActor::operator(),
+        &state,
+        &format!(
+            "Parked by the operator's own answer \"{action}\" on decision {id}, which is an \
+             action they carry out themselves. Held here, still assigned, until they clear it \
+             from Parked. Recorded from that resolution, not asserted by a worker."
+        ),
+        park_needs(&title, action),
     )?;
     let evidence = crate::queen_review::task_review_evidence(transaction, parsed)?;
     // ⚠️ WRITTEN IN THE TABLE'S OWN TYPE, AND BUILT THROUGH IT. This used to be
@@ -2530,6 +2537,98 @@ fn park_when_operator_owes_the_action(
         ],
     )?;
     Ok(())
+}
+
+/// Blocks `task` on something the operator does, as their own move, and
+/// returns the history line it is blocked by.
+fn block_on_the_operator(
+    transaction: &rusqlite::Transaction<'_>,
+    task: TaskId,
+    from_state: &str,
+    note: &str,
+    needs: String,
+) -> Result<i64, TaskStoreError> {
+    transaction.execute(
+        "UPDATE tasks SET state = 'blocked', blocked_until = NULL, updated_at = unixepoch()
+         WHERE id = ?1",
+        [task.to_string()],
+    )?;
+    transaction.execute(
+        "INSERT INTO task_activity (task_id, kind, from_state, to_state, note, actor_kind, actor_id)
+         VALUES (?1, 'state_changed', ?2, 'blocked', ?3, 'operator', NULL)",
+        params![task.to_string(), from_state, note],
+    )?;
+    let sequence = transaction.last_insert_rowid();
+    crate::task_waits::record_block_wait(
+        transaction,
+        task,
+        sequence,
+        Some(&swarm_domain::TaskWait {
+            kind: swarm_domain::TaskWaitKind::OperatorAction,
+            needs,
+            party: None,
+            resume_at: None,
+        }),
+        &swarm_domain::TaskActivityActor::operator(),
+    )?;
+    Ok(sequence)
+}
+
+/// Sends work straight back to its worker when the answer says the operator
+/// has done the step: the park and its Done in one press (ADR 0329). Returns
+/// whether anything goes back.
+///
+/// The answer is typed only to whoever filed the card. On a card somebody else
+/// filed, the worker heard nothing until Done brought the work back with it, so
+/// the same happens here without the second press. On the worker's own card the
+/// answer is typed to it and the work stays as it is. So does work that is not
+/// the worker's to go on with: in Review, Awaiting release or closed.
+fn hand_back_what_is_done(
+    transaction: &rusqlite::Transaction<'_>,
+    id: DecisionRequestId,
+    action: &str,
+    note: &str,
+) -> Result<bool, TaskStoreError> {
+    let row: Option<(String, String, String)> = transaction
+        .query_row(
+            "SELECT t.id, t.state, d.title
+             FROM decision_requests d JOIN tasks t ON t.id = d.task_id
+             WHERE d.id = ?1 AND t.removed_at IS NULL AND t.state IN ('ready', 'active')
+               AND t.assigned_worker_id <> d.requesting_worker_id
+               AND EXISTS(SELECT 1 FROM json_each(d.operator_action_labels) WHERE value = ?2)",
+            params![id.to_string(), action],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((task_id, state, title)) = row else {
+        return Ok(false);
+    };
+    let answer = match note.trim() {
+        "" => action.to_owned(),
+        note => format!("{action}\nTheir note: {note}"),
+    };
+    // Cut, not marked as cut: the wait refuses one character more.
+    let answer: String = answer
+        .chars()
+        .take(crate::MAX_OPERATOR_WAIT_ANSWER_CHARS)
+        .collect();
+    let task: TaskId = crate::parse_domain_id(&task_id)?;
+    let sequence = block_on_the_operator(
+        transaction,
+        task,
+        &state,
+        &format!(
+            "The operator has done their part, by their answer on decision {id}, so this goes \
+             back to its worker at once. Their answer: {answer}"
+        ),
+        bounded(&title, 500),
+    )?;
+    transaction.execute(
+        "UPDATE task_waits SET done_at = unixepoch(), answer = ?3
+         WHERE task_id = ?1 AND block_sequence = ?2",
+        params![task_id, sequence, answer],
+    )?;
+    Ok(true)
 }
 
 /// Rewrites parks recorded in the old ad-hoc shape into the review's own type.
@@ -4991,6 +5090,173 @@ mod tests {
             Some(worker),
             "parked work is resting, not reassigned"
         );
+    }
+
+    /// ADR 0329: pressing "I ran the command" used to park the task as theirs
+    /// and ask them for it again. It goes back to its worker at once, as it did
+    /// after the second press. An option that leaves them the step still parks.
+    #[test]
+    fn an_answer_that_says_it_is_already_done_parks_nothing() {
+        for (pressed, owed) in [
+            ("I ran the command: the environment has it", false),
+            ("Done", false),
+            ("I will run it tonight", true),
+            ("An editor will do it", true),
+        ] {
+            let store = TaskStore::in_memory().unwrap();
+            let queen = store.ensure_queen("/workspace").unwrap();
+            let (worker, task_id) = parked_fixture(&store);
+            let actions = vec![pressed.to_owned(), "Leave it".to_owned()];
+            let mine = vec![pressed.to_owned()];
+            let created = store
+                .create_decision_request(&NewDecisionRequest {
+                    task_id: Some(task_id),
+                    operator_actions: &mine,
+                    ..request(queen.id, &actions)
+                })
+                .unwrap();
+            store
+                .resolve_decision_request(created.id, pressed, "", "control_room")
+                .unwrap();
+
+            let task = store.get_task(task_id).unwrap();
+            assert_eq!(
+                (
+                    task.state,
+                    task.park,
+                    store.operator_waits(0).unwrap().len()
+                ),
+                if owed {
+                    (
+                        swarm_domain::TaskState::Blocked,
+                        Some(swarm_domain::TaskPark::OperatorDeferral),
+                        1,
+                    )
+                } else {
+                    (swarm_domain::TaskState::Ready, None, 0)
+                },
+                "{pressed}"
+            );
+            assert_eq!(task.assigned_worker_id, Some(worker), "{pressed}");
+        }
+    }
+
+    /// Queen filed the card, so the answer is typed to her. The worker gets it
+    /// in the brief its task comes back with, the note beside the button too.
+    #[test]
+    fn an_answer_that_says_it_is_done_reaches_the_worker_in_its_brief() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        let (worker, task_id) = parked_fixture(&store);
+        let actions = vec!["I ran the command".to_owned(), "Leave it".to_owned()];
+        let mine = vec!["I ran the command".to_owned()];
+        let created = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(task_id),
+                operator_actions: &mine,
+                ..request(queen.id, &actions)
+            })
+            .unwrap();
+        store
+            .resolve_decision_request(
+                created.id,
+                "I ran the command",
+                "It printed two warnings.",
+                "control_room",
+            )
+            .unwrap();
+
+        let told = store
+            .take_untold_answer(task_id, worker)
+            .unwrap()
+            .expect("the worker is owed the answer");
+        assert_eq!(told.needs, "Choose the rollout window");
+        assert_eq!(
+            told.answer,
+            "I ran the command\nTheir note: It printed two warnings."
+        );
+        let back: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT note FROM task_activity WHERE task_id = ?1 AND to_state = 'ready'
+                 ORDER BY sequence DESC LIMIT 1",
+                [task_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            back,
+            "Came back by itself: the operator answered \"Choose the rollout window\": \"I ran \
+             the command\nTheir note: It printed two warnings.\". Go on from their answer."
+        );
+    }
+
+    /// The longest note the operator can write goes with the answer, cut to
+    /// what a wait holds, and never makes the press fail.
+    #[test]
+    fn an_answer_that_says_it_is_done_takes_the_longest_note() {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/workspace").unwrap();
+        let (worker, task_id) = parked_fixture(&store);
+        let actions = vec!["I ran the command".to_owned(), "Leave it".to_owned()];
+        let mine = vec!["I ran the command".to_owned()];
+        let created = store
+            .create_decision_request(&NewDecisionRequest {
+                task_id: Some(task_id),
+                operator_actions: &mine,
+                ..request(queen.id, &actions)
+            })
+            .unwrap();
+        let note = "x".repeat(super::MAX_RESOLUTION_NOTE_BYTES);
+        store
+            .resolve_decision_request(created.id, "I ran the command", &note, "control_room")
+            .unwrap();
+
+        let told = store.take_untold_answer(task_id, worker).unwrap().unwrap();
+        assert_eq!(
+            told.answer.chars().count(),
+            crate::MAX_OPERATOR_WAIT_ANSWER_CHARS
+        );
+        assert!(
+            told.answer
+                .starts_with("I ran the command\nTheir note: xxx")
+        );
+    }
+
+    /// On its own card the worker is typed the answer, so its work is not
+    /// taken out of its hands. Finished work stays where the answer found it.
+    #[test]
+    fn an_answer_that_says_it_is_done_leaves_work_that_needs_no_telling() {
+        use swarm_domain::TaskState::{Active, AwaitingRelease, Review};
+        for (state, own_card) in [(Active, true), (Review, false), (AwaitingRelease, false)] {
+            let store = TaskStore::in_memory().unwrap();
+            let queen = store.ensure_queen("/workspace").unwrap();
+            let (worker, task_id) = parked_fixture(&store);
+            if state != Active {
+                store.transition_task(task_id, Review).unwrap();
+            }
+            if state == AwaitingRelease {
+                store.transition_task(task_id, AwaitingRelease).unwrap();
+            }
+            let actions = vec!["I ran the command".to_owned(), "Leave it".to_owned()];
+            let mine = vec!["I ran the command".to_owned()];
+            let created = store
+                .create_decision_request(&NewDecisionRequest {
+                    task_id: Some(task_id),
+                    operator_actions: &mine,
+                    ..request(if own_card { worker } else { queen.id }, &actions)
+                })
+                .unwrap();
+            let before = store.get_task(task_id).unwrap().state;
+            store
+                .resolve_decision_request(created.id, "I ran the command", "", "control_room")
+                .unwrap();
+
+            let task = store.get_task(task_id).unwrap();
+            assert_eq!((before, task.state, task.park), (state, state, None));
+            assert!(store.operator_waits(0).unwrap().is_empty(), "{state}");
+        }
     }
 
     /// ⚠️ THE PARK MUST BE READABLE BY THE REVIEW IT RESTS IN, and it was not.

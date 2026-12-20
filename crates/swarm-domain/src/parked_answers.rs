@@ -3,6 +3,9 @@
 //! An answer ends the wait on its question. The work goes back to the queue,
 //! because that is what the operator chose on every card that ever asked: 79
 //! answers of 79. The one exception is an answer that itself says to wait.
+//!
+//! An answer that takes the step on themselves parks the work as theirs
+//! (ADR 0106). One that says the step is already done does not (ADR 0329).
 
 /// Words that tell somebody to wait, each on its own.
 const WAIT_WORDS: [&str; 16] = [
@@ -88,6 +91,109 @@ fn clause_says_to_wait(clause: &str) -> bool {
         })
 }
 
+/// What a button says when the thing has happened, with nobody named.
+///
+/// Words that no real label used this way, and that often describe a thing,
+/// are left out: "Published apps only", "Saved draft first".
+const HAPPENED: [&str; 19] = [
+    "done",
+    "finished",
+    "signed",
+    "submitted",
+    "connected",
+    "reconnected",
+    "checked",
+    "looked",
+    "tried",
+    "installed",
+    "uploaded",
+    "exported",
+    "pasted",
+    "supplied",
+    "sent",
+    "ran",
+    "turned",
+    "released",
+    "worked",
+];
+
+/// What "I" has done where the verb does not end in "-ed".
+///
+/// "Read", "put" and "cut" are left out: "I read it" may be now. So is "did":
+/// "I did half of it".
+const I_DID: [&str; 16] = [
+    "done", "ran", "set", "reset", "sent", "made", "told", "gave", "got", "took", "found", "wrote",
+    "built", "bought", "brought", "paid",
+];
+
+/// What "I" has done that leaves the thing itself undone: "I decided to run it
+/// myself".
+const ONLY_MEANT: [&str; 7] = [
+    "decided",
+    "planned",
+    "wanted",
+    "needed",
+    "agreed",
+    "started",
+    "scheduled",
+];
+
+/// Words that leave something still to come, whatever was done before them.
+const STILL_TO_COME: [&str; 15] = [
+    "need", "except", "will", "i'll", "going", "waiting", "when", "once", "later", "yet", "until",
+    "still", "soon", "tonight", "tomorrow",
+];
+
+/// Whether the button an operator pressed says they have already done the
+/// thing: "Done: I signed in", "I ran the command", "Both released".
+///
+/// ⚠️ THE TWO MISTAKES COST DIFFERENT THINGS. Missed, the operator is asked to
+/// press Done on what they just said they did, as before. Read as done when
+/// it was not, the work goes back to a worker that cannot do it and the
+/// operator's step shows nowhere, which is what ADR 0106 ended. So an answer
+/// counts only when it starts by saying so, and not when any of it is still
+/// to come.
+///
+/// For a button somebody worded, never for what the operator typed: "I signed
+/// in and there is nothing there, what do you want me to check?"
+#[must_use]
+pub fn answer_says_done(action: &str) -> bool {
+    let words = action
+        .split(|character: char| !character.is_alphanumeric() && !matches!(character, '\'' | '’'))
+        .filter(|word| !word.is_empty())
+        .map(|word| word.replace('’', "'").to_lowercase())
+        .collect::<Vec<_>>();
+    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    if words.iter().any(|word| STILL_TO_COME.contains(word)) {
+        return false;
+    }
+    let words = match words.as_slice() {
+        ["already", said @ ..] => said,
+        words => words,
+    };
+    match words {
+        ["i" | "i've", said @ ..] => i_did(said),
+        // "Both released", "All three worked".
+        ["both" | "all", said @ ..] => {
+            said.first() != Some(&"not") && said.iter().take(2).any(|word| HAPPENED.contains(word))
+        }
+        ["nothing" | "none" | "nobody" | "neither", ..] | [] => false,
+        // "Chrome is connected and signed in".
+        [_, "is" | "are", word, ..] | [word, ..] => HAPPENED.contains(word),
+    }
+}
+
+/// Whether what follows "I" is something already done: "ran it", "have just
+/// signed in". "Need more time" and "did not run it" are not.
+fn i_did(said: &[&str]) -> bool {
+    match said {
+        ["have" | "just" | "already" | "now" | "re", rest @ ..] => i_did(rest),
+        [_, "not", ..] | [] => false,
+        [word, ..] if ONLY_MEANT.contains(word) => false,
+        [word, ..] => (word.ends_with("ed") && !word.ends_with("eed")) || I_DID.contains(word),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +240,73 @@ mod tests {
             "",
         ] {
             assert!(!answer_says_to_wait(answer, ""), "{answer}");
+        }
+    }
+
+    /// ADR 0329: labels as cards really worded them. Each says the operator has
+    /// done the thing, so nothing is left for them.
+    #[test]
+    fn an_answer_that_says_it_is_done_is_read_as_done() {
+        for done in [
+            "Done",
+            "Done: I signed in and checked",
+            "I ran the command: the environment has DATABASE_URL",
+            "I re-ran the merge myself",
+            "I've just submitted what was missing",
+            "I’ve exported it",
+            "I have signed in",
+            "I set it to 0",
+            "I tried it and it failed",
+            "I checked it myself: it is NOT there",
+            "Signed in, go ahead",
+            "Submitted, here's the ID",
+            "Reconnected",
+            "Installed, but it never asked about notifications",
+            "Both released",
+            "All three worked",
+            "Chrome is connected and signed in",
+            "Already ran it: worker does the rest",
+        ] {
+            assert!(answer_says_done(done), "{done}");
+        }
+    }
+
+    /// What still leaves the operator something, or only might, is not done.
+    #[test]
+    fn an_answer_that_leaves_something_to_do_is_not_read_as_done() {
+        for open in [
+            "I will run it tonight",
+            "I'll reload now",
+            "I’ll press Test in the portal",
+            "An editor will do it",
+            "Open its logs",
+            "Reload when quiet",
+            "Release now; I will run the sign-in checks right after",
+            "I've sent it, or will myself",
+            "Done: limit set at $500/month; key later",
+            "Not done yet",
+            "I did not run it",
+            "I have not signed in",
+            "I need more time",
+            "I check the device list myself",
+            "I read the settings and reply",
+            "I decided to run it myself",
+            "I ran step 1, I'm going to run step 2",
+            "I sent it to the editor; waiting on them",
+            "Done when the editor signs",
+            "Nothing is done",
+            "Neither is done",
+            "Both not done",
+            "Done, except the key",
+            "I opened it, need to finish the rest",
+            "I scheduled it for Monday",
+            "I did half of it",
+            "Already handling it off-board",
+            "Allow them",
+            "Published apps only",
+            "",
+        ] {
+            assert!(!answer_says_done(open), "{open}");
         }
     }
 }

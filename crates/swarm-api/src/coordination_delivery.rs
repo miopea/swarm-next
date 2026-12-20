@@ -2464,14 +2464,16 @@ fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
     )
 }
 
-/// The operator answered what this task last waited for in their own words,
-/// instead of doing it (ADR 0196) or for somebody who never answered
-/// (ADR 0221). Their answer is how the work goes on, so it is stated with the
-/// work, as the instruction is. A long one is pointed to rather than shown: a
-/// brief is typed into a terminal.
+/// The operator answered what this task last waited on them for (ADR 0196), or
+/// for somebody who never answered (ADR 0221). Their answer is how the work goes
+/// on, so it is stated with the work, as the instruction is. A long one is
+/// pointed to rather than shown: a brief is typed into a terminal.
+///
+/// It is only quoted. It may say that they did it, "I ran the command", or that
+/// they did not (ADR 0329).
 fn operator_answer_line(told: &swarm_persistence::OperatorAnswer) -> String {
     let what = told.party.as_deref().map_or_else(
-        || "what this task last waited on them for in their own words, instead of doing it".into(),
+        || "what this task last waited on them for".into(),
         |party| {
             format!(
                 "for {}, who this task last waited on, in their own words",
