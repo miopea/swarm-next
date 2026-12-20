@@ -18,7 +18,7 @@ type Props = {
   providers: ProviderCapabilities;
   providerCapabilitiesUnavailable?: boolean;
   onCreate: (name: string, workspace: string, provider: ProviderKind, allowOutsideRoots: boolean, acknowledgeExperimentalProvider?: boolean) => Promise<void>;
-  onUpdate: (workerId: string, name: string, description: string, provider: ProviderKind, autostart: boolean, workspace?: string, allowOutsideRoots?: boolean, acknowledgeExperimentalProvider?: boolean, boardRead?: boolean, systemAccess?: SystemAccess, operatorWord?: boolean) => Promise<void>;
+  onUpdate: (workerId: string, name: string, description: string, provider: ProviderKind, autostart: boolean, workspace?: string, allowOutsideRoots?: boolean, acknowledgeExperimentalProvider?: boolean, boardRead?: boolean, systemAccess?: SystemAccess, operatorWord?: boolean, noSharedWork?: boolean) => Promise<void>;
   /** Applies a chosen bee on its own, without the rest of the edit form. */
   onChooseMark: (workerId: string, mark: string) => Promise<void>;
   onRemove: (workerId: string) => Promise<void>;
@@ -322,10 +322,11 @@ const SYSTEM_ACCESS_CHIP: Record<SystemAccess, string | undefined> = {
  */
 export function WorkerCapabilities({ worker }: { worker: Worker }) {
   const access = SYSTEM_ACCESS_CHIP[worker.system_access] ?? undefined;
-  if (!worker.board_read && !worker.operator_word && !access) return null;
+  if (!worker.board_read && !worker.operator_word && !worker.no_shared_work && !access) return null;
   return (
     <span className="worker-capability-chips">
       {worker.board_read && <span className="worker-capability-chip">reads the whole board</span>}
+      {worker.no_shared_work && <span className="worker-capability-chip worker-capability-chip-wide">kept out of shared work</span>}
       {worker.operator_word && <span className="worker-capability-chip worker-capability-chip-wide">speaks for you to Queen</span>}
       {access && (
         <span className={`worker-capability-chip${worker.system_access === "full" ? " worker-capability-chip-wide" : ""}`}>
@@ -385,6 +386,16 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
       setOperatorWord(savedWord);
     }
   }, [savedWord]);
+  // And again for the shared-work setting (ADR 0330).
+  const savedSharing = Boolean(worker.no_shared_work);
+  const [noSharedWork, setNoSharedWork] = useState(savedSharing);
+  const lastKnownSharing = useRef(savedSharing);
+  useEffect(() => {
+    if (savedSharing !== lastKnownSharing.current) {
+      lastKnownSharing.current = savedSharing;
+      setNoSharedWork(savedSharing);
+    }
+  }, [savedSharing]);
   // ⚠️ THE SECOND STEP FOR THE TOP LEVEL, and only when RAISING to it. A worker
   // already at Full does not re-confirm on every unrelated edit, or the
   // confirmation becomes something people click past without reading — which is
@@ -405,13 +416,16 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
   const moving = normalizePath(repository.trim()) !== normalizePath(worker.workspace);
   const customRepository = moving && Boolean(repository.trim()) && !workspaces.some((choice) => normalizePath(choice.path) === normalizePath(repository.trim()));
   const repositoryBlocked = moving && (!repository.trim() || (customRepository && !allowOutsideRoots));
-  const dirty = name !== worker.name || descriptionChanged || provider !== worker.provider || autostart !== worker.autostart || boardRead !== worker.board_read || operatorWord !== savedWord || systemAccess !== worker.system_access || moving;
+  const dirty = name !== worker.name || descriptionChanged || provider !== worker.provider || autostart !== worker.autostart || boardRead !== worker.board_read || operatorWord !== savedWord || noSharedWork !== savedSharing || systemAccess !== worker.system_access || moving;
 
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!name.trim() || repositoryBlocked || experimentalBlocked) return;
     setSaveError("");
-    const changedWord = operatorWord === savedWord ? [] : [operatorWord] as const;
+    // Each sent only when it changed, and the word before the sharing setting.
+    const word = operatorWord === savedWord ? undefined : operatorWord;
+    const changedWord: [] | [boolean | undefined] | [boolean | undefined, boolean] =
+      noSharedWork !== savedSharing ? [word, noSharedWork] : word === undefined ? [] : [word];
     try {
       if (newExperimentalBinding) await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, true, boardRead, systemAccess, ...changedWord);
       else await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, false, boardRead, systemAccess, ...changedWord);
@@ -433,6 +447,7 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
     setAutostart(worker.autostart);
     setBoardRead(worker.board_read);
     setOperatorWord(savedWord);
+    setNoSharedWork(savedSharing);
     // Falling back to "none" rather than undefined: a select whose value matches
     // no option silently displays the FIRST one, which reads as a deliberate
     // setting of "ask me every time" when the truth is that the field is absent.
@@ -572,6 +587,7 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
             {!worker.running && <ExperimentalProviderControl enabled={allowExperimental} onChange={setAllowExperimental} />}
           </div>
           <label className="worker-check"><input type="checkbox" checked={autostart} onChange={(event) => setAutostart(event.target.checked)} /><strong>Keep this worker active automatically</strong></label>
+          {!worker.ephemeral && <label className="worker-check"><input type="checkbox" checked={noSharedWork} onChange={(event) => setNoSharedWork(event.target.checked)} /><span><strong>Keep out of shared work</strong><small>Swarm stops handing it its repository&rsquo;s shared tasks and due checks, even while it rests with nothing to do. It still gets the work you give it yourself and finishes what it has started. For a worker you run on a costlier model for one pass.</small></span></label>}
           {/* ⚠️ THE CONTROLS THAT GRANT CAPABILITY, kept together and apart
               from the rest. Everything else in this form names or configures the
               worker; these decide what it may DO. Two of them were first dropped

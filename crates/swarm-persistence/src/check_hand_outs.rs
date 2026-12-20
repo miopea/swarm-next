@@ -300,7 +300,10 @@ fn candidates(
             " FROM worker_profiles reader
              WHERE ",
             sharer!("reader"),
-            " AND CASE WHEN ?1 IS NULL THEN reader.repository = ?2 ELSE reader.id = ?1 END
+            // A worker the operator keeps out of shared work reads only a check
+            // that stays with it (ADR 0330).
+            " AND CASE WHEN ?1 IS NULL THEN reader.repository = ?2 AND reader.no_shared_work = 0
+                   ELSE reader.id = ?1 END
              ORDER BY reader.created_at, reader.id"
         ))?
         .query_map(params![check.stays_with, check.repository], |row| {

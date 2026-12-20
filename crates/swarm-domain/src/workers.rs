@@ -301,6 +301,13 @@ pub struct WorkerProfile {
     /// her for.
     #[serde(default)]
     pub operator_word: bool,
+    /// Whether the operator keeps this worker out of shared work (ADR 0330).
+    ///
+    /// Swarm hands it no shared task and no due check of its repository. What
+    /// is named for it still reaches it: the operator's pins, its own assigned
+    /// work, a check that stays with it, and what it has started.
+    #[serde(default)]
+    pub no_shared_work: bool,
     /// The bee this worker wears, when an operator chose one.
     ///
     /// None is the ordinary case and means "derive it from my id", so a Hive

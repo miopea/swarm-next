@@ -758,7 +758,9 @@ const PROOF_ENTRIES_SCHEMA_MARKER: i64 = 277;
 const KEPT_CHECKS_SCHEMA_MARKER: i64 = 278;
 /// Which worker was told each of the operator's answers to a wait (ADR 0327).
 const UNTOLD_ANSWERS_SCHEMA_MARKER: i64 = 279;
-const CURRENT_SCHEMA_VERSION: i64 = UNTOLD_ANSWERS_SCHEMA_MARKER;
+/// The operator's setting that keeps a worker out of shared work (ADR 0330).
+const NO_SHARED_WORK_SCHEMA_MARKER: i64 = 280;
+const CURRENT_SCHEMA_VERSION: i64 = NO_SHARED_WORK_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6026,6 +6028,9 @@ fn migrate_daily_notice_schema_steps(
     }
     if schema_version < UNTOLD_ANSWERS_SCHEMA_MARKER {
         crate::untold_answers::migrate_untold_answers(transaction, UNTOLD_ANSWERS_SCHEMA_MARKER)?;
+    }
+    if schema_version < NO_SHARED_WORK_SCHEMA_MARKER {
+        crate::shared_tasks::migrate_no_shared_work(transaction, NO_SHARED_WORK_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13178,6 +13183,13 @@ mod tests {
         SchemaStep {
             table: "task_waits",
             artifact: "answer_told_to",
+            undo_sql: "",
+            probe_sql: "",
+        },
+        // The setting that keeps a worker out of shared work (ADR 0330).
+        SchemaStep {
+            table: "worker_profiles",
+            artifact: "no_shared_work",
             undo_sql: "",
             probe_sql: "",
         },

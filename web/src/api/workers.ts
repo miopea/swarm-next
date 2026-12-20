@@ -66,6 +66,12 @@ export type Worker = {
    * than failing to type.
    */
   operator_word?: boolean;
+  /**
+   * The operator keeps this worker out of shared work (ADR 0330): Swarm hands
+   * it no shared task and no due check of its repository. Optional for the same
+   * reason as `operator_word`.
+   */
+  no_shared_work?: boolean;
   /** How far into the machine this worker may reach without being asked. */
   system_access: SystemAccess;
   position: number;
@@ -177,6 +183,8 @@ export type UpdateWorkerInput = {
    * only when it changed: each one sent is kept as a change the operator made.
    */
   operator_word?: boolean;
+  /** Whether Swarm keeps this worker out of shared work (ADR 0330). Sent only when it changed. */
+  no_shared_work?: boolean;
 };
 
 export type RepositoryState = {
