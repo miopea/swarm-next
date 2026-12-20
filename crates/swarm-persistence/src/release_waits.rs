@@ -351,7 +351,7 @@ pub(crate) use operator_holds_release;
 /// session that asked, so the main worker could do nothing with either.
 ///
 /// ⚠️ `CROSS JOIN` FIXES THE ORDER: grants first, each card by its id. Left to
-/// choose, SQLite read every decision once for every task awaiting release,
+/// choose, the planner read every decision once for every task awaiting release,
 /// four seconds a coordination pass on 2026-12-20, and the API answered
 /// nothing else meanwhile.
 macro_rules! granted_card_holds_release {
