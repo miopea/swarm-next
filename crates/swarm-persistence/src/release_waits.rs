@@ -349,11 +349,16 @@ pub(crate) use operator_holds_release;
 /// merged tasks, and both told the main worker, who releases a spare's work
 /// (ADR 0252), that nothing recorded held them. A grant runs only in the
 /// session that asked, so the main worker could do nothing with either.
+///
+/// ⚠️ `CROSS JOIN` FIXES THE ORDER: grants first, each card by its id. Left to
+/// choose, SQLite read every decision once for every task awaiting release,
+/// four seconds a coordination pass on 2026-12-20, and the API answered
+/// nothing else meanwhile.
 macro_rules! granted_card_holds_release {
     ($task:literal, $now:literal) => {
         concat!(
             "EXISTS(SELECT 1 FROM decision_command_grants release_grant
-              JOIN decision_requests granted_card
+              CROSS JOIN decision_requests granted_card
                 ON granted_card.id = release_grant.decision_id
               JOIN tasks carded ON carded.id = release_grant.task_id
               JOIN worker_profiles card_worker ON card_worker.id = release_grant.worker_id
@@ -1570,6 +1575,36 @@ pub(crate) mod tests {
     };
 
     use super::*;
+
+    /// The results cannot differ, because the filter did not change; only the
+    /// plan can, so the plan is what this holds. A release line's granted
+    /// cards are found from the day's grants, each card by its id. Read the
+    /// other way round, every task awaiting release read every decision.
+    #[test]
+    fn granted_release_cards_are_found_from_their_grants_not_by_reading_every_decision() {
+        let store = TaskStore::in_memory().unwrap();
+        let connection = store.connection().unwrap();
+        let mut statement = connection
+            .prepare(concat!(
+                "EXPLAIN QUERY PLAN SELECT 1 FROM tasks task WHERE ",
+                granted_card_holds_release!("task", "?1"),
+            ))
+            .unwrap();
+        let plan = statement
+            .query_map([0], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("SEARCH granted_card USING INDEX"),
+            "each card is looked up by id:\n{plan}"
+        );
+        assert!(
+            !plan.contains("SCAN granted_card"),
+            "no pass over every decision:\n{plan}"
+        );
+    }
     use crate::MessageParty;
     use crate::decisions::NewDecisionRequest;
     use crate::queen_review::tests::{hold, start_review};
