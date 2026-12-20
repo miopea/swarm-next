@@ -1222,13 +1222,33 @@ impl FreeWorker {
     }
 }
 
+/// Whether Ready task `$own` still ranks its worker's own next work, as SQL
+/// with `?1` the time and `?5` `ABANDONED_BRIEF_SECONDS`: its brief has not
+/// reached the worker over that long ago unstarted. One that has holds up
+/// neither the worker's other briefs nor shared work (ADR 0332).
+macro_rules! still_its_next {
+    ($own:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM task_assignments given
+                 JOIN task_dispatches told ON told.assignment_id = given.id
+                 WHERE given.task_id = ",
+            $own,
+            ".id AND given.released_at IS NULL
+                   AND told.state IN ('delivered', 'uncertain')
+                   AND told.updated_at + ?5 <= ?1)"
+        )
+    };
+}
+
 /// The resting workers of each shared repository that hold no Active task,
 /// have been briefed on none they have yet to start, have no check to read, and
 /// are not being stood down. One the operator keeps out of shared work is
 /// listed, marked, for a check that stays with it (ADR 0330).
 ///
 /// ⚠️ A BRIEFED TASK IS TAKEN, though it still reads Ready. Handing its worker
-/// a second one would brief it twice before it started either.
+/// a second one would brief it twice before it started either. Left unstarted
+/// past `ABANDONED_BRIEF_SECONDS`, it is neither taken nor its worker's next
+/// work, or a task it set aside would keep all shared work away (ADR 0332).
 fn free_workers(
     transaction: &rusqlite::Transaction<'_>,
     now: i64,
@@ -1242,11 +1262,15 @@ fn free_workers(
                 (SELECT min(held.place) FROM ready_places held
                  JOIN tasks own ON own.id = held.task_id
                  WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
-                   AND own.state = 'ready'),
+                   AND own.state = 'ready' AND ",
+        still_its_next!("own"),
+        "),
                 (SELECT json_extract(held.details, '$.tier') FROM ready_places held
                  JOIN tasks own ON own.id = held.task_id
                  WHERE own.assigned_worker_id = profile.id AND own.removed_at IS NULL
-                   AND own.state = 'ready' ORDER BY held.place LIMIT 1),
+                   AND own.state = 'ready' AND ",
+        still_its_next!("own"),
+        " ORDER BY held.place LIMIT 1),
                 profile.no_shared_work = 0
          FROM worker_profiles profile
          JOIN worker_sessions live ON live.worker_id = profile.id AND live.ended_at IS NULL
@@ -2245,6 +2269,53 @@ mod tests {
             )
             .unwrap();
         assert_eq!(given_up.handed_over, vec![(better.id, family.first.id)]);
+    }
+
+    /// ADR 0332. A worker set its fix aside behind Queen's pull request order
+    /// and rested, briefed on it again, for 72 minutes while shared work
+    /// waited: the fix still ranked first, so none of it went to the worker.
+    #[test]
+    fn work_set_aside_and_left_unstarted_stops_keeping_shared_work_away() {
+        let store = TaskStore::in_memory().unwrap();
+        let family = family(&store);
+        let first = live(&store, &family.first);
+        let resting = HashSet::from([first]);
+        let aside = own_task(&store, &family.first, "Check webhook addresses", "high");
+        let deliver = |at: i64| {
+            for brief in store.claim_task_dispatches(at, &HashSet::new()).unwrap() {
+                assert!(
+                    store
+                        .complete_task_dispatch(&brief.assignment_id, brief.generation, at)
+                        .unwrap()
+                );
+            }
+        };
+        let now = now(&store);
+        deliver(now);
+        for (to, note) in [
+            (TaskState::Active, "Starting"),
+            (TaskState::Ready, "Queen's pull request order goes first."),
+        ] {
+            store
+                .transition_worker_task(aside.id, to, note, first)
+                .unwrap();
+        }
+        deliver(now);
+        let given_up = now + crate::task_dispatches::ABANDONED_BRIEF_SECONDS;
+
+        let alone = store.settle_shared_work(given_up, &resting).unwrap();
+        assert_eq!(alone.handed_over, Vec::new(), "nothing shared waits");
+
+        let shared = shared_task(&store, &family, "Cache the route list", "normal");
+        let pass = store.settle_shared_work(given_up + 1, &resting).unwrap();
+        assert_eq!(
+            pass.handed_over,
+            vec![(shared.id, family.first.id)],
+            "the fix ranks first, but its worker left it unstarted"
+        );
+        let kept = store.get_task(aside.id).unwrap();
+        assert_eq!(kept.state, TaskState::Ready, "it is still set aside");
+        assert_eq!(kept.assigned_worker_id, Some(family.first.id), "and theirs");
     }
 
     /// ADR 0287. The operator: "A task should come from the shared list and be
