@@ -1363,6 +1363,8 @@ export const SURFACES: Surface[] = [
           { ...demoWorkers[2], id: "orchard-api", name: "Orchard API", running: true, turn_failure: "rate_limit" as const },
           { ...demoWorkers[2], id: "orchard-web", name: "Orchard Web", running: true, attention_state: "buzzing" as const, auto_mode_denial: { tool: "Bash", reason: "[Irreversible Local Destruction]" } },
           { ...demoWorkers[2], id: "orchard-ops", name: "Orchard Ops", running: true, tools_disconnected: true },
+          // ADR 0330: kept out of its repository's shared work by the operator.
+          { ...demoWorkers[2], id: "orchard-review", name: "Orchard Review", running: true, no_shared_work: true },
         ].map((worker, index) => (
           <WorkerRosterItem
             key={worker.id}
@@ -1372,7 +1374,7 @@ export const SURFACES: Surface[] = [
             workSummary={index === 1 ? "1 active · 1 review · 28 waiting · 2 ready" : undefined}
             workDetail={index === 1 ? "Open work: 1 active · 1 review · 28 waiting · 2 ready. 28 waiting: 9 on another task · 10 on a date · 9 on a person." : undefined}
             // Two workers of one repository, one at work and one asleep.
-            sharedWork={index === 1 || index === 3 ? { ready: 70, waiting: 7, waitingDetail: "5 on another task · 2 not yet routed", repository: "orchard-web" } : undefined}
+            sharedWork={index === 1 || index === 3 || worker.no_shared_work ? { ready: 70, waiting: 7, waitingDetail: "5 on another task · 2 not yet routed", repository: "orchard-web" } : undefined}
             busy={false}
             onOpen={noop}
             onStart={noop}

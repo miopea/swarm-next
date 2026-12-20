@@ -114,7 +114,7 @@ export default function WorkerRosterItem({ worker, selected, detail, untracked =
               {workSummary.split(" · ").map((part, index) => <Fragment key={part}>{index ? " · " : null}<span>{part}</span></Fragment>)}
             </span>
           ) : null}
-          <SharedWorkLine shared={sharedWork} />
+          <SharedWorkLine shared={sharedWork} keptOut={Boolean(worker.no_shared_work)} />
           {attention.backgroundWork ? <span className="worker-work-summary">{attention.backgroundWork}</span> : null}
           {attention.notice ? <span className="worker-notice" title={attention.notice}>{attention.notice}</span> : null}
         </span>
