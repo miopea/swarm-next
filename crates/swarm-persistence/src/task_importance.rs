@@ -503,6 +503,7 @@ mod tests {
                     workspace: "/work/petal",
                     must_not_touch: &swarm_domain::MustNotTouchPatterns::default(),
                     importance: Some(importance),
+                    choice: None,
                 },
                 &TaskActivityActor::operator(),
             )

@@ -71,6 +71,7 @@ pub use independent_checks::{IndependentCheckRecording, IndependentCheckResult};
 pub use must_not_touch::{MustNotTouchChange, TaskFiling};
 pub use queen_limits::QueenReviewNearLimit;
 pub use workspace_correction::WorkspaceCorrection;
+mod operators_choice;
 mod permission_prompts;
 mod prompt_passes;
 mod proof_entries;
@@ -178,6 +179,7 @@ pub use deployment_hooks::{
     DeploymentHookRun, HookDeployment, HookRunOutcome, MAX_HOOK_ATTEMPTS, names_a_proof_entry,
 };
 pub use handed_on_work::HandedOn;
+pub use operators_choice::{FiledChoice, MAX_CHOSEN_WORDS_CHARS, OperatorsWord};
 pub use passkeys::RegisteredPasskey;
 pub use queen_go_commands::{GoCommandKind, MAX_GO_COMMAND_BYTES, go_command_kind};
 pub use ready_routing::ReadyRouting;
@@ -760,7 +762,9 @@ const KEPT_CHECKS_SCHEMA_MARKER: i64 = 278;
 const UNTOLD_ANSWERS_SCHEMA_MARKER: i64 = 279;
 /// The operator's setting that keeps a worker out of shared work (ADR 0330).
 const NO_SHARED_WORK_SCHEMA_MARKER: i64 = 280;
-const CURRENT_SCHEMA_VERSION: i64 = NO_SHARED_WORK_SCHEMA_MARKER;
+/// Whether a pin was the operator's choice, which only they change (ADR 0333).
+const OPERATORS_CHOICE_SCHEMA_MARKER: i64 = 281;
+const CURRENT_SCHEMA_VERSION: i64 = OPERATORS_CHOICE_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1100,6 +1104,16 @@ pub enum TaskStoreError {
     /// that does not hold (ADR 0257). The message says which, with the form.
     #[error("{0}")]
     QueenSource(String),
+    /// The operator chose the worker that holds the task, and only they, or
+    /// their newer word, move it (ADR 0333).
+    #[error(
+        "the operator chose {worker} for this task (\"{reason}\"), so only they move it, share it or take it off {worker}. Ask them, or cite their newer word naming another worker with operator_source"
+    )]
+    OperatorsChoiceHolds { worker: String, reason: String },
+    /// A choice of worker said to be the operator's that Swarm cannot confirm
+    /// is theirs (ADR 0333). The message says what would be.
+    #[error("{0} (ADR 0333)")]
+    OperatorsWordUnproven(String),
     /// An order the operator's board, or an agent's order card, cannot
     /// record or lift (ADR 0247). The message says what works instead.
     #[error(transparent)]
@@ -2825,6 +2839,15 @@ impl TaskStore {
         let state = state.ok_or(TaskStoreError::NotFound)?;
         if state == TaskState::Completed.to_string() {
             return Err(TaskStoreError::CompletedTask);
+        }
+        // Only the operator takes a task off the worker they chose (ADR 0333).
+        if actor.kind != TaskActivityActorKind::Operator
+            && let Some(choice) = operators_choice::operators_choice(&transaction, id)?
+        {
+            return Err(TaskStoreError::OperatorsChoiceHolds {
+                worker: choice.holder_name,
+                reason: choice.reason,
+            });
         }
         transaction.execute(
             "DELETE FROM task_dispatches WHERE assignment_id IN (
@@ -6031,6 +6054,24 @@ fn migrate_daily_notice_schema_steps(
     }
     if schema_version < NO_SHARED_WORK_SCHEMA_MARKER {
         crate::shared_tasks::migrate_no_shared_work(transaction, NO_SHARED_WORK_SCHEMA_MARKER)?;
+    }
+    migrate_operators_choice_schema_steps(transaction, schema_version)
+}
+
+/// The steps from the operator's lasting choice of worker onwards (ADR 0333).
+///
+/// Split from `migrate_daily_notice_schema_steps` for the reason that one was
+/// split from the function before it.
+fn migrate_operators_choice_schema_steps(
+    transaction: &rusqlite::Transaction<'_>,
+    schema_version: i64,
+) -> rusqlite::Result<()> {
+    if schema_version < OPERATORS_CHOICE_SCHEMA_MARKER {
+        // Every pin the operator made on the board is their choice.
+        crate::operators_choice::migrate_operators_choice(
+            transaction,
+            OPERATORS_CHOICE_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -13190,6 +13231,13 @@ mod tests {
         SchemaStep {
             table: "worker_profiles",
             artifact: "no_shared_work",
+            undo_sql: "",
+            probe_sql: "",
+        },
+        // Whether a pin was the operator's choice (ADR 0333).
+        SchemaStep {
+            table: "task_routes",
+            artifact: "operators_choice",
             undo_sql: "",
             probe_sql: "",
         },

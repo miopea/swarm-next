@@ -118,9 +118,10 @@ const HOLDING: &str = concat!(
             EXISTS (SELECT 1 FROM task_activity started
                 WHERE started.task_id = t.id AND started.kind = 'state_changed'
                   AND started.to_state IN ('active', 'review', 'awaiting_release')),
-            (SELECT CASE WHEN route.route = 'pinned' THEN 'pinned'
-                         WHEN routed.actor_kind = 'operator' AND routed.kind = 'assigned'
-                         THEN 'operator' END
+            (SELECT CASE WHEN route.operators_choice = 1
+                              OR (routed.actor_kind = 'operator' AND routed.kind = 'assigned')
+                         THEN 'operator'
+                         WHEN route.route = 'pinned' THEN 'pinned' END
              FROM task_activity routed
              LEFT JOIN task_routes route ON route.activity_sequence = routed.sequence
              WHERE routed.sequence = (SELECT max(entry.sequence) FROM task_activity entry

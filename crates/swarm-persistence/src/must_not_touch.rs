@@ -177,16 +177,20 @@ pub struct TaskFiling<'a> {
     pub must_not_touch: &'a MustNotTouchPatterns,
     /// What the filer proposes about its due date and who it affects.
     pub importance: Option<&'a ProposedImportance>,
+    /// The worker the operator chose for it, and how Swarm knows (ADR 0333).
+    pub choice: Option<crate::FiledChoice<'a>>,
 }
 
 impl TaskStore {
     /// Files a draft with the limits its filer gave it and what they said about
     /// its importance (ADR 0263). It is written together, so a filed task never
     /// exists without them, and both are dated with its own creation time.
+    /// A worker the operator chose holds it from the start (ADR 0333).
     ///
     /// # Errors
-    /// Returns an error for invalid task content, a proposal with no reason, or
-    /// unavailable persistence.
+    /// Returns an error for invalid task content, a proposal with no reason, a
+    /// choice of worker Swarm cannot confirm is the operator's, or unavailable
+    /// persistence.
     pub fn file_task_as(
         &self,
         filing: &TaskFiling<'_>,
@@ -220,6 +224,16 @@ impl TaskStore {
                 id,
                 &format!("Must not touch: {}.", listed(patterns)),
                 actor,
+            )?;
+        }
+        // Held from the start, so going Ready never shares it (ADR 0333).
+        if let Some(choice) = filing.choice {
+            crate::operators_choice::pin_operators_choice(
+                &transaction,
+                id,
+                choice.worker_id,
+                actor,
+                choice.word,
             )?;
         }
         transaction.commit()?;
@@ -390,6 +404,7 @@ mod tests {
             workspace: "/work/petal",
             must_not_touch: limits,
             importance: None,
+            choice: None,
         }
     }
 

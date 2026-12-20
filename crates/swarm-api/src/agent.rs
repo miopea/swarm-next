@@ -2168,8 +2168,12 @@ impl AgentMcp {
                 }
             }
             "swarm_create_task" => parse::<CreateTaskInput>(arguments).and_then(|input| {
+                let choice = filed_choice(
+                    input.worker_id.as_deref(),
+                    input.operator_source.as_deref(),
+                )?;
                 self.tasks
-                    .file_task(
+                    .file_task_for(
                         self.principal,
                         &TaskRequest {
                             title: &input.title,
@@ -2179,6 +2183,7 @@ impl AgentMcp {
                             must_not_touch: &input.must_not_touch,
                             importance: input.importance.as_ref(),
                         },
+                        choice,
                     )
                     .and_then(|task| {
                         // The filing succeeded either way. A reference nobody
@@ -2189,7 +2194,14 @@ impl AgentMcp {
                             "{} {}",
                             input.title, input.description
                         ));
-                        structured(Self::with_notice(written_task(&task), notice))
+                        let mut value = Self::with_notice(written_task(&task), notice);
+                        if let (Some(_), Some(object)) = (choice, value.as_object_mut()) {
+                            object.insert("routing".into(), json!("pinned"));
+                            if task.assigned_session_id.is_none() {
+                                object.insert("waits_for_its_worker".into(), json!(WAITS_FOR_ITS_WORKER));
+                            }
+                        }
+                        structured(value)
                     })
             }),
             "swarm_set_task_must_not_touch" => parse::<SetMustNotTouchInput>(arguments)
@@ -2269,6 +2281,7 @@ impl AgentMcp {
                     worker_id: None,
                     pin_reason: None,
                     return_to_shared: Some(reason),
+                    operator_source: None,
                 }) => self.return_task_to_shared(&task_id, &reason).await,
                 parsed => parsed.and_then(|input| {
                 let task_id = TaskId::from_str(&input.task_id)
@@ -2294,12 +2307,20 @@ impl AgentMcp {
                         WorkerId::from_str(worker_id)
                             .map_err(|_| ApplicationError::MalformedIdentifier("worker id"))
                     })?;
-                let (task, routing) = self.tasks.route_task(
-                    self.principal,
-                    task_id,
-                    worker_id,
-                    input.pin_reason.as_deref(),
-                )?;
+                let (task, routing) = match input.operator_source.as_deref() {
+                    Some(source) => self.tasks.pin_by_operators_word(
+                        self.principal,
+                        task_id,
+                        worker_id,
+                        source,
+                    )?,
+                    None => self.tasks.route_task(
+                        self.principal,
+                        task_id,
+                        worker_id,
+                        input.pin_reason.as_deref(),
+                    )?,
+                };
                 if let swarm_persistence::TaskRouting::Shared { mark, declined_pin } = &routing {
                     return structured(self.shared_assignment_answer(&task, mark, *declined_pin)?);
                 }
@@ -7102,6 +7123,40 @@ struct CreateTaskInput {
     must_not_touch: Vec<String>,
     #[serde(default)]
     importance: Option<swarm_domain::ProposedImportance>,
+    /// The worker the operator named for it, given with `operator_source`
+    /// (ADR 0333).
+    #[serde(default)]
+    worker_id: Option<String>,
+    #[serde(default)]
+    operator_source: Option<String>,
+}
+
+/// What a draft filed for a sleeping worker the operator named does.
+const WAITS_FOR_ITS_WORKER: &str = "That worker has no session now. The task waits for it and is \
+     never shared: it is briefed once the worker is started, which Queen does with \
+     swarm_start_worker.";
+
+/// The worker the operator named for a task being filed, and how Swarm knows
+/// they did (ADR 0333): a message or decision it cites, or else their words
+/// relayed by a worker whose word counts as theirs.
+fn filed_choice<'a>(
+    worker_id: Option<&str>,
+    source: Option<&'a str>,
+) -> Result<Option<swarm_persistence::FiledChoice<'a>>, ApplicationError> {
+    match (worker_id, source) {
+        (None, None) => Ok(None),
+        (Some(worker_id), Some(source)) => Ok(Some(swarm_persistence::FiledChoice {
+            worker_id: WorkerId::from_str(worker_id)
+                .map_err(|_| ApplicationError::MalformedIdentifier("worker id"))?,
+            word: swarm_persistence::OperatorsWord::cited(source)
+                .unwrap_or(swarm_persistence::OperatorsWord::Relayed(source)),
+        })),
+        _ => Err(ApplicationError::Refused(
+            "worker_id and operator_source go together: name a worker only when the operator \
+             did, with their words or the message or decision that carries them (ADR 0333)."
+                .to_owned(),
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -7155,6 +7210,10 @@ struct AssignTaskInput {
     /// (ADR 0316). Given in place of `worker_id`.
     #[serde(default)]
     return_to_shared: Option<String>,
+    /// The operator's word naming `worker_id`, which pins the task to it
+    /// (ADR 0333): `message <full id>` or `decision <full id>`.
+    #[serde(default)]
+    operator_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -8392,7 +8451,7 @@ fn impact_schema() -> Value {
 fn create_task_tool() -> Tool {
     tool(
         "swarm_create_task",
-        "Create one durable draft task, for work that should survive this session. Any worker may record work it has found, in its own repository or another; the task lands as an unassigned draft, so this records work rather than routing it. Queen assigns. While it is still an unrouted draft it stays yours to fix: swarm_retitle_task, swarm_amend_task_facts and swarm_record_task_note all work on a draft you filed. The moment Queen routes it that stops, and a correction goes to her instead. Do not use for casual operator steering. The answer leaves out the description you wrote.",
+        "Create one durable draft task, for work that should survive this session. Any worker may record work it has found, in its own repository or another; the task lands as an unassigned draft, so this records work rather than routing it. Queen assigns. Only when the operator named the worker for it, give worker_id with operator_source: that worker holds it from the start, and it is never shared. While it is still an unrouted draft it stays yours to fix: swarm_retitle_task, swarm_amend_task_facts and swarm_record_task_note all work on a draft you filed. The moment Queen routes it that stops, and a correction goes to her instead. Do not use for casual operator steering. The answer leaves out the description you wrote.",
         &json!({
             "type": "object",
             "properties": {
@@ -8406,7 +8465,9 @@ fn create_task_tool() -> Tool {
                     "items": { "type": "string", "minLength": 1, "maxLength": 256 },
                     "description": "Optional. Paths the work must leave alone, relative to that repository, such as crates/swarm-terminal/** or web/node_modules/**. * matches within one folder name, ** across folders, and a pattern covers everything under a folder it matches, as in .gitignore. Queen sees any commit that touched one at Review. Only Queen changes them after filing."
                 },
-                "importance": proposed_importance_schema()
+                "importance": proposed_importance_schema(),
+                "worker_id": { "type": "string", "format": "uuid", "description": "Only the worker the operator named for this work. Needs operator_source." },
+                "operator_source": { "type": "string", "minLength": 1, "maxLength": 300, "description": "How Swarm knows the operator named worker_id: \"message <full id>\" for a message Swarm marks operator_word, \"decision <full id>\" for a decision they resolved, or their words naming it, quoted, when your own word counts as theirs." }
             },
             "required": ["title", "workspace"],
             "additionalProperties": false
@@ -8574,7 +8635,8 @@ fn assign_task_tool() -> Tool {
         "Queen only: assign durable work to the stable worker whose workspace owns the task's repository. The answer leaves out the task's description and blocker note. Sleeping workers are valid: assignment queues a guarded wake, and Queen must observe the live session before moving work to Active. \
          SHARED REPOSITORIES: where two or more workers work in the named worker's repository, assigning untouched work (Draft, Ready or Blocked, never started) without pin_reason shares it with all of them. No worker holds it; Swarm hands it to the first of them to rest with no better-placed work of its own, and the answer says routing=shared and names the repository and its workers. Swarm wakes nobody for Shared work: while none of them is live it stays in your queue until you wake one. \
          PINS: pin_reason gives untouched work to the named worker alone only where that repository's workers are not all the same kind (provider), for example work that needs Claude in Chrome when a sibling runs another model; the answer says routing=pinned. Otherwise none lacks what a pin would be for, so the pin is declined and the task is shared anyway (routing=shared with pin_declined). Ready work nobody has started never stays with one worker without a pin or the operator's own choice: Swarm returns it to its repository's shared work, whoever assigned it, and Blocked work nobody has started goes back with its wait, and comes back Ready for any of them. Continuity, who ran similar work, or who knows the code is never a reason to pin: whoever is free takes the next task. ORDER IS NOT A BLOCK: Ready work goes out by what matters, so leave the later task Ready and confirm a due date, who it affects or a priority, or put one first with swarm_promote_task. Block a task with prerequisite_id only when it cannot start without the other; a Shared task can be Blocked and comes back Ready and still shared. Started work goes to the named worker as before (routing=assigned), and so does all work in a repository with one worker. \
-         RETURNING HELD WORK: give return_to_shared, saying why, in place of worker_id to take a Ready or Blocked task from the worker that holds it, started or not, and return it to its repository's shared work, for example the Blocked work of a worker about to sleep. Its state and wait stay as they are: a Blocked task comes back Ready when its wait clears and goes to the first free worker. Started work with recorded commits moves only once git in its holder's folder shows them pushed, and whoever takes it is told where. It is refused, saying what to do, for a pin, the operator's own choice of worker, a wait on your answer, or a command card, grant or GO for its holder's session.",
+         RETURNING HELD WORK: give return_to_shared, saying why, in place of worker_id to take a Ready or Blocked task from the worker that holds it, started or not, and return it to its repository's shared work, for example the Blocked work of a worker about to sleep. Its state and wait stay as they are: a Blocked task comes back Ready when its wait clears and goes to the first free worker. Started work with recorded commits moves only once git in its holder's folder shows them pushed, and whoever takes it is told where. It is refused, saying what to do, for a pin, the operator's own choice of worker, a wait on your answer, or a command card, grant or GO for its holder's session. \
+         THE OPERATOR'S CHOICE: when the operator named the worker, give operator_source citing their word. It gives the task to that worker alone, whatever kind its siblings are and whatever it is doing, and only the operator moves it after: any other worker_id or return_to_shared is refused, naming the worker. Pin a draft this way before making it Ready, so it is never shared.",
         &json!({
             "type": "object",
             "properties": {
@@ -8591,6 +8653,11 @@ fn assign_task_tool() -> Tool {
                     "minLength": 1,
                     "maxLength": swarm_persistence::MAX_PIN_REASON_CHARS,
                     "description": "Why the task goes from the worker that holds it back to its repository's shared work, recorded in its history. Given in place of worker_id."
+                },
+                "operator_source": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The operator's word naming worker_id: \"message <full id>\" for a message Swarm marks operator_word, or \"decision <full id>\" for a decision they resolved. In place of pin_reason."
                 }
             },
             "required": ["task_id"],
@@ -17230,6 +17297,109 @@ prefix"
         assert!(
             declined.contains("Continuity is not a reason to pin"),
             "{answer}"
+        );
+    }
+
+    /// ADR 0333: the worker the operator named is read where it is given. A
+    /// worker whose word counts as theirs names it as it files, and Queen pins
+    /// on their message among workers of one kind; after that she cannot move
+    /// it. Before, `worker_id` on filing was dropped without a word.
+    #[tokio::test]
+    async fn the_worker_the_operator_named_is_read_and_holds() {
+        let (bridge, store, queen_id, scout_id, _) = setup();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let scout_token = bearer_from_path(&bridge.ensure_worker_config(scout_id).unwrap());
+        store
+            .set_worker_word(scout_id, true, crate::unix_timestamp() - 60)
+            .unwrap();
+        let [moss, moss_two] = [
+            ("Moss", "/workspace/moss", 2),
+            ("Moss 2", "/workspace/moss-2", 3),
+        ]
+        .map(|(name, workspace, position)| {
+            let worker = store
+                .create_worker(
+                    name,
+                    swarm_domain::ProviderKind::ClaudeCode,
+                    workspace,
+                    false,
+                    position,
+                )
+                .unwrap();
+            store
+                .set_worker_repository(worker.id, Some("/workspace/moss/.git"))
+                .unwrap();
+            worker
+        });
+        let filed = call_review_test_tool(
+            bridge.clone(),
+            &scout_token,
+            "swarm_create_task",
+            json!({
+                "title": "Step 1",
+                "workspace": "/workspace/moss",
+                "worker_id": moss_two.id.to_string(),
+                "operator_source": "Moss 2 runs all four steps",
+            }),
+        )
+        .await;
+        let filed = &filed["result"]["structuredContent"];
+        assert_eq!(
+            filed["assigned_worker_id"],
+            json!(moss_two.id.to_string()),
+            "{filed}"
+        );
+        assert_eq!(filed["routing"], json!("pinned"), "{filed}");
+        assert!(filed["waits_for_its_worker"].is_string(), "{filed}");
+
+        let task = store.create_task("Step 4", "/workspace/moss").unwrap();
+        store
+            .transition_task(task.id, swarm_domain::TaskState::Ready)
+            .unwrap();
+        let word = store
+            .send_task_message(
+                task.id,
+                swarm_persistence::MessageEnd::worker(scout_id),
+                swarm_persistence::MessageEnd::queen(),
+                "The operator: Moss 2 runs all four steps",
+                crate::unix_timestamp(),
+            )
+            .unwrap();
+        let pinned = call_review_test_tool(
+            bridge.clone(),
+            &queen_token,
+            "swarm_assign_task",
+            json!({
+                "task_id": task.id.to_string(),
+                "worker_id": moss_two.id.to_string(),
+                "operator_source": format!("message {}", word.id),
+            }),
+        )
+        .await;
+        assert_eq!(
+            pinned["result"]["structuredContent"]["routing"],
+            json!("pinned"),
+            "{pinned}"
+        );
+
+        let moved = call_review_test_tool(
+            bridge,
+            &queen_token,
+            "swarm_assign_task",
+            json!({
+                "task_id": task.id.to_string(),
+                "worker_id": moss.id.to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(moved["result"]["isError"], json!(true), "{moved}");
+        assert!(
+            moved.to_string().contains("the operator chose Moss 2"),
+            "{moved}"
+        );
+        assert_eq!(
+            store.get_task(task.id).unwrap().assigned_worker_id,
+            Some(moss_two.id)
         );
     }
 

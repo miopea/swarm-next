@@ -361,9 +361,13 @@ impl TaskStore {
     /// shared and the task is untouched, it becomes Shared, and a pin Queen
     /// asked for is reported as declined. Anything else is assigned as before.
     ///
+    /// A task the operator chose a worker for moves only on their word
+    /// (ADR 0333): routing it to that worker keeps their choice, and routing
+    /// it anywhere else is refused.
+    ///
     /// # Errors
-    /// Returns an error for an invalid pin reason, and every error assigning
-    /// returns.
+    /// Returns an error for an invalid pin reason, for a move the operator's
+    /// choice holds against, and every error assigning returns.
     pub fn route_task_as(
         &self,
         id: TaskId,
@@ -374,6 +378,13 @@ impl TaskStore {
         let pin_reason = pin_reason.map(valid_pin_reason).transpose()?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
+        if let Some(kept) =
+            crate::operators_choice::hold_to_operators_choice(&transaction, id, worker_id, actor)?
+        {
+            transaction.commit()?;
+            drop(connection);
+            return Ok((self.get_task(id)?, kept));
+        }
         let shared = shared_repository_mark(&transaction, worker_id)?;
         let pin_holds = match &shared {
             Some(mark) => {
@@ -383,7 +394,8 @@ impl TaskStore {
             None => false,
         };
         let routing = if let (Some(reason), true) = (pin_reason, pin_holds) {
-            pin_within(&transaction, id, worker_id, actor, reason)?;
+            let chosen = actor.kind == TaskActivityActorKind::Operator;
+            pin_within(&transaction, id, worker_id, actor, reason, chosen)?;
             TaskRouting::Pinned {
                 reason: reason.to_owned(),
             }
@@ -770,7 +782,8 @@ struct HeldUnstarted {
     repository: String,
     /// What the latest routing line meant, where that is kept.
     route: Option<String>,
-    /// Who made that line.
+    /// Who made that line: `operator` for a choice of theirs Queen or a
+    /// worker relayed too (ADR 0333).
     routed_by: Option<String>,
     /// Whether it has moved since, such as into a block and back.
     moved_since: bool,
@@ -828,7 +841,8 @@ fn held_unstarted_work(
 ) -> Result<Vec<HeldUnstarted>, TaskStoreError> {
     let mut statement = transaction.prepare(concat!(
         "SELECT t.id, t.assigned_worker_id, profile.name, profile.repository,
-                route.route, routed.actor_kind,
+                route.route,
+                CASE WHEN route.operators_choice = 1 THEN 'operator' ELSE routed.actor_kind END,
                 EXISTS (SELECT 1 FROM task_activity moved
                     WHERE moved.task_id = t.id AND moved.kind = 'state_changed'
                       AND moved.sequence > routed.sequence),
@@ -898,13 +912,15 @@ pub(crate) fn migrate_no_shared_work(
 }
 
 /// Gives a task to one worker alone, with the reason on its card and in its
-/// history (ADR 0198). Whether a pin holds is its caller's to say.
+/// history (ADR 0198). Whether a pin holds is its caller's to say, and so is
+/// whether it is the operator's choice, which only they change (ADR 0333).
 pub(crate) fn pin_within(
     transaction: &rusqlite::Transaction<'_>,
     id: TaskId,
     worker_id: WorkerId,
     actor: &TaskActivityActor,
     reason: &str,
+    operators_choice: bool,
 ) -> Result<(), TaskStoreError> {
     let worker = worker_name(transaction, worker_id)?;
     let sequence = assign_task_within(
@@ -915,9 +931,16 @@ pub(crate) fn pin_within(
         &format!("Pinned to {worker}: {reason}"),
     )?;
     transaction.execute(
-        "INSERT INTO task_routes (activity_sequence, task_id, route, worker_id, reason)
-         VALUES (?1, ?2, 'pinned', ?3, ?4)",
-        params![sequence, id.to_string(), worker_id.to_string(), reason],
+        "INSERT INTO task_routes
+             (activity_sequence, task_id, route, worker_id, reason, operators_choice)
+         VALUES (?1, ?2, 'pinned', ?3, ?4, ?5)",
+        params![
+            sequence,
+            id.to_string(),
+            worker_id.to_string(),
+            reason,
+            operators_choice
+        ],
     )?;
     Ok(())
 }
