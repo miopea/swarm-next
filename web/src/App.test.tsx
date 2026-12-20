@@ -838,6 +838,63 @@ test("opens the mobile worker picker without raising the keyboard over it", asyn
   expect(sleepingRow).toHaveTextContent("tap to wake");
 });
 
+test("a worker kept out of shared work says so in the phone worker list too", async () => {
+  // The rail said it and the phone list did not: the check on the first fix
+  // read "Shared: N" on every kept-out worker in the phone list, because that
+  // list draws its own row and was never handed the setting.
+  window.sessionStorage.setItem("swarm-next.surface.v1", "workers");
+  const queenSession = "019fedfc-1c30-70e1-a5e2-9a3c94268094";
+  const workers = [
+    {
+      id: "worker-queen", hive_id: "hive-1", name: "Queen", role: "queen", provider: "claude_code",
+      workspace: "/workspace/queen", autostart: true, position: 0, active_session_id: queenSession,
+      running: true, attention_state: "resting", created_at: 1, updated_at: 1,
+    },
+    {
+      id: "worker-orchard", hive_id: "hive-1", name: "Orchard", role: "worker", provider: "claude_code",
+      workspace: "/workspace/orchard", autostart: false, position: 1, active_session_id: null,
+      running: false, attention_state: "sleeping", created_at: 1, updated_at: 1,
+    },
+    {
+      id: "worker-orchard-review", hive_id: "hive-1", name: "Orchard Review", role: "worker", provider: "claude_code",
+      workspace: "/workspace/orchard", autostart: false, position: 2, active_session_id: null,
+      running: false, attention_state: "sleeping", created_at: 1, updated_at: 1, no_shared_work: true,
+    },
+  ];
+  const fetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/health") return Promise.resolve(ok({ status: "ok", version: "0.1.0" }));
+    if (url === "/api/v1/auth/session") return Promise.resolve(ok({}));
+    if (url.endsWith("/integrations/email/awaiting-reply")) return Promise.resolve(ok([]));
+    if (url === "/api/v1/hive") return Promise.resolve(ok(hiveIdentity()));
+    if (url === "/api/v1/terminal/sessions") return Promise.resolve(ok({ type: "sessions", sessions: [{ session_id: queenSession, running: true }] }));
+    if (url === "/api/v1/workers") return Promise.resolve(ok(workers));
+    if (url === "/api/v1/tasks") return Promise.resolve(ok([{
+      id: "task-orchard", hive_id: "hive-1", title: "Prune the orchard", description: "", operator_instruction: "",
+      workspace: "/workspace/orchard", state: "ready", priority: "normal", position: 0, created_at: 1, updated_at: 1,
+      assigned_worker_id: null, assigned_session_id: null,
+    }]));
+    if (url === "/api/v1/workspaces" || url === "/api/v1/decisions") return Promise.resolve(ok([]));
+    if (url.includes("/api/v1/control-room/events")) {
+      return new Promise((_, reject) => init?.signal?.addEventListener(
+        "abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true },
+      ));
+    }
+    return Promise.resolve(ok({}));
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Switch worker, current Queen, Resting" }));
+  const dialog = screen.getByRole("dialog", { name: "Where do you want to work?" });
+
+  const keptOut = within(dialog).getByRole("button", { name: /^Orchard Review/ });
+  await waitFor(() => expect(keptOut).toHaveTextContent("Kept out of shared work"));
+  expect(keptOut).not.toHaveTextContent("Shared:");
+  // Its repository's other worker still counts the work it shares.
+  expect(within(dialog).getByRole("button", { name: /^Orchard(?! Review)/ })).toHaveTextContent("Shared: 1 waiting");
+});
+
 test("switching workers releases only the previously selected engagement", async () => {
   window.sessionStorage.setItem("swarm-next.surface.v1", "workers");
   const queenSession = "019fedfc-1c30-70e1-a5e2-9a3c94268091";
