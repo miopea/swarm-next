@@ -110,6 +110,22 @@ pub struct PassKindSummary {
     pub total_ms: u64,
 }
 
+/// Times consecutive parts of a pass (`CoordinationPasses::clock`).
+pub(crate) struct StepClock<'a> {
+    passes: &'a CoordinationPasses,
+    last: std::time::Instant,
+}
+
+impl StepClock<'_> {
+    /// Records the time since the last lap, or since the clock started, as
+    /// `step`, and starts the next lap.
+    pub(crate) fn lap(&mut self, step: &'static str) {
+        let now = std::time::Instant::now();
+        self.passes.record_step(step, now - self.last);
+        self.last = now;
+    }
+}
+
 #[derive(Default)]
 pub struct CoordinationPasses {
     started: AtomicU64,
@@ -169,6 +185,15 @@ impl CoordinationPasses {
                 total_ms: u64::from(millis),
                 max_ms: millis,
             });
+        }
+    }
+
+    /// A stopwatch over a run of steps: each `lap` records the time since
+    /// the one before it under that lap's name.
+    pub(crate) fn clock(&self) -> StepClock<'_> {
+        StepClock {
+            passes: self,
+            last: std::time::Instant::now(),
         }
     }
 
@@ -377,6 +402,26 @@ mod tests {
     /// ADR 0204: a pass asked for after a change stands down only when a pass
     /// that began after it asked has finished, never for one already running
     /// when it asked, and never for one that stopped early.
+    /// Laps time consecutive parts: each records only its own stretch.
+    #[test]
+    fn each_lap_records_only_the_time_since_the_one_before_it() {
+        let passes = CoordinationPasses::default();
+        let mut clock = passes.clock();
+        std::thread::sleep(Duration::from_millis(30));
+        clock.lap("first");
+        clock.lap("second");
+        let steps = passes.summary(0).steps;
+        let millis = |name: &str| {
+            steps
+                .iter()
+                .find(|step| step.step == name)
+                .map(|step| step.total_ms)
+                .unwrap()
+        };
+        assert!(millis("first") >= 30, "{steps:?}");
+        assert!(millis("second") < 30, "{steps:?}");
+    }
+
     /// A slow pass names its slow step: each step adds up under its own name,
     /// and the one that has taken longest is read first.
     #[test]
