@@ -2522,10 +2522,14 @@ impl AppState {
 
     /// The pass itself, with the delivery lock held. False when it stopped
     /// before attempting every queue, so it covers no caller.
+    #[allow(clippy::too_many_lines)]
     async fn deliver_coordination_locked(&self) -> bool {
         let (Some(store), Some(client)) = (&self.task_store, &self.terminal_host) else {
             return true;
         };
+        // Each part is timed under its own name, as the coordinator's steps
+        // are, so a slow pass says which part made it slow.
+        let mut clock = self.coordination_passes.clock();
         // Holding the sole delivery-owner lock proves no prior pass is still
         // submitting. Any remaining message claim has an unknown outcome; do
         // not strand the recipient or replay bytes after a cancelled pass or
@@ -2557,6 +2561,7 @@ impl AppState {
         if coordination_delivery::recover_unconfirmed_decision_deliveries(store, client).await {
             self.control_room_notify.notify_waiters();
         }
+        clock.lap("recover_unsettled_deliveries");
         // Work whose wait has cleared comes back to its worker before the
         // briefings below are delivered, so its briefing can go in this same
         // pass (ADR 0119).
@@ -2573,6 +2578,7 @@ impl AppState {
                 tracing::warn!(message = %error, "cleared waits could not be read");
             }
         }
+        clock.lap("resume_cleared_waits");
         // Review holds only Queen's move (ADR 0304). A hand-back moves its
         // task out as it is made; this moves any that was handed back before
         // that rule, or that a path missed.
@@ -2586,7 +2592,9 @@ impl AppState {
                 tracing::warn!(message = %error, "hand-backs in Review could not be moved out");
             }
         }
+        clock.lap("move_hand_backs_out_of_review");
         self.run_deterministic_coordinator(store).await;
+        clock.lap("deterministic_coordinator");
         // A review may yield once to notifications, but a continuing stream
         // must not take Queen's next pause ahead of it forever. Her pauses
         // pace her, not a cooldown (ADR 0202), and the common submission gate
@@ -2611,12 +2619,17 @@ impl AppState {
                 false
             }
         };
+        clock.lap("queen_paced_waits");
         if review_first {
             self.deliver_queen_automation(store, client).await;
         }
+        clock.lap("deliver_queen_automation");
         self.deliver_decision_outcomes(store, client).await;
+        clock.lap("deliver_decision_outcomes");
         self.deliver_clarifications(store, client).await;
+        clock.lap("deliver_clarifications");
         self.deliver_task_briefs(store, client).await;
+        clock.lap("deliver_task_briefs");
         if waits.messages_before_outcomes() {
             self.deliver_task_messages(store, client).await;
             self.deliver_task_outcomes(store, client).await;
@@ -2624,15 +2637,19 @@ impl AppState {
             self.deliver_task_outcomes(store, client).await;
             self.deliver_task_messages(store, client).await;
         }
+        clock.lap("deliver_task_messages_and_outcomes");
         self.deliver_operator_broadcasts(store, client).await;
+        clock.lap("deliver_operator_broadcasts");
         if let Err(error) = store.observe_queen_automation(unix_timestamp()) {
             tracing::warn!(message = %error, "Queen automation queue could not be observed");
         }
+        clock.lap("observe_queen_automation");
         // A command card Queen has left past her limit is the operator's
         // (ADR 0249). Handed on before the sweep, so its push goes this pass.
         if let Err(error) = store.hand_late_queen_cards_on(unix_timestamp()) {
             tracing::warn!(message = %error, "Queen's late command cards could not be handed on");
         }
+        clock.lap("hand_late_queen_cards_on");
         // Work that arrives while the operator is ALREADY away. Presence and
         // policy changes sweep the queue, so walking out past waiting work was
         // covered; nothing covered work turning up after they had gone, which
@@ -2640,15 +2657,19 @@ impl AppState {
         if let Err(error) = store.sweep_attention_notifications(unix_timestamp()) {
             tracing::warn!(message = %error, "the attention queue could not be swept");
         }
+        clock.lap("sweep_attention_notifications");
         if !review_first {
             self.deliver_queen_automation(store, client).await;
         }
+        clock.lap("deliver_queen_automation");
         // This morning's notices of what waits on the operator and what Queen
         // did, once each (ADR 0256).
         if let Err(error) = store.post_daily_notices(unix_timestamp()) {
             tracing::warn!(message = %error, "the daily notices could not be posted");
         }
+        clock.lap("post_daily_notices");
         self.set_next_coordination_deadline(store);
+        clock.lap("set_next_coordination_deadline");
         true
     }
 
