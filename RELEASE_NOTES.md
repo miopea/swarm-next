@@ -17,7 +17,27 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.38.0
+
+Work goes to the right worker and stays there. A task you give a worker stays
+with it, you can keep a worker out of shared work, started work stays with the
+worker that started it, and a follow-up check stays with the finished work it
+reads instead of becoming a task. Queen is woken less often for work she has
+already seen.
+
+This release brings a new worker engine build, on engine protocol 20 as
+before. Install it with `swarm-package update`: the app moves and running
+workers keep running. The new engine applies by itself once every worker is
+resting, or from Settings with Apply worker engine update, which restarts each
+worker once.
+
+This release has seven database updates, and the backup before the update is
+automatic. They add the branches started work was pushed to (schema 275), the
+queue of runs for your deployment program (schema 276), what a person checks
+on a task (schema 277), checks kept with the work they read (schema 278), which
+worker heard each of your answers (schema 279), the setting that keeps a
+worker out of shared work (schema 280) and whether a task's worker was your
+choice (schema 281).
 
 ### New features
 
@@ -74,8 +94,18 @@ else the release carries.
   right and who signs in. Swarm gives that to your program once the work is
   live, and closes a task that only needed a look once its entry is on the
   board. No task there is left waiting for someone to check.
+- When Swarm seems slow, it can say where its time goes.
+  /api/v1/runtime/coordination-passes now names each step of the
+  coordination Swarm runs after a worker's change, slowest first, with how
+  often it ran, its total time and its longest run.
 
 ### Fixes
+
+- Swarm now keeps up to 256 MB of its database in memory, up from 2 MB. On a
+  busy Hive, the coordination it runs after each worker's change read most of
+  what it needed from disk, and waited behind everything else using that
+  disk. On our own Hive the median pass fell from 1.7 s to 1.2 s. The app uses
+  up to that much more memory.
 
 - A worker no longer sits idle behind a task it set aside and did not go
   back to. When a worker set its top task aside, for example to wait its turn
