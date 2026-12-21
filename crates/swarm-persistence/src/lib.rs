@@ -1646,6 +1646,17 @@ fn migrated_template() -> Result<&'static Path, TaskStoreError> {
         .map_err(|error| TaskStoreError::IntegrityFailure(error.clone()))
 }
 
+/// The store connection's page cache, in KiB: 256 MiB.
+///
+/// ⚠️ SQLITE'S DEFAULT IS 2 MIB, AND THE STORE IS HALF A GIGABYTE. Every
+/// coordination pass read its working set back through `pread`: 1.8 million
+/// reads in 50 seconds on 2026-12-20, about 18,000 a second, on the one
+/// connection the whole API waits behind. That working set is larger than
+/// 64 MiB (a 64 MiB cache was slower than the default), so this holds all of
+/// it: the two slowest steps of a pass took half as long. The cache fills only
+/// as pages are read, and a write from another connection empties it.
+const STORE_PAGE_CACHE_KIB: i64 = 256 * 1024;
+
 impl TaskStore {
     /// Opens, migrates, and integrity-checks a file-backed task database.
     ///
@@ -1666,6 +1677,7 @@ impl TaskStore {
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
+        connection.pragma_update(None, "cache_size", -STORE_PAGE_CACHE_KIB)?;
         Self::from_connection(connection)
     }
 
@@ -8816,6 +8828,20 @@ mod tests {
             waited >= std::time::Duration::from_millis(200),
             "the move waited for the other writer: {waited:?}"
         );
+    }
+
+    /// A pass reads its working set from the store's own cache, not back
+    /// through the operating system on every pass.
+    #[test]
+    fn a_file_store_keeps_a_page_cache_its_passes_fit_in() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = TaskStore::open(directory.path().join("cached.sqlite3")).unwrap();
+        let cache_size: i64 = store
+            .connection()
+            .unwrap()
+            .pragma_query_value(None, "cache_size", |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -STORE_PAGE_CACHE_KIB);
     }
 
     #[test]
