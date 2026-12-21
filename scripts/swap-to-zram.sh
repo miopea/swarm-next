@@ -45,7 +45,12 @@ compression-algorithm = zstd
 swap-priority = 100
 EOF
 systemctl daemon-reload
-systemctl restart systemd-zram-setup@zram0.service
+# The setup unit only formats the device; dev-zram0.swap turns it on, after the
+# restart returns. Start that unit and wait on it. A rerun leaves a live zram0 alone.
+if ! grep -q '^/dev/zram0' /proc/swaps; then
+  systemctl restart systemd-zram-setup@zram0.service
+  systemctl start dev-zram0.swap
+fi
 grep -q '^/dev/zram0' /proc/swaps || { echo "zram0 did not come up as swap; stopping before touching the disk swap."; exit 1; }
 echo "zram0 is swap:"; grep zram0 /proc/swaps
 
