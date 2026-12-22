@@ -486,3 +486,14 @@ The new delivered-prompt assertion failed before the correction. All 48 delivery
 regressions and the standing-brief test pass afterward. These tests establish
 instruction delivery, not model compliance or completed recovery supervision;
 live continuation and resulting task progress remain required acceptance evidence.
+
+### A long history is read in full (December 22)
+
+The evidence revision refused a task with more than 256 rows in any one source.
+One refusal failed the coverage of every task, so when a task with 881 messages
+came up for review, no review could finish completed until it left the list.
+
+The limit is gone: rows are hashed as they are read, and every row still counts.
+On a copy of this Hive's database that task takes about 11 ms in a debug build,
+and the whole coverage about 120 ms. Each source keeps its old limit in the text
+that is hashed, so holds saved before the change still match.

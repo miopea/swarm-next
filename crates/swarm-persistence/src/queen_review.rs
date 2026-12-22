@@ -11,7 +11,10 @@ use swarm_domain::{
 
 use crate::{TaskStore, TaskStoreError};
 
-const MAX_REVIEW_SOURCE_ROWS: usize = 256;
+/// How the sources of an evidence revision end. No read stops there any more
+/// (ADR 0082, 2026-12-22 amendment); it stays in what is hashed so the holds
+/// saved before that still match.
+const OLD_SOURCE_LIMIT: &str = " LIMIT 257";
 const MAX_QUEUE_ASSESSMENTS: usize = 64;
 /// A cut list leaves the rest on Queen's review list, which costs a re-check
 /// and hides nothing.
@@ -1342,6 +1345,12 @@ fn full_ids(text: &str) -> impl Iterator<Item = &str> {
         })
 }
 
+/// Hashes every row `sql` finds for the task.
+///
+/// ⚠️ THE WHOLE HISTORY, HOWEVER LONG. This refused past 256 rows, and one
+/// refusal failed the coverage of every task on the board. On 2026-12-22 a
+/// task with 881 messages came up for review and no review could finish
+/// covered. Rows are hashed as they are read, so none are held in memory.
 fn hash_rows(
     connection: &Connection,
     sql: &str,
@@ -1352,17 +1361,10 @@ fn hash_rows(
     // concatenation. No source text or credentials leave this boundary.
     digest.update((sql.len() as u64).to_be_bytes());
     digest.update(sql.as_bytes());
-    let mut statement = connection.prepare(sql)?;
+    let mut statement = connection.prepare(sql.strip_suffix(OLD_SOURCE_LIMIT).unwrap_or(sql))?;
     let columns = statement.column_count();
     let mut rows = statement.query([task_id.to_string()])?;
-    let mut count = 0;
     while let Some(row) = rows.next()? {
-        count += 1;
-        if count > MAX_REVIEW_SOURCE_ROWS {
-            return Err(TaskStoreError::IntegrityFailure(
-                "Queen review source exceeds its bounded read; coverage is unavailable, not complete".into(),
-            ));
-        }
         digest.update([255]);
         for column in 0..columns {
             match row.get_ref(column)? {
@@ -3238,12 +3240,13 @@ pub(crate) mod tests {
     fn explicitly_incomplete_can_close_even_when_evidence_is_unavailable() {
         let store = TaskStore::in_memory().unwrap();
         let input = external_wait(&store);
-        for index in 0..=MAX_REVIEW_SOURCE_ROWS {
-            store.connection().unwrap().execute(
-                "INSERT INTO task_messages (id,task_id,sender,recipient,body) VALUES (?1,?2,'operator','queen','Fictional overflow')",
-                rusqlite::params![format!("unavailable-{index}"), input.task_id.to_string()],
-            ).unwrap();
-        }
+        store
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE task_message_deliveries RENAME COLUMN resolution_reason TO gone",
+            )
+            .unwrap();
         assert!(store.queen_run_review_coverage(&input.run_id).is_err());
         assert_eq!(
             store
@@ -3628,22 +3631,58 @@ pub(crate) mod tests {
         ));
     }
 
-    #[test]
-    fn source_overflow_refuses_instead_of_hashing_a_partial_history() {
-        let store = TaskStore::in_memory().unwrap();
-        let task = store
-            .create_task("Bounded source", "/workspace/demo")
-            .unwrap();
-        for index in 0..=MAX_REVIEW_SOURCE_ROWS {
-            store.connection().unwrap().execute(
+    fn add_messages(store: &TaskStore, task: TaskId, count: usize) {
+        let mut connection = store.connection().unwrap();
+        let transaction = connection.transaction().unwrap();
+        for index in 0..count {
+            transaction.execute(
                 "INSERT INTO task_messages (id, task_id, sender, recipient, body) VALUES (?1, ?2, 'operator', 'queen', 'Fictional evidence')",
-                rusqlite::params![format!("fixture-{index}"), task.id.to_string()],
+                rusqlite::params![format!("fixture-{index:04}"), task.to_string()],
             ).unwrap();
         }
-        assert!(matches!(
-            store.queen_task_review_evidence(task.id),
-            Err(TaskStoreError::IntegrityFailure(_))
-        ));
+        transaction.commit().unwrap();
+    }
+
+    /// On 2026-12-22 a task with 881 messages made every review unfinishable,
+    /// whatever it had covered.
+    #[test]
+    fn a_long_history_can_be_held_and_the_review_finishes_completed() {
+        let store = TaskStore::in_memory().unwrap();
+        let mut input = external_wait(&store);
+        add_messages(&store, input.task_id, 900);
+        input.expected_revision = store
+            .queen_task_review_evidence(input.task_id)
+            .unwrap()
+            .evidence_revision;
+        store
+            .record_queen_review_disposition(&input, &TaskActivityActor::operator(), 101)
+            .unwrap();
+        assert_eq!(
+            store
+                .finish_queen_automation_run(&input.run_id, QueenAutomationOutcome::Completed, 102)
+                .unwrap(),
+            crate::QueenAutomationFinish::Closed(QueenAutomationOutcome::Completed)
+        );
+    }
+
+    #[test]
+    fn a_change_to_the_last_of_a_long_history_changes_the_revision() {
+        let store = TaskStore::in_memory().unwrap();
+        let task = store
+            .create_task("Long history", "/workspace/demo")
+            .unwrap();
+        add_messages(&store, task.id, 900);
+        let before = store.queen_task_review_evidence(task.id).unwrap();
+        assert_eq!(before, store.queen_task_review_evidence(task.id).unwrap());
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_messages SET body = 'Changed' WHERE id = 'fixture-0899'",
+                [],
+            )
+            .unwrap();
+        assert_ne!(before, store.queen_task_review_evidence(task.id).unwrap());
     }
 
     #[test]
