@@ -6146,7 +6146,8 @@ fn api_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/tasks/{task_id}/wait-answer",
-            post(tasks::answer_task_wait),
+            post(tasks::answer_task_wait)
+                .layer(DefaultBodyLimit::max(decision_images::MAX_BODY_WITH_IMAGES)),
         )
         .route(
             "/api/v1/tasks/{task_id}/prerequisites",
@@ -13837,6 +13838,7 @@ mod tests {
                 needs: "The three values".into(),
                 answer: answer.into(),
                 party: None,
+                images: 0,
             }),
             set_aside: None,
             handed_on: None,
@@ -13872,6 +13874,17 @@ mod tests {
             ),
             "{for_them}"
         );
+
+        // With screenshots beside it (ADR 0335).
+        let mut shown = dispatch("It says this.");
+        shown.operator_wait_answer.as_mut().unwrap().images = 2;
+        let named = format!(
+            "\"It says this.\". The operator attached 2 images: see them with \
+             swarm_read_decision_image and task_id {} before you act.",
+            shown.task_id
+        );
+        let shown = render(&shown);
+        assert!(shown.contains(&named), "{shown}");
 
         let longest = "y".repeat(swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS);
         assert!(render(&dispatch(&longest)).contains(&longest));

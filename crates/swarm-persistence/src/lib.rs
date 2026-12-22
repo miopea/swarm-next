@@ -166,6 +166,7 @@ mod task_splits;
 mod task_waits;
 mod turn_context_holds;
 mod untold_answers;
+mod wait_images;
 mod worker_sleeps;
 pub use board_facts::TaskBoardFacts;
 pub use coordinator::{
@@ -195,6 +196,7 @@ pub use task_outcomes::{
 };
 pub use task_waits::{DeliveredWord, OperatorWait, QueenLate, ResumedWaits};
 pub use untold_answers::OperatorAnswer;
+pub use wait_images::WaitImage;
 mod apiary_enrollment;
 mod decisions;
 mod email;
@@ -764,7 +766,9 @@ const UNTOLD_ANSWERS_SCHEMA_MARKER: i64 = 279;
 const NO_SHARED_WORK_SCHEMA_MARKER: i64 = 280;
 /// Whether a pin was the operator's choice, which only they change (ADR 0333).
 const OPERATORS_CHOICE_SCHEMA_MARKER: i64 = 281;
-const CURRENT_SCHEMA_VERSION: i64 = OPERATORS_CHOICE_SCHEMA_MARKER;
+/// Images sent with the operator's answer to a wait (ADR 0335).
+const WAIT_IMAGES_SCHEMA_MARKER: i64 = 282;
+const CURRENT_SCHEMA_VERSION: i64 = WAIT_IMAGES_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6084,6 +6088,9 @@ fn migrate_operators_choice_schema_steps(
             transaction,
             OPERATORS_CHOICE_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < WAIT_IMAGES_SCHEMA_MARKER {
+        crate::wait_images::migrate_wait_images(transaction, WAIT_IMAGES_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13266,6 +13273,14 @@ mod tests {
             artifact: "operators_choice",
             undo_sql: "",
             probe_sql: "",
+        },
+        // Images sent with the operator's answer to a wait (ADR 0335).
+        SchemaStep {
+            table: "task_wait_images",
+            artifact: "task_wait_images",
+            undo_sql: "DROP TABLE task_wait_images;",
+            probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'task_wait_images'",
         },
     ];
 

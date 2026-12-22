@@ -2348,13 +2348,19 @@ pub(super) fn decision_delivery_message(delivery: &DecisionDispatch) -> Coordina
 /// Says the operator sent images and how to see them (ADR 0174). A worker
 /// told only the text would act on half of what they said.
 pub(super) fn images_sentence(count: usize, decision: DecisionRequestId) -> String {
+    attached_sentence(count, &format!("decision_id {decision}"))
+}
+
+/// The same for whatever the images went with: a request, or a task's wait
+/// (ADR 0335). `named` is the argument that opens them.
+fn attached_sentence(count: usize, named: &str) -> String {
     match count {
         0 => String::new(),
         1 => format!(
-            " The operator attached 1 image: see it with swarm_read_decision_image and decision_id {decision} before you act."
+            " The operator attached 1 image: see it with swarm_read_decision_image and {named} before you act."
         ),
         count => format!(
-            " The operator attached {count} images: see them with swarm_read_decision_image and decision_id {decision} before you act."
+            " The operator attached {count} images: see them with swarm_read_decision_image and {named} before you act."
         ),
     }
 }
@@ -2471,7 +2477,10 @@ fn handed_on_line(handed: &swarm_persistence::HandedOn) -> String {
 ///
 /// It is only quoted. It may say that they did it, "I ran the command", or that
 /// they did not (ADR 0329).
-fn operator_answer_line(told: &swarm_persistence::OperatorAnswer) -> String {
+fn operator_answer_line(
+    told: &swarm_persistence::OperatorAnswer,
+    task: swarm_domain::TaskId,
+) -> String {
     let what = told.party.as_deref().map_or_else(
         || "what this task last waited on them for".into(),
         |party| {
@@ -2481,13 +2490,14 @@ fn operator_answer_line(told: &swarm_persistence::OperatorAnswer) -> String {
             )
         },
     );
+    let images = attached_sentence(told.images, &format!("task_id {task}"));
     if told.answer.chars().count() <= swarm_persistence::MAX_QUOTED_OPERATOR_WAIT_ANSWER_CHARS {
         let answer = terminal_safe_text(&told.answer);
-        format!(" The operator answered {what}: \"{answer}\".")
+        format!(" The operator answered {what}: \"{answer}\".{images}")
     } else {
         format!(
             " The operator answered {what}, at more length than a brief carries: read it in \
-             swarm_read_task_history before going on."
+             swarm_read_task_history before going on.{images}"
         )
     }
 }
@@ -2505,7 +2515,9 @@ pub(super) fn task_dispatch_message(delivery: &TaskDispatch) -> CoordinationMess
     let answer = delivery
         .operator_wait_answer
         .as_ref()
-        .map_or_else(String::new, operator_answer_line);
+        .map_or_else(String::new, |told| {
+            operator_answer_line(told, delivery.task_id)
+        });
     let set_aside = delivery
         .set_aside
         .as_deref()

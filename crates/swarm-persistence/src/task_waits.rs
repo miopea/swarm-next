@@ -686,6 +686,7 @@ fn clear_silent_recheck(
     transaction: &rusqlite::Transaction<'_>,
     task_id: TaskId,
     answer: Option<&str>,
+    sent: &str,
     now: i64,
 ) -> Result<(), TaskStoreError> {
     let block: Option<i64> = transaction
@@ -717,7 +718,7 @@ fn clear_silent_recheck(
         |answer| {
             format!(
                 "Answered for {party}, who had not answered \"{needs}\" in {rechecks} Rechecks.\n\
-                 Their answer: {answer}"
+                 Their answer: {answer}{sent}"
             )
         },
     );
@@ -1318,7 +1319,7 @@ impl TaskStore {
     /// # Errors
     /// Refuses a task that owes the operator nothing, and returns database failures.
     pub fn complete_operator_wait(&self, task_id: TaskId, now: i64) -> Result<(), TaskStoreError> {
-        self.clear_operator_wait(task_id, None, now)
+        self.clear_operator_wait(task_id, None, &[], now)
     }
 
     /// The operator answered what a task was waiting on them for in their own
@@ -1337,11 +1338,26 @@ impl TaskStore {
         answer: &str,
         now: i64,
     ) -> Result<(), TaskStoreError> {
+        self.answer_operator_wait_with_images(task_id, answer, &[], now)
+    }
+
+    /// `answer_operator_wait`, with images the operator sent beside the words
+    /// (ADR 0335). They are recorded with the answer or not at all.
+    ///
+    /// # Errors
+    /// As `answer_operator_wait`, and refuses images the store cannot take.
+    pub fn answer_operator_wait_with_images(
+        &self,
+        task_id: TaskId,
+        answer: &str,
+        images: &[crate::NewDecisionImage],
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
         let answer = answer.trim();
         if answer.is_empty() || answer.chars().count() > crate::MAX_OPERATOR_WAIT_ANSWER_CHARS {
             return Err(TaskStoreError::InvalidOperatorWaitAnswer);
         }
-        self.clear_operator_wait(task_id, Some(answer), now)
+        self.clear_operator_wait(task_id, Some(answer), images, now)
     }
 
     /// Done and an answer in words clear a wait the same way. Only what the
@@ -1350,11 +1366,27 @@ impl TaskStore {
         &self,
         task_id: TaskId,
         answer: Option<&str>,
+        images: &[crate::NewDecisionImage],
         now: i64,
     ) -> Result<(), TaskStoreError> {
         let silent = {
             let mut connection = self.connection()?;
             let transaction = connection.transaction()?;
+            if !images.is_empty() {
+                // The block this answers. With none there is no wait either,
+                // and the clearing below refuses.
+                let block: Option<i64> = transaction
+                    .query_row(
+                        &format!("SELECT {BLOCK_ENTRY} FROM tasks t WHERE t.id = ?1"),
+                        [task_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let block = block.ok_or(TaskStoreError::NotFound)?;
+                crate::wait_images::attach(&transaction, task_id, block, images, now)?;
+            }
+            let sent = crate::wait_images::history_words(images.len());
             let changed = transaction.execute(
                 &format!(
                     "UPDATE task_waits SET done_at = ?2, answer = ?3
@@ -1368,7 +1400,7 @@ impl TaskStore {
                 // Not an operator action: a wait off the board three Rechecks
                 // found unanswered, which Done and an answer clear the same
                 // way (ADR 0221).
-                clear_silent_recheck(&transaction, task_id, answer, now)?;
+                clear_silent_recheck(&transaction, task_id, answer, &sent, now)?;
                 insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
                 transaction.commit()?;
                 true
@@ -1382,12 +1414,12 @@ impl TaskStore {
                      SELECT ?1, 'noted',
                             CASE WHEN w.answer IS NULL THEN 'Done: ' || w.needs
                                  ELSE 'Answered in their own words instead of doing it: '
-                                      || w.needs || char(10) || 'Their answer: ' || w.answer END,
+                                      || w.needs || char(10) || 'Their answer: ' || w.answer || ?2 END,
                             'operator', NULL
                      FROM task_waits w JOIN tasks t ON t.id = w.task_id
                      WHERE w.task_id = ?1 AND w.block_sequence = {BLOCK_ENTRY}"
                     ),
-                    [task_id.to_string()],
+                    params![task_id.to_string(), sent],
                 )?;
                 transaction.execute(
                     "DELETE FROM queen_task_review_receipts

@@ -65,7 +65,7 @@ test("answers in the operator's own words instead of Done, and the box closes on
   fireEvent.change(field, { target: { value: "  Drive a browser yourself and tell me what you find  " } });
   fireEvent.click(send);
   await waitFor(() => expect(screen.queryByRole("group", { name: "Answer in your own words" })).not.toBeInTheDocument());
-  expect(onAnswer).toHaveBeenCalledWith("task-phase-e", "Drive a browser yourself and tell me what you find");
+  expect(onAnswer).toHaveBeenCalledWith("task-phase-e", "Drive a browser yourself and tell me what you find", []);
   expect(onDone).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Answer instead" })).toHaveAttribute("aria-expanded", "false");
 });
@@ -95,6 +95,27 @@ test("a failed send keeps the operator's words and says why, and Cancel closes t
   expect(screen.getByRole("textbox", { name: "Tell the worker what to do instead" })).toHaveValue("Ask Queen instead");
 });
 
+test("a pasted screenshot goes with the answer, and a failed send keeps it (ADR 0335)", async () => {
+  const onAnswer = vi.fn().mockRejectedValueOnce(new Error("Runtime request returned 503")).mockResolvedValueOnce(undefined);
+  render(<OperatorWaitItem wait={wait} onDone={vi.fn()} onAnswer={onAnswer} />);
+  fireEvent.click(screen.getByRole("button", { name: "Answer instead" }));
+  const field = screen.getByRole("textbox", { name: "Tell the worker what to do instead" });
+  fireEvent.paste(field, { clipboardData: { files: [new File(["fictional"], "shot.png", { type: "image/png" })], getData: () => "" } });
+  expect(await screen.findByRole("img", { name: "Screenshot 1: shot.png" })).toBeInTheDocument();
+  // The worker is told in words, as with a decision's answer.
+  expect(screen.getByRole("button", { name: "Send this instead" })).toBeDisabled();
+  fireEvent.change(field, { target: { value: "It says this" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send this instead" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not sent, and your words and screenshots are still here.");
+  expect(screen.getByRole("img", { name: "Screenshot 1: shot.png" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Send this instead" }));
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Answer in your own words" })).not.toBeInTheDocument());
+  expect(onAnswer).toHaveBeenLastCalledWith("task-phase-e", "It says this", [{ media_type: "image/png", data: btoa("fictional") }]);
+  // Sent, so the next answer starts empty.
+  fireEvent.click(screen.getByRole("button", { name: "Answer instead" }));
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+});
+
 test("offers only Done where nothing takes an answer", () => {
   render(<OperatorWaitItem wait={wait} onDone={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "Answer instead" })).not.toBeInTheDocument();
@@ -120,7 +141,7 @@ test("a wait three Rechecks found unanswered says who is silent, for how long, a
   fireEvent.click(screen.getByRole("button", { name: "Answer for them" }));
   fireEvent.change(screen.getByLabelText("What App Review said"), { target: { value: "Approved by email." } });
   fireEvent.click(screen.getByRole("button", { name: "Send this instead" }));
-  await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("task-store", "Approved by email."));
+  await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("task-store", "Approved by email.", []));
 });
 
 test("a draft or review past Queen's limit names her, owes nothing, and only opens the task (ADR 0249)", () => {

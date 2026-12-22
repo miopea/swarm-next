@@ -23,13 +23,17 @@ pub struct OperatorAnswer {
     /// Who the task waited on when that was not the operator, who answered
     /// for them after three unanswered Rechecks (ADR 0221).
     pub party: Option<String>,
+    /// How many images came with it (ADR 0335).
+    pub images: usize,
 }
 
 /// The last wait on task `?1` that the operator cleared: one on them, or one
 /// off the board that went unanswered. Only the last counts. One they cleared
 /// with Done has moved the work on, so an older answer is not repeated past it.
 const LAST_CLEARED: &str = "SELECT w.block_sequence, w.needs, COALESCE(w.answer, silent.answer),
-            w.party, w.answer_told_to
+            w.party, w.answer_told_to,
+            (SELECT COUNT(*) FROM task_wait_images image
+             WHERE image.task_id = w.task_id AND image.block_sequence = w.block_sequence)
      FROM task_waits w
      LEFT JOIN silent_rechecks silent
        ON silent.task_id = w.task_id AND silent.block_sequence = w.block_sequence
@@ -52,20 +56,24 @@ fn untold(
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
+                row.get::<_, usize>(5)?,
             ))
         })
         .optional()?;
-    Ok(last.and_then(|(block, needs, answer, party, told_to)| {
-        let answer = answer.filter(|_| told_to.as_deref() != Some(worker))?;
-        Some((
-            block,
-            OperatorAnswer {
-                needs,
-                answer,
-                party,
-            },
-        ))
-    }))
+    Ok(
+        last.and_then(|(block, needs, answer, party, told_to, images)| {
+            let answer = answer.filter(|_| told_to.as_deref() != Some(worker))?;
+            Some((
+                block,
+                OperatorAnswer {
+                    needs,
+                    answer,
+                    party,
+                    images,
+                },
+            ))
+        }),
+    )
 }
 
 /// The answer a brief to `worker` quotes: the operator's last one on `task`,
@@ -246,6 +254,7 @@ mod tests {
                 needs: SIGN_IN.to_owned(),
                 answer: DO_IT.to_owned(),
                 party: None,
+                images: 0,
             })
         );
         assert_eq!(hive.untold(hive.worker), None);
@@ -325,6 +334,7 @@ mod tests {
                     needs: "the account open".to_owned(),
                     answer: DO_IT.to_owned(),
                     party: Some("the bank".to_owned()),
+                    images: 0,
                 })
             );
             assert_eq!(hive.untold(hive.worker), None);

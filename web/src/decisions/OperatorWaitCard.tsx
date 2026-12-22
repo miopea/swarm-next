@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { OperatorWait } from "../api";
+import AnswerImages from "./AnswerImages";
+import { MAX_ANSWER_IMAGES, toSentImages, type DraftImage, type SentImage } from "./answerImages";
 
 /** How long a silent wait has gone on, in days once it is a day. */
 function waitedFor(since: number, now: number): string {
@@ -18,9 +20,10 @@ type ItemProps = {
   onDone: (taskId: string) => void;
   /**
    * The operator's answer in their own words instead of Done (ADR 0196).
-   * Rejects with what went wrong, so the item can keep the words.
+   * with any screenshots beside them (ADR 0335). Rejects with what went
+   * wrong, so the item can keep both.
    */
-  onAnswer?: (taskId: string, answer: string) => Promise<void>;
+  onAnswer?: (taskId: string, answer: string, images: SentImage[]) => Promise<void>;
   onOpenTask?: (taskId: string) => void;
   /** The clock silent waits are measured against; the test pins it. */
   now?: number;
@@ -52,6 +55,7 @@ export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenT
   const boxId = useId();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
+  const [images, setImages] = useState<DraftImage[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
   const answerField = useRef<HTMLTextAreaElement>(null);
@@ -67,11 +71,12 @@ export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenT
     setSending(true);
     setError(undefined);
     try {
-      await onAnswer(wait.task_id, answer);
+      await onAnswer(wait.task_id, answer, toSentImages(images));
       setOpen(false);
       setDraft("");
+      setImages([]);
     } catch (failure) {
-      setError(`Not sent, and your words are still here. ${failure instanceof Error ? failure.message : "The request failed."}`);
+      setError(`Not sent, and your ${images.length ? "words and screenshots" : "words"} are still here. ${failure instanceof Error ? failure.message : "The request failed."}`);
     } finally {
       setSending(false);
     }
@@ -126,18 +131,20 @@ export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenT
       </div>
       {open && (
         <div id={boxId} className="operator-wait-answer" role="group" aria-label="Answer in your own words">
-          <label>
-            <span>{silence ? `What ${silence.party} said` : "Tell the worker what to do instead"}</span>
-            <textarea
-              ref={answerField}
-              rows={3}
-              maxLength={MAX_ANSWER_CHARS}
-              disabled={sending}
-              value={draft}
-              placeholder="For example: drive a browser yourself and tell me what you find"
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          </label>
+          <AnswerImages images={images} onChange={setImages} limit={MAX_ANSWER_IMAGES} disabled={sending}>
+            <label>
+              <span>{silence ? `What ${silence.party} said` : "Tell the worker what to do instead"}</span>
+              <textarea
+                ref={answerField}
+                rows={3}
+                maxLength={MAX_ANSWER_CHARS}
+                disabled={sending}
+                value={draft}
+                placeholder="For example: drive a browser yourself and tell me what you find"
+                onChange={(event) => setDraft(event.target.value)}
+              />
+            </label>
+          </AnswerImages>
           <div className="operator-wait-actions">
             <button type="button" className="primary-button" disabled={busy || sending || !draft.trim()} onClick={() => void send()}>
               {sending ? "Sending…" : "Send this instead"}

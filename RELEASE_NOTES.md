@@ -25,6 +25,9 @@ else the release carries.
   `"proof_entries"` to a list of folder names. Work in any other folder is not
   asked for an entry. One handed in there anyway is refused with the reason,
   and the check stays on its task.
+- You can paste or attach up to four screenshots when you answer a to-do card
+  in Needs you, as you already could on a decision. The worker is told they are
+  there and opens them.
 
 ### Fixes
 
