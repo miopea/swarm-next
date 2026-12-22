@@ -19933,7 +19933,7 @@ prefix"
         _directory: tempfile::TempDir,
     }
 
-    fn proof_board(kept: bool) -> ProofBoard {
+    fn proof_board(kept: impl Into<Value>) -> ProofBoard {
         let (bridge, store, _, worker, directory) = setup();
         let token = bearer_from_path(&bridge.ensure_worker_config(worker).unwrap());
         store
@@ -19947,7 +19947,7 @@ prefix"
                 "workspaces_under": "/workspace",
                 "program": "/workspace/board.py",
                 "sha256": "0".repeat(64),
-                "proof_entries": kept,
+                "proof_entries": kept.into(),
             }]})
             .to_string(),
         )
@@ -20139,6 +20139,34 @@ prefix"
             let task = elsewhere.active_task("The soup page");
             assert_eq!(elsewhere.refused(task, "review", note).await, None);
         }
+    }
+
+    /// A board that names its repositories takes nothing from another: no entry
+    /// is asked for there, one handed in is refused with the reason, and the
+    /// check stays on the task.
+    #[tokio::test]
+    async fn a_repository_the_board_does_not_take_keeps_its_check_on_the_task() {
+        let handoff = format!("Built.\n\n{PROOF_ENTRY}");
+        let wait = format!(
+            "Waiting on: a proofer\nNeeds: a pass on the soup page\nRecheck: {}",
+            swarm_domain::format_rfc3339_seconds(crate::unix_timestamp() + 2 * 86_400)
+        );
+        let other = proof_board(json!(["fern"]));
+        let task = other.active_task("The soup page");
+        let listed = other.call("swarm_list_tasks", json!({})).await;
+        assert!(listed["result"]["structuredContent"]["handoff_note"].is_null());
+        let refused = other.refused(task, "review", &handoff).await.unwrap();
+        assert!(refused.contains("takes no entries for petal"), "{refused}");
+        assert!(!other.store.answers_for_a_look(task).unwrap());
+        assert_eq!(other.refused(task, "blocked", &wait).await, None);
+        let quiet = other.active_task("Trim the log");
+        assert_eq!(other.refused(quiet, "review", "Built.").await, None);
+
+        let named = proof_board(json!(["fern", "petal"]));
+        let task = named.active_task("The soup page");
+        assert!(named.refused(task, "review", "Built.").await.is_some());
+        assert!(named.refused(task, "blocked", &wait).await.is_some());
+        assert_eq!(named.refused(task, "review", &handoff).await, None);
     }
 
     /// Nothing waits on the people who check: not a block, not a Check line

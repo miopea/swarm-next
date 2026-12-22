@@ -275,3 +275,77 @@ async fn a_hook_files_the_proof_entry_of_work_that_built_nothing() {
     assert_eq!(hive.read("ran.txt").lines().count(), 1, "not asked");
     assert_eq!(state(elsewhere), TaskState::Completed);
 }
+
+/// A hook that names its repositories files entries for those and their
+/// numbered checkouts, and still runs for the rest without one.
+#[tokio::test]
+async fn a_hook_files_entries_only_for_the_repositories_it_names() {
+    let hive = hive();
+    let (program, digest) = hive.program(
+        "hook.sh",
+        "echo \"Given ${SWARM_PROOF_ENTRY:+an entry}${SWARM_PROOF_ENTRY:-nothing}.\" | cut -c1-14\n\
+         [ -z \"$SWARM_PROOF_ENTRY\" ] || echo 'proof-entry: soup-1'",
+    );
+    hive.set_board_hook("team", &program, &digest);
+    let text = hive.read("deployment-hooks.json");
+    hive.set_hooks(&text.replace("\"proof_entries\":true", "\"proof_entries\":[\"petal\"]"));
+
+    for (folder, takes) in [
+        ("team/petal", true),
+        ("team/petal-2", true),
+        ("team/petal-2/web", true),
+        ("team/petal-wt-soup", false),
+        ("team/petals", false),
+        ("team/fern", false),
+        ("team", false),
+        ("personal/petal", false),
+    ] {
+        let workspace = hive.path(folder);
+        let workspace = workspace.to_str().unwrap();
+        assert_eq!(hive.state.keeps_proof_entries(workspace), takes, "{folder}");
+        assert_eq!(
+            hive.state.off_the_proof_board(workspace).is_some(),
+            !takes && folder.starts_with("team"),
+            "{folder}"
+        );
+    }
+
+    for (folder, given) in [
+        ("team/petal-2", "Given an entry"),
+        ("team/fern", "Given nothing."),
+    ] {
+        let workspace = hive.path(folder);
+        std::fs::create_dir_all(&workspace).unwrap();
+        let task = hive
+            .store
+            .create_task("The soup page", workspace.to_str().unwrap())
+            .unwrap()
+            .id;
+        for state in [TaskState::Ready, TaskState::Active] {
+            hive.store.transition_task(task, state).unwrap();
+        }
+        hive.store
+            .transition_task_with_note(
+                task,
+                TaskState::Review,
+                "Proof entry: The soup page\nPage: https://kitchen.example/soup\nDo: Open it.\n\
+                 Right when: The soup shows.\nSign in: no one",
+            )
+            .unwrap();
+        hive.store
+            .record_task_deployment(task, "production", folder, 1_800_000_000)
+            .unwrap();
+        hive.state.run_deployment_hooks().await;
+        let notes = hive.notes(task);
+        assert!(
+            notes.iter().any(|note| note.contains(given)),
+            "{folder}: {notes:?}"
+        );
+    }
+
+    hive.set_hooks(&text.replace("\"proof_entries\":true", "\"proof_entries\":[]"));
+    assert!(matches!(
+        super::read_hooks(&hive.path("deployment-hooks.json")),
+        super::Hooks::Unusable(_)
+    ));
+}

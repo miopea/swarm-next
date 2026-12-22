@@ -42,7 +42,8 @@ on every pass, so a change takes effect within 30 seconds, with no restart.
 - `sha256`: the program's SHA-256, from `sha256sum <program>`. A program
   that does not match does not run, and the task's history says so. Change it
   whenever you change the program.
-- `proof_entries`: optional, `true` or `false`. See "What people check" below.
+- `proof_entries`: optional: `true`, `false`, or a list of folder names. See
+  "What people check" below.
 
 A file that cannot be used, such as one that is malformed or names a hook
 without its digest, holds every run until it is fixed, and the API's log says
@@ -130,6 +131,19 @@ folder:
 - **It keeps no task open for a look.** A block, a Check line or a step left
   after a release that waits for people to check is refused, with the form above.
 
+**A board for some repositories only.** Give `proof_entries` a list of the
+folders it takes, by their names directly under `workspaces_under`:
+
+```json
+"proof_entries": ["kitchen-web", "kitchen-admin"]
+```
+
+A numbered checkout, such as `kitchen-web-2`, counts as its repository. The
+hook still runs for work in the other folders, without an entry. There, a
+handoff is not asked for one, a proof entry in it is refused with the reason,
+and a task may wait on a person's check. So a new repository is on no board
+until you name it.
+
 **A deployment's run can repeat.** When the entry comes after your program has
 run, such as on a task handed back and in again, it runs again with the entry.
 
@@ -138,5 +152,5 @@ so your program runs before the task closes, with the four
 `SWARM_DEPLOYMENT_…` and `SWARM_DEPLOYED_AT` variables absent. Swarm closes
 the task once your program names the entry.
 
-Add the field after installing a build that knows it. An older one cannot read
+Add the field, or give it a list, after installing a build that knows it. An older one cannot read
 the file, and holds every run until the field is gone.

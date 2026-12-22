@@ -77,7 +77,59 @@ struct Hook {
     /// Whether the hook files what a person checks, so that a handoff in its
     /// folder must say what that is (ADR 0322).
     #[serde(default)]
-    proof_entries: bool,
+    proof_entries: ProofEntries,
+}
+
+/// Which folders under a hook's own it files what people check for.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum ProofEntries {
+    /// Every folder, or none.
+    Everywhere(bool),
+    /// Only these repositories, by the name of their folder.
+    For(Vec<String>),
+}
+
+impl Default for ProofEntries {
+    fn default() -> Self {
+        Self::Everywhere(false)
+    }
+}
+
+/// Whether a folder is a checkout of the repository: "petal", or "petal-2"
+/// for another worker's.
+fn is_checkout_of(folder: &str, repository: &str) -> bool {
+    folder.strip_prefix(repository).is_some_and(|rest| {
+        rest.is_empty()
+            || rest.strip_prefix('-').is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    })
+}
+
+impl Hook {
+    /// The name of a task's repository folder, directly under this hook's.
+    fn repository<'a>(&self, workspace: &'a str) -> Option<&'a str> {
+        Path::new(workspace)
+            .strip_prefix(&self.workspaces_under)
+            .ok()?
+            .components()
+            .next()?
+            .as_os_str()
+            .to_str()
+    }
+
+    /// Whether what people check on work in this folder goes to this hook.
+    fn files_entries_for(&self, workspace: &str) -> bool {
+        match &self.proof_entries {
+            ProofEntries::Everywhere(kept) => *kept,
+            ProofEntries::For(repositories) => self.repository(workspace).is_some_and(|folder| {
+                repositories
+                    .iter()
+                    .any(|repository| is_checkout_of(folder, repository))
+            }),
+        }
+    }
 }
 
 /// What the hooks file says.
@@ -136,6 +188,10 @@ fn unusable(hook: &Hook) -> Option<&'static str> {
         Some("needs absolute paths for workspaces_under and program")
     } else if hook.sha256.len() != 64 || !hook.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         Some("needs the program's SHA-256 as 64 hexadecimal digits")
+    } else if matches!(&hook.proof_entries, ProofEntries::For(names)
+        if names.is_empty() || names.iter().any(|name| name.trim().is_empty() || name.contains('/')))
+    {
+        Some("needs proof_entries to be true, false or a list of folder names")
     } else {
         None
     }
@@ -149,8 +205,17 @@ impl AppState {
         self.deployment_hooks_path.as_deref().is_some_and(|path| {
             read_hooks(path)
                 .for_workspace(workspace)
-                .is_some_and(|hook| hook.proof_entries)
+                .is_some_and(|hook| hook.files_entries_for(workspace))
         })
+    }
+
+    /// The repository of a folder whose hook files what people check, but not
+    /// for this repository.
+    pub(crate) fn off_the_proof_board(&self, workspace: &str) -> Option<String> {
+        let hooks = read_hooks(self.deployment_hooks_path.as_deref()?);
+        let hook = hooks.for_workspace(workspace)?;
+        (matches!(hook.proof_entries, ProofEntries::For(_)) && !hook.files_entries_for(workspace))
+            .then(|| hook.repository(workspace).unwrap_or(workspace).to_owned())
     }
 
     /// One pass: runs the hooks that production deployments queued
@@ -180,7 +245,9 @@ impl AppState {
             };
             let outcome = match hooks.for_workspace(&run.workspace) {
                 // Nothing shipped, and this hook files no proof entries.
-                Some(hook) if run.deployment.is_none() && !hook.proof_entries => {
+                Some(hook)
+                    if run.deployment.is_none() && !hook.files_entries_for(&run.workspace) =>
+                {
                     HookRunOutcome::NoHook
                 }
                 Some(hook) => run_hook(hook, &run).await,
@@ -254,7 +321,10 @@ async fn run_hook(hook: &Hook, run: &DeploymentHookRun) -> HookRunOutcome {
         }
         Err(why) => return refused(why),
     }
-    let entry = run.proof_entry.as_ref().filter(|_| hook.proof_entries);
+    let entry = run
+        .proof_entry
+        .as_ref()
+        .filter(|_| hook.files_entries_for(&run.workspace));
     let mut child = match command_for(hook, run, entry).spawn() {
         Ok(child) => child,
         Err(error) => return failed(format!("it could not start: {error}")),
