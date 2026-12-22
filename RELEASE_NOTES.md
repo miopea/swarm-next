@@ -17,6 +17,14 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### Fixes
+
+- Queen can finish a review as covered again when a task has a very long
+  history. One task with more than 256 messages made every review fail to
+  finish with "Queen review source exceeds its bounded read".
+
 ## 1.38.0
 
 Work goes to the right worker and stays there. A task you give a worker stays
