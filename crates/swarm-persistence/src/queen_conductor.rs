@@ -3205,11 +3205,21 @@ mod tests {
     /// (ADR 0328). So does the next one on the same task.
     #[test]
     fn a_command_card_wakes_her_on_a_task_she_has_seen() {
+        let store = TaskStore::in_memory().unwrap();
+        let tomorrow: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+1 day')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         let outside =
-            "Waiting on: App Review\nNeeds: the build approved\nRecheck: 2026-12-21T23:17:31Z";
+            format!("Waiting on: App Review\nNeeds: the build approved\nRecheck: {tomorrow}");
         for (state, note) in [
             (TaskState::Review, "Built and pushed."),
-            (TaskState::Blocked, outside),
+            (TaskState::Blocked, outside.as_str()),
         ] {
             let (store, queen, worker, session) = after_her_look(100);
             store.set_queen_grants(true, 10).unwrap();
