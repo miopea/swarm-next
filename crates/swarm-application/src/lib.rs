@@ -3774,9 +3774,11 @@ impl TaskService {
         &self,
         task_id: TaskId,
         answer: &str,
+        images: &[swarm_persistence::NewDecisionImage],
         now: i64,
     ) -> Result<Task, ApplicationError> {
-        self.store.answer_operator_wait(task_id, answer, now)?;
+        self.store
+            .answer_operator_wait_with_images(task_id, answer, images, now)?;
         self.store.get_task(task_id).map_err(Into::into)
     }
 
@@ -5104,10 +5106,19 @@ impl TaskService {
         else {
             return Ok(());
         };
+        let images = match untold.images {
+            0 => String::new(),
+            count => format!(
+                " It came with {count} screenshot{}: see {} with swarm_read_decision_image and \
+                 task_id {task_id} before you act.",
+                if count == 1 { "" } else { "s" },
+                if count == 1 { "it" } else { "them" },
+            ),
+        };
         tracing::info!(task_id = %task_id, worker_id = %principal.worker_id, "told a worker the operator's answer before its next move");
         Err(ApplicationError::Refused(format!(
             "{not_done}: the operator has answered what this task last waited for, and Swarm has \
-             no record that you were told. It waited for: \"{}\". The operator's answer: \"{}\". \
+             no record that you were told. It waited for: \"{}\". The operator's answer: \"{}\".{images} \
              Go on from that answer. If what you asked for here still holds after it, ask \
              again and it goes through.",
             untold.needs, untold.answer

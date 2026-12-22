@@ -121,4 +121,4 @@ learns what the operator said.
 - **Waits on Queen, on an outside party, or until a time.** Only a wait on the
   operator takes an answer. Queen answers hers by message (ADR 0166).
 - **Screenshots with the answer.** ADR 0174 lets an answer to a decision carry
-  them. An answer to a wait carries text only.
+  them. An answer to a wait carried text only until ADR 0335.

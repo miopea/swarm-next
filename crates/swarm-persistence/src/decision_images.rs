@@ -88,19 +88,7 @@ pub(crate) fn attach(
     if images.is_empty() {
         return Ok(());
     }
-    if images.len() > MAX_IMAGES_PER_SUBMISSION {
-        return Err(TaskStoreError::TooManyDecisionImages {
-            limit: MAX_IMAGES_PER_SUBMISSION,
-        });
-    }
-    if images.iter().any(|image| {
-        image.byte_len == 0
-            || image.byte_len > MAX_DECISION_IMAGE_BYTES
-            || !DECISION_IMAGE_MEDIA_TYPES.contains(&image.media_type.as_str())
-    }) {
-        return Err(TaskStoreError::InvalidDecisionImage);
-    }
-    prune_expired(transaction, now)?;
+    make_room(transaction, images, now)?;
     let on_decision: usize = transaction.query_row(
         "SELECT COUNT(*) FROM decision_images WHERE decision_id = ?1",
         [decision.to_string()],
@@ -110,16 +98,6 @@ pub(crate) fn attach(
         return Err(TaskStoreError::TooManyDecisionImages {
             limit: MAX_IMAGES_PER_DECISION,
         });
-    }
-    let (count, bytes): (usize, u64) = transaction.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(byte_len), 0) FROM decision_images",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    let adding: u64 = images.iter().map(|image| image.byte_len).sum();
-    if count + images.len() > MAX_DECISION_IMAGES || bytes + adding > MAX_DECISION_IMAGE_TOTAL_BYTES
-    {
-        return Err(TaskStoreError::DecisionImageStorageFull);
     }
     for (position, image) in images.iter().enumerate() {
         transaction.execute(
@@ -140,6 +118,44 @@ pub(crate) fn attach(
     Ok(())
 }
 
+/// Checks one submission's images, drops kept ones past retention, and refuses
+/// when the store cannot hold these. The store is one directory, so its limits
+/// count the images of requests and of answered waits together.
+pub(crate) fn make_room(
+    transaction: &Transaction<'_>,
+    images: &[NewDecisionImage],
+    now: i64,
+) -> Result<(), TaskStoreError> {
+    if images.len() > MAX_IMAGES_PER_SUBMISSION {
+        return Err(TaskStoreError::TooManyDecisionImages {
+            limit: MAX_IMAGES_PER_SUBMISSION,
+        });
+    }
+    if images.iter().any(|image| {
+        image.byte_len == 0
+            || image.byte_len > MAX_DECISION_IMAGE_BYTES
+            || !DECISION_IMAGE_MEDIA_TYPES.contains(&image.media_type.as_str())
+    }) {
+        return Err(TaskStoreError::InvalidDecisionImage);
+    }
+    let expired_before = now.saturating_sub(RETAINED_AFTER_CLOSE_SECONDS);
+    prune_expired(transaction, expired_before)?;
+    crate::wait_images::prune_expired(transaction, expired_before)?;
+    let (count, bytes): (usize, u64) = transaction.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(byte_len), 0) FROM (
+             SELECT byte_len FROM decision_images
+             UNION ALL SELECT byte_len FROM task_wait_images)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let adding: u64 = images.iter().map(|image| image.byte_len).sum();
+    if count + images.len() > MAX_DECISION_IMAGES || bytes + adding > MAX_DECISION_IMAGE_TOTAL_BYTES
+    {
+        return Err(TaskStoreError::DecisionImageStorageFull);
+    }
+    Ok(())
+}
+
 pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -148,12 +164,12 @@ pub(crate) fn now() -> i64 {
         })
 }
 
-fn prune_expired(transaction: &Transaction<'_>, now: i64) -> rusqlite::Result<usize> {
+fn prune_expired(transaction: &Transaction<'_>, before: i64) -> rusqlite::Result<usize> {
     transaction.execute(
         "DELETE FROM decision_images WHERE decision_id IN (
              SELECT id FROM decision_requests WHERE state != 'pending'
              AND COALESCE(resolved_at, withdrawn_at) < ?1)",
-        [now.saturating_sub(RETAINED_AFTER_CLOSE_SECONDS)],
+        [before],
     )
 }
 
@@ -233,8 +249,9 @@ impl TaskStore {
             .optional()?)
     }
 
-    /// Every image id this Hive still keeps, so files nothing records can be
-    /// removed. Bounded by `MAX_DECISION_IMAGES`.
+    /// Every image id this Hive still keeps, of a request or of an answered
+    /// wait, so files nothing records can be removed. Bounded by
+    /// `MAX_DECISION_IMAGES`.
     ///
     /// # Errors
     /// Returns an error when the query fails or a row is damaged.
@@ -242,7 +259,8 @@ impl TaskStore {
         &self,
     ) -> Result<std::collections::HashSet<uuid::Uuid>, TaskStoreError> {
         let connection = self.connection()?;
-        let mut query = connection.prepare("SELECT id FROM decision_images")?;
+        let mut query = connection
+            .prepare("SELECT id FROM decision_images UNION ALL SELECT id FROM task_wait_images")?;
         let ids = query
             .query_map([], |row| {
                 row.get::<_, String>(0)?.parse().map_err(|_| {

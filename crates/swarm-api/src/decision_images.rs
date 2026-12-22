@@ -25,7 +25,7 @@ use axum::{
 use base64ct::{Base64, Encoding as _};
 use swarm_domain::DecisionRequestId;
 use swarm_persistence::{
-    DECISION_IMAGE_MEDIA_TYPES, DecisionImage, MAX_DECISION_IMAGE_BYTES, MAX_IMAGES_PER_SUBMISSION,
+    DECISION_IMAGE_MEDIA_TYPES, MAX_DECISION_IMAGE_BYTES, MAX_IMAGES_PER_SUBMISSION,
     NewDecisionImage, TaskStore,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -155,8 +155,13 @@ impl DecisionImageStore {
         }
     }
 
-    pub(crate) async fn read(&self, image: &DecisionImage) -> Result<Vec<u8>, DecisionImageError> {
-        let path = self.path(image.id, &image.media_type);
+    pub(crate) async fn read(
+        &self,
+        id: uuid::Uuid,
+        media_type: &str,
+        byte_len: u64,
+    ) -> Result<Vec<u8>, DecisionImageError> {
+        let path = self.path(id, media_type);
         let metadata = tokio::fs::symlink_metadata(&path).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 DecisionImageError::NotFound
@@ -164,13 +169,13 @@ impl DecisionImageStore {
                 DecisionImageError::Unavailable
             }
         })?;
-        if !metadata.file_type().is_file() || metadata.len() != image.byte_len {
+        if !metadata.file_type().is_file() || metadata.len() != byte_len {
             return Err(DecisionImageError::NotFound);
         }
         let bytes = tokio::fs::read(&path)
             .await
             .map_err(|_| DecisionImageError::Unavailable)?;
-        if !signature_matches(&image.media_type, &bytes) {
+        if !signature_matches(media_type, &bytes) {
             return Err(DecisionImageError::NotFound);
         }
         Ok(bytes)
@@ -356,7 +361,10 @@ pub(crate) async fn image_response(
         .as_ref()
         .ok_or(DecisionImageError::Unconfigured)
         .map_err(decision_image_error)?;
-    let bytes = files.read(&recorded).await.map_err(decision_image_error)?;
+    let bytes = files
+        .read(recorded.id, &recorded.media_type, recorded.byte_len)
+        .await
+        .map_err(decision_image_error)?;
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(

@@ -1329,12 +1329,12 @@ export function App() {
 
   // An answer in the operator's own words instead of Done (ADR 0196). A
   // failure is thrown back to the card, which keeps the words and says why.
-  async function answerOperatorWait(taskId: string, answer: string) {
+  async function answerOperatorWait(taskId: string, answer: string, images: SentImage[]) {
     // Returning quietly here would close the box as though it had been sent.
     if (!operatorToken) throw new Error("This page is not signed in to the Hive.");
     setBusy(true);
     try {
-      const returned = await answerTaskWait(operatorToken, taskId, answer);
+      const returned = await answerTaskWait(operatorToken, taskId, answer, images);
       setTasks((current) => current.map((candidate) => (candidate.id === returned.id ? returned : candidate)));
       setOperatorWaits((current) => current.filter((wait) => wait.task_id !== taskId));
       setHeldDeliveryRefresh((count) => count + 1);

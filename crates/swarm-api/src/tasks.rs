@@ -411,6 +411,9 @@ pub(super) async fn complete_task_wait(
 #[derive(Debug, Deserialize)]
 pub(super) struct AnswerTaskWaitRequest {
     answer: String,
+    /// Screenshots sent beside the words (ADR 0335).
+    #[serde(default)]
+    images: Vec<crate::decision_images::SentImage>,
 }
 
 /// The operator answering what a blocked task was waiting on them for in
@@ -423,16 +426,48 @@ pub(super) async fn answer_task_wait(
     Json(request): Json<AnswerTaskWaitRequest>,
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers)?;
-    let task = task_service(&state)?
-        .answer_operator_wait(
-            parse_task_id(&task_id)?,
-            &request.answer,
-            crate::unix_timestamp(),
-        )
-        .map_err(application_error)?;
+    let task_id = parse_task_id(&task_id)?;
+    // Held until the answer is recorded or the files are gone (ADR 0174).
+    let written =
+        crate::decision_images::write_sent(&state, crate::task_store(&state)?, &request.images)
+            .await?;
+    let answered = task_service(&state)?.answer_operator_wait(
+        task_id,
+        &request.answer,
+        &written.images,
+        crate::unix_timestamp(),
+    );
+    let task = match answered {
+        Ok(task) => task,
+        Err(error) => {
+            discard_unrecorded(&state, task_id, &written.images).await;
+            return Err(application_error(error));
+        }
+    };
+    drop(written);
     state.control_room_notify.notify_waiters();
     state.deliver_coordination().await;
     Ok(Json(task).into_response())
+}
+
+/// Removes the files of an answer that was refused. An answer is recorded
+/// before its task is brought back, so an error after that leaves images the
+/// record names, and those stay.
+async fn discard_unrecorded(
+    state: &AppState,
+    task_id: TaskId,
+    images: &[swarm_persistence::NewDecisionImage],
+) {
+    if images.is_empty() {
+        return;
+    }
+    let recorded = crate::task_store(state)
+        .ok()
+        .and_then(|store| store.wait_images(task_id).ok());
+    // Unread is not unrecorded: the next write sweeps what nothing names.
+    if recorded.is_some_and(|kept| !kept.iter().any(|image| image.id == images[0].id)) {
+        crate::decision_images::discard(state, images).await;
+    }
 }
 
 /// The operator agreeing that a task had nothing to deploy.

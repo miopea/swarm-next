@@ -77,13 +77,25 @@ async fn an_image_is_written_privately_under_its_own_id_and_read_back() {
         byte_len: PNG.len() as u64,
         attached_at: 1,
     };
-    assert_eq!(files.read(&recorded).await.unwrap(), PNG);
+    assert_eq!(
+        files
+            .read(recorded.id, &recorded.media_type, recorded.byte_len)
+            .await
+            .unwrap(),
+        PNG
+    );
     let mislabelled = swarm_persistence::DecisionImage {
         media_type: "image/jpeg".into(),
         ..recorded
     };
     assert_eq!(
-        files.read(&mislabelled).await,
+        files
+            .read(
+                mislabelled.id,
+                &mislabelled.media_type,
+                mislabelled.byte_len
+            )
+            .await,
         Err(DecisionImageError::NotFound)
     );
 }
@@ -467,4 +479,115 @@ async fn a_hive_without_image_storage_refuses_images_and_still_takes_answers() {
 
     let (status, _) = send(&app, "PATCH", &uri, Some(json!({ "action": "Keep it" }))).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// A task whose worker waits on the operator, on the Hive of `hive`.
+fn waiting_task(store: &TaskStore) -> (swarm_domain::TaskId, swarm_domain::WorkerId) {
+    let worker = store
+        .create_worker(
+            "Petal",
+            swarm_domain::ProviderKind::ClaudeCode,
+            "/fictional/petal",
+            false,
+            1,
+        )
+        .unwrap();
+    store
+        .bind_worker_session(worker.id, swarm_domain::WorkerSessionId::new())
+        .unwrap();
+    let task = store
+        .create_task("Payments", "/fictional/petal")
+        .unwrap()
+        .id;
+    for state in [
+        swarm_domain::TaskState::Ready,
+        swarm_domain::TaskState::Active,
+    ] {
+        store.transition_task(task, state).unwrap();
+        if state == swarm_domain::TaskState::Ready {
+            store.assign_task_to_worker(task, worker.id).unwrap();
+        }
+    }
+    store
+        .transition_task_with_note(
+            task,
+            swarm_domain::TaskState::Blocked,
+            "Waiting on: operator\nNeeds: Sign in to the dashboard",
+        )
+        .unwrap();
+    (task, worker.id)
+}
+
+/// A to-do card takes a screenshot with its answer, and a later write keeps
+/// it: the sweep of files nothing records reads both tables (ADR 0335).
+#[tokio::test]
+async fn an_answer_to_a_wait_keeps_its_screenshots() {
+    let hive = hive();
+    let (task, worker) = waiting_task(&hive.store);
+    let shot = json!({ "media_type": "image/png", "data": Base64::encode_string(PNG) });
+    let uri = format!("/api/v1/tasks/{task}/wait-answer");
+
+    // Refused, so nothing is kept and the wait is still owed.
+    let (status, _) = send(
+        &hive.app,
+        "POST",
+        &uri,
+        Some(json!({ "answer": "  ", "images": [shot] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(files_in(&hive.root).is_empty());
+    assert_eq!(hive.store.operator_waits(0).unwrap().len(), 1);
+
+    let (status, _) = send(
+        &hive.app,
+        "POST",
+        &uri,
+        Some(json!({ "answer": "It says this.", "images": [shot, shot] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(hive.store.operator_waits(0).unwrap().is_empty());
+    assert_eq!(hive.store.wait_images(task).unwrap().len(), 2);
+    assert_eq!(files_in(&hive.root).len(), 2);
+    assert_eq!(
+        hive.store
+            .take_untold_answer(task, worker)
+            .unwrap()
+            .unwrap()
+            .images,
+        2
+    );
+
+    // Another answer's screenshot is written, which sweeps the directory.
+    let (status, _) = send(
+        &hive.app,
+        "PATCH",
+        &format!("/api/v1/decisions/{}/resolution", hive.decision),
+        Some(
+            json!({ "action": "Keep it", "note": "", "surface": "inbox_action", "images": [shot] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(files_in(&hive.root).len(), 3);
+}
+
+/// Four screenshots of the largest size fit in one answer to a wait.
+#[tokio::test]
+async fn four_full_size_screenshots_fit_in_one_answer_to_a_wait() {
+    let hive = hive();
+    let (task, _) = waiting_task(&hive.store);
+    let mut largest = PNG.to_vec();
+    largest.resize(usize::try_from(MAX_DECISION_IMAGE_BYTES).unwrap(), 0);
+    let shot = json!({ "media_type": "image/png", "data": Base64::encode_string(&largest) });
+    let (status, _) = send(
+        &hive.app,
+        "POST",
+        &format!("/api/v1/tasks/{task}/wait-answer"),
+        Some(json!({ "answer": "These four.", "images": [shot, shot, shot, shot] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hive.store.wait_images(task).unwrap().len(), 4);
 }

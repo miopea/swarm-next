@@ -1,3 +1,4 @@
+import type { SentImage } from "../decisions/answerImages";
 import { authenticatedFetch } from "./request";
 
 export type TaskPrerequisite = {
@@ -448,13 +449,14 @@ export async function completeTaskWait(operatorToken: string, taskId: string): P
 
 /**
  * The operator's answer in their own words to what a task waits on them for,
- * instead of Done (ADR 0196). The task comes back to its worker with it.
+ * instead of Done (ADR 0196), with any screenshots beside it (ADR 0335). The
+ * task comes back to its worker with it.
  */
-export async function answerTaskWait(operatorToken: string, taskId: string, answer: string): Promise<Task> {
+export async function answerTaskWait(operatorToken: string, taskId: string, answer: string, images: SentImage[] = []): Promise<Task> {
   const response = await authenticatedFetch(operatorToken, `/api/v1/tasks/${encodeURIComponent(taskId)}/wait-answer`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ answer }),
+    body: JSON.stringify(images.length ? { answer, images } : { answer }),
   });
   return response.json() as Promise<Task>;
 }
