@@ -4,7 +4,7 @@
 //! The store reads and keeps an entry from any handoff. Only here is it known
 //! whether the task's folder has such a hook, so the asking is here.
 
-use swarm_domain::{StepLeft, Task, TaskState};
+use swarm_domain::{ProofAnswer, StepLeft, Task, TaskState};
 use swarm_persistence::{TaskStore, TaskStoreError};
 
 use crate::AppState;
@@ -31,7 +31,9 @@ fn owes_an_entry(store: &TaskStore, task: &Task) -> Result<bool, TaskStoreError>
 
 impl AppState {
     /// Refuses a worker's handoff that says nothing of what a person checks,
-    /// and a block or a Check line that waits on people checking.
+    /// and a block or a Check line that waits on people checking. Where the
+    /// board takes nothing from the task's repository, refuses an entry
+    /// instead: it would reach nobody, and the check stays on the task.
     ///
     /// # Errors
     /// The refusal, with the form that works.
@@ -42,10 +44,28 @@ impl AppState {
         target: TaskState,
         note: &str,
     ) -> Result<(), TaskStoreError> {
-        if !matches!(target, TaskState::Review | TaskState::Blocked)
-            || !self.keeps_proof_entries(&task.workspace)
-        {
+        if !matches!(target, TaskState::Review | TaskState::Blocked) {
             return Ok(());
+        }
+        if !self.keeps_proof_entries(&task.workspace) {
+            return match (
+                target,
+                swarm_domain::parse_proof_entry(note),
+                self.off_the_proof_board(&task.workspace),
+            ) {
+                (TaskState::Review, Ok(Some(ProofAnswer::Entry(entry))), Some(repository)) => {
+                    Err(refused(&format!(
+                        "The proof board takes no entries for {repository}, so \"{}\" would reach \
+                         nobody and nothing was filed. Leave the proof entry out. When a person \
+                         has to check this, the check stays on this task: block it with \
+                         \"Waiting on: <who>\", \"Needs: <what they check>\" and \"Recheck: <UTC \
+                         time>\". If {repository} belongs on the board, the operator adds it to \
+                         proof_entries in deployment-hooks.json.",
+                        entry.title
+                    )))
+                }
+                _ => Ok(()),
+            };
         }
         if target == TaskState::Blocked {
             return if swarm_domain::block_waits_on_people_checking(note) {

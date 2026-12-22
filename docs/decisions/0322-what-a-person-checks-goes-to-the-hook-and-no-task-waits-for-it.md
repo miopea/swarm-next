@@ -87,6 +87,20 @@ Four cases shaped the rules:
 The rules about reports, sites and entries that are already there belong to
 the team's own hook, outside this repository.
 
+### A board may name its repositories (December 22)
+
+`"proof_entries": true` covered every folder under the hook's. Four entries
+came from repositories with no site, such as cameras and a CRM, and testers
+who could not open them saw them on a website's list. The hook could only file
+an entry or fail.
+
+So `proof_entries` may also be a list of folder names. Swarm treats a folder
+that is not named as one with no board: nothing is asked and a check may hold
+the task. One thing differs. A handoff that carries an entry there is refused
+with the reason, because its author expects somebody to read it. The list
+names what is on the board, not what is off it, so a repository nobody thought
+of is told so instead of landing on some site's list.
+
 ## Consequences
 
 - Whether a wait names people checking is read from its words: "a proofer", or

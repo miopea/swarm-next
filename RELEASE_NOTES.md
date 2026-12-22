@@ -19,6 +19,13 @@ else the release carries.
 
 ## Next release
 
+### New features
+
+- A deployment hook can keep proof entries for some repositories only: set
+  `"proof_entries"` to a list of folder names. Work in any other folder is not
+  asked for an entry. One handed in there anyway is refused with the reason,
+  and the check stays on its task.
+
 ### Fixes
 
 - Queen can finish a review as covered again when a task has a very long
