@@ -287,6 +287,79 @@ fn a_ticket_keeps_who_it_is_for_and_an_older_one_has_nobody() {
 }
 
 #[test]
+fn a_worker_reads_what_became_of_its_own_drafts() {
+    let (store, worker) = hive();
+    let other = store
+        .create_worker(
+            "Ledger",
+            ProviderKind::ClaudeCode,
+            "/workspace/ledger",
+            false,
+            0,
+        )
+        .unwrap()
+        .id;
+    store
+        .draft_outgoing(other, comment("HELP-9"), None, 1_000)
+        .unwrap();
+    let outcomes = [
+        (
+            OutgoingOutcome::Posted("HELP-1"),
+            "sent",
+            None,
+            Some("HELP-1"),
+        ),
+        (OutgoingOutcome::Sent, "sent", None, None),
+        (OutgoingOutcome::SavedAsDraft, "saved", None, None),
+        (
+            OutgoingOutcome::Refused("no such type"),
+            "refused",
+            Some("no such type"),
+            None,
+        ),
+        (
+            OutgoingOutcome::Uncertain("no answer"),
+            "uncertain",
+            Some("no answer"),
+            None,
+        ),
+    ];
+    for (at, (outcome, ..)) in (1_001..).zip(&outcomes) {
+        let id = store
+            .draft_outgoing(worker, comment("HELP-1"), None, at)
+            .unwrap();
+        store
+            .press_outgoing_draft(&id, 1, comment("HELP-2"))
+            .unwrap();
+        store.finish_outgoing_draft(&id, *outcome, at).unwrap();
+    }
+    let dropped = store
+        .draft_outgoing(worker, comment("HELP-1"), None, 1_010)
+        .unwrap();
+    store.drop_outgoing_draft(&dropped, 1_011).unwrap();
+
+    let records = store.outgoing_drafts_by(worker, 20).unwrap();
+    assert_eq!(records.len(), 6, "only its own");
+    assert_eq!(
+        (records[0].id.as_str(), records[0].state.as_str()),
+        (dropped.as_str(), "dropped")
+    );
+    assert_eq!(records[1].content, comment("HELP-2"), "the operator's edit");
+    for (record, (_, state, error, key)) in records[1..].iter().rev().zip(outcomes) {
+        assert_eq!(
+            (
+                record.state.as_str(),
+                record.error.as_deref(),
+                record.ticket_key.as_deref()
+            ),
+            (state, error, key)
+        );
+        assert_eq!(record.finished_at.is_some(), error.is_none(), "{state}");
+    }
+    assert_eq!(store.outgoing_drafts_by(worker, 2).unwrap().len(), 2);
+}
+
+#[test]
 fn a_finished_draft_is_forgotten_after_thirty_days() {
     let (store, worker) = hive();
     let id = store

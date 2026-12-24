@@ -55,8 +55,11 @@ operator told me to send it" proves nothing.
 ## Consequences
 
 - Pushes reuse the email reply and Jira resolution kinds, as ADR 0177 did.
-- A worker sees the tool once it reconnects (tool surface 89).
-- The worker is not told what the operator did with a draft.
+- A worker sees the tool once it reconnects (tool surface 90).
+- The worker is not told what the operator did with a draft, but can read it:
+  `swarm_list_outgoing_drafts` gives its own drafts, what became of each, and
+  the ticket Jira answered with (schema 284). Added the same day, when the
+  operator asked "Did the Jira ticket work?" and the worker could not name it.
 - A reply this way does not close the reply owed on a finished email task.
 - Not built: attachments, Jira fields beyond project, type, title,
   description and assignee, and answering an email Swarm never imported.

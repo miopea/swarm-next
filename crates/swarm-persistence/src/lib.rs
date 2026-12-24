@@ -271,7 +271,8 @@ pub use migration::{
     LegacyWorkerRecord,
 };
 pub use outgoing_drafts::{
-    OutgoingAssignee, OutgoingContent, OutgoingDraft, OutgoingOutcome, OutgoingThread,
+    OutgoingAssignee, OutgoingContent, OutgoingDraft, OutgoingOutcome, OutgoingRecord,
+    OutgoingThread,
 };
 pub use queen_ticket_updates::{TicketReplyDraft, TicketUpdateKind};
 mod conversation_recovery;
@@ -774,7 +775,9 @@ const OPERATORS_CHOICE_SCHEMA_MARKER: i64 = 281;
 const WAIT_IMAGES_SCHEMA_MARKER: i64 = 282;
 /// Email and Jira posts drafted for the operator to send (ADR 0336).
 const OUTGOING_DRAFTS_SCHEMA_MARKER: i64 = 283;
-const CURRENT_SCHEMA_VERSION: i64 = OUTGOING_DRAFTS_SCHEMA_MARKER;
+/// The ticket Jira answered an outgoing post with (ADR 0336).
+const OUTGOING_TICKET_KEY_SCHEMA_MARKER: i64 = 284;
+const CURRENT_SCHEMA_VERSION: i64 = OUTGOING_TICKET_KEY_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6109,6 +6112,15 @@ fn migrate_operators_choice_schema_steps(
         crate::outgoing_drafts::migrate_outgoing_drafts(
             transaction,
             OUTGOING_DRAFTS_SCHEMA_MARKER,
+        )?;
+    }
+    if schema_version < OUTGOING_TICKET_KEY_SCHEMA_MARKER {
+        add_column_once(
+            transaction,
+            "outgoing_drafts",
+            "ticket_key",
+            "TEXT",
+            OUTGOING_TICKET_KEY_SCHEMA_MARKER,
         )?;
     }
     Ok(())
@@ -13308,6 +13320,13 @@ mod tests {
             undo_sql: "DROP TABLE outgoing_drafts;",
             probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'outgoing_drafts'",
+        },
+        // The ticket Jira answered with (ADR 0336).
+        SchemaStep {
+            table: "outgoing_drafts",
+            artifact: "ticket_key",
+            undo_sql: "",
+            probe_sql: "",
         },
     ];
 

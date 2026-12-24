@@ -287,6 +287,10 @@ async fn jira_posts_answer_with_the_ticket_or_jiras_own_reason() {
         created["fields"]["assignee"],
         json!({ "accountId": "5b10:robin" })
     );
+    let kept = hive.store.outgoing_drafts_by(hive.worker, 20).unwrap();
+    let mut keys: Vec<_> = kept.iter().map(|one| one.ticket_key.as_deref()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, [Some("HELP-204"), Some("HELP-205")]);
 }
 
 #[tokio::test]

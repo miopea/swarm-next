@@ -1300,7 +1300,10 @@ struct AgentMcp {
 /// older list cannot name the worker the operator chose.
 /// 87: `task_id` on `swarm_read_decision_image` (ADR 0335). A session holding
 /// the older list cannot open a screenshot sent with an answer to a wait.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 89;
+/// 88 to 90: `swarm_draft_outgoing`, its `assignee`, and
+/// `swarm_list_outgoing_drafts` (ADR 0336). A session holding an older list
+/// cannot draft what the operator asks for, or say what became of it.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 90;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1320,7 +1323,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 89;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "5234173456315f4813f1c5c0d5d39815dc3d83439d35032e68546f5af28a5045";
+    "f5be33aa478475d28cd1ae62cd6c6dc7a3842fb35850c6455ea6232663e06ae9";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1710,6 +1713,7 @@ impl ServerHandler for AgentMcp {
             comment_jira_task_tool(),
             draft_jira_reply_tool(),
             draft_outgoing_tool(),
+            list_outgoing_drafts_tool(),
             record_deployment_tool(),
             record_task_commits_tool(),
             independent_check_input_tool(),
@@ -1891,6 +1895,7 @@ impl AgentMcp {
             "swarm_comment_jira_task" => self.comment_jira_task(arguments).await,
             "swarm_draft_jira_reply" => self.draft_jira_reply(arguments),
             "swarm_draft_outgoing" => self.draft_outgoing(arguments).await,
+            "swarm_list_outgoing_drafts" => self.list_outgoing_drafts(),
             "swarm_record_deployment" => self.record_deployment(arguments),
             "swarm_record_task_commits" => self.record_task_commits(arguments).await,
             "swarm_independent_check_input" => self.independent_check_input(arguments).await,
@@ -4899,8 +4904,50 @@ impl AgentMcp {
             "state": "drafted",
             "assigned_to": assigned_to,
             "awaiting": "the operator, who edits it if they want and sends it from Needs you",
-            "next_action": "Nothing has gone out. Tell the operator it waits in Needs you. To change it before they send it, call this again with draft_id.",
+            "next_action": "Nothing has gone out. Tell the operator it waits in Needs you. To change it before they send it, call this again with draft_id. swarm_list_outgoing_drafts says later what became of it.",
         }))
+    }
+
+    /// What became of this worker's own drafts, so it can say which ticket was
+    /// created without looking for it in Jira (ADR 0336).
+    fn list_outgoing_drafts(&self) -> Result<CallToolResult, ApplicationError> {
+        const NEWEST: usize = 20;
+        let drafts: Vec<Value> = self
+            .tasks
+            .store()
+            .outgoing_drafts_by(self.principal.worker_id, NEWEST)?
+            .into_iter()
+            .map(|draft| {
+                let (kind, to, title) = match draft.content {
+                    OutgoingContent::Email { to, subject, .. } => {
+                        ("email", to.join(", "), Some(subject))
+                    }
+                    OutgoingContent::EmailReply { task_id, .. } => {
+                        ("email_reply", format!("task {task_id}"), None)
+                    }
+                    OutgoingContent::JiraComment { issue_key, .. } => {
+                        ("jira_comment", issue_key, None)
+                    }
+                    OutgoingContent::JiraIssue {
+                        project_key,
+                        summary,
+                        ..
+                    } => ("jira_issue", project_key, Some(summary)),
+                };
+                without_empty_fields(json!({
+                    "draft_id": draft.id,
+                    "kind": kind,
+                    "to": to,
+                    "title": title,
+                    "state": draft.state,
+                    "error": draft.error,
+                    "ticket_key": draft.ticket_key,
+                    "drafted_at": draft.drafted_at,
+                    "finished_at": draft.finished_at,
+                }))
+            })
+            .collect();
+        structured(Self::stamped(json!({ "drafts": drafts })))
     }
 
     /// Records where and what the worker deployed, as part of finishing.
@@ -9946,6 +9993,15 @@ fn draft_jira_reply_tool() -> Tool {
             "additionalProperties": false
         }),
         false,
+    )
+}
+
+fn list_outgoing_drafts_tool() -> Tool {
+    tool(
+        "swarm_list_outgoing_drafts",
+        "What became of the emails and Jira posts you drafted with swarm_draft_outgoing: your newest 20, newest first, with finished ones kept 30 days. `state` is waiting (the operator has not pressed), sending, sent, saved (in their Outlook drafts), dropped (they chose not to send it), refused (it did not go out, `error` says why, and it is still on its card) or uncertain (it may have gone out: say so, and do not draft it again). `ticket_key` is the ticket Jira created or took the comment on. Read it when the operator asks about one, or before you say one was sent; do not poll it. Sent means Outlook or Jira took it, not that anybody has read it.",
+        &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        true,
     )
 }
 
@@ -17902,6 +17958,7 @@ prefix"
                 "swarm_draft_jira_reply",
                 // ADR 0336: the operator asked for it, and sends it.
                 "swarm_draft_outgoing",
+                "swarm_list_outgoing_drafts",
                 // A worker holds every half of its own work: where the fix is
                 // running, the reply to whoever asked, and the follow-up it
                 // found. Sending and routing stay above it.
@@ -23947,6 +24004,22 @@ prefix"
             matches!(&waiting[0].content, OutgoingContent::JiraIssue { issue_type, .. } if issue_type == "Task")
         );
         assert!(posted.lock().unwrap().is_empty());
+        let listed = || async {
+            let listed = call_as(
+                &bridge,
+                &state,
+                &token,
+                "swarm_list_outgoing_drafts",
+                json!({}),
+            );
+            listed.await["result"]["structuredContent"]["drafts"].clone()
+        };
+        let before = listed().await;
+        assert_eq!(before[0]["draft_id"], id);
+        assert_eq!(
+            (&before[0]["state"], &before[0]["to"]),
+            (&json!("waiting"), &json!("FAR"))
+        );
 
         // Assigned only to the one person Jira would take, by their own name.
         let ticket = |who: &str| json!({ "kind": "jira_issue", "project_key": "far", "subject": "Hello", "body": "Hi.", "assignee": who, "draft_id": id });
@@ -23988,7 +24061,22 @@ prefix"
             let refused = draft(arguments).await;
             assert_eq!(refused["result"]["isError"], true, "{why}: {refused}");
         }
-        assert_eq!(store.outgoing_drafts_awaiting().unwrap().len(), 1);
+        let card = store.outgoing_drafts_awaiting().unwrap().remove(0);
+        store
+            .press_outgoing_draft(&card.id, card.revision, card.content)
+            .unwrap();
+        store
+            .finish_outgoing_draft(
+                &card.id,
+                swarm_persistence::OutgoingOutcome::Posted("FAR-10"),
+                2_000,
+            )
+            .unwrap();
+        let after = listed().await;
+        assert_eq!(
+            (&after[0]["state"], &after[0]["ticket_key"]),
+            (&json!("sent"), &json!("FAR-10"))
+        );
     }
 
     /// ADR 0177. The reply to whoever raised the ticket is drafted for the
