@@ -25,7 +25,12 @@ operator told me to send it" proves nothing.
    - `email_reply`: an answer to the newest email of the worker's own task, in
      any state;
    - `jira_comment`: a comment on any ticket, by key;
-   - `jira_issue`: a new ticket in a project.
+   - `jira_issue`: a new ticket in a project, assigned to a person when the
+     operator names one (added the same day, when they asked for "a jira ticket
+     for Vicky"). Swarm looks the name up among the people Jira lets the
+     operator's account assign there. A name that fits nobody or several is
+     refused with the names found, so the worker asks instead of guessing. The
+     card shows who it is, and can leave it unassigned.
 
    The worker can replace its own draft until it is pressed.
 2. **One card each in Needs you**, counted and pushed. It shows who or what it
@@ -50,9 +55,9 @@ operator told me to send it" proves nothing.
 ## Consequences
 
 - Pushes reuse the email reply and Jira resolution kinds, as ADR 0177 did.
-- A worker sees the tool once it reconnects (tool surface 88).
+- A worker sees the tool once it reconnects (tool surface 89).
 - The worker is not told what the operator did with a draft.
 - A reply this way does not close the reply owed on a finished email task.
-- Not built: attachments, Jira fields beyond project, type, title and
-  description, and answering an email Swarm never imported.
+- Not built: attachments, Jira fields beyond project, type, title,
+  description and assignee, and answering an email Swarm never imported.
 - Not proven by the tests, which stand in for Microsoft and Jira: a real send.

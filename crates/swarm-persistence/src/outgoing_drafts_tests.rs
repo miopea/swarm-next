@@ -263,6 +263,29 @@ fn a_reply_answers_an_unfinished_tasks_newest_email_and_is_on_its_record() {
     );
 }
 
+/// A ticket drafted before a ticket could be assigned still reads.
+#[test]
+fn a_ticket_keeps_who_it_is_for_and_an_older_one_has_nobody() {
+    let old = r#"{"kind":"jira_issue","project_key":"HELP","issue_type":"Task","summary":"Map","body":"Blank."}"#;
+    let mut content = decode(old).unwrap();
+    assert_eq!(encode(&content).unwrap(), old);
+    let robin = OutgoingAssignee {
+        account_id: "5b10:robin".into(),
+        name: "Robin Vale".into(),
+    };
+    if let OutgoingContent::JiraIssue { assignee, .. } = &mut content {
+        *assignee = Some(robin);
+    }
+    let (store, worker) = hive();
+    store
+        .draft_outgoing(worker, content.clone(), None, 1_000)
+        .unwrap();
+    assert_eq!(
+        store.outgoing_drafts_awaiting().unwrap()[0].content,
+        content
+    );
+}
+
 #[test]
 fn a_finished_draft_is_forgotten_after_thirty_days() {
     let (store, worker) = hive();

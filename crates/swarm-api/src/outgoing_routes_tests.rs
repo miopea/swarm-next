@@ -268,7 +268,8 @@ async fn jira_posts_answer_with_the_ticket_or_jiras_own_reason() {
 
     let ticket = |kind: &str| {
         json!({ "kind": "jira_issue", "project_key": "HELP", "issue_type": kind,
-                                      "summary": "Blank map", "body": "It is blank." })
+                                      "summary": "Blank map", "body": "It is blank.",
+                                      "assignee": { "account_id": "5b10:robin", "name": "Robin Vale" } })
     };
     let id = hive.draft(ticket("Chore"));
     let (_, answer) = hive.press(&id, 1, "send", ticket("Chore")).await;
@@ -280,6 +281,11 @@ async fn jira_posts_answer_with_the_ticket_or_jiras_own_reason() {
     assert_eq!(
         (&answer["state"], &answer["key"]),
         (&json!("sent"), &json!("HELP-205"))
+    );
+    let (_, created) = hive.sent().pop().unwrap();
+    assert_eq!(
+        created["fields"]["assignee"],
+        json!({ "accountId": "5b10:robin" })
     );
 }
 

@@ -1300,7 +1300,7 @@ struct AgentMcp {
 /// older list cannot name the worker the operator chose.
 /// 87: `task_id` on `swarm_read_decision_image` (ADR 0335). A session holding
 /// the older list cannot open a screenshot sent with an answer to a wait.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 88;
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 89;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1320,7 +1320,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 88;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "6973b49dd72fdeda6646340d9b58c5c02fb39444dc8cb2eaa5d1525f052abb4f";
+    "5234173456315f4813f1c5c0d5d39815dc3d83439d35032e68546f5af28a5045";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1890,7 +1890,7 @@ impl AgentMcp {
             "swarm_read_decision_image" => self.read_decision_image(arguments).await,
             "swarm_comment_jira_task" => self.comment_jira_task(arguments).await,
             "swarm_draft_jira_reply" => self.draft_jira_reply(arguments),
-            "swarm_draft_outgoing" => self.draft_outgoing(arguments),
+            "swarm_draft_outgoing" => self.draft_outgoing(arguments).await,
             "swarm_record_deployment" => self.record_deployment(arguments),
             "swarm_record_task_commits" => self.record_task_commits(arguments).await,
             "swarm_independent_check_input" => self.independent_check_input(arguments).await,
@@ -4852,10 +4852,37 @@ impl AgentMcp {
 
     /// Drafts an email or a Jira post the operator asked for (ADR 0336). It
     /// sends nothing: the operator's press on its card does.
-    fn draft_outgoing(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+    async fn draft_outgoing(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
         let input = parse::<DraftOutgoingInput>(arguments)?;
         let replaces = input.draft_id.clone();
-        let content = input.content()?;
+        let named = input.assignee.clone();
+        let mut content = input.content()?;
+        if let Some(who) = named {
+            let refused = |why| ApplicationError::from(TaskStoreError::InvalidOutgoingDraft(why));
+            let OutgoingContent::JiraIssue {
+                project_key,
+                assignee,
+                ..
+            } = &mut content
+            else {
+                return Err(refused(
+                    "only a new Jira ticket takes an assignee".to_owned(),
+                ));
+            };
+            *assignee = Some(
+                self.state
+                    .jira_readiness
+                    .assignable(project_key, &who)
+                    .await
+                    .map_err(refused)?,
+            );
+        }
+        let assigned_to = match &content {
+            OutgoingContent::JiraIssue { assignee, .. } => {
+                assignee.as_ref().map(|person| person.name.clone())
+            }
+            _ => None,
+        };
         if let OutgoingContent::EmailReply { task_id, .. } = &content {
             self.tasks
                 .task_this_worker_finished(self.principal, *task_id)?;
@@ -4870,6 +4897,7 @@ impl AgentMcp {
         structured(json!({
             "draft_id": id,
             "state": "drafted",
+            "assigned_to": assigned_to,
             "awaiting": "the operator, who edits it if they want and sends it from Needs you",
             "next_action": "Nothing has gone out. Tell the operator it waits in Needs you. To change it before they send it, call this again with draft_id.",
         }))
@@ -7387,6 +7415,7 @@ struct DraftOutgoingInput {
     issue_key: Option<String>,
     project_key: Option<String>,
     issue_type: Option<String>,
+    assignee: Option<String>,
     draft_id: Option<String>,
 }
 
@@ -7420,6 +7449,7 @@ impl DraftOutgoingInput {
                 issue_type: self.issue_type.unwrap_or_else(|| "Task".to_owned()),
                 summary: needs(self.subject, "subject, the ticket's title")?,
                 body: self.body,
+                assignee: None,
             },
         })
     }
@@ -9935,6 +9965,7 @@ fn draft_outgoing_tool() -> Tool {
                 "issue_key": { "type": "string", "maxLength": 80, "description": "jira_comment: such as HELP-204." },
                 "project_key": { "type": "string", "maxLength": 64, "description": "jira_issue: such as HELP." },
                 "issue_type": { "type": "string", "maxLength": 255, "description": "jira_issue: as the project names it. Task when left out." },
+                "assignee": { "type": "string", "minLength": 1, "maxLength": 255, "description": "jira_issue: who it is for, by the name or email Jira knows. Swarm looks them up in that project and refuses a name that fits nobody or several, naming them. Left out, nobody is assigned." },
                 "draft_id": { "type": "string", "format": "uuid", "description": "Replaces a draft of yours that nobody has sent yet." }
             },
             "required": ["kind", "body"],
@@ -23701,6 +23732,26 @@ prefix"
         assert!(store.latest_independent_check(task.id).unwrap().is_none());
     }
 
+    /// Who a stand-in Jira says can be assigned a ticket in FAR.
+    async fn assignable_people(
+        axum::extract::Query(asked): axum::extract::Query<
+            std::collections::HashMap<String, String>,
+        >,
+    ) -> Json<Value> {
+        assert_eq!(asked["project"], "FAR");
+        let found = [
+            ("Robin Vale", true),
+            ("Robin Old", false),
+            ("Wren Hollis", true),
+            ("Wren Holliston", true),
+        ]
+        .into_iter()
+        .filter(|(name, _)| name.starts_with(&asked["query"]))
+        .map(|(name, active)| json!({ "accountId": name, "displayName": name, "active": active }))
+        .collect();
+        Json(Value::Array(found))
+    }
+
     /// A fake Jira that takes comments on WEB-42 and refuses them on WEB-43,
     /// a Hive whose store and Jira client the agent bridge shares, and a
     /// worker holding WEB-42 with WEB-43 held by nobody.
@@ -23714,23 +23765,28 @@ prefix"
     ) {
         let posted = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
         let recorded = Arc::clone(&posted);
-        let jira = Router::new().route(
-            "/rest/api/3/issue/{key}/comment",
-            axum::routing::post(
-                move |axum::extract::Path(key): axum::extract::Path<String>,
-                      Json(body): Json<Value>| {
-                    let recorded = Arc::clone(&recorded);
-                    async move {
-                        recorded.lock().unwrap().push((key.clone(), body));
-                        if key == "WEB-43" {
-                            (StatusCode::FORBIDDEN, Json(json!({})))
-                        } else {
-                            (StatusCode::CREATED, Json(json!({ "id": "10000" })))
+        let jira = Router::new()
+            .route(
+                "/rest/api/3/user/assignable/search",
+                axum::routing::get(assignable_people),
+            )
+            .route(
+                "/rest/api/3/issue/{key}/comment",
+                axum::routing::post(
+                    move |axum::extract::Path(key): axum::extract::Path<String>,
+                          Json(body): Json<Value>| {
+                        let recorded = Arc::clone(&recorded);
+                        async move {
+                            recorded.lock().unwrap().push((key.clone(), body));
+                            if key == "WEB-43" {
+                                (StatusCode::FORBIDDEN, Json(json!({})))
+                            } else {
+                                (StatusCode::CREATED, Json(json!({ "id": "10000" })))
+                            }
                         }
-                    }
-                },
-            ),
-        );
+                    },
+                ),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, jira).await.unwrap() });
@@ -23892,7 +23948,26 @@ prefix"
         );
         assert!(posted.lock().unwrap().is_empty());
 
+        // Assigned only to the one person Jira would take, by their own name.
+        let ticket = |who: &str| json!({ "kind": "jira_issue", "project_key": "far", "subject": "Hello", "body": "Hi.", "assignee": who, "draft_id": id });
+        for (who, name) in [("Robin", "Robin Vale"), ("Wren Hollis", "Wren Hollis")] {
+            let assigned = draft(ticket(who)).await;
+            assert_eq!(
+                assigned["result"]["structuredContent"]["assigned_to"], name,
+                "{assigned}"
+            );
+        }
+        for (who, said) in [("Wren", "Wren Hollis, Wren Holliston"), ("Vicky", "nobody")] {
+            let refused = draft(ticket(who)).await;
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+            assert!(refused.to_string().contains(said), "{refused}");
+        }
+
         for (arguments, why) in [
+            (
+                json!({ "kind": "jira_comment", "issue_key": "FAR-9", "body": "Hi.", "assignee": "Robin" }),
+                "a comment has no assignee",
+            ),
             (
                 json!({ "kind": "email", "to": ["robin@example.test"], "body": "Hi." }),
                 "no subject",

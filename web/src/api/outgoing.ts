@@ -5,7 +5,7 @@ export type OutgoingContent =
   | { kind: "email"; to: string[]; cc: string[]; subject: string; body: string }
   | { kind: "email_reply"; task_id: string; body: string }
   | { kind: "jira_comment"; issue_key: string; body: string }
-  | { kind: "jira_issue"; project_key: string; issue_type: string; summary: string; body: string };
+  | { kind: "jira_issue"; project_key: string; issue_type: string; summary: string; body: string; assignee?: { account_id: string; name: string } };
 
 export type OutgoingDraft = {
   id: string;

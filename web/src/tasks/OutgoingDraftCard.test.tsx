@@ -45,6 +45,24 @@ test("a Jira post offers no Outlook draft and can be dropped", () => {
   expect(onDrop).toHaveBeenCalledWith("draft-2");
 });
 
+test("a ticket says who it is assigned to, and can go to nobody", () => {
+  const onPress = vi.fn();
+  const robin = { account_id: "r1", name: "Robin Vale" };
+  const content = { kind: "jira_issue" as const, project_key: "HELP", issue_type: "Task", summary: "Map", body: "Blank.", assignee: robin };
+  const ticket: OutgoingDraft = { ...email, id: "draft-3", content };
+  const { rerender } = render(<OutgoingDraftCards drafts={[ticket]} onPress={onPress} />);
+  const person = screen.getByRole("combobox", { name: "Assigned to" });
+  expect(person).toHaveDisplayValue("Robin Vale");
+  fireEvent.click(screen.getByRole("button", { name: "Create ticket" }));
+  expect(onPress).toHaveBeenLastCalledWith(ticket, "send", content, null);
+  fireEvent.change(person, { target: { value: "nobody" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create ticket" }));
+  expect(onPress).toHaveBeenLastCalledWith(ticket, "send", { ...content, assignee: undefined }, null);
+
+  rerender(<OutgoingDraftCards drafts={[{ ...ticket, id: "draft-4", content: { ...content, assignee: undefined } }]} onPress={onPress} />);
+  expect(screen.getByText("Not assigned to anyone.")).toBeInTheDocument();
+});
+
 test("a result that is not known warns before a second press", () => {
   render(<OutgoingDraftCards drafts={[{ ...comment, state: "uncertain", error: "Jira did not confirm it, so it may have been posted" }]} onPress={vi.fn()} />);
   expect(screen.getByRole("alert")).toHaveTextContent("Check Jira before you press again");

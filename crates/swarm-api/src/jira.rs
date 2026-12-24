@@ -11,7 +11,7 @@ use swarm_domain::{JiraConnectionState, TaskPriority, TaskState};
 use swarm_persistence::MAX_TASK_DESCRIPTION_BYTES as MAX_ISSUE_DESCRIPTION_BYTES;
 
 mod outgoing;
-pub(crate) use outgoing::{JiraPostError, JiraPosted};
+pub(crate) use outgoing::{JiraPostError, JiraPosted, NewIssue};
 
 const PAGE_SIZE: usize = 50;
 const MAX_PROJECTS: usize = 500;
