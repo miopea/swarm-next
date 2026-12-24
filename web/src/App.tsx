@@ -41,6 +41,9 @@ import {
   confirmJiraResolution,
   leaveJiraTicketOpen,
   fetchJiraReplies,
+  dropOutgoingDraft,
+  fetchOutgoingDrafts,
+  sendOutgoingDraft,
   postJiraReply,
   discardJiraReply,
   fetchStartSurface,
@@ -57,6 +60,10 @@ import {
   type UnansweredEmailTask,
   type HeldJiraResolution,
   type JiraReplyAwaiting,
+  type OutgoingAction,
+  type OutgoingContent,
+  type OutgoingDraft,
+  type OutgoingList,
   type GithubReviewOwed,
   type GithubReviewVerdict,
   type DecisionSurface,
@@ -146,6 +153,7 @@ import ApiaryAttentionCard from "./apiary/ApiaryAttentionCard";
 import QueenAutomationAttentionCard from "./orchestration/QueenAutomationAttentionCard";
 import UnansweredEmailAttentionCard, { type OutlookDraftResult } from "./tasks/UnansweredEmailAttentionCard";
 import JiraResolutionAttentionCard from "./tasks/JiraResolutionAttentionCard";
+import OutgoingDraftCards, { type OutgoingResult } from "./tasks/OutgoingDraftCard";
 import JiraReplyAttentionCard, { type JiraReplyResult } from "./tasks/JiraReplyAttentionCard";
 import GithubReviewAttentionCard, { type GithubReviewResult } from "./tasks/GithubReviewAttentionCard";
 import OperatorWaitCard, { OperatorWaitItem } from "./decisions/OperatorWaitCard";
@@ -453,6 +461,23 @@ export function App() {
   // above at once, and the operator should see that it landed.
   const [jiraReplyResults, setJiraReplyResults] = useState<JiraReplyResult[]>([]);
   useEffect(() => { if (!operatorToken) setJiraReplyResults([]); }, [operatorToken]);
+  // Emails and Jira posts the operator asked a worker for (ADR 0336), and
+  // what went out, kept until dismissed.
+  const [outgoing, setOutgoing] = useState<OutgoingList>({ drafts: [], mailboxes: [] });
+  const [outgoingResults, setOutgoingResults] = useState<OutgoingResult[]>([]);
+  useEffect(() => {
+    if (operatorToken) return;
+    setOutgoing({ drafts: [], mailboxes: [] });
+    setOutgoingResults([]);
+  }, [operatorToken]);
+  const refreshOutgoing = useCallback(async (signal?: AbortSignal) => {
+    if (!operatorToken) return;
+    try {
+      const list = await fetchOutgoingDrafts(operatorToken, signal);
+      if (!signal?.aborted && Array.isArray(list?.drafts)) setOutgoing(list);
+    } catch { /* Keep the last known queue during an unavailable read. */ }
+  }, [operatorToken, feedbackRevision]);
+  useVisiblePolling(refreshOutgoing, Boolean(operatorToken), 30_000);
   // Reviews GitHub still asks of the operator, whose notes are written
   // (ADR 0175). Polled for the same reason: the task that wrote the notes is
   // complete, and the review it was for still waits on them.
@@ -1553,6 +1578,32 @@ export function App() {
     if (Array.isArray(held)) setHeldResolutions(held);
   }
 
+  /** Sends a draft the operator asked for, in their edited words (ADR 0336). */
+  async function pressOutgoing(draft: OutgoingDraft, action: OutgoingAction, content: OutgoingContent, accountId: string | null) {
+    if (!operatorToken) return;
+    await perform(async () => {
+      try {
+        const press = await sendOutgoingDraft(operatorToken, draft.id, { revision: draft.revision, action, content, account_id: accountId });
+        if (press.state === "sent" || press.state === "saved") {
+          setOutgoingResults((current) => [...current, { ...press, id: draft.id, content }]);
+        }
+      } finally {
+        await refreshOutgoing();
+      }
+    }, action === "save_draft" ? "Saving it in Outlook…" : "Sending it…");
+  }
+
+  async function dropOutgoing(id: string) {
+    if (!operatorToken) return;
+    await perform(async () => {
+      try {
+        await dropOutgoingDraft(operatorToken, id);
+      } finally {
+        await refreshOutgoing();
+      }
+    }, "Dropping it…");
+  }
+
   /** Drops a drafted Jira reply unposted: the operator's answer. */
   async function discardDraftedJiraReply(taskId: string) {
     if (!operatorToken) return;
@@ -2059,7 +2110,7 @@ export function App() {
     + workerReturnAttentionCount
     + workerEngineAttentionCount
     + workerCannotRunCount
-    + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + githubReviewsOwed.length;
+    + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + outgoing.drafts.length + githubReviewsOwed.length;
   // WHEN THEY ACTUALLY LOOKED. The watermark this advances is the only thing
   // keeping push quiet now that every Needs-you source is eligible, so it is
   // recorded from the surface being open and visible — never from a poll.
@@ -3002,7 +3053,7 @@ export function App() {
               busy={busy || databaseRecoveryRequired}
               focusDecisionId={decisionFocus?.id}
               focusRequest={decisionFocus?.request}
-              additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + permissionPromptWorkers.length + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + githubReviewsOwed.length}
+              additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + permissionPromptWorkers.length + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + outgoing.drafts.length + githubReviewsOwed.length}
               waits={operatorWaits}
               renderWait={(wait) => <OperatorWaitItem wait={wait} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onAnswer={answerOperatorWait} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />}
               attentionCards={<>
@@ -3012,6 +3063,7 @@ export function App() {
                 <WorkerEngineAttentionCard attention={engineAttention} onReview={() => { setSettingsQuery(""); openSettings("settings-updates"); }} />
                 <OperatorWaitCard waits={operatorWaits} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <UnansweredEmailAttentionCard awaiting={awaitingReply} busy={busy} onSendReply={sendAwaitingReply} onSaveReply={saveAwaitingReply} onReviseReply={reviseAwaitingReply} onRetryReply={(replyId) => void retryAwaitingReply(replyId)} onDontSend={(taskId) => void dontSendAwaitingReply(taskId)} onSaveAsDraft={saveAwaitingReplyAsDraft} onReconnectForDrafts={() => void reconnectMailboxForDrafts()} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
+                <OutgoingDraftCards drafts={outgoing.drafts} mailboxes={outgoing.mailboxes} results={outgoingResults} busy={busy} onPress={(draft, action, content, accountId) => void pressOutgoing(draft, action, content, accountId)} onDrop={(id) => void dropOutgoing(id)} onReconnect={() => void reconnectMailboxForDrafts()} onDismissResult={(id) => setOutgoingResults((current) => current.filter((result) => result.id !== id))} />
                 <JiraReplyAttentionCard replies={jiraReplies} results={jiraReplyResults} busy={busy} onPost={(item, body, resolve) => void postDraftedJiraReply(item, body, resolve)} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <JiraResolutionAttentionCard held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
                 <GithubReviewAttentionCard owed={githubReviewsOwed} results={githubReviewResults} busy={busy} onSubmit={(item, verdict, comment) => void submitOwedReview(item, verdict, comment)} onDismissResult={(taskId) => setGithubReviewResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />

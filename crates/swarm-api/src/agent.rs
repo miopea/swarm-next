@@ -42,8 +42,8 @@ use swarm_domain::{
 };
 use swarm_persistence::{
     CompletionEvidence, IndependentCheckRecording, IndependentCheckResult, JiraIssueSnapshot,
-    MAX_PENDING_REFUSED_COMMANDS, MAX_TASK_ACTIVITY_NOTE_BYTES, QueenAutomationFinish, TaskStore,
-    TaskStoreError,
+    MAX_PENDING_REFUSED_COMMANDS, MAX_TASK_ACTIVITY_NOTE_BYTES, OutgoingContent,
+    QueenAutomationFinish, TaskStore, TaskStoreError,
 };
 use tokio::sync::Notify;
 use tower::ServiceExt;
@@ -1300,7 +1300,7 @@ struct AgentMcp {
 /// older list cannot name the worker the operator chose.
 /// 87: `task_id` on `swarm_read_decision_image` (ADR 0335). A session holding
 /// the older list cannot open a screenshot sent with an answer to a wait.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 87;
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 88;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1320,7 +1320,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 87;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "8cd6753f34f5c13713e5a0fe82ef9233196ac1c03110be3ccd4b46cbb95d381d";
+    "6973b49dd72fdeda6646340d9b58c5c02fb39444dc8cb2eaa5d1525f052abb4f";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1709,6 +1709,7 @@ impl ServerHandler for AgentMcp {
             read_jira_attachment_tool(),
             comment_jira_task_tool(),
             draft_jira_reply_tool(),
+            draft_outgoing_tool(),
             record_deployment_tool(),
             record_task_commits_tool(),
             independent_check_input_tool(),
@@ -1889,6 +1890,7 @@ impl AgentMcp {
             "swarm_read_decision_image" => self.read_decision_image(arguments).await,
             "swarm_comment_jira_task" => self.comment_jira_task(arguments).await,
             "swarm_draft_jira_reply" => self.draft_jira_reply(arguments),
+            "swarm_draft_outgoing" => self.draft_outgoing(arguments),
             "swarm_record_deployment" => self.record_deployment(arguments),
             "swarm_record_task_commits" => self.record_task_commits(arguments).await,
             "swarm_independent_check_input" => self.independent_check_input(arguments).await,
@@ -4848,6 +4850,31 @@ impl AgentMcp {
         }))
     }
 
+    /// Drafts an email or a Jira post the operator asked for (ADR 0336). It
+    /// sends nothing: the operator's press on its card does.
+    fn draft_outgoing(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
+        let input = parse::<DraftOutgoingInput>(arguments)?;
+        let replaces = input.draft_id.clone();
+        let content = input.content()?;
+        if let OutgoingContent::EmailReply { task_id, .. } = &content {
+            self.tasks
+                .task_this_worker_finished(self.principal, *task_id)?;
+        }
+        let id = self.tasks.store().draft_outgoing(
+            self.principal.worker_id,
+            content,
+            replaces.as_deref(),
+            super::unix_timestamp(),
+        )?;
+        self.state.control_room_notify.notify_waiters();
+        structured(json!({
+            "draft_id": id,
+            "state": "drafted",
+            "awaiting": "the operator, who edits it if they want and sends it from Needs you",
+            "next_action": "Nothing has gone out. Tell the operator it waits in Needs you. To change it before they send it, call this again with draft_id.",
+        }))
+    }
+
     /// Records where and what the worker deployed, as part of finishing.
     ///
     /// The worker is the actor that deployed and the only one holding the
@@ -7335,6 +7362,67 @@ struct CommentJiraTaskInput {
 struct DraftJiraReplyInput {
     task_id: String,
     body: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OutgoingKind {
+    Email,
+    EmailReply,
+    JiraComment,
+    JiraIssue,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftOutgoingInput {
+    kind: OutgoingKind,
+    body: String,
+    #[serde(default)]
+    to: Vec<String>,
+    #[serde(default)]
+    cc: Vec<String>,
+    subject: Option<String>,
+    task_id: Option<String>,
+    issue_key: Option<String>,
+    project_key: Option<String>,
+    issue_type: Option<String>,
+    draft_id: Option<String>,
+}
+
+impl DraftOutgoingInput {
+    fn content(self) -> Result<OutgoingContent, ApplicationError> {
+        let needs = |value: Option<String>, what: &str| {
+            value.ok_or_else(|| {
+                ApplicationError::from(TaskStoreError::InvalidOutgoingDraft(format!(
+                    "this kind of draft needs {what}"
+                )))
+            })
+        };
+        Ok(match self.kind {
+            OutgoingKind::Email => OutgoingContent::Email {
+                to: self.to,
+                cc: self.cc,
+                subject: needs(self.subject, "subject")?,
+                body: self.body,
+            },
+            OutgoingKind::EmailReply => OutgoingContent::EmailReply {
+                task_id: TaskId::from_str(&needs(self.task_id, "task_id")?)
+                    .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?,
+                body: self.body,
+            },
+            OutgoingKind::JiraComment => OutgoingContent::JiraComment {
+                issue_key: needs(self.issue_key, "issue_key")?,
+                body: self.body,
+            },
+            OutgoingKind::JiraIssue => OutgoingContent::JiraIssue {
+                project_key: needs(self.project_key, "project_key")?,
+                issue_type: self.issue_type.unwrap_or_else(|| "Task".to_owned()),
+                summary: needs(self.subject, "subject, the ticket's title")?,
+                body: self.body,
+            },
+        })
+    }
 }
 
 #[derive(Deserialize, Eq, PartialEq)]
@@ -9825,6 +9913,31 @@ fn draft_jira_reply_tool() -> Tool {
                 "body": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "The reply as the requester will read it on the ticket. Plain language, no internal detail." }
             },
             "required": ["task_id", "body"],
+            "additionalProperties": false
+        }),
+        false,
+    )
+}
+
+fn draft_outgoing_tool() -> Tool {
+    tool(
+        "swarm_draft_outgoing",
+        "When the operator asks you to send an email, answer one, comment on a Jira ticket or create one, write it here. It waits in Needs you, where they see who it goes to and every word, edit it, and send it, save an email as a draft in their Outlook, or drop it. This sends nothing, and it is the only step: do not also ask in a decision, and do not say it was sent. No task is needed, except for email_reply. Use it only when the operator asked for this message. For the reply that finishes work from an email or a ticket, swarm_draft_email_reply and swarm_draft_jira_reply stay the way. KINDS: email needs to and subject; email_reply needs task_id, a task of yours that came in by email, and answers the sender of its newest email in that thread, whether or not the task is finished; jira_comment needs issue_key, any ticket the operator's Jira account can reach; jira_issue needs project_key and subject, the ticket's title. If you do not know an address, a ticket or a project for certain, ask the operator rather than guess. Write plain text, with a blank line between paragraphs. It goes out under the operator's name, so write it as them and do not add a signature they did not ask for.",
+        &json!({
+            "type": "object",
+            "properties": {
+                "kind": { "enum": ["email", "email_reply", "jira_comment", "jira_issue"] },
+                "body": { "type": "string", "minLength": 1, "maxLength": 10000, "description": "The whole text, plain. For jira_issue, the ticket's description." },
+                "to": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 254 }, "description": "email: plain addresses, with no names." },
+                "cc": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 254 } },
+                "subject": { "type": "string", "minLength": 1, "maxLength": 255, "description": "email: its subject. jira_issue: the ticket's title." },
+                "task_id": { "type": "string", "format": "uuid", "description": "email_reply: the task whose email it answers." },
+                "issue_key": { "type": "string", "maxLength": 80, "description": "jira_comment: such as HELP-204." },
+                "project_key": { "type": "string", "maxLength": 64, "description": "jira_issue: such as HELP." },
+                "issue_type": { "type": "string", "maxLength": 255, "description": "jira_issue: as the project names it. Task when left out." },
+                "draft_id": { "type": "string", "format": "uuid", "description": "Replaces a draft of yours that nobody has sent yet." }
+            },
+            "required": ["kind", "body"],
             "additionalProperties": false
         }),
         false,
@@ -17756,6 +17869,8 @@ prefix"
                 "swarm_read_jira_attachment",
                 "swarm_comment_jira_task",
                 "swarm_draft_jira_reply",
+                // ADR 0336: the operator asked for it, and sends it.
+                "swarm_draft_outgoing",
                 // A worker holds every half of its own work: where the fix is
                 // running, the reply to whoever asked, and the follow-up it
                 // found. Sending and routing stay above it.
@@ -23749,6 +23864,56 @@ prefix"
             "{answer}"
         );
         assert_eq!(posted.lock().unwrap().len(), 1);
+    }
+
+    /// ADR 0336. What the operator asked for waits for their press, needs no
+    /// linked ticket, and answers only the worker's own email task.
+    #[tokio::test]
+    async fn a_post_the_operator_asked_for_waits_and_sends_nothing() {
+        let (bridge, state, store, token, (own, other), posted) = jira_comment_hive().await;
+        let draft = |arguments: Value| {
+            let (bridge, state, token) = (&bridge, &state, &token);
+            async move { call_as(bridge, state, token, "swarm_draft_outgoing", arguments).await }
+        };
+
+        let drafted =
+            draft(json!({ "kind": "jira_comment", "issue_key": "FAR-9", "body": "Hello." })).await;
+        assert_eq!(drafted["result"]["isError"], false, "{drafted}");
+        let id = drafted["result"]["structuredContent"]["draft_id"].clone();
+        let revised = draft(json!({ "kind": "jira_issue", "project_key": "FAR", "subject": "Hello", "body": "Hi.", "draft_id": id })).await;
+        assert_eq!(
+            revised["result"]["structuredContent"]["draft_id"], id,
+            "{revised}"
+        );
+        let waiting = store.outgoing_drafts_awaiting().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert!(
+            matches!(&waiting[0].content, OutgoingContent::JiraIssue { issue_type, .. } if issue_type == "Task")
+        );
+        assert!(posted.lock().unwrap().is_empty());
+
+        for (arguments, why) in [
+            (
+                json!({ "kind": "email", "to": ["robin@example.test"], "body": "Hi." }),
+                "no subject",
+            ),
+            (
+                json!({ "kind": "email", "to": ["Robin"], "subject": "Hi", "body": "Hi." }),
+                "not an address",
+            ),
+            (
+                json!({ "kind": "email_reply", "task_id": own, "body": "Hi." }),
+                "no email on the task",
+            ),
+            (
+                json!({ "kind": "email_reply", "task_id": other, "body": "Hi." }),
+                "another worker's task",
+            ),
+        ] {
+            let refused = draft(arguments).await;
+            assert_eq!(refused["result"]["isError"], true, "{why}: {refused}");
+        }
+        assert_eq!(store.outgoing_drafts_awaiting().unwrap().len(), 1);
     }
 
     /// ADR 0177. The reply to whoever raised the ticket is drafted for the

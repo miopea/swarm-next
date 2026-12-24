@@ -83,6 +83,7 @@ pub(crate) fn needs_you_subjects(
     subjects.extend(emails_awaiting_a_reply(transaction)?);
     subjects.extend(held_jira_resolutions(transaction)?);
     subjects.extend(jira_replies_awaiting(transaction)?);
+    subjects.extend(crate::outgoing_drafts::needs_you(transaction)?);
     subjects.extend(github_reviews_owed(transaction)?);
     subjects.extend(permission_prompts(transaction)?);
     subjects.extend(queen_late_work(transaction, now)?);

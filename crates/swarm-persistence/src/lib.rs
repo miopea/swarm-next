@@ -252,6 +252,7 @@ mod jira_replies;
 mod lanes;
 mod legacy_source;
 mod migration;
+mod outgoing_drafts;
 pub use feedback::{DogfoodReport, MAX_DOGFOOD_REPORTS};
 pub use jira::{
     HeldJiraResolution, JiraCommentDispatch, JiraDescriptionChange, JiraIssueSnapshot,
@@ -269,6 +270,7 @@ pub use migration::{
     LegacyWorkerMigrationReceipt, LegacyWorkerMigrationRollback, LegacyWorkerPreview,
     LegacyWorkerRecord,
 };
+pub use outgoing_drafts::{OutgoingContent, OutgoingDraft, OutgoingOutcome, OutgoingThread};
 pub use queen_ticket_updates::{TicketReplyDraft, TicketUpdateKind};
 mod conversation_recovery;
 mod dogfood_evidence;
@@ -768,7 +770,9 @@ const NO_SHARED_WORK_SCHEMA_MARKER: i64 = 280;
 const OPERATORS_CHOICE_SCHEMA_MARKER: i64 = 281;
 /// Images sent with the operator's answer to a wait (ADR 0335).
 const WAIT_IMAGES_SCHEMA_MARKER: i64 = 282;
-const CURRENT_SCHEMA_VERSION: i64 = WAIT_IMAGES_SCHEMA_MARKER;
+/// Email and Jira posts drafted for the operator to send (ADR 0336).
+const OUTGOING_DRAFTS_SCHEMA_MARKER: i64 = 283;
+const CURRENT_SCHEMA_VERSION: i64 = OUTGOING_DRAFTS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1244,6 +1248,13 @@ pub enum TaskStoreError {
         "the operator's reply for this ticket is on its way to Jira; draft again once it has landed"
     )]
     JiraReplyPosting,
+    /// Says what is wrong, for the worker or the operator to fix.
+    #[error("{0}")]
+    InvalidOutgoingDraft(String),
+    #[error(
+        "this draft is on its way, finished, or was changed since you read it; look at it again"
+    )]
+    OutgoingDraftNotWaiting,
     #[error("email message metadata or content is invalid")]
     InvalidEmailMessage,
     /// Carries WHICH messages are already attached and to what.
@@ -6091,6 +6102,12 @@ fn migrate_operators_choice_schema_steps(
     }
     if schema_version < WAIT_IMAGES_SCHEMA_MARKER {
         crate::wait_images::migrate_wait_images(transaction, WAIT_IMAGES_SCHEMA_MARKER)?;
+    }
+    if schema_version < OUTGOING_DRAFTS_SCHEMA_MARKER {
+        crate::outgoing_drafts::migrate_outgoing_drafts(
+            transaction,
+            OUTGOING_DRAFTS_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -13281,6 +13298,14 @@ mod tests {
             undo_sql: "DROP TABLE task_wait_images;",
             probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'task_wait_images'",
+        },
+        // Drafts the operator sends (ADR 0336).
+        SchemaStep {
+            table: "outgoing_drafts",
+            artifact: "outgoing_drafts",
+            undo_sql: "DROP TABLE outgoing_drafts;",
+            probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'outgoing_drafts'",
         },
     ];
 

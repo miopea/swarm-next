@@ -2211,6 +2211,14 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 .jira-reply-body textarea { width: 100%; min-height: 96px; margin-top: 4px; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); color: var(--text); background: var(--surface-soft); font-size: .78rem; line-height: 1.5; resize: vertical; }
 .jira-reply-card p.muted, .jira-reply-card p[role="status"] { margin-top: 6px; }
 .jira-reply-card .unanswered-email-failure { margin: 8px 0 0; }
+/* ADR 0336: an email or Jira post the operator asked for, edited in place. */
+.outgoing-field { display: block; margin-top: 8px; }
+.outgoing-field :is(input, select, textarea) { box-sizing: border-box; width: 100%; margin-top: 4px; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); color: var(--text); background: var(--surface-soft); font: inherit; font-size: .78rem; line-height: 1.5; }
+.outgoing-field textarea { min-height: 140px; resize: vertical; }
+.outgoing-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.outgoing-card p.muted, .outgoing-card p[role="status"] { margin-top: 6px; }
+.outgoing-card .unanswered-email-failure { margin: 8px 0 0; }
+.outgoing-card a.text-button { box-sizing: border-box; display: inline-flex; align-items: center; min-height: 38px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--radius-sm); text-decoration: none; }
 .github-review-notes { margin-top: 8px; }
 .github-review-notes summary { width: fit-content; color: var(--muted); font-size: .76rem; cursor: pointer; }
 .github-review-card a.text-button { box-sizing: border-box; display: inline-flex; align-items: center; min-height: 38px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--radius-sm); text-decoration: none; }

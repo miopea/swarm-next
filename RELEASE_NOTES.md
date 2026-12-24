@@ -28,6 +28,10 @@ else the release carries.
 - You can paste or attach up to four screenshots when you answer a to-do card
   in Needs you, as you already could on a decision. The worker is told they are
   there and opens them.
+- Ask a worker in its terminal to send an email, answer one, comment on a Jira
+  ticket or create one. It writes it, and it waits in Needs you with everyone it
+  goes to and the full text, all of it editable. You send it, save an email in
+  your Outlook drafts, or drop it. Nothing goes out without your press.
 
 ### Fixes
 
