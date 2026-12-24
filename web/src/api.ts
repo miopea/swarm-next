@@ -118,6 +118,8 @@ export {
   discardJiraReply,
   syncJiraBinding,
 } from "./api/jira";
+export { dropOutgoingDraft, fetchOutgoingDrafts, sendOutgoingDraft } from "./api/outgoing";
+export type { OutgoingAction, OutgoingContent, OutgoingDraft, OutgoingList, OutgoingMailbox, OutgoingPress } from "./api/outgoing";
 export { fetchGithubReviewsOwed, submitGithubReview } from "./api/github";
 export type { GithubReviewOwed, GithubReviewSubmitted, GithubReviewVerdict } from "./api/github";
 export {

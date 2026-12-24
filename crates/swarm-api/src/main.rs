@@ -728,6 +728,13 @@ fn recover_interrupted_deliveries(state: &AppState) -> Result<(), Box<dyn std::e
             "owed-review posts or merges a restart interrupted will be settled by reading GitHub back"
         );
     }
+    let recovered_outgoing_drafts = state.recover_outgoing_drafts()?;
+    if recovered_outgoing_drafts > 0 {
+        tracing::warn!(
+            recovered_outgoing_drafts,
+            "emails or Jira posts a restart interrupted wait in Needs you to be checked"
+        );
+    }
     let recovered_notifications = state.recover_notification_deliveries()?;
     if recovered_notifications > 0 {
         tracing::warn!(

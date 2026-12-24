@@ -73,6 +73,7 @@ mod notices;
 mod notifications;
 mod operator_orders;
 mod orchestration;
+mod outgoing_routes;
 mod outlook;
 mod passkeys;
 mod plan_usage;
@@ -1930,6 +1931,17 @@ impl AppState {
         self.task_store.as_ref().map_or(Ok(0), |store| {
             store.recover_inflight_github_review_submissions(unix_timestamp())
         })
+    }
+
+    /// Marks a draft a restart caught mid-send as one that may have gone out
+    /// (ADR 0336).
+    ///
+    /// # Errors
+    /// Returns persistence failures.
+    pub fn recover_outgoing_drafts(&self) -> Result<usize, TaskStoreError> {
+        self.task_store
+            .as_ref()
+            .map_or(Ok(0), TaskStore::recover_outgoing_drafts)
     }
 
     /// Carries every owed-review press left unfinished: an unknown answer to
@@ -6260,6 +6272,18 @@ fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/integrations/jira/replies/{task_id}/discard",
             post(jira_reply_routes::discard_jira_reply),
+        )
+        .route(
+            "/api/v1/outgoing-drafts",
+            get(outgoing_routes::outgoing_drafts),
+        )
+        .route(
+            "/api/v1/outgoing-drafts/{id}/send",
+            post(outgoing_routes::press_outgoing_draft),
+        )
+        .route(
+            "/api/v1/outgoing-drafts/{id}/drop",
+            post(outgoing_routes::drop_outgoing_draft),
         )
         .route(
             "/api/v1/integrations/jira/bindings/{binding_id}/issues",
@@ -12918,6 +12942,16 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::JiraReplyPosting => ApiError::new(
             StatusCode::CONFLICT,
             "jira_reply_posting",
+            error.to_string(),
+        ),
+        TaskStoreError::InvalidOutgoingDraft(_) => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_outgoing_draft",
+            error.to_string(),
+        ),
+        TaskStoreError::OutgoingDraftNotWaiting => ApiError::new(
+            StatusCode::CONFLICT,
+            "outgoing_draft_not_waiting",
             error.to_string(),
         ),
         // Its own code, because the remedy is an ordering step rather than a

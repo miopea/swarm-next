@@ -1177,6 +1177,9 @@ test("creates a persisted task draft from the task board", async () => {
     if (String(url).includes("/api/v1/notices")) {
       return Promise.resolve(ok({ notices: [], unread_count: 0, retained_count: 0, max_retained: 1000, retention_days: 90 }));
     }
+    if (String(url).includes("/api/v1/outgoing-drafts")) {
+      return Promise.resolve(ok({ drafts: [], mailboxes: [] }));
+    }
     // The header's plan reading is read with the roster, so it too is
     // answered by URL rather than taking a positional slot.
     if (String(url).includes("/api/v1/usage/plan")) {

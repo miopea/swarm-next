@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::microsoft_oauth::{MicrosoftAccess, MicrosoftOAuthClient, OAuthError};
 
+mod outgoing;
+pub(crate) use outgoing::NewMail;
+
 const MAX_INBOX_MESSAGES: usize = 50;
 const MAX_ATTACHMENTS: usize = 16;
 const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;

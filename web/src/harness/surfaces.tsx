@@ -58,6 +58,7 @@ import { demoBlocked, demoBriefings, demoDecision, demoTasks, demoWorkers } from
 import DecisionInbox from "../decisions/DecisionInbox";
 import UnansweredEmailAttentionCard from "../tasks/UnansweredEmailAttentionCard";
 import JiraResolutionAttentionCard from "../tasks/JiraResolutionAttentionCard";
+import OutgoingDraftCards from "../tasks/OutgoingDraftCard";
 import JiraReplyAttentionCard from "../tasks/JiraReplyAttentionCard";
 import GithubReviewAttentionCard from "../tasks/GithubReviewAttentionCard";
 import ConnectionsSettings from "../settings/ConnectionsSettings";
@@ -615,6 +616,21 @@ export const SURFACES: Surface[] = [
           additionalPendingCount={3}
           attentionCards={<>
             <UnansweredEmailAttentionCard awaiting={[waitingEmail, { ...waitingEmail, task_id: "fictional-uncertain-email", sender_name: "A Member", thread_count: 1, draft_id: null, uncertain_reply_id: "fictional-uncertain-reply" }]} busy={false} onOpenTask={() => undefined} onSendReply={() => undefined} onSaveReply={() => undefined} onRetryReply={() => undefined} onDontSend={() => undefined} onSaveAsDraft={async () => "reconnect"} onReconnectForDrafts={() => undefined} />
+            <OutgoingDraftCards
+              drafts={[
+                { id: "fictional-email", worker_name: "Garden", thread: null, state: "waiting", error: null, revision: 1, drafted_at: 1_792_700_000, content: { kind: "email", to: ["robin.vale@example.test"], cc: ["wren@example.test"], subject: "Watering while you are away", body: "Hi Robin,\n\nThe beds are set to water at six each morning until the fourth. Nothing is needed from you.\n\nIf the tank light turns red, please call me." } },
+                { id: "fictional-reply", worker_name: "Garden", thread: { sender_name: "Wren Hollis", sender_address: "wren@example.test", received_at: 1_792_690_000, task_title: "The garden map is blank" }, state: "refused", error: "draft_permission_missing", revision: 3, drafted_at: 1_792_700_010, content: { kind: "email_reply", task_id: "fictional-task", body: "Which phone are you using?" } },
+                { id: "fictional-comment", worker_name: "Ledger", thread: null, state: "uncertain", error: "Jira did not confirm it, so it may have been posted", revision: 3, drafted_at: 1_792_700_020, content: { kind: "jira_comment", issue_key: "HELP-204", body: "The map loads again on phones." } },
+                { id: "fictional-ticket", worker_name: "Ledger", thread: null, state: "refused", error: "components: Component is required.", revision: 3, drafted_at: 1_792_700_030, content: { kind: "jira_issue", project_key: "HELP", issue_type: "Task", summary: "The garden map is blank on older phones", body: "It loads on newer phones only." } },
+              ]}
+              mailboxes={[{ id: "a", address: "operator@example.test" }, { id: "b", address: "garden@example.test" }]}
+              results={[{ id: "fictional-sent", state: "sent", error: null, key: "HELP-203", link: "https://jira.example.test/browse/HELP-203", content: { kind: "jira_comment", issue_key: "HELP-203", body: "Done." } }]}
+              busy={false}
+              onPress={() => undefined}
+              onDrop={() => undefined}
+              onReconnect={() => undefined}
+              onDismissResult={() => undefined}
+            />
             <JiraReplyAttentionCard
               replies={[
                 {
