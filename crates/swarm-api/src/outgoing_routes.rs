@@ -118,7 +118,10 @@ pub(super) async fn press_outgoing_draft(
         let answer = carry(&sending, &draft, action, account.as_deref()).await;
         let why = answer.error.as_deref().unwrap_or_default();
         let outcome = match answer.state {
-            "sent" => OutgoingOutcome::Sent,
+            "sent" => answer
+                .key
+                .as_deref()
+                .map_or(OutgoingOutcome::Sent, OutgoingOutcome::Posted),
             "saved" => OutgoingOutcome::SavedAsDraft,
             "refused" => OutgoingOutcome::Refused(why),
             _ => OutgoingOutcome::Uncertain(why),

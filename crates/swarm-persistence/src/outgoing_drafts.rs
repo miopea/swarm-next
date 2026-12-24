@@ -244,10 +244,27 @@ pub struct OutgoingDraft {
     pub drafted_at: i64,
 }
 
+/// What became of one draft, for the worker that wrote it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutgoingRecord {
+    pub id: String,
+    /// As it stands: the operator's edit, once they pressed.
+    pub content: OutgoingContent,
+    /// `waiting`, `sending`, `refused`, `uncertain`, `sent`, `saved` or `dropped`.
+    pub state: String,
+    pub error: Option<String>,
+    /// The ticket Jira answered with. Absent on one sent before this was kept.
+    pub ticket_key: Option<String>,
+    pub drafted_at: i64,
+    pub finished_at: Option<i64>,
+}
+
 /// What came of a press.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutgoingOutcome<'a> {
     Sent,
+    /// Sent to Jira, on this ticket.
+    Posted(&'a str),
     /// Kept in Outlook's Drafts folder for the operator to send there.
     SavedAsDraft,
     /// It did not go out, and why.
@@ -475,6 +492,41 @@ impl TaskStore {
         read_drafts(&*self.connection()?, None)
     }
 
+    /// A worker's own drafts and what became of each, newest first. A finished
+    /// one is here for as long as its row is kept.
+    ///
+    /// # Errors
+    /// Returns a persistence error.
+    pub fn outgoing_drafts_by(
+        &self,
+        worker_id: WorkerId,
+        limit: usize,
+    ) -> Result<Vec<OutgoingRecord>, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT content, id, state, error, ticket_key, drafted_at, finished_at
+             FROM outgoing_drafts WHERE drafted_by = ?1
+             ORDER BY drafted_at DESC, id DESC LIMIT ?2",
+        )?;
+        let mut rows = statement.query(params![
+            worker_id.to_string(),
+            i64::try_from(limit).unwrap_or(i64::MAX)
+        ])?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            records.push(OutgoingRecord {
+                content: decode(&row.get::<_, String>(0)?)?,
+                id: row.get(1)?,
+                state: row.get(2)?,
+                error: row.get(3)?,
+                ticket_key: row.get(4)?,
+                drafted_at: row.get(5)?,
+                finished_at: row.get(6)?,
+            });
+        }
+        Ok(records)
+    }
+
     /// The operator's press: keeps their edit and marks the draft as going
     /// out, before anything does. A reply keeps the thread it was drafted for.
     ///
@@ -533,11 +585,12 @@ impl TaskStore {
         outcome: OutgoingOutcome<'_>,
         now: i64,
     ) -> Result<(), TaskStoreError> {
-        let (state, error) = match outcome {
-            OutgoingOutcome::Sent => ("sent", None),
-            OutgoingOutcome::SavedAsDraft => ("saved", None),
-            OutgoingOutcome::Refused(why) => ("refused", Some(why)),
-            OutgoingOutcome::Uncertain(why) => ("uncertain", Some(why)),
+        let (state, error, ticket) = match outcome {
+            OutgoingOutcome::Sent => ("sent", None, None),
+            OutgoingOutcome::Posted(key) => ("sent", None, Some(key)),
+            OutgoingOutcome::SavedAsDraft => ("saved", None, None),
+            OutgoingOutcome::Refused(why) => ("refused", Some(why), None),
+            OutgoingOutcome::Uncertain(why) => ("uncertain", Some(why), None),
         };
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
@@ -554,9 +607,9 @@ impl TaskStore {
         transaction.execute(
             "UPDATE outgoing_drafts
              SET state = ?2, error = ?3, revision = revision + 1,
-                 finished_at = CASE WHEN ?3 IS NULL THEN ?4 END
+                 finished_at = CASE WHEN ?3 IS NULL THEN ?4 END, ticket_key = ?5
              WHERE id = ?1 AND state = 'sending'",
-            params![id, state, error, now],
+            params![id, state, error, now, ticket],
         )?;
         // A reply is part of its task's story; the others have no task.
         if let Some((task_id, worker)) = sent_reply {

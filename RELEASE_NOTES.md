@@ -33,7 +33,8 @@ else the release carries.
   goes to and the full text, all of it editable. You send it, save an email in
   your Outlook drafts, or drop it. Nothing goes out without your press.
 - A new Jira ticket you ask for can be assigned to somebody: name them, and the
-  card shows who Jira will assign it to.
+  card shows who Jira will assign it to. Ask the worker afterwards and it can
+  tell you the ticket's number, or that you chose not to send it.
 
 ### Fixes
 
