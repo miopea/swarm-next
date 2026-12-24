@@ -17,7 +17,7 @@ use swarm_persistence::{OutgoingContent, OutgoingDraft, OutgoingOutcome, TaskSto
 
 use super::{
     ApiError, AppState, authorize,
-    jira::{JiraPostError, JiraPosted},
+    jira::{JiraPostError, JiraPosted, NewIssue},
     outlook::{NewMail, OutlookDraft, OutlookError, OutlookProbe},
     task_store, task_store_error, unix_timestamp,
 };
@@ -197,10 +197,17 @@ async fn carry(
             issue_type,
             summary,
             body,
+            assignee,
         } => posted(
             state
                 .jira_readiness
-                .create_issue(project_key, issue_type, summary, body)
+                .create_issue(NewIssue {
+                    project_key,
+                    issue_type,
+                    summary,
+                    body,
+                    assignee: assignee.as_ref(),
+                })
                 .await,
         ),
     }

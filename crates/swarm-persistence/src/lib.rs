@@ -270,7 +270,9 @@ pub use migration::{
     LegacyWorkerMigrationReceipt, LegacyWorkerMigrationRollback, LegacyWorkerPreview,
     LegacyWorkerRecord,
 };
-pub use outgoing_drafts::{OutgoingContent, OutgoingDraft, OutgoingOutcome, OutgoingThread};
+pub use outgoing_drafts::{
+    OutgoingAssignee, OutgoingContent, OutgoingDraft, OutgoingOutcome, OutgoingThread,
+};
 pub use queen_ticket_updates::{TicketReplyDraft, TicketUpdateKind};
 mod conversation_recovery;
 mod dogfood_evidence;

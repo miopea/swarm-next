@@ -32,6 +32,8 @@ else the release carries.
   ticket or create one. It writes it, and it waits in Needs you with everyone it
   goes to and the full text, all of it editable. You send it, save an email in
   your Outlook drafts, or drop it. Nothing goes out without your press.
+- A new Jira ticket you ask for can be assigned to somebody: name them, and the
+  card shows who Jira will assign it to.
 
 ### Fixes
 

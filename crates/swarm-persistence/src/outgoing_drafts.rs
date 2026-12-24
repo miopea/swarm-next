@@ -47,7 +47,18 @@ pub enum OutgoingContent {
         issue_type: String,
         summary: String,
         body: String,
+        /// Nobody when left out, as every draft before this field was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignee: Option<OutgoingAssignee>,
     },
+}
+
+/// Who a new ticket is assigned to: Jira's own id, and the name the card shows.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutgoingAssignee {
+    pub account_id: String,
+    pub name: String,
 }
 
 impl OutgoingContent {
@@ -110,6 +121,7 @@ impl OutgoingContent {
                 issue_type,
                 summary,
                 body,
+                assignee,
             } => {
                 let project_key = project_key.trim().to_uppercase();
                 if !is_project_key(&project_key) {
@@ -122,6 +134,14 @@ impl OutgoingContent {
                     issue_type: line(&issue_type, "the issue type")?,
                     summary: line(&summary, "the title")?,
                     body: text(&body)?,
+                    assignee: assignee
+                        .map(|person| {
+                            Ok::<_, TaskStoreError>(OutgoingAssignee {
+                                account_id: line(&person.account_id, "the assignee's id")?,
+                                name: line(&person.name, "the assignee's name")?,
+                            })
+                        })
+                        .transpose()?,
                 }
             }
         })

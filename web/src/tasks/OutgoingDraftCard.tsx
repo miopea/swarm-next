@@ -69,6 +69,7 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
   const [cc, setCc] = useState(draft.content.kind === "email" ? draft.content.cc.join(", ") : "");
   const [chosen, setChosen] = useState<string | null>(null);
   const account = mailboxes.find((mailbox) => mailbox.id === chosen) ?? mailboxes[0];
+  const drafted = draft.content.kind === "jira_issue" ? draft.content.assignee : undefined;
   const headingId = `outgoing-${draft.id}`;
   const locked = busy || draft.state === "sending";
   const email = isEmail(content);
@@ -113,6 +114,19 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
               {field("Project", content.project_key, (project_key) => setContent({ ...content, project_key }))}
               {field("Type", content.issue_type, (issue_type) => setContent({ ...content, issue_type }))}
             </div>
+            {drafted ? (
+              <label className="outgoing-field">
+                <span className="field-caption">Assigned to</span>
+                <select
+                  value={content.assignee ? "person" : "nobody"}
+                  disabled={locked}
+                  onChange={(event) => setContent({ ...content, assignee: event.target.value === "person" ? drafted : undefined })}
+                >
+                  <option value="person">{drafted.name}</option>
+                  <option value="nobody">Nobody</option>
+                </select>
+              </label>
+            ) : <p className="muted">Not assigned to anyone.</p>}
             {field("Title", content.summary, (summary) => setContent({ ...content, summary }))}
           </>
         ) : null}

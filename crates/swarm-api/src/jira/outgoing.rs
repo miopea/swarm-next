@@ -5,12 +5,41 @@
 //! field Swarm knows nothing about and only Jira can name it.
 
 use reqwest::StatusCode;
+use serde::Deserialize;
 use serde_json::{Value, json};
+use swarm_persistence::OutgoingAssignee;
 
 use super::{JiraAdapterError, JiraReadinessProbe, authorize, endpoint, issue_url};
 
 const MAX_REASON_CHARS: usize = 400;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
+const MAX_PEOPLE: usize = 20;
+
+/// A new ticket, already checked by the store that kept it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NewIssue<'a> {
+    pub project_key: &'a str,
+    pub issue_type: &'a str,
+    pub summary: &'a str,
+    pub body: &'a str,
+    pub assignee: Option<&'a OutgoingAssignee>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssignablePerson {
+    account_id: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    email_address: Option<String>,
+    #[serde(default = "active")]
+    active: bool,
+}
+
+const fn active() -> bool {
+    true
+}
 
 /// Why a post did not go through.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -93,28 +122,90 @@ impl JiraReadinessProbe {
     /// Creates a ticket and answers with its key.
     pub(crate) async fn create_issue(
         &self,
-        project_key: &str,
-        issue_type: &str,
-        summary: &str,
-        body: &str,
+        issue: NewIssue<'_>,
     ) -> Result<JiraPosted, JiraPostError> {
-        let answer = self
-            .post(
-                &["issue"],
-                &json!({ "fields": {
-                    "project": { "key": project_key },
-                    "issuetype": { "name": issue_type },
-                    "summary": summary,
-                    "description": document(body),
-                }}),
-            )
-            .await?;
+        let mut fields = json!({
+            "project": { "key": issue.project_key },
+            "issuetype": { "name": issue.issue_type },
+            "summary": issue.summary,
+            "description": document(issue.body),
+        });
+        if let Some(person) = issue.assignee {
+            fields["assignee"] = json!({ "accountId": person.account_id });
+        }
+        let answer = self.post(&["issue"], &json!({ "fields": fields })).await?;
         // Taken, but not named: pressing again would make a second ticket.
         let key = answer["key"]
             .as_str()
             .filter(|key| !key.is_empty() && key.len() <= 128)
             .ok_or(JiraPostError::Unknown)?;
         Ok(self.posted(key).await)
+    }
+
+    /// The one person a new ticket in this project can be assigned to by that
+    /// name or address. Several, or none, is refused with the names Jira gave:
+    /// a ticket on the wrong person is worse than a question.
+    pub(crate) async fn assignable(
+        &self,
+        project_key: &str,
+        who: &str,
+    ) -> Result<OutgoingAssignee, String> {
+        let who = who.trim();
+        let project = project_key.trim().to_uppercase();
+        if who.is_empty() || who.len() > 255 || who.chars().any(char::is_control) {
+            return Err("the assignee must be a name or an email address".to_owned());
+        }
+        let access = self.access().await.map_err(|error| error.to_string())?;
+        let mut url = endpoint(&access.base_url, "/rest/api/3/user/assignable/search")
+            .map_err(|error| error.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("project", &project)
+            .append_pair("query", who)
+            .append_pair("maxResults", &MAX_PEOPLE.to_string());
+        let response = authorize(access.client.get(url), &access.authorization)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|_| JiraAdapterError::NetworkUnavailable.to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!(
+                "Jira did not say who can be assigned a ticket in {project} (status {})",
+                status.as_u16()
+            ));
+        }
+        let mut people = response
+            .json::<Vec<AssignablePerson>>()
+            .await
+            .map_err(|_| JiraAdapterError::InvalidResponse.to_string())?;
+        people.retain(|person| person.active && !person.display_name.trim().is_empty());
+        let exact = |person: &AssignablePerson| {
+            person.display_name.trim().eq_ignore_ascii_case(who)
+                || person
+                    .email_address
+                    .as_deref()
+                    .is_some_and(|address| address.eq_ignore_ascii_case(who))
+        };
+        if people.iter().filter(|person| exact(person)).count() == 1 {
+            people.retain(exact);
+        }
+        match people.as_slice() {
+            [person] => Ok(OutgoingAssignee {
+                account_id: person.account_id.clone(),
+                name: person.display_name.trim().to_owned(),
+            }),
+            [] => Err(format!(
+                "nobody who can be assigned a ticket in {project} matches \"{who}\"; Jira may know them by a fuller or different name, so ask the operator"
+            )),
+            several => Err(format!(
+                "\"{who}\" matches several people in {project}: {}; ask the operator which, and give the full name",
+                several
+                    .iter()
+                    .map(|person| person.display_name.trim())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     async fn posted(&self, key: &str) -> JiraPosted {
