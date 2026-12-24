@@ -38,6 +38,13 @@ else the release carries.
 
 ### Fixes
 
+- The check that applies a waiting worker engine update runs again after your
+  session manager restarts. Before, it stopped for good until the next reboot.
+- A Claude worker can no longer stop your whole session by mistake. A command
+  that kills a process's parent, or the session manager itself, is refused, and
+  the worker is told what to do instead. On December 24 such a command stopped
+  Swarm for an hour. The install guide now says how to have Linux restart the
+  session manager by itself. (after the worker engine update)
 - Queen can finish a review as covered again when a task has a very long
   history. One task with more than 256 messages made every review fail to
   finish with "Queen review source exceeds its bounded read".

@@ -176,6 +176,45 @@ const MERGE_UNCHECKED =
   'the operator\'s grant for that exact command. Try again; if it is still refused, ask the ' +
   'operator for this exact command with swarm_request_decision. Do not merge it any other way.'
 
+// A command that would stop the operator's session manager, and Swarm with it
+// (ADR 0337). A process whose starter has gone has that manager as its parent,
+// so killing "the server and its parent" once stopped every service here. This
+// looks for the few plain ways to do it. It is a guard against a mistake, not
+// against a worker set on it, so it does not chase every spelling.
+const PARENT = String.raw`(?:-\w*o\s*['"]?|--format[= ]['"]?)ppid\b|\$\{?PPID\b|\bPPid\b`
+// `kill -0` only asks whether a process is there, and `kill -l` lists signals.
+const KILL = String.raw`\bkill\b(?!\s+-[0l]\b)`
+const KILLS_PARENT = new RegExp(String.raw`${KILL}[^\n;|&]*(?:${PARENT})`)
+const PARENT_TO_KILL = new RegExp(String.raw`(?:${PARENT})[^\n;]*\|\s*xargs\b[^\n;|&]*${KILL}`)
+const PARENT_KEPT = new RegExp(String.raw`\b(\w+)=(?:"?\$\(|\x60|"?(?=\$))[^\n;&]*?(?:${PARENT})`, 'g')
+const ENDS_SESSION = [
+  KILLS_PARENT,
+  PARENT_TO_KILL,
+  // Every process the user has.
+  /\bkill\s+(?:-(?:s\s+)?\w+\s+|--\s+)+-1(?!\S)/,
+  /\b(?:pkill|killall)\s+(?:-\S+\s+)*(?:-u|-U|--user|--euid|--uid)[= ]?\S+\s*(?:$|[;|&\n])/,
+  // The manager by name.
+  /\b(?:pkill|killall)\b[^\n;|&]*\s['"^]*systemd(?![\w-])/,
+  /\bsystemctl\b[^\n;|&]*\s--user\b[^\n;|&]*\s(?:exit|halt|poweroff|reboot|kexec)(?![\w.@-])/,
+  /\bsystemctl\b[^\n;|&]*\s(?:stop|restart|kill)\s[^\n;|&]*\buser@/,
+  /\bloginctl\s+(?:-\S+\s+)*(?:terminate|kill)-(?:user|session)\b/,
+]
+const endsSession = (command: unknown): boolean => {
+  if (typeof command !== 'string') return false
+  if (ENDS_SESSION.some(text => text.test(command))) return true
+  // A parent kept in a variable, then killed by it.
+  return [...command.matchAll(PARENT_KEPT)].some(([, name = '']) =>
+    new RegExp(String.raw`${KILL}[^\n;|&]*\$\{?${name}\b`).test(command),
+  )
+}
+const ENDS_SESSION_REFUSED =
+  "Swarm refused this command: it can stop the operator's session manager, which runs Swarm, " +
+  'every worker and their other services (ADR 0337). A process whose starter has gone has that ' +
+  'manager as its parent, so never kill a parent process you looked up. Kill only the process ' +
+  'you started, by its own id: check it first with ps -o pid,ppid,args -p <pid>. To stop a ' +
+  'server and everything it started, start it with setsid and kill its own group, or kill its ' +
+  'children with pkill -P <pid> and then the process.'
+
 // The tools whose prompt Swarm answers no when nobody has (ADR 0275). The
 // first two ask the operator something, which only they answer. The rest run
 // on beside the worker, and Claude keeps a tool in front of it while a mod
@@ -394,6 +433,13 @@ export const register: Register = on => {
     }
     return answer
   }).catch(($, e, next) => next(e))
+
+  // Whatever would have allowed it, and before anybody is asked.
+  on('tool.check', { tool: 'Bash' }, async ($, e, next) =>
+    endsSession((e.input as { command?: unknown }).command)
+      ? { decision: 'deny', reason: ENDS_SESSION_REFUSED }
+      : next(e),
+  ).catch(($, e, next) => next(e))
 
   on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
     const verdict = await next(e)

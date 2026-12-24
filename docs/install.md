@@ -144,6 +144,22 @@ sudo loginctl enable-linger "$USER"
 Without it, Swarm stops when you log out and starts again when you log back in.
 That is a legitimate way to run it; it is only a surprise if nobody said so.
 
+### If your session manager stops
+
+Every user service, Swarm included, runs under one process: your systemd user
+manager. Linux starts it at boot or at login, and does not start it again if it
+stops. Swarm then stays down until you log in. To have Linux start it again
+after five seconds, even with nobody logged in:
+
+```
+sudo mkdir -p /etc/systemd/system/user@.service.d
+printf '[Service]\nRestart=always\nRestartSec=5\n' | sudo tee /etc/systemd/system/user@.service.d/restart.conf
+sudo systemctl daemon-reload
+```
+
+This applies to every user on the machine. To undo it, delete that file and run
+the last line again. Swarm does not do this for you, because it needs root.
+
 ## What it put on your machine
 
 ```
