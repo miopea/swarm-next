@@ -113,8 +113,14 @@ impl BackgroundServices {
         // most five runs and none once it has run a minute, every run is
         // stopped after a minute, and the child is killed if the pass is
         // dropped. Most passes find nothing queued and run nothing.
+        //
+        // 14 since 2026-12-25, for the look at the agent switchboard (ADR
+        // 0339), on the same terms: owned here, and each pass is bounded.
+        // Every call is capped at twenty seconds, one that gets no answer ends
+        // the pass, and no task is started once it has run a minute. Nothing
+        // is asked while no switchboard is connected.
         assert!(
-            self.tasks.len() < 13,
+            self.tasks.len() < 14,
             "all background services need a bounded owner"
         );
         let mut stop = self.stop.subscribe();

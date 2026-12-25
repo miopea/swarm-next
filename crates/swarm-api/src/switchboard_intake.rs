@@ -8,6 +8,8 @@
 //! ⚠️ THE SWITCHBOARD LISTS A TASK UNTIL IT IS ANSWERED, read or not. The link
 //! kept with the draft is what stops a second one, not the read mark.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use swarm_domain::{IntakeSource, TaskActivityActor, TaskPriority};
 use swarm_persistence::{IntakeFiling, TaskStore};
@@ -21,6 +23,9 @@ use super::{
 
 /// A title is the first line of the request, up to this many characters.
 const TITLE_CHARS: usize = 120;
+/// No task is started once a look has run this long, so a shutdown never
+/// waits long for one. What is left is taken by the next look.
+const PASS_BUDGET: Duration = Duration::from_secs(60);
 
 impl AppState {
     /// One look at what the switchboard holds for this Hive's agent. Silent
@@ -53,6 +58,7 @@ fn why(error: SwitchboardError) -> String {
 /// Files what is new, and says how many, with what stopped the rest if
 /// anything did. What is left is still listed on the next look.
 async fn take_tasks(store: &TaskStore, switchboard: &Switchboard) -> (usize, Option<String>) {
+    let began = Instant::now();
     let waiting = match switchboard.call("check_in", &json!({})).await {
         Ok(waiting) => waiting,
         Err(error) => return (0, Some(why(error))),
@@ -63,6 +69,9 @@ async fn take_tasks(store: &TaskStore, switchboard: &Switchboard) -> (usize, Opt
     };
     let (mut filed, mut problem) = (0, None);
     for task in tasks {
+        if began.elapsed() >= PASS_BUDGET {
+            break;
+        }
         match take_task(store, switchboard, task).await {
             Ok(true) => filed += 1,
             Ok(false) => {}
