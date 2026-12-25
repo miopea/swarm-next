@@ -91,6 +91,10 @@ preferences; no looping mascot animation.
 ## Accessibility
 
 - Text and controls meet WCAG AA contrast in both themes.
+- Text in a colour uses that colour's `-strong` token, or `--accent-text` for
+  honey. The plain ones (`--good`, `--bad`, `--warn`, `--quiet`, `--accent`,
+  `--accent-strong`, `--blocked`) are for borders, icons and fills.
+  `styles.test.ts` refuses a rule that breaks this.
 - Focus indication is never color-only.
 - Theme follows the saved explicit choice, otherwise the system preference.
 - Decorative illustrations are hidden from assistive technology; meaningful

@@ -2,7 +2,7 @@
 // otherwise expose Node types.
 // @ts-expect-error Node's test-only filesystem module is intentionally untyped here.
 import { readFileSync } from "node:fs";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import type { TaskState } from "./api";
 
@@ -73,6 +73,93 @@ test("every task state label clears 4.5:1 on every panel, in both themes", () =>
       }
     }
   }
+});
+
+/**
+ * STATUS LABELS, LINKS AND QUIET TEXT, IN EVERY RULE.
+ *
+ * Each hue has a colour for borders, icons and fills, and a darker one for
+ * text. Over 150 rules drew text in the first kind, down to 2.3:1. So this
+ * reads every rule: none may colour text with a faint one, and one that also
+ * sets its ground must clear 4.5:1 there.
+ */
+describe("text colours clear 4.5:1 in both themes", () => {
+  const css = stylesheet.replace(/\/\*[\s\S]*?\*\//g, "");
+  const darkStart = css.indexOf(':root[data-theme="dark"]');
+  const themes = {
+    light: css.slice(0, darkStart),
+    dark: css.slice(darkStart, css.indexOf("\n}", darkStart)),
+  };
+  type Theme = keyof typeof themes;
+  const channels = (hex: string) => [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16));
+  const resolve = (theme: Theme, name: string): string => {
+    // Dark inherits what it does not set, and an alias it inherits still
+    // points at dark's own value.
+    const written = (block: string) => block.match(new RegExp(`\\n  ${name}:\\s*([^;]+);`))?.[1].trim();
+    const value = written(themes[theme]) ?? written(themes.light);
+    if (value === undefined) throw new Error(`${name} is not defined`);
+    const alias = value.match(/^var\((--[a-z0-9-]+)\)$/)?.[1];
+    return alias ? resolve(theme, alias) : value;
+  };
+  const luminance = (hex: string) => {
+    const [r, g, b] = channels(hex)
+      .map((value) => value / 255)
+      .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [luminance(a), luminance(b)];
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  };
+  /** `--honey-wash`: 45% of the accent's soft fill over the panel. */
+  const wash = (theme: Theme) => {
+    const [soft, panel] = ["--accent-soft", "--panel"].map((name) => channels(resolve(theme, name)));
+    return `#${soft.map((value, at) => Math.round(0.45 * value + 0.55 * panel[at]).toString(16).padStart(2, "0")).join("")}`;
+  };
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
+    selector: selector.trim().replace(/\s+/g, " "),
+    ink: body.match(/(?:^|[;\s])color:\s*var\((--[a-z0-9-]+)\)/)?.[1],
+    ground: body.match(/(?:^|[;\s])background(?:-color)?:\s*var\((--[a-z0-9-]+)\)/)?.[1],
+  }));
+  /** A disabled control, glyph buttons and a list bullet: not text. */
+  const notText = new Set([
+    "button:disabled", ".worker-search-clear", ".worker-menu-trigger", ".worker-shell-close",
+    ".task-menu-trigger", ".whats-new-notes li::marker",
+  ]);
+
+  test.each(["light", "dark"] as const)("each text colour, on every ground it is used over (%s)", (theme) => {
+    const softs: Record<string, string | undefined> = {
+      "--good-strong": "--good-soft", "--warn-strong": "--warn-soft", "--bad-strong": "--bad-soft",
+      "--blocked-strong": "--blocked-soft", "--muted": "--accent-soft", "--accent-text": "--accent-soft", "--link": undefined, "--quiet-strong": undefined,
+    };
+    for (const [ink, soft] of Object.entries(softs)) {
+      const grounds = ["--bg", "--panel", "--panel-raised", "--panel-soft", "--rail", ...(soft ? [soft] : [])];
+      for (const ground of grounds) {
+        expect(contrast(resolve(theme, ink), resolve(theme, ground)), `${ink} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrast(resolve(theme, ink), wash(theme)), `${ink} on the honey wash`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test("no rule draws text in a colour made for borders and icons", () => {
+    const faint = ["--quiet", "--good", "--bad", "--warn", "--accent", "--accent-strong", "--blocked"]
+      .map((name) => resolve("light", name));
+    const drawn = rules.filter(({ selector, ink }) => ink && !notText.has(selector)
+      && !ink.startsWith("--state") && faint.includes(resolve("light", ink)));
+    expect(drawn.map(({ selector, ink }) => `${selector}: ${ink}`)).toEqual([]);
+  });
+
+  test("a rule that sets both its text and its ground is readable", () => {
+    const measured = rules.filter(({ selector, ink, ground }) => ink && ground && !notText.has(selector)
+      && (["light", "dark"] as const).every((theme) =>
+        [ink, ground].every((name) => css.includes(`\n  ${name}:`) && resolve(theme, name).startsWith("#"))));
+    expect(measured.length).toBeGreaterThan(50);
+    const unreadable = measured.flatMap(({ selector, ink, ground }) => (["light", "dark"] as const)
+      .map((theme) => ({ theme, ratio: contrast(resolve(theme, ink ?? ""), resolve(theme, ground ?? "")) }))
+      .filter(({ ratio }) => ratio < 4.5)
+      .map(({ theme, ratio }) => `${selector} (${theme}): ${ink} on ${ground} ${ratio.toFixed(2)}`));
+    expect(unreadable).toEqual([]);
+  });
 });
 
 test("Apiary management owns scrolling inside the fixed-height workspace", () => {
@@ -300,7 +387,7 @@ test("gives the phone terminal its row back when the toolbar has nothing to repo
   expect(stylesheet).toContain(".terminal-toolbar-quiet { display: none; }");
   // The folded controls belong to the phone layout only.
   expect(stylesheet).toContain(".terminal-connection-dot, .terminal-sleep-button { display: none; }");
-  expect(stylesheet).toContain(".terminal-sleep-button { display: inline-flex; color: var(--bad); }");
+  expect(stylesheet).toContain(".terminal-sleep-button { display: inline-flex; color: var(--bad-strong); }");
 });
 
 test("keeps the phone terminal free of context chrome it does not need", () => {
@@ -378,10 +465,10 @@ test("the states that want the operator are the loudest, not the quietest", () =
   // Filled, the same treatment buzzing already had, so the difference between
   // them is hue rather than weight.
   expect(stylesheet).toContain(
-    ":is(.worker-row, .mobile-worker-choice).worker-state-awaiting_operator .worker-attention-label { color: var(--panel); background: var(--warn); }",
+    ":is(.worker-row, .mobile-worker-choice).worker-state-awaiting_operator .worker-attention-label { color: var(--on-accent); background: var(--warn); }",
   );
   expect(stylesheet).toContain(
-    ":is(.worker-row, .mobile-worker-choice).worker-state-blocked .worker-attention-label { color: var(--panel); background: var(--bad); }",
+    ":is(.worker-row, .mobile-worker-choice).worker-state-blocked .worker-attention-label { color: var(--panel); background: var(--bad-strong); }",
   );
   // ⚠️ AND IT MUST NOT SILENTLY GO BACK. The old rule stated awaiting_operator
   // as tinted text; if that returns, the quiet-when-it-matters bug is back.

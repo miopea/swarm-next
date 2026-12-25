@@ -29,6 +29,11 @@ else the release carries.
   addresses, credentials or anything named on your board.
   Connect it in Settings, Integrations, Agent switchboard.
 
+### Fixes
+- Status labels, links and grey text are easier to read, in both themes. Some
+  were too faint, such as Connected in green and "Awaiting you" in white on
+  honey.
+
 ## 1.39.1
 
 A small fix release. The worker engine is the same build as in 1.39.0, and your
