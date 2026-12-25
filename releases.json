@@ -1,45 +1,45 @@
 {
   "payload": {
     "schema_version": 1,
-    "issued_at": 1798159276,
+    "issued_at": 1798204157,
     "releases": [
       {
-        "version": "1.39.0",
+        "version": "1.39.1",
         "protocol": "20",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.39.0/swarm-1.39.0-linux-x86_64.tar.gz",
-        "artifact_sha256": "6d218a927b62ec0616eeebcd7d117fcb6665ca972605d0e133a101be439c25a2",
-        "artifact_bytes": 26797654,
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.39.1/swarm-1.39.1-linux-x86_64.tar.gz",
+        "artifact_sha256": "bb2ca51ab29100c1822cbf9973990e5a48fef33aee8334ac6cab29eeb5ac07e4",
+        "artifact_bytes": 26791534,
         "worker_engine_build_id": "962ce761937fdbda728622c8d2e65f67980c04874c95d70000b18f8466234446",
         "notes_url": null
       },
       {
-        "version": "1.39.0",
+        "version": "1.39.1",
         "protocol": "19",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.39.0/swarm-1.39.0-linux-x86_64.tar.gz",
-        "artifact_sha256": "6d218a927b62ec0616eeebcd7d117fcb6665ca972605d0e133a101be439c25a2",
-        "artifact_bytes": 26797654,
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.39.1/swarm-1.39.1-linux-x86_64.tar.gz",
+        "artifact_sha256": "bb2ca51ab29100c1822cbf9973990e5a48fef33aee8334ac6cab29eeb5ac07e4",
+        "artifact_bytes": 26791534,
         "worker_engine_build_id": "962ce761937fdbda728622c8d2e65f67980c04874c95d70000b18f8466234446",
         "notes_url": null
       },
       {
-        "version": "1.39.0",
+        "version": "1.39.1",
         "protocol": "18",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.39.0/swarm-1.39.0-linux-x86_64.tar.gz",
-        "artifact_sha256": "6d218a927b62ec0616eeebcd7d117fcb6665ca972605d0e133a101be439c25a2",
-        "artifact_bytes": 26797654,
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.39.1/swarm-1.39.1-linux-x86_64.tar.gz",
+        "artifact_sha256": "bb2ca51ab29100c1822cbf9973990e5a48fef33aee8334ac6cab29eeb5ac07e4",
+        "artifact_bytes": 26791534,
         "worker_engine_build_id": "962ce761937fdbda728622c8d2e65f67980c04874c95d70000b18f8466234446",
         "notes_url": null
       },
       {
-        "version": "1.39.0",
+        "version": "1.39.1",
         "protocol": "17",
-        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.39.0/swarm-1.39.0-linux-x86_64.tar.gz",
-        "artifact_sha256": "6d218a927b62ec0616eeebcd7d117fcb6665ca972605d0e133a101be439c25a2",
-        "artifact_bytes": 26797654,
+        "artifact_url": "https://github.com/miopea/swarm-next/releases/download/v1.39.1/swarm-1.39.1-linux-x86_64.tar.gz",
+        "artifact_sha256": "bb2ca51ab29100c1822cbf9973990e5a48fef33aee8334ac6cab29eeb5ac07e4",
+        "artifact_bytes": 26791534,
         "worker_engine_build_id": "962ce761937fdbda728622c8d2e65f67980c04874c95d70000b18f8466234446",
         "notes_url": null
       }
     ]
   },
-  "signature": "2OjVCUzAck4AzwumrGwukjtqXrz1HIA18Qb8rnNcS7iUckz0J1p1UxFWptC9YANyc2nY0gIQ2nGW-vsRbXqiCg"
+  "signature": "P4jWhKEBNF3k3V93vY3-5JSgF5sRA4kHAtjklyHHGvkob4GBUwabCyubUVOkVoRqlkaEeQcAY3jkO3SLPUxGDQ"
 }
