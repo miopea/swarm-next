@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     str::FromStr,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -1631,38 +1631,29 @@ fn parse_block_deadline(note: &str) -> Option<i64> {
 
 /// A fully migrated database, built once per process and copied per store.
 ///
-/// ⚠️ IT IS A FILE, not a shared `Connection`, deliberately. Tests run on many
-/// threads and a `Connection` is not shareable between them; a path is, and
-/// `restore` reads it without holding a handle open. The temporary directory is
-/// leaked into the static so the file outlives every store that copies it.
+/// ⚠️ IT IS HELD IN MEMORY, never in a file. It was a folder in the temporary
+/// directory named by process id, and nothing removed it: 4,089 of them had
+/// filled 10.8 GB of the operator's system disk by 2026-12-24. A process that
+/// is killed cannot clean up after itself, so there is nothing to clean up.
+/// Tests run on many threads, and the lock lets them share one connection.
 ///
 /// Built by the ordinary migration path, so the template is exactly what
 /// migrating would have produced — this changes when the work happens, never
 /// what the result is.
-fn migrated_template() -> Result<&'static Path, TaskStoreError> {
-    static TEMPLATE: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+fn migrated_template() -> Result<MutexGuard<'static, Connection>, TaskStoreError> {
+    static TEMPLATE: OnceLock<Result<Arc<Mutex<Connection>>, String>> = OnceLock::new();
     TEMPLATE
         .get_or_init(|| {
-            let directory = std::env::temp_dir().join(format!(
-                "swarm-schema-template-{}-{}",
-                std::process::id(),
-                CURRENT_SCHEMA_VERSION
-            ));
-            std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-            let path = directory.join("template.sqlite3");
-            // Rebuilt rather than reused: a leftover file from a crashed run
-            // could hold a different schema, and silently restoring THAT is a
-            // worse failure than paying the migration again.
-            let _ = std::fs::remove_file(&path);
-            let connection = Connection::open(&path).map_err(|error| error.to_string())?;
+            let connection = Connection::open_in_memory().map_err(|error| error.to_string())?;
             connection
                 .pragma_update(None, "foreign_keys", "ON")
                 .map_err(|error| error.to_string())?;
-            TaskStore::from_connection(connection).map_err(|error| error.to_string())?;
-            Ok(path)
+            let store =
+                TaskStore::from_connection(connection).map_err(|error| error.to_string())?;
+            Ok(store.connection)
         })
         .as_ref()
-        .map(PathBuf::as_path)
+        .map(|template| template.lock().unwrap_or_else(PoisonError::into_inner))
         .map_err(|error| TaskStoreError::IntegrityFailure(error.clone()))
 }
 
@@ -1725,7 +1716,8 @@ impl TaskStore {
         // A template that cannot be built must not take the store with it: fall
         // through to migrating in place, which is what this always did.
         if let Ok(template) = migrated_template() {
-            connection.restore("main", template, None::<fn(rusqlite::backup::Progress)>)?;
+            copy_every_page(&template, &mut connection)?;
+            drop(template);
             // ⚠️ THE TEMPLATE FROZE ONE IDENTITY AND EVERY STORE WOULD SHARE IT.
             //
             // `migrate_hive_identity` generates an operator and a hive with
@@ -4395,8 +4387,12 @@ impl TaskStore {
 /// Copies every page of `source` into a new database at `destination` in one
 /// backup step, so nothing written meanwhile makes the copy start over.
 fn copy_in_one_step(source: &Connection, destination: &Path) -> Result<(), TaskStoreError> {
-    let mut copy = Connection::open(destination)?;
-    let backup = rusqlite::backup::Backup::new(source, &mut copy)?;
+    copy_every_page(source, &mut Connection::open(destination)?)
+}
+
+/// Replaces what `copy` holds with every page of `source`, in one backup step.
+fn copy_every_page(source: &Connection, copy: &mut Connection) -> Result<(), TaskStoreError> {
+    let backup = rusqlite::backup::Backup::new(source, copy)?;
     match backup.step(-1)? {
         rusqlite::backup::StepResult::Done => Ok(()),
         other => Err(TaskStoreError::Sql(rusqlite::Error::SqliteFailure(
@@ -14244,5 +14240,13 @@ mod a_restored_store_is_not_a_shared_store {
             "the operator is minted while migrating too, so it shares the same \
              way the hive did"
         );
+    }
+
+    /// The template was a folder in the temporary directory that no run ever
+    /// removed, and thousands of them filled the operator's system disk.
+    #[test]
+    fn the_template_every_store_copies_is_not_a_file() {
+        let template = super::migrated_template().unwrap();
+        assert_eq!(template.path().unwrap_or_default(), "");
     }
 }
