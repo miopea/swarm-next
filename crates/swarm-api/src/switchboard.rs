@@ -6,7 +6,7 @@
 //! public half on that agent's card, and the private half never leaves this
 //! host, so no secret is copied anywhere.
 //!
-//! ⚠️ THE THREAD COMES FROM THE TASK, NEVER FROM THE CALLER. `task_named_by`
+//! ⚠️ THE THREAD COMES FROM THE TASK, NEVER FROM THE CALLER. `place_named_by`
 //! reads it out of the link the task was filed with, and no tool takes a
 //! switchboard id. That is what holds an answer to the thread it belongs in.
 
@@ -50,13 +50,26 @@ const MAX_KEY_DRAWS: usize = 8;
 /// call needs no handshake before it.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The tools this Hive uses there, and so what its connection must allow.
-const TOOLS_USED: [&str; 5] = [
+const TOOLS_USED: [&str; 6] = [
     "check_in",
+    "list_agents",
     "read_thread",
     "mark_read",
     "send_message",
     "update_task",
 ];
+
+/// Where the switchboard shows one conversation.
+const CONVERSATIONS: &str = "/conversations/";
+
+/// What a task here was filed from on the switchboard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Place {
+    /// A task sent to this Hive's agent.
+    Task(Uuid),
+    /// Something said to it about no task (ADR 0341).
+    Conversation(Uuid),
+}
 
 /// What is kept on this host, in one private file.
 #[derive(Clone, Deserialize, Serialize)]
@@ -147,14 +160,47 @@ impl Switchboard {
         })
     }
 
+    /// Where on the connected switchboard `link` leads: a conversation this
+    /// Hive filed a question from (ADR 0341), or else the one task it names.
+    pub(super) fn place_named_by(&self, link: Option<&str>) -> Option<Place> {
+        let on_it = self.is_ours(&Url::parse(link?).ok()?);
+        let conversation = Url::parse(link?)
+            .ok()?
+            .path()
+            .strip_prefix(CONVERSATIONS)
+            .map(str::to_owned);
+        match conversation {
+            Some(id) => Uuid::parse_str(&id)
+                .ok()
+                .filter(|_| on_it)
+                .map(Place::Conversation),
+            None => self.task_named_by(link).map(Place::Task),
+        }
+    }
+
+    fn is_ours(&self, link: &Url) -> bool {
+        self.stored()
+            .and_then(|stored| Url::parse(&stored.connection?.address).ok())
+            .is_some_and(|address| address.origin() == link.origin())
+    }
+
+    /// The link to a conversation there, which `place_named_by` reads back.
+    pub(super) fn link_to_conversation(&self, conversation: Uuid) -> Option<String> {
+        let address = Url::parse(&self.stored()?.connection?.address).ok()?;
+        Some(
+            address
+                .join(&format!("{CONVERSATIONS}{conversation}"))
+                .ok()?
+                .into(),
+        )
+    }
+
     /// The switchboard task `link` names, when it is on the connected
     /// switchboard. Nothing else is one: not another site's link, not a link
     /// naming no task or several.
-    pub(super) fn task_named_by(&self, link: Option<&str>) -> Option<Uuid> {
+    fn task_named_by(&self, link: Option<&str>) -> Option<Uuid> {
         let link = Url::parse(link?).ok()?;
-        let connection = self.stored()?.connection?;
-        let address = Url::parse(&connection.address).ok()?;
-        if link.origin() != address.origin() {
+        if !self.is_ours(&link) {
             return None;
         }
         let mut named = link
@@ -166,7 +212,7 @@ impl Switchboard {
         named.all(|other| other == task).then_some(task)
     }
 
-    /// The link a task there is filed with, which `task_named_by` reads back.
+    /// The link a task there is filed with, which `place_named_by` reads back.
     pub(super) fn link_to(&self, task: Uuid) -> Option<String> {
         let address = Url::parse(&self.stored()?.connection?.address).ok()?;
         Some(address.join(&format!("/tasks/{task}")).ok()?.into())
@@ -688,10 +734,33 @@ pub(super) struct SwitchboardTaskInput {
 }
 
 impl SwitchboardTaskInput {
-    /// The switchboard tool this is, and what to send it for the task the
+    /// Whether this can be done where the Swarm task came from. A conversation
+    /// has no task to claim or finish.
+    pub(super) fn fits(&self, place: Place) -> bool {
+        matches!(place, Place::Task(_))
+            || matches!(
+                self.action,
+                SwitchboardAction::Read | SwitchboardAction::Message
+            )
+    }
+
+    /// Everything this would post, for the check on what may leave.
+    pub(super) fn words(&self) -> String {
+        let mut words = self.body.clone().unwrap_or_default();
+        for evidence in &self.evidence {
+            words.push('\n');
+            words.push_str(evidence);
+        }
+        words
+    }
+
+    /// The switchboard tool this is, and what to send it for the place the
     /// Swarm task was filed from.
-    pub(super) fn call(&self, task: Uuid, write_id: Uuid) -> (&'static str, Value) {
-        let mut arguments = json!({ "task_id": task });
+    pub(super) fn call(&self, place: Place, write_id: Uuid) -> (&'static str, Value) {
+        let mut arguments = match place {
+            Place::Task(task) => json!({ "task_id": task }),
+            Place::Conversation(conversation) => json!({ "conversation_id": conversation }),
+        };
         let tool = match self.action {
             SwitchboardAction::Read => {
                 for (name, at) in [("before", self.before), ("after", self.after)] {

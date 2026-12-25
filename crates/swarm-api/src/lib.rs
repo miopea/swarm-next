@@ -104,6 +104,7 @@ pub mod support_sender;
 pub mod support_transport;
 mod switchboard;
 mod switchboard_intake;
+mod switchboard_outgoing;
 mod tasks;
 mod terminal_attach;
 mod terminal_control;

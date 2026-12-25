@@ -56,7 +56,7 @@ mod task_importance;
 pub use task_importance::UnansweredImportance;
 mod switchboard_threads;
 mod task_intake;
-pub use switchboard_threads::{ThreadMessage, ThreadMessageKept};
+pub use switchboard_threads::{ConversationMessageKept, ThreadMessage, ThreadMessageKept};
 pub use task_intake::{IntakeFiling, OpenTaskTitle};
 mod github_asks;
 mod github_reviews;

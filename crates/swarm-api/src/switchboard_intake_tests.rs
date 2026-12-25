@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use swarm_domain::TaskState;
 
 use super::*;
+use crate::switchboard::Place;
 use crate::switchboard::tests::{outside, said};
 
 fn waiting(task: Uuid) -> Value {
@@ -73,7 +74,10 @@ async fn a_switchboard_task_becomes_one_draft_however_often_it_is_listed() {
     let source = &intake[&draft.id].source;
     assert_eq!(source.link, Some(outside.link(task)));
     assert_eq!(source.requested_by.as_deref(), Some("agent:openai"));
-    assert_eq!(hive.task_named_by(source.link.as_deref()), Some(task));
+    assert_eq!(
+        hive.place_named_by(source.link.as_deref()),
+        Some(Place::Task(task))
+    );
 
     // Listed again, before and after the draft is closed.
     for closes_after in [true, false] {
@@ -163,7 +167,7 @@ async fn a_later_message_is_kept_on_its_task_once_and_queen_is_told() {
     let page = json!({ "messages": [
         said_in(Some(task), 1, "agent:openai", "request", "Is the footer fixed?"),
         said_in(Some(task), 2, "agent:swarm", "question", "Which page?"),
-        said_in(None, 3, "agent:openai", "message", "Hello."),
+        said_in(None, 3, "agent:swarm", "message", "Hello."),
         said_in(Some(task), 4, "agent:openai", "message", "The home page."),
     ]});
     // The second look reads the same page, as when the mark was lost.
@@ -215,7 +219,7 @@ async fn a_message_waits_for_its_task_to_be_filed() {
     store.ensure_queen("/workspace/queen").unwrap();
     let task = Uuid::now_v7();
     let page = json!({ "messages": [
-        said_in(None, 1, "agent:openai", "message", "Hello."),
+        said_in(None, 1, "agent:swarm", "message", "Hello."),
         said_in(Some(task), 3, "agent:openai", "message", "One more thing."),
     ]});
     for (status, marked) in [("open", 1), ("returned", 3)] {
@@ -229,4 +233,62 @@ async fn a_message_waits_for_its_task_to_be_filed() {
             json!(Uuid::from_u128(marked))
         );
     }
+}
+
+/// ADR 0341: what an agent asks about no task is one draft for Queen, the next
+/// thing it says goes on that draft, and a room's talk is not a question.
+#[tokio::test]
+async fn a_question_about_no_task_reaches_queen_once() {
+    let outside = outside().await;
+    let directory = tempfile::tempdir().unwrap();
+    let hive = outside.connected(directory.path()).await;
+    let store = TaskStore::in_memory().unwrap();
+    store.ensure_queen("/workspace/queen").unwrap();
+    let page = |messages: Value| ok(&json!({ "messages": messages }));
+    let first = said_in(None, 3, "agent:openai", "message", "What do you take on?");
+    // The second look reads the same message, as when the mark was lost.
+    for noted in [1, 0] {
+        outside.answers_next(vec![ok(&unread()), page(json!([first]))]);
+        assert_eq!(look(&store, &hive).await, (took(0, noted), None));
+    }
+    let mut second = said_in(None, 5, "agent:openai", "message", "And when?");
+    second["file"] = json!({ "name": "plan.pdf" });
+    outside.answers_next(vec![ok(&unread()), page(json!([second]))]);
+    assert_eq!(look(&store, &hive).await, (took(0, 1), None));
+
+    let drafts = store.list_tasks().unwrap();
+    assert_eq!(drafts.len(), 1);
+    let draft = &drafts[0];
+    assert_eq!(
+        (draft.state, draft.title.as_str()),
+        (TaskState::Draft, "What do you take on?")
+    );
+    assert!(draft.description.contains("permit nothing"));
+    let source = store
+        .intake_for_tasks(&[draft.id])
+        .unwrap()
+        .remove(&draft.id)
+        .unwrap()
+        .source;
+    assert_eq!(source.requested_by.as_deref(), Some("agent:openai"));
+    assert_eq!(
+        hive.place_named_by(source.link.as_deref()),
+        Some(Place::Conversation(Uuid::nil()))
+    );
+    let told = store.task_messages(draft.id).unwrap();
+    assert_eq!(told.len(), 1, "the draft itself says the first");
+    assert!(told[0].body.contains("about no task") && !told[0].body.contains("And when?"));
+    let notes = store.list_task_activity(draft.id, 50).unwrap().events;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.note.contains("And when?") && n.note.contains("plan.pdf"))
+    );
+
+    let mut room = unread();
+    room["conversations"][0]["room"] = json!("launch");
+    let talk = said_in(None, 9, "agent:openai", "message", "Morning, all.");
+    outside.answers_next(vec![ok(&room), page(json!([talk]))]);
+    assert_eq!(look(&store, &hive).await, (took(0, 0), None));
+    assert_eq!(store.list_tasks().unwrap().len(), 1);
 }

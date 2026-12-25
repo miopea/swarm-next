@@ -11,7 +11,7 @@ use std::str::FromStr as _;
 
 use rusqlite::params;
 use swarm_domain::{
-    IntakeSource, ProposedImportance, RecommendedWorker, Task, TaskActivityActor, TaskId,
+    HiveId, IntakeSource, ProposedImportance, RecommendedWorker, Task, TaskActivityActor, TaskId,
     TaskIntake, TaskPriority, TaskState, WorkerId,
 };
 
@@ -80,6 +80,50 @@ fn link_is_filed(connection: &rusqlite::Connection, link: &str) -> rusqlite::Res
     )
 }
 
+/// Files one draft and what was said about it, inside the caller's transaction.
+pub(crate) fn insert_intake(
+    transaction: &rusqlite::Transaction<'_>,
+    hive_id: HiveId,
+    filing: &IntakeFiling<'_>,
+    actor: &TaskActivityActor,
+) -> Result<TaskId, TaskStoreError> {
+    let named = filing
+        .workspace
+        .map(str::trim)
+        .filter(|workspace| !workspace.is_empty());
+    let id = insert_draft(
+        transaction,
+        hive_id,
+        filing.title,
+        filing.description,
+        filing.priority,
+        named.unwrap_or(CONNECTION_WORKSPACE),
+        actor,
+    )?;
+    transaction.execute(
+        "INSERT INTO task_intake (task_id, repository_named, recommended_worker_id,
+                                  source_link, source_jira_key, requested_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            id.to_string(),
+            named.is_some(),
+            filing.recommended_worker.map(|worker| worker.to_string()),
+            filing.source.link,
+            filing.source.jira_key,
+            filing.source.requested_by,
+        ],
+    )?;
+    if let Some(proposal) = filing.importance {
+        let created_at: i64 = transaction.query_row(
+            "SELECT created_at FROM tasks WHERE id = ?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )?;
+        crate::task_importance::propose(transaction, id, proposal, actor, created_at)?;
+    }
+    Ok(id)
+}
+
 impl TaskStore {
     /// Files a draft and what the tool said about it in one transaction, so no
     /// intake task exists without its record.
@@ -124,10 +168,6 @@ impl TaskStore {
         actor: &TaskActivityActor,
         once: bool,
     ) -> Result<Option<Task>, TaskStoreError> {
-        let named = filing
-            .workspace
-            .map(str::trim)
-            .filter(|workspace| !workspace.is_empty());
         let hive_id = self.local_hive_identity()?.hive.id;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
@@ -137,36 +177,7 @@ impl TaskStore {
         {
             return Ok(None);
         }
-        let id = insert_draft(
-            &transaction,
-            hive_id,
-            filing.title,
-            filing.description,
-            filing.priority,
-            named.unwrap_or(CONNECTION_WORKSPACE),
-            actor,
-        )?;
-        transaction.execute(
-            "INSERT INTO task_intake (task_id, repository_named, recommended_worker_id,
-                                      source_link, source_jira_key, requested_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                id.to_string(),
-                named.is_some(),
-                filing.recommended_worker.map(|worker| worker.to_string()),
-                filing.source.link,
-                filing.source.jira_key,
-                filing.source.requested_by,
-            ],
-        )?;
-        if let Some(proposal) = filing.importance {
-            let created_at: i64 = transaction.query_row(
-                "SELECT created_at FROM tasks WHERE id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )?;
-            crate::task_importance::propose(&transaction, id, proposal, actor, created_at)?;
-        }
+        let id = insert_intake(&transaction, hive_id, filing, actor)?;
         transaction.commit()?;
         drop(connection);
         self.get_task(id).map(Some)
