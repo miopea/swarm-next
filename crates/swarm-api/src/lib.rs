@@ -103,6 +103,7 @@ mod support_http;
 pub mod support_sender;
 pub mod support_transport;
 mod switchboard;
+mod switchboard_events;
 mod switchboard_intake;
 mod switchboard_outgoing;
 mod tasks;
@@ -2495,6 +2496,12 @@ impl AppState {
     #[must_use]
     pub fn coordination_wakeup(&self) -> Arc<Notify> {
         self.coordination_wakeup.clone()
+    }
+
+    /// Told when the connected switchboard says something waits (ADR 0343).
+    #[must_use]
+    pub fn switchboard_wakeup(&self) -> Arc<Notify> {
+        self.switchboard.waiting().clone()
     }
 
     /// The end of the next pacing cooldown, which the owned supervisor waits on

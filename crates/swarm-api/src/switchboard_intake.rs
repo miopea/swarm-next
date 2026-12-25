@@ -3,7 +3,8 @@
 //! Once a minute Swarm asks the connected switchboard what waits for it, over
 //! the connection its answers use (ADR 0338), and files each task once for
 //! Queen to route. Nothing starts because of a message, and nothing here
-//! claims, answers or closes anything there.
+//! claims, answers or closes anything there. When the switchboard says that
+//! something waits, the look runs then instead (ADR 0343).
 //!
 //! ⚠️ THE SWITCHBOARD LISTS A TASK UNTIL IT IS ANSWERED, read or not. The link
 //! kept with the draft is what stops a second one, not the read mark.

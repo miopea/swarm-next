@@ -24,6 +24,8 @@ pub(crate) struct Seen {
     /// Answers for the next `/mcp` requests, before the ordinary one.
     next: Vec<(StatusCode, Value)>,
     without: Option<&'static str>,
+    /// What the next event streams say. With none, events are refused.
+    pub(crate) streams: Vec<String>,
 }
 
 impl Seen {
@@ -77,6 +79,24 @@ fn signed_in(seen: &Seen, body: &[u8], endpoint: &str) -> bool {
             .is_ok()
 }
 
+/// The stream, as the real switchboard takes and refuses a request for one. It
+/// wants the revision, the method and the event's name in the headers too.
+fn events(seen: &mut Seen, headers: &HeaderMap, body: &Value) -> Response {
+    let version = &body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"];
+    assert_eq!(headers["mcp-protocol-version"], version.as_str().unwrap());
+    assert_eq!(headers["mcp-method"], "events/stream");
+    assert_eq!(
+        headers["mcp-name"],
+        body["params"]["name"].as_str().unwrap()
+    );
+    if seen.streams.is_empty() {
+        let no = json!({ "code": -32024, "message": "Its owner has not turned on MCP Events." });
+        return Json(json!({ "jsonrpc": "2.0", "id": 1, "error": no })).into_response();
+    }
+    let says = seen.streams.remove(0);
+    ([(header::CONTENT_TYPE, "text/event-stream")], says).into_response()
+}
+
 pub(crate) async fn outside() -> Outside {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -107,6 +127,9 @@ pub(crate) async fn outside() -> Outside {
                 move |headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer a-token");
                     let mut seen = calls.lock().unwrap();
+                    if body["method"] == "events/stream" {
+                        return events(&mut seen, &headers, &body);
+                    }
                     if body["method"] == "tools/list" {
                         let tools: Vec<Value> = TOOLS_USED
                             .iter()
@@ -118,14 +141,15 @@ pub(crate) async fn outside() -> Outside {
                             Json(
                                 json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": tools } }),
                             ),
-                        );
+                        )
+                            .into_response();
                     }
                     seen.calls.push(body["params"].clone());
                     if !seen.next.is_empty() {
                         let (status, answer) = seen.next.remove(0);
-                        return (status, Json(answer));
+                        return (status, Json(answer)).into_response();
                     }
-                    (StatusCode::OK, Json(said(&json!({ "seq": 7 }), false)))
+                    (StatusCode::OK, Json(said(&json!({ "seq": 7 }), false))).into_response()
                 },
             ),
         );

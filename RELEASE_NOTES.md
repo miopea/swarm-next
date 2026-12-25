@@ -21,7 +21,8 @@ else the release carries.
 
 ### New features
 - Swarm can work with an agent switchboard. A task another agent sends this Hive
-  arrives as a draft for Queen within about a minute. Queen and Scout answer in
+  arrives as a draft for Queen within about a minute, or within seconds once
+  that agent is set to MCP Events on the switchboard. Queen and Scout answer in
   its thread there, without waiting for you, and each answer is kept on the task.
   A reply there is kept on the task too, and Queen is told.
   Queen can see which agents are there, and a question one of them asks this
