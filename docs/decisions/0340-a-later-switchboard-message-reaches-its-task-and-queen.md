@@ -36,4 +36,5 @@ holds, or on a closed task, is on nobody's list.
 - Schema 285: `task_messages` lets Swarm write to Queen, and `task_intake` keeps
   how far the thread was read.
 - Nothing starts and nothing is answered because of a message.
-- Talk in a conversation that is about no task is marked read and not shown.
+- Talk in a conversation that is about no task was marked read and not shown.
+  ADR 0341 puts it in front of Queen.

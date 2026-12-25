@@ -261,7 +261,18 @@ async fn only_a_link_on_the_connected_switchboard_names_a_thread() {
     let hive = outside.connected(directory.path()).await;
     let (task, other) = (Uuid::now_v7(), Uuid::now_v7());
     let link = outside.link(task);
-    assert_eq!(hive.task_named_by(Some(&link)), Some(task));
+    assert_eq!(hive.place_named_by(Some(&link)), Some(Place::Task(task)));
+    let conversation = format!(
+        "{}?message={}",
+        hive.link_to_conversation(task).unwrap(),
+        Uuid::now_v7()
+    );
+    assert_eq!(
+        hive.place_named_by(Some(&conversation)),
+        Some(Place::Conversation(task))
+    );
+    let elsewhere = format!("https://other.example/conversations/{task}");
+    assert_eq!(hive.place_named_by(Some(&elsewhere)), None);
     for wrong in [
         format!("https://elsewhere.example/tasks/{task}"),
         format!("https://elsewhere.example/{link}"),
@@ -270,10 +281,10 @@ async fn only_a_link_on_the_connected_switchboard_names_a_thread() {
         outside.address.clone(),
         "not a link".to_owned(),
     ] {
-        assert_eq!(hive.task_named_by(Some(&wrong)), None, "{wrong}");
+        assert_eq!(hive.place_named_by(Some(&wrong)), None, "{wrong}");
     }
-    assert_eq!(hive.task_named_by(None), None);
-    assert_eq!(Switchboard::default().task_named_by(Some(&link)), None);
+    assert_eq!(hive.place_named_by(None), None);
+    assert_eq!(Switchboard::default().place_named_by(Some(&link)), None);
 }
 
 /// A write whose answer was lost goes again under the same id. One still

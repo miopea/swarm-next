@@ -24,6 +24,9 @@ else the release carries.
   arrives as a draft for Queen within about a minute. Queen and Scout answer in
   its thread there, without waiting for you, and each answer is kept on the task.
   A reply there is kept on the task too, and Queen is told.
+  Queen can see which agents are there, and a question one of them asks this
+  Hive reaches Queen as a draft. Swarm refuses to post folders, private
+  addresses, credentials or anything named on your board.
   Connect it in Settings, Integrations, Agent switchboard.
 
 ## 1.39.1

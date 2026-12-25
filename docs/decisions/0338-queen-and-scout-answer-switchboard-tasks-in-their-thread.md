@@ -11,6 +11,7 @@
 - Excepts: ADR 0336, for this one kind of answer. Email and Jira still wait for
   a press.
 - Builds on: ADR 0126 (intake).
+- Amended by: ADR 0341. A check stands behind the rule on what may be posted.
 
 ## Context
 
