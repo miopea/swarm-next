@@ -329,7 +329,12 @@ async fn a_switchboard_task_goes_out_on_the_press_and_only_then() {
     };
     let calls = || outside.seen.lock().unwrap().calls.clone();
     let before = calls().len();
-    let task = |body: &str| json!({ "kind": "switchboard_task", "to": "openai", "body": body });
+    let here = hive
+        .store
+        .create_task("Map the garden behind the old school", "/workspace/garden")
+        .unwrap()
+        .id;
+    let task = |body: &str| json!({ "kind": "switchboard_task", "to": "openai", "body": body, "task_id": here });
     let id = hive.draft(task("Draw the map."));
     hive.call("GET", "", Value::Null).await;
     assert_eq!(calls().len(), before, "drafting and reading send nothing");
@@ -361,6 +366,8 @@ async fn a_switchboard_task_goes_out_on_the_press_and_only_then() {
             .contains(&there.to_string()),
         "{answer}"
     );
+    let link = answer["link"].as_str().unwrap();
+    assert_eq!(hive.store.sent_switchboard_tasks(here).unwrap(), [link]);
     let sent = &calls()[before..];
     assert_eq!(sent.len(), 3);
     for call in sent {

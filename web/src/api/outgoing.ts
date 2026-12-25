@@ -6,7 +6,8 @@ export type OutgoingContent =
   | { kind: "email_reply"; task_id: string; body: string }
   | { kind: "jira_comment"; issue_key: string; body: string }
   | { kind: "jira_issue"; project_key: string; issue_type: string; summary: string; body: string; assignee?: { account_id: string; name: string } }
-  | { kind: "switchboard_task" | "switchboard_message"; to: string; body: string };
+  | { kind: "switchboard_task"; to: string; body: string; task_id?: string }
+  | { kind: "switchboard_message"; to: string; body: string };
 
 export type OutgoingDraft = {
   id: string;
@@ -14,6 +15,8 @@ export type OutgoingDraft = {
   content: OutgoingContent;
   /** The email a reply answers; null for everything else. */
   thread: { sender_name: string; sender_address: string; received_at: number; task_title: string } | null;
+  /** The title of the task here that a switchboard task is for. */
+  for_task?: string | null;
   state: "waiting" | "sending" | "refused" | "uncertain";
   error: string | null;
   /** Goes up with every change; a press names the one it was shown. */

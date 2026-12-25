@@ -785,7 +785,9 @@ const SWITCHBOARD_THREADS_SCHEMA_MARKER: i64 = 285;
 /// Tasks and messages for a switchboard agent among the drafts the operator
 /// sends (ADR 0342).
 const SWITCHBOARD_DRAFTS_SCHEMA_MARKER: i64 = 286;
-const CURRENT_SCHEMA_VERSION: i64 = SWITCHBOARD_DRAFTS_SCHEMA_MARKER;
+/// Which task here each task sent to a switchboard agent was for (ADR 0342).
+const SWITCHBOARD_SENT_SCHEMA_MARKER: i64 = 287;
+const CURRENT_SCHEMA_VERSION: i64 = SWITCHBOARD_SENT_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6138,6 +6140,9 @@ fn migrate_operators_choice_schema_steps(
             transaction,
             SWITCHBOARD_DRAFTS_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < SWITCHBOARD_SENT_SCHEMA_MARKER {
+        switchboard_threads::migrate_switchboard_sent(transaction, SWITCHBOARD_SENT_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13406,6 +13411,14 @@ mod tests {
                 CREATE INDEX outgoing_drafts_by_state ON outgoing_drafts(state, drafted_at)",
             probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'outgoing_drafts' AND sql LIKE '%switchboard_task%'",
+        },
+        // Which task here each sent one was for (ADR 0342).
+        SchemaStep {
+            table: "switchboard_sent_tasks",
+            artifact: "switchboard_sent_tasks",
+            undo_sql: "DROP TABLE switchboard_sent_tasks;",
+            probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'switchboard_sent_tasks'",
         },
     ];
 

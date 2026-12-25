@@ -72,6 +72,25 @@ pub(crate) fn migrate_switchboard_threads(
     )
 }
 
+/// Adds which task here each task sent to a switchboard agent was for. A task
+/// may be the reason for several, and may itself have come from elsewhere, so
+/// this is apart from where a task came from.
+pub(crate) fn migrate_switchboard_sent(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS switchboard_sent_tasks (
+             link TEXT PRIMARY KEY,
+             task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+             thread_read_to INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE INDEX IF NOT EXISTS switchboard_sent_tasks_by_task
+             ON switchboard_sent_tasks(task_id);",
+    )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
 /// One message another agent wrote in the thread a task came from.
 pub struct ThreadMessage<'a> {
     /// The task's source link.
@@ -145,10 +164,18 @@ fn note_message(
             now,
         )?;
     }
-    transaction.execute(
-        "UPDATE task_intake SET thread_read_to = ?2 WHERE task_id = ?1",
-        params![task, message.seq],
+    // A task that came from one thread may have sent another: only this one was
+    // read. A conversation's own link is the start of its draft's.
+    let sent = transaction.execute(
+        "UPDATE switchboard_sent_tasks SET thread_read_to = ?2 WHERE link = ?1",
+        params![message.link, message.seq],
     )?;
+    if sent == 0 {
+        transaction.execute(
+            "UPDATE task_intake SET thread_read_to = ?2 WHERE task_id = ?1",
+            params![task, message.seq],
+        )?;
+    }
     insert_control_room_event(transaction, ControlRoomEventKind::TasksChanged)?;
     Ok(task_id)
 }
@@ -172,12 +199,16 @@ impl TaskStore {
         let transaction = connection.transaction()?;
         let filed: Option<(String, i64, bool, bool)> = transaction
             .query_row(
-                "SELECT task.id, COALESCE(intake.thread_read_to, 0),
-                        task.removed_at IS NOT NULL,
+                "WITH thread(task_id, read_to, created_at) AS (
+                     SELECT task_id, thread_read_to, 0 FROM switchboard_sent_tasks
+                      WHERE link = ?1
+                     UNION ALL
+                     SELECT task_id, COALESCE(thread_read_to, 0), created_at FROM task_intake
+                      WHERE source_link = ?1)
+                 SELECT task.id, thread.read_to, task.removed_at IS NOT NULL,
                         task.state IN ('completed','abandoned')
-                 FROM task_intake intake JOIN tasks task ON task.id = intake.task_id
-                 WHERE intake.source_link = ?1
-                 ORDER BY intake.created_at DESC, task.id DESC LIMIT 1",
+                 FROM thread JOIN tasks task ON task.id = thread.task_id
+                 ORDER BY thread.created_at DESC, task.id DESC LIMIT 1",
                 [message.link],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -191,6 +222,54 @@ impl TaskStore {
         let task_id = note_message(&transaction, &task, message, closed, now)?;
         transaction.commit()?;
         Ok(ThreadMessageKept::Noted(task_id))
+    }
+
+    /// Records that the task at `link` was sent to `to` for `task_id`, so its
+    /// replies go on that task (ADR 0342).
+    ///
+    /// # Errors
+    /// Returns an error when the task is not there or persistence is
+    /// unavailable.
+    pub fn record_sent_switchboard_task(
+        &self,
+        task_id: TaskId,
+        link: &str,
+        to: &str,
+    ) -> Result<(), TaskStoreError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let recorded = transaction.execute(
+            "INSERT OR IGNORE INTO switchboard_sent_tasks (link, task_id) VALUES (?1, ?2)",
+            params![link, task_id.to_string()],
+        )?;
+        if recorded == 1 {
+            transaction.execute(
+                "INSERT INTO task_activity (task_id, kind, note, actor_kind)
+                 VALUES (?1, 'noted', ?2, 'operator')",
+                params![
+                    task_id.to_string(),
+                    format!(
+                        "The operator sent {to} a task for this on the agent switchboard: {link}. \
+                         What {to} says about it comes here as notes."
+                    )
+                ],
+            )?;
+            insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The links of the tasks sent to switchboard agents for `task_id`.
+    ///
+    /// # Errors
+    /// Returns an error when persistence is unavailable.
+    pub fn sent_switchboard_tasks(&self, task_id: TaskId) -> Result<Vec<String>, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare("SELECT link FROM switchboard_sent_tasks WHERE task_id = ?1 ORDER BY rowid")?;
+        let links = statement.query_map([task_id.to_string()], |row| row.get(0))?;
+        links.collect::<Result<_, _>>().map_err(Into::into)
     }
 
     /// Keeps one message that is about no task, once (ADR 0341). While a draft
@@ -442,5 +521,33 @@ mod tests {
                 "{words}"
             );
         }
+    }
+
+    /// ADR 0342: one task here may have come from one thread and have sent
+    /// others. Each keeps its own place, and all their words go on that task.
+    #[test]
+    fn what_a_sent_task_gets_back_goes_on_the_task_it_was_for() {
+        let store = TaskStore::in_memory().unwrap();
+        let task = filed(&store);
+        let sent = "https://switchboard.example/tasks/two";
+        for _ in 0..2 {
+            store
+                .record_sent_switchboard_task(task, sent, "openai")
+                .unwrap();
+        }
+        assert_eq!(store.sent_switchboard_tasks(task).unwrap(), [sent]);
+        let on = |link, seq| {
+            let message = ThreadMessage {
+                link,
+                ..message(seq, Some("agent:openai wrote."))
+            };
+            store.keep_thread_message(&message, 1_000).unwrap()
+        };
+        assert_eq!(on(sent, 9), ThreadMessageKept::Noted(task));
+        assert_eq!(on(sent, 9), ThreadMessageKept::Already);
+        assert_eq!(on(LINK, 4), ThreadMessageKept::Noted(task));
+        assert_eq!(on(LINK, 4), ThreadMessageKept::Already);
+        assert_eq!(on(sent, 10), ThreadMessageKept::Noted(task));
+        assert_eq!(store.task_messages(task).unwrap().len(), 3);
     }
 }

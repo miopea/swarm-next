@@ -726,6 +726,8 @@ pub(super) enum SwitchboardAction {
 #[serde(deny_unknown_fields)]
 pub(super) struct SwitchboardTaskInput {
     pub(super) task_id: String,
+    /// Which of the task's threads there, when it has several.
+    pub(super) link: Option<String>,
     pub(super) action: SwitchboardAction,
     body: Option<String>,
     #[serde(default)]
