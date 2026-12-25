@@ -36,6 +36,8 @@ else the release carries.
 - Status labels, links and grey text are easier to read, in both themes. Some
   were too faint, such as Connected in green and "Awaiting you" in white on
   honey.
+- Small text is larger. Nothing in the app is under 12 pixels now, and worker
+  names, labels and task details stand a little taller.
 
 ## 1.39.1
 

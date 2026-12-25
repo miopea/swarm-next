@@ -88,12 +88,29 @@ efficient. Final spacing is tuned against populated real screens rather than
 concept art. Motion is brief, meaningful, and disabled by reduced-motion
 preferences; no looping mascot animation.
 
+## Names and sizes
+
+Swarm follows the [BFG design system](https://claude.ai/artifact/1hyqCkmQZBb4RWUq9kXLhY)
+for its roles and keeps its own honey, sage and rose. That page is private to
+its owner until it is shared; nothing here depends on reading it.
+
+- **One name per role.** `ground`, `surface`, `soft`, `line`, `edge`, `text`,
+  `muted`, `action`, `on-action`, `wash` and `focus`, then `good`, `warn` and
+  `bad` with their `-soft` fills and `-strong` text. Swarm adds its own states:
+  `busy`, `with-operator`, `blocked`, `quiet` and `online`.
+- **Text is 12 pixels or larger.** Sizes are `--size-xs` (12), `--size-sm`
+  (14), `--size-md` (16), `--size-lg` (20) and `--size-xl` (24), with
+  `--size-hero` for a full-page title. A name is a step above the line under it.
+- **Corners** are `--radius-sm`, `--radius`, `--radius-lg` and `--radius-pill`.
+- `styles.test.ts` refuses a typed-in text size and a second name for a role.
+  The bees' own drawing colours, QR codes and the terminal are outside this.
+
 ## Accessibility
 
 - Text and controls meet WCAG AA contrast in both themes.
-- Text in a colour uses that colour's `-strong` token, or `--accent-text` for
-  honey. The plain ones (`--good`, `--bad`, `--warn`, `--quiet`, `--accent`,
-  `--accent-strong`, `--blocked`) are for borders, icons and fills.
+- Text in a colour uses that colour's `-strong` token, or `--action-text` for
+  honey. The plain ones (`--good`, `--bad`, `--warn`, `--quiet`, `--action`,
+  `--action-strong`, `--blocked`) are for borders, icons and fills.
   `styles.test.ts` refuses a rule that breaks this.
 - Focus indication is never color-only.
 - Theme follows the saved explicit choice, otherwise the system preference.
