@@ -17,7 +17,22 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.39.0
+
+Ask a worker in its terminal to send an email or post to Jira, and it waits in
+Needs you for your press. You can answer a to-do card with screenshots. And a
+Claude worker can no longer stop your whole session by mistake.
+
+This release brings a new worker engine build, on engine protocol 20 as
+before. Install it with `swarm-package update`: the app moves and running
+workers keep running. The new engine applies by itself once every worker is
+resting, or from Settings with Apply worker engine update, which restarts each
+worker once.
+
+This release has three database updates, and the backup before the update is
+automatic. They add the screenshots on your to-do answers (schema 282), the
+emails and Jira posts that wait for your press (schema 283) and the number of
+the Jira ticket each one reached (schema 284).
 
 ### New features
 
