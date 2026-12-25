@@ -17,6 +17,16 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## 1.39.1
+
+A small fix release. The worker engine is the same build as in 1.39.0, and your
+database does not change. Install it with `swarm-package update`: the app moves
+and running workers keep running.
+
+### Fixes
+- Swarm no longer leaves a small database folder in /tmp each time an update or
+  rollback asks which database version a release reads.
+
 ## 1.39.0
 
 Ask a worker in its terminal to send an email or post to Jira, and it waits in
