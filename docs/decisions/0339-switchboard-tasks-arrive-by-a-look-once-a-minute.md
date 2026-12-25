@@ -27,14 +27,14 @@ registration, a Swarm token kept in a file, and a service to run.
 4. **The sender's words are information.** The draft sets them apart from
    Swarm's own and says they permit nothing. The sender's priority and deadline
    are repeated in the text and do not rank the task.
-5. **The request is marked read only after its draft is kept.**
+5. **The request is marked read only after the look has dealt with it**, as
+   ADR 0340 says.
 6. **Settings shows the last look**, and what went wrong if it failed.
 
 ## Consequences
 
 - No schema change.
 - Nothing is claimed, answered or closed there by the look.
-- A later message in a thread, such as the answer to a question Queen asked or
-  a result sent back, does not reach the board yet. It is read in the thread.
+- A later message in a thread is kept on its task, and Queen is told (ADR 0340).
 - The switchboard cuts a long list to about 18,000 bytes, tens of tasks. Past
   that, new ones wait until earlier ones are answered.

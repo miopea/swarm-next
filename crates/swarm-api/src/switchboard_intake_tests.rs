@@ -19,6 +19,25 @@ fn request(message: Uuid) -> Value {
     }]})
 }
 
+fn took(filed: usize, noted: usize) -> Took {
+    Took { filed, noted }
+}
+
+/// What `check_in` says when only a conversation has something new.
+fn unread() -> Value {
+    json!({ "tasks_for_you": [], "conversations": [{
+        "conversation_id": Uuid::nil(), "with": ["agent:openai"], "unread": 1,
+    }]})
+}
+
+/// One message of a conversation, whose id is its place in it.
+fn said_in(task: Option<Uuid>, seq: u128, from: &str, kind: &str, body: &str) -> Value {
+    json!({
+        "message_id": Uuid::from_u128(seq), "seq": seq, "task_id": task,
+        "from": from, "kind": kind, "body": body, "quoted": null,
+    })
+}
+
 fn ok(answer: &Value) -> (StatusCode, Value) {
     (StatusCode::OK, said(answer, false))
 }
@@ -32,14 +51,10 @@ async fn a_switchboard_task_becomes_one_draft_however_often_it_is_listed() {
     let hive = outside.connected(directory.path()).await;
     let store = TaskStore::in_memory().unwrap();
     store.ensure_queen("/workspace/queen").unwrap();
-    let (task, message) = (Uuid::now_v7(), Uuid::now_v7());
+    let task = Uuid::now_v7();
 
-    outside.answers_next(vec![ok(&waiting(task)), ok(&request(message))]);
-    assert_eq!(take_tasks(&store, &hive).await, (1, None));
-    assert_eq!(
-        outside.seen.lock().unwrap().calls_last(),
-        json!({ "name": "mark_read", "arguments": { "message_id": message } })
-    );
+    outside.answers_next(vec![ok(&waiting(task)), ok(&request(Uuid::now_v7()))]);
+    assert_eq!(look(&store, &hive).await, (took(1, 0), None));
 
     let drafts = store.list_tasks().unwrap();
     assert_eq!(drafts.len(), 1);
@@ -64,7 +79,7 @@ async fn a_switchboard_task_becomes_one_draft_however_often_it_is_listed() {
     for closes_after in [true, false] {
         outside.seen.lock().unwrap().calls.clear();
         outside.answers_next(vec![ok(&waiting(task))]);
-        assert_eq!(take_tasks(&store, &hive).await, (0, None));
+        assert_eq!(look(&store, &hive).await, (took(0, 0), None));
         assert_eq!(outside.seen.lock().unwrap().calls.len(), 1);
         if closes_after {
             store
@@ -95,14 +110,14 @@ async fn a_task_that_cannot_be_read_waits_without_holding_up_the_others() {
         (StatusCode::OK, said(&no, true)),
         ok(&request(Uuid::now_v7())),
     ]);
-    let (filed, problem) = take_tasks(&store, &hive).await;
-    assert_eq!(filed, 1);
+    let (brought, problem) = look(&store, &hive).await;
+    assert_eq!(brought, took(1, 0));
     assert!(problem.unwrap().contains("Gone."));
     assert!(!store.intake_link_is_filed(&outside.link(first)).unwrap());
     assert!(store.intake_link_is_filed(&outside.link(second)).unwrap());
 
     outside.answers_next(vec![ok(&both), ok(&request(Uuid::now_v7()))]);
-    assert_eq!(take_tasks(&store, &hive).await, (1, None));
+    assert_eq!(look(&store, &hive).await, (took(1, 0), None));
 }
 
 /// Settings says when a connected switchboard stopped answering, and the log
@@ -115,7 +130,7 @@ async fn a_switchboard_that_stops_answering_is_said_once() {
     let store = TaskStore::in_memory().unwrap();
     let lost = || (StatusCode::BAD_GATEWAY, Value::Null);
     outside.answers_next(vec![lost(), lost()]);
-    let (_, problem) = take_tasks(&store, &hive).await;
+    let (_, problem) = look(&store, &hive).await;
     assert!(problem.is_some());
     assert!(hive.looked(10, problem.clone()).is_some());
     assert!(hive.looked(70, problem).is_none());
@@ -129,4 +144,89 @@ fn a_long_or_empty_request_still_makes_a_draft() {
     assert!(title.len() <= swarm_persistence::MAX_TASK_TITLE_BYTES);
     let (title, _) = draft_text(&task, &json!({ "body": " " })).unwrap();
     assert!(!title.is_empty());
+}
+
+/// The done line: the sender's answer is one note on the task and one message
+/// to Queen, open or closed, and what needs neither is left alone.
+#[tokio::test]
+async fn a_later_message_is_kept_on_its_task_once_and_queen_is_told() {
+    let outside = outside().await;
+    let directory = tempfile::tempdir().unwrap();
+    let hive = outside.connected(directory.path()).await;
+    let store = TaskStore::in_memory().unwrap();
+    store.ensure_queen("/workspace/queen").unwrap();
+    let task = Uuid::now_v7();
+    outside.answers_next(vec![ok(&waiting(task)), ok(&request(Uuid::now_v7()))]);
+    assert_eq!(look(&store, &hive).await, (took(1, 0), None));
+    let draft = store.list_tasks().unwrap()[0].id;
+
+    let page = json!({ "messages": [
+        said_in(Some(task), 1, "agent:openai", "request", "Is the footer fixed?"),
+        said_in(Some(task), 2, "agent:swarm", "question", "Which page?"),
+        said_in(None, 3, "agent:openai", "message", "Hello."),
+        said_in(Some(task), 4, "agent:openai", "message", "The home page."),
+    ]});
+    // The second look reads the same page, as when the mark was lost.
+    for noted in [1, 0] {
+        outside.answers_next(vec![ok(&unread()), ok(&page)]);
+        assert_eq!(look(&store, &hive).await, (took(0, noted), None));
+        assert_eq!(
+            outside.seen.lock().unwrap().calls_last(),
+            json!({ "name": "mark_read", "arguments": { "message_id": Uuid::from_u128(4) } })
+        );
+    }
+    let told = store.task_messages(draft).unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].body.starts_with("agent:openai wrote"));
+    assert!(!told[0].body.contains("The home page."));
+
+    store.transition_task(draft, TaskState::Abandoned).unwrap();
+    let page = json!({ "messages": [
+        said_in(Some(task), 5, "agent:openai", "reopen", "Still broken."),
+        said_in(Some(task), 6, "agent:openai", "accept", ""),
+    ]});
+    outside.answers_next(vec![ok(&unread()), ok(&page)]);
+    assert_eq!(look(&store, &hive).await, (took(0, 2), None));
+    let told = store.task_messages(draft).unwrap();
+    assert_eq!(told.len(), 2, "a bare acceptance is only noted");
+    assert!(told[1].body.contains("sent the result back") && told[1].body.contains("closed here"));
+    let notes = store.list_task_activity(draft, 50).unwrap().events;
+    for words in ["The home page.", "Still broken.", "accepted the result"] {
+        assert_eq!(notes.iter().filter(|n| n.note.contains(words)).count(), 1);
+    }
+
+    // Nothing new writes nothing.
+    outside.seen.lock().unwrap().calls.clear();
+    outside.answers_next(vec![ok(
+        &json!({ "tasks_for_you": [], "conversations": [] }),
+    )]);
+    assert_eq!(look(&store, &hive).await, (took(0, 0), None));
+    assert_eq!(outside.seen.lock().unwrap().calls.len(), 1);
+}
+
+/// A message whose task is not filed yet is not passed by the mark, and one
+/// whose task ended before it was filed does not hold the rest up.
+#[tokio::test]
+async fn a_message_waits_for_its_task_to_be_filed() {
+    let outside = outside().await;
+    let directory = tempfile::tempdir().unwrap();
+    let hive = outside.connected(directory.path()).await;
+    let store = TaskStore::in_memory().unwrap();
+    store.ensure_queen("/workspace/queen").unwrap();
+    let task = Uuid::now_v7();
+    let page = json!({ "messages": [
+        said_in(None, 1, "agent:openai", "message", "Hello."),
+        said_in(Some(task), 3, "agent:openai", "message", "One more thing."),
+    ]});
+    for (status, marked) in [("open", 1), ("returned", 3)] {
+        let thread = json!({ "task": { "to": "agent:swarm", "status": status } });
+        outside.answers_next(vec![ok(&unread()), ok(&page), ok(&thread)]);
+        let (brought, problem) = look(&store, &hive).await;
+        assert_eq!(brought, took(0, 0));
+        assert_eq!(problem.is_some(), status == "open");
+        assert_eq!(
+            outside.seen.lock().unwrap().calls_last()["arguments"]["message_id"],
+            json!(Uuid::from_u128(marked))
+        );
+    }
 }

@@ -54,7 +54,9 @@ mod reported_conversations;
 pub use due_fit::{DueTaskOver, DueWorkOver, DueWorkPass};
 mod task_importance;
 pub use task_importance::UnansweredImportance;
+mod switchboard_threads;
 mod task_intake;
+pub use switchboard_threads::{ThreadMessage, ThreadMessageKept};
 pub use task_intake::{IntakeFiling, OpenTaskTitle};
 mod github_asks;
 mod github_reviews;
@@ -777,7 +779,10 @@ const WAIT_IMAGES_SCHEMA_MARKER: i64 = 282;
 const OUTGOING_DRAFTS_SCHEMA_MARKER: i64 = 283;
 /// The ticket Jira answered an outgoing post with (ADR 0336).
 const OUTGOING_TICKET_KEY_SCHEMA_MARKER: i64 = 284;
-const CURRENT_SCHEMA_VERSION: i64 = OUTGOING_TICKET_KEY_SCHEMA_MARKER;
+/// How far each switchboard thread was read, and Swarm's word to Queen of a
+/// message in one (ADR 0340).
+const SWITCHBOARD_THREADS_SCHEMA_MARKER: i64 = 285;
+const CURRENT_SCHEMA_VERSION: i64 = SWITCHBOARD_THREADS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6117,6 +6122,12 @@ fn migrate_operators_choice_schema_steps(
             "ticket_key",
             "TEXT",
             OUTGOING_TICKET_KEY_SCHEMA_MARKER,
+        )?;
+    }
+    if schema_version < SWITCHBOARD_THREADS_SCHEMA_MARKER {
+        switchboard_threads::migrate_switchboard_threads(
+            transaction,
+            SWITCHBOARD_THREADS_SCHEMA_MARKER,
         )?;
     }
     Ok(())
@@ -13323,6 +13334,42 @@ mod tests {
             artifact: "ticket_key",
             undo_sql: "",
             probe_sql: "",
+        },
+        // Swarm's word to Queen of a thread's message, and how far each thread
+        // was read (ADR 0340): a rebuilt CHECK and a column.
+        SchemaStep {
+            table: "task_messages",
+            artifact: "thread_read_to",
+            undo_sql: "PRAGMA foreign_keys = OFF;
+                ALTER TABLE task_intake DROP COLUMN thread_read_to;
+                PRAGMA legacy_alter_table = ON;
+                ALTER TABLE task_messages RENAME TO task_messages_undo;
+                CREATE TABLE task_messages (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    sender TEXT NOT NULL CHECK (sender IN ('queen','worker','operator','swarm')),
+                    recipient TEXT NOT NULL CHECK (recipient IN ('queen','worker')),
+                    sender_worker_id TEXT REFERENCES worker_profiles(id) ON DELETE SET NULL,
+                    recipient_worker_id TEXT REFERENCES worker_profiles(id) ON DELETE SET NULL,
+                    body TEXT NOT NULL,
+                    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                    delivered_at INTEGER, delivered_session_id TEXT,
+                    needs_answer INTEGER NOT NULL DEFAULT 0 CHECK (needs_answer IN (0, 1)),
+                    operator_word INTEGER NOT NULL DEFAULT 0 CHECK (operator_word IN (0, 1)),
+                    CHECK (NOT (sender = 'worker' AND recipient = 'worker')),
+                    CHECK (sender <> 'swarm' OR recipient = 'worker')
+                );
+                INSERT INTO task_messages SELECT * FROM task_messages_undo;
+                DROP TABLE task_messages_undo;
+                CREATE INDEX task_messages_by_task ON task_messages(task_id, created_at);
+                CREATE INDEX task_messages_undelivered
+                    ON task_messages(recipient_worker_id) WHERE delivered_at IS NULL;
+                PRAGMA legacy_alter_table = OFF;
+                PRAGMA foreign_keys = ON",
+            probe_sql: "SELECT (SELECT COUNT(*) FROM pragma_table_info('task_intake')
+                    WHERE name = 'thread_read_to')
+                + (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+                    AND name = 'task_messages' AND sql NOT LIKE '%sender <> ''swarm'' OR%') = 2",
         },
     ];
 

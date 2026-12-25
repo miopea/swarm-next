@@ -77,7 +77,8 @@ impl MessageEnd {
         }
     }
 
-    /// Swarm's own reminder, which may go only to a worker.
+    /// Swarm itself: a reminder to a worker, or word to Queen of a message in
+    /// a switchboard thread (ADR 0340).
     #[must_use]
     pub const fn swarm() -> Self {
         Self {
@@ -493,6 +494,14 @@ impl TaskStore {
         body: &str,
         now: i64,
     ) -> Result<TaskMessage, TaskStoreError> {
+        // Swarm reminds a worker (ADR 0180). It has nothing to tell Queen that
+        // her attention rows do not already say, but for a message in a
+        // switchboard thread, which `keep_thread_message` writes (ADR 0340).
+        if from.party == MessageParty::Swarm && to.party != MessageParty::Worker {
+            return Err(TaskStoreError::InvalidTaskMessage {
+                max: MAX_TASK_MESSAGE_BYTES,
+            });
+        }
         let mut connection = self.connection()?;
         let tx = connection.transaction()?;
         let message = Self::insert_task_message(&tx, task_id, from, to, body, now)?;
@@ -524,11 +533,9 @@ impl TaskStore {
         if sender == MessageParty::Worker && recipient == MessageParty::Worker {
             return Err(TaskStoreError::WorkerToWorkerMessageRefused);
         }
-        // Swarm only reminds a worker (ADR 0180). It has nothing to tell Queen
-        // that her attention rows do not already say, and it reads no inbox.
-        if recipient == MessageParty::Swarm
-            || (sender == MessageParty::Swarm && recipient != MessageParty::Worker)
-        {
+        // Swarm reads no inbox. What it may write to Queen is held by
+        // `send_task_message`: everything but a thread's message (ADR 0340).
+        if recipient == MessageParty::Swarm {
             return Err(TaskStoreError::InvalidTaskMessage {
                 max: MAX_TASK_MESSAGE_BYTES,
             });
