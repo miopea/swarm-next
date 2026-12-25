@@ -2086,6 +2086,9 @@ install_or_update() {
   activate_link "$new_release"
   install_units "$new_release"
   clear_start_limit swarm-api.service swarm.target
+  # `enable --now` leaves a running timer as it is, and one with no next run
+  # stays without one (ADR 0337). A failure here costs no update.
+  run_systemctl restart swarm-host-reconcile.timer || true
   if run_systemctl enable --now swarm.target \
     && run_systemctl enable --now swarm-host-reconcile.path swarm-host-reconcile.timer swarm-release-apply.path \
     && run_systemctl restart swarm-api.service && wait_for_health; then

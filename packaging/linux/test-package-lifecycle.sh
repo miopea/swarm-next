@@ -449,6 +449,13 @@ if grep -Eq '^(Requires|BindsTo|PartOf)=.*swarm-terminal-host.service' "$SWARM_S
 fi
 grep -q "PathChanged=$SWARM_STATE_ROOT/worker-engine-maintenance.request" "$SWARM_SYSTEMD_USER_ROOT/swarm-host-reconcile.path"
 tr -d '\r' < "$SWARM_SYSTEMD_USER_ROOT/swarm-host-reconcile.timer" | grep -q '^OnUnitActiveSec=2min$'
+# Either of these leaves the timer with no next run once the session manager
+# has restarted (ADR 0337).
+grep -q '^OnActiveSec=2min$' "$SWARM_SYSTEMD_USER_ROOT/swarm-host-reconcile.timer"
+if grep -Eq '^(OnBootSec|OnStartupSec|Persistent)=' "$SWARM_SYSTEMD_USER_ROOT/swarm-host-reconcile.timer"; then
+  printf '%s\n' 'The engine update timer would not survive a session manager restart' >&2
+  exit 1
+fi
 grep -q 'swarm-host-reconcile.path' "$SWARM_SYSTEMD_USER_ROOT/swarm.target"
 grep -q 'swarm-host-reconcile.timer' "$SWARM_SYSTEMD_USER_ROOT/swarm.target"
 grep -q "SWARM_ASSET_ROOT=$SWARM_INSTALL_ROOT/assets" "$SWARM_SYSTEMD_USER_ROOT/swarm-api.service"

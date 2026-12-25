@@ -648,6 +648,89 @@ console.log(JSON.stringify(results))
         }
     }
 
+    /// Prints the reason each command is refused with, or null, where Claude
+    /// itself would allow every one.
+    const REFUSALS_HARNESS: &str = "
+import { pathToFileURL } from 'node:url'
+const [module, commandsJson] = process.argv.slice(-2)
+const { register } = await import(pathToFileURL(module).href)
+const checks = []
+register((event, matcher, hook) => {
+  if (event === 'tool.check' && matcher.tool === 'Bash') checks.push(hook)
+  return { catch() {} }
+})
+const $ = {
+  session: { cwd: async () => '/srv' },
+  process: { run: async () => ({ exitCode: 0, stdout: 'pass\\n' }) },
+}
+const refusals = []
+for (const command of JSON.parse(commandsJson)) {
+  const verdict = await checks.reduceRight(
+    (next, hook) => e => hook($, e, next),
+    async () => ({ decision: 'allow' }),
+  )({ input: { command } })
+  refusals.push(verdict.decision === 'deny' ? verdict.reason : null)
+}
+console.log(JSON.stringify(refusals))
+";
+
+    /// ADR 0337: a worker cannot stop the operator's session manager by
+    /// killing a parent it looked up, or by name, and every ordinary way to
+    /// stop a process still runs.
+    #[test]
+    fn the_grant_mod_refuses_a_command_that_ends_the_session() {
+        let refused = [
+            // The command that stopped every service on 2026-12-24.
+            "P=$(ss -ltnp | grep ':3877 ' | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2); readlink /proc/$P/cwd; ps -o ppid= -p $P; kill $P $(ps -o ppid= -p $P | awk '$1>1') 2>/dev/null; sleep 2; ss -ltn | grep -c ':3877 '",
+            "kill -9 $(ps -o ppid= -p 812)",
+            "kill $(ps -p 812 --format ppid=)",
+            "kill $(awk '/PPid/{print $2}' /proc/812/status)",
+            "kill $PPID",
+            "kill -TERM ${PPID}",
+            "PP=$(ps -o ppid= -p $P | tr -d ' '); kill $P; sleep 1; kill \"$PP\"",
+            "parent=`ps -ho ppid -p $P` && kill ${parent}",
+            "PP=$PPID; kill $PP",
+            "ps -o ppid= -p $P | xargs kill",
+            "ps -o ppid= -p $P | tr -d ' ' | xargs -r kill -9",
+            "kill -9 -1",
+            "kill -s TERM -- -1",
+            "pkill -u bschleifer",
+            "killall -9 -u \"$USER\"; echo done",
+            "pkill -f systemd",
+            "systemctl --user exit",
+            "sudo systemctl stop user@1000.service",
+            "loginctl terminate-user 1000",
+        ];
+        let runs = [
+            "kill 812",
+            "kill -9 $P 2>/dev/null",
+            "kill -1 812",
+            "kill -- -812",
+            "kill -0 $PPID && echo up",
+            "pkill -P $P; kill $P",
+            "kill $(ps -o pid= --ppid $P)",
+            "kill $(lsof -ti :3877)",
+            "ps -o pid,ppid,args -p $P; kill $P",
+            "P=$(pgrep -f vite) && ps -o ppid= -p $P && kill $P",
+            "pkill -u bschleifer -f 'vite --port 5191'",
+            "pkill -f systemd-run-probe",
+            "systemctl --user stop swarm-probe.timer",
+            "systemctl --user status exit.target",
+            "loginctl show-user bschleifer -p Linger",
+            "git log --grep='kill' && echo $PPID",
+        ];
+        let commands: Vec<&str> = refused.iter().chain(&runs).copied().collect();
+        let refusals: Vec<Option<String>> =
+            serde_json::from_value(through_the_grant_mod(REFUSALS_HARNESS, &commands)).unwrap();
+        assert_eq!(refusals.len(), commands.len());
+        for (command, refusal) in commands.iter().zip(refusals) {
+            assert_eq!(refusal.is_some(), refused.contains(command), "{command}");
+            if let Some(why) = refusal {
+                assert!(why.contains("Kill only the process you started"), "{why}");
+            }
+        }
+    }
+
     /// What the grant mod Swarm writes does with a prompt, for each way one
     /// ends, run in node, which CI installs.
     fn prompts_through_the_grant_mod() -> Value {
@@ -1040,9 +1123,8 @@ console.log(JSON.stringify(results))
         }
     }
 
-    /// Whether the grant mod Swarm writes sends each command to the gate,
-    /// run in node by `GRANT_MOD_HARNESS`, which CI installs.
-    fn sent_by_the_grant_mod(commands: &[&str]) -> Vec<bool> {
+    /// What `harness` prints of the grant mod Swarm writes, given `commands`.
+    fn through_the_grant_mod(harness: &str, commands: &[&str]) -> Value {
         let directory = tempfile::tempdir().unwrap();
         let folder = grant_mod(
             &directory.path().join("worker.json"),
@@ -1055,7 +1137,7 @@ console.log(JSON.stringify(results))
                 "--no-warnings",
                 "--input-type=module",
                 "-e",
-                GRANT_MOD_HARNESS,
+                harness,
             ])
             .arg(folder.join("hooks/register.ts"))
             .arg(serde_json::to_string(&commands).unwrap())
@@ -1066,7 +1148,14 @@ console.log(JSON.stringify(results))
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let results: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// Whether the grant mod Swarm writes sends each command to the gate,
+    /// run in node by `GRANT_MOD_HARNESS`, which CI installs.
+    fn sent_by_the_grant_mod(commands: &[&str]) -> Vec<bool> {
+        let results: Vec<Value> =
+            serde_json::from_value(through_the_grant_mod(GRANT_MOD_HARNESS, commands)).unwrap();
         assert_eq!(results.len(), commands.len());
         commands
             .iter()

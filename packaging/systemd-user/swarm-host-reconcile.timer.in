@@ -3,10 +3,13 @@ Description=Check for a safely applicable Swarm worker engine update
 PartOf=swarm.target
 
 [Timer]
-OnBootSec=2min
+# Counted from when this timer starts, not from boot. OnBootSec with
+# Persistent=true never ran again once the session manager restarted: systemd
+# read the kept time of the last run and took the boot trigger as already used
+# (ADR 0337).
+OnActiveSec=2min
 OnUnitActiveSec=2min
 RandomizedDelaySec=15s
-Persistent=true
 Unit=swarm-host-reconcile.service
 
 [Install]
