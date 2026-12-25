@@ -694,18 +694,40 @@ fn start_background_services(state: &AppState) -> BackgroundServices {
 }
 
 /// WHAT OTHER AGENTS SEND THIS HIVE ARRIVES AS DRAFTS (ADR 0339). Once a
-/// minute, the interval set for its agent on the switchboard, where the look
-/// also counts as the agent being there. Nothing happens until a switchboard
-/// is connected.
+/// minute, where the look also counts as the agent being there, and as soon as
+/// the switchboard says something waits (ADR 0343). Nothing happens until a
+/// switchboard is connected.
 fn with_switchboard_tasks(
     mut services: BackgroundServices,
     state: &AppState,
 ) -> BackgroundServices {
     let switchboard_tasks = state.clone();
-    services.periodic(std::time::Duration::from_secs(60), true, move || {
-        let state = switchboard_tasks.clone();
+    services.periodic_with_wakeup(
+        background_services::Cadence {
+            period: std::time::Duration::from_secs(60),
+            min_gap: std::time::Duration::from_secs(1),
+            immediate: true,
+        },
+        Some(state.switchboard_wakeup()),
+        None,
+        move |_| {
+            let state = switchboard_tasks.clone();
+            async move {
+                state.take_switchboard_tasks().await;
+            }
+        },
+    );
+    let events = state.clone();
+    let stop = services.stop_signal();
+    services.periodic(std::time::Duration::from_secs(1), true, move || {
+        let state = events.clone();
+        let mut stop = stop.subscribe();
         async move {
-            state.take_switchboard_tasks().await;
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopped| *stopped) => {}
+                () = state.listen_to_switchboard() => {}
+            }
         }
     });
     services

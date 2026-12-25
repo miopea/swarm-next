@@ -6,6 +6,7 @@
   01a2adfa-7315-7a41-b68e-c11a18e3fd8e and accepted by Queen in message
   01a2ae01-dce7-7d80-9c90-8ab1519d72b6.
 - Builds on: ADR 0126 (intake), ADR 0338 (the connection).
+- Amended by: ADR 0343, which holds a stream open beside the look.
 
 ## Context
 

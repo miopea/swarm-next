@@ -28,6 +28,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::{ApiError, AppState, authorize, unix_timestamp};
@@ -49,6 +50,12 @@ const MAX_KEY_DRAWS: usize = 8;
 /// The MCP revision these calls speak. The switchboard keeps no session, so a
 /// call needs no handshake before it.
 const PROTOCOL_VERSION: &str = "2025-06-18";
+/// The first revision with events (ADR 0343). It is said again in each body.
+const EVENTS_PROTOCOL_VERSION: &str = "2026-07-28";
+/// The switchboard's one event: something waits for the agent.
+const WAITING_EVENT: &str = "items.waiting";
+/// The switchboard ends a stream after ten minutes.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 /// The tools this Hive uses there, and so what its connection must allow.
 const TOOLS_USED: [&str; 7] = [
     "send_task",
@@ -82,7 +89,7 @@ struct Stored {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-struct Connection {
+pub(super) struct Connection {
     /// The switchboard's MCP address.
     address: String,
     client_id: String,
@@ -116,6 +123,8 @@ pub(super) struct Switchboard {
     stored: Arc<RwLock<Option<Stored>>>,
     token: Arc<RwLock<Option<Token>>>,
     look: Arc<RwLock<Look>>,
+    /// Told when the switchboard says something waits (ADR 0343).
+    waiting: Arc<Notify>,
     http: reqwest::Client,
 }
 
@@ -126,6 +135,7 @@ impl Default for Switchboard {
             stored: Arc::default(),
             token: Arc::default(),
             look: Arc::default(),
+            waiting: Arc::default(),
             http: reqwest::Client::new(),
         }
     }
@@ -152,6 +162,7 @@ impl Switchboard {
             stored: Arc::new(RwLock::new(stored)),
             token: Arc::default(),
             look: Arc::default(),
+            waiting: Arc::default(),
             // A redirect would carry this Hive's token to wherever it points.
             http: reqwest::Client::builder()
                 .timeout(CALL_TIMEOUT)
@@ -220,7 +231,15 @@ impl Switchboard {
     }
 
     pub(super) fn is_connected(&self) -> bool {
-        self.stored().is_some_and(|s| s.connection.is_some())
+        self.connection().is_some()
+    }
+
+    pub(super) fn connection(&self) -> Option<Connection> {
+        self.stored()?.connection
+    }
+
+    pub(super) fn waiting(&self) -> &Arc<Notify> {
+        &self.waiting
     }
 
     /// Keeps how the last look for tasks went, for Settings. Returns a problem
@@ -372,6 +391,66 @@ impl Switchboard {
         ))
     }
 
+    /// Opens the stream on which the switchboard says that something waits for
+    /// this Hive's agent (ADR 0343). The caller reads it to its end.
+    pub(super) async fn open_events(&self) -> Result<reqwest::Response, String> {
+        let stored = self.stored().ok_or("no switchboard is connected")?;
+        let connection = stored
+            .connection
+            .as_ref()
+            .ok_or("no switchboard is connected")?;
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "events/stream",
+            "params": { "name": WAITING_EVENT, "arguments": {}, "_meta": {
+                "io.modelcontextprotocol/protocolVersion": EVENTS_PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "swarm", "version": env!("CARGO_PKG_VERSION"),
+                },
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }},
+        });
+        for fresh in [false, true] {
+            let token = self.token(&stored, connection, fresh).await?;
+            let asked = self
+                .http
+                .post(&connection.address)
+                .timeout(STREAM_TIMEOUT)
+                .bearer_auth(token)
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", EVENTS_PROTOCOL_VERSION)
+                .header("Mcp-Method", "events/stream")
+                .header("Mcp-Name", WAITING_EVENT)
+                .json(&body)
+                .send();
+            let response = tokio::time::timeout(CALL_TIMEOUT, asked)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or("the switchboard did not answer")?;
+            let status = response.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                continue;
+            }
+            let streams = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
+            if status.is_success() && streams {
+                return Ok(response);
+            }
+            let why = tokio::time::timeout(CALL_TIMEOUT, bounded_json(response))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned));
+            return Err(match why {
+                Some(why) => format!("the switchboard refused its events: {why}"),
+                None => format!("the switchboard answered {status} to a request for events"),
+            });
+        }
+        Err("the switchboard no longer accepts this Hive".to_owned())
+    }
+
     /// The access token, asked for again when it is about to end or `fresh`.
     async fn token(
         &self,
@@ -513,6 +592,7 @@ impl Switchboard {
             stored: Arc::new(RwLock::new(Some(stored.clone()))),
             token: Arc::default(),
             look: Arc::default(),
+            waiting: Arc::default(),
             http: self.http.clone(),
         };
         let listed =

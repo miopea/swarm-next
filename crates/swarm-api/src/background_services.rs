@@ -119,8 +119,13 @@ impl BackgroundServices {
         // Every call is capped at twenty seconds, one that gets no answer ends
         // the pass, and no task is started once it has run a minute. Nothing
         // is asked while no switchboard is connected.
+        //
+        // 15 since 2026-12-25, for the switchboard's events (ADR 0343). Its
+        // pass is NOT bounded in time: it ends on the stop signal instead,
+        // which it waits on beside the stream. It writes nothing, so being
+        // dropped there loses nothing.
         assert!(
-            self.tasks.len() < 14,
+            self.tasks.len() < 15,
             "all background services need a bounded owner"
         );
         let mut stop = self.stop.subscribe();
