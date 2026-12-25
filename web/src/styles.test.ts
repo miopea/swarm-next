@@ -65,7 +65,7 @@ test("every task state label clears 4.5:1 on every panel, in both themes", () =>
     const ink = stylesheet.match(new RegExp(`\\n${selector}\\s*\\{[^}]*--state-ink:\\s*var\\((--[a-z0-9-]+)\\)`))?.[1];
     expect(ink, `${label} names its label ink`).toBeDefined();
     for (const [theme, block] of Object.entries(themes)) {
-      for (const ground of ["--panel", "--panel-raised", "--panel-soft"]) {
+      for (const ground of ["--surface", "--surface-raised", "--soft"]) {
         expect(
           contrast(resolve(block, ink ?? ""), resolve(block, ground)),
           `${label} label on ${ground} in the ${theme} theme`,
@@ -111,9 +111,9 @@ describe("text colours clear 4.5:1 in both themes", () => {
     const [x, y] = [luminance(a), luminance(b)];
     return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
   };
-  /** `--honey-wash`: 45% of the accent's soft fill over the panel. */
+  /** `--wash`: 45% of the accent's soft fill over the panel. */
   const wash = (theme: Theme) => {
-    const [soft, panel] = ["--accent-soft", "--panel"].map((name) => channels(resolve(theme, name)));
+    const [soft, panel] = ["--action-soft", "--surface"].map((name) => channels(resolve(theme, name)));
     return `#${soft.map((value, at) => Math.round(0.45 * value + 0.55 * panel[at]).toString(16).padStart(2, "0")).join("")}`;
   };
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
@@ -130,10 +130,10 @@ describe("text colours clear 4.5:1 in both themes", () => {
   test.each(["light", "dark"] as const)("each text colour, on every ground it is used over (%s)", (theme) => {
     const softs: Record<string, string | undefined> = {
       "--good-strong": "--good-soft", "--warn-strong": "--warn-soft", "--bad-strong": "--bad-soft",
-      "--blocked-strong": "--blocked-soft", "--muted": "--accent-soft", "--accent-text": "--accent-soft", "--link": undefined, "--quiet-strong": undefined,
+      "--blocked-strong": "--blocked-soft", "--muted": "--action-soft", "--action-text": "--action-soft", "--quiet-strong": undefined,
     };
     for (const [ink, soft] of Object.entries(softs)) {
-      const grounds = ["--bg", "--panel", "--panel-raised", "--panel-soft", "--rail", ...(soft ? [soft] : [])];
+      const grounds = ["--ground", "--surface", "--surface-raised", "--soft", "--rail", ...(soft ? [soft] : [])];
       for (const ground of grounds) {
         expect(contrast(resolve(theme, ink), resolve(theme, ground)), `${ink} on ${ground}`).toBeGreaterThanOrEqual(4.5);
       }
@@ -142,7 +142,7 @@ describe("text colours clear 4.5:1 in both themes", () => {
   });
 
   test("no rule draws text in a colour made for borders and icons", () => {
-    const faint = ["--quiet", "--good", "--bad", "--warn", "--accent", "--accent-strong", "--blocked"]
+    const faint = ["--quiet", "--good", "--bad", "--warn", "--action", "--action-strong", "--blocked"]
       .map((name) => resolve("light", name));
     const drawn = rules.filter(({ selector, ink }) => ink && !notText.has(selector)
       && !ink.startsWith("--state") && faint.includes(resolve("light", ink)));
@@ -209,7 +209,7 @@ test("interview choices use readable text for both unselected and selected surfa
   const option = stylesheet.match(/\.decision-option\s*\{([^}]+)\}/)?.[1];
   const selected = stylesheet.match(/\.decision-option\.selected\s*\{([^}]+)\}/)?.[1];
   expect(option).toMatch(/color:\s*var\(--text\)/);
-  expect(selected).toMatch(/color:\s*var\(--on-accent\)/);
+  expect(selected).toMatch(/color:\s*var\(--on-action\)/);
 });
 
 test("defines every design token referenced by the application stylesheet", () => {
@@ -224,12 +224,12 @@ test("defines every design token referenced by the application stylesheet", () =
  * SECONDARY TEXT MUST CLEAR AA ON EVERY GROUND IT LANDS ON, NOT JUST THE ONE
  * SOMEBODY CHECKED.
  *
- * `--muted` measured 4.98 on `--panel` and passed every casual inspection,
+ * `--muted` measured 4.98 on `--surface` and passed every casual inspection,
  * while failing on the two softer grounds it is used over just as often: 4.41
- * on `--panel-soft` and 4.49 on the attention card's honey wash. A value that
+ * on `--soft` and 4.49 on the attention card's honey wash. A value that
  * is correct on the background you happen to test is the reason this survived.
  *
- * The wash is not a token — it is `color-mix(--accent-soft 45%, --panel)` — so
+ * The wash is not a token — it is `color-mix(--action-soft 45%, --surface)` — so
  * it is recomputed here rather than read, which is also what makes this test
  * fail if either ingredient moves.
  */
@@ -258,12 +258,12 @@ test("muted secondary text clears 4.5:1 on every light ground it is used over", 
       .join("")}`;
 
   const muted = token("--muted");
-  const panel = token("--panel");
+  const panel = token("--surface");
   const grounds = {
-    "--panel": panel,
-    "--panel-soft": token("--panel-soft"),
+    "--surface": panel,
+    "--soft": token("--soft"),
     // The attention card's ground, as .apiary-attention-card composites it.
-    "honey wash": mix(token("--accent-soft"), panel, 0.45),
+    "honey wash": mix(token("--action-soft"), panel, 0.45),
   };
 
   for (const [name, ground] of Object.entries(grounds)) {
@@ -446,7 +446,7 @@ test("separates a working worker from a resting one by more than a shade", () =>
   // And the difference does not rest on hue alone, for the same reason sleeping
   // is a hollow dot rather than another shade.
   expect(stylesheet).toContain(
-    ":is(.worker-row, .mobile-worker-choice).worker-state-buzzing .worker-attention-label { color: var(--panel); background: var(--busy); }",
+    ":is(.worker-row, .mobile-worker-choice).worker-state-buzzing .worker-attention-label { color: var(--surface); background: var(--busy); }",
   );
 });
 
@@ -465,10 +465,10 @@ test("the states that want the operator are the loudest, not the quietest", () =
   // Filled, the same treatment buzzing already had, so the difference between
   // them is hue rather than weight.
   expect(stylesheet).toContain(
-    ":is(.worker-row, .mobile-worker-choice).worker-state-awaiting_operator .worker-attention-label { color: var(--on-accent); background: var(--warn); }",
+    ":is(.worker-row, .mobile-worker-choice).worker-state-awaiting_operator .worker-attention-label { color: var(--on-action); background: var(--warn); }",
   );
   expect(stylesheet).toContain(
-    ":is(.worker-row, .mobile-worker-choice).worker-state-blocked .worker-attention-label { color: var(--panel); background: var(--bad-strong); }",
+    ":is(.worker-row, .mobile-worker-choice).worker-state-blocked .worker-attention-label { color: var(--surface); background: var(--bad-strong); }",
   );
   // ⚠️ AND IT MUST NOT SILENTLY GO BACK. The old rule stated awaiting_operator
   // as tinted text; if that returns, the quiet-when-it-matters bug is back.
@@ -627,7 +627,7 @@ test("keeps with-you and awaiting-you from reading as the same state", () => {
   expect(stylesheet).toContain("--with-operator: #6f4bb8;");
   expect(stylesheet).toContain("--with-operator: #b79bf0;");
   // Borrowing the accent is what put it next to the warning tone.
-  expect(stylesheet).not.toContain(".worker-state-with_operator { --worker-state: var(--accent-strong); }");
+  expect(stylesheet).not.toContain(".worker-state-with_operator { --worker-state: var(--action-strong); }");
 });
 
 test("gives the worker picker as many rows as it has children, so its footer survives", () => {
@@ -722,7 +722,7 @@ test("the Updates card's actions wrap inside the card and its setting is legible
 test("keeps the age legible on a state that paints its own pill", () => {
   // Reported: "when buzzing the time is hard to read." The age was written in a
   // fixed --quiet grey, which is chosen against the panel — but buzzing fills
-  // the pill with --busy and writes on it in --panel. Grey on green measured
+  // the pill with --busy and writes on it in --surface. Grey on green measured
   // 1.65:1 in light and 1.71:1 in dark, against the 4.5:1 this text size needs.
   //
   // A tint of the actual foreground is legible on every state by construction,
@@ -801,7 +801,7 @@ test("gives the held-work card a track list matching its two children", () => {
  *
  * It sat at 5.25:1 — over the 4.5:1 AA bar for normal text — and the operator
  * still reported it as hard to read. The ratio was never the whole story: the
- * count renders at .7rem, and .63rem in the narrow rail, so it is an ~11px bold
+ * count rendered at .7rem, and .63rem in the narrow rail, so it was an ~11px bold
  * numeral whose ink and ground share a hue. WCAG's formula does not model that,
  * and a badge nobody can read is a badge that stops being checked, which
  * defeats the one thing this queue has to do.
@@ -836,8 +836,8 @@ test("the Needs-you count clears a small-text bar in both themes, not merely AA"
   const lightBlock = stylesheet.slice(0, darkAt);
   const darkBlock = stylesheet.slice(darkAt);
 
-  const light = contrast(token("on-accent", lightBlock), token("attention-badge", lightBlock));
-  const dark = contrast(token("on-accent", darkBlock), token("attention-badge", darkBlock));
+  const light = contrast(token("on-action", lightBlock), token("attention-badge", lightBlock));
+  const dark = contrast(token("on-action", darkBlock), token("attention-badge", darkBlock));
 
   expect(light).toBeGreaterThanOrEqual(7);
   expect(dark).toBeGreaterThanOrEqual(7);
@@ -1070,4 +1070,33 @@ test("keeps the terminal handoff banner to one row on a phone", () => {
   expect(stylesheet).toContain(".terminal-toolbar:has(.terminal-resume-here) .terminal-session-details { display: none; }");
   const scoped = stylesheet.indexOf(".terminal-toolbar:has(.terminal-resume-here)");
   expect(scoped).toBeGreaterThan(-1);
+});
+
+/**
+ * One scale and one name each. There were 54 text sizes, half of them under
+ * 12 pixels, and 17 colours went by two or three names.
+ */
+describe("text sizes and colour names", () => {
+  const rules = stylesheet.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  test("every text size comes from the scale, and none is under 12 pixels", () => {
+    const typed = [...rules.matchAll(/(?<![\w-])font-size:\s*([^;}]+)/g)]
+      .map((match) => match[1].trim())
+      .filter((size) => !/^(inherit|var\(--size-(xs|sm|md|lg|xl|hero)\)( !important)?)$/.test(size));
+    expect(typed).toEqual([]);
+    const scale = [...rules.matchAll(/--size-[a-z]+:\s*(?:clamp\()?([\d.]+)rem/g)].map((match) => Number(match[1]) * 16);
+    expect(scale).toHaveLength(6);
+    expect(Math.min(...scale)).toBe(12);
+    // The browser draws an unstyled <small> under its parent's size.
+    expect(rules).toContain("\nsmall { font-size: var(--size-xs); }");
+  });
+
+  test("no colour or corner is another name for one that exists", () => {
+    const aliases = [...rules.matchAll(/^ {2}(--[a-z-]+):\s*var\((--[a-z-]+)\);/gm)].map((match) => match[1]);
+    // The badge's ring follows honey in light and has its own value in dark.
+    expect(aliases).toEqual(["--attention-badge-ring"]);
+    const undefinedNames = [...rules.matchAll(/var\((--[a-z-]+)\)/g)].map((match) => match[1])
+      .filter((name) => !new RegExp(`${name}:`).test(rules));
+    expect([...new Set(undefinedNames)]).toEqual([]);
+  });
 });
