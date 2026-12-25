@@ -116,6 +116,8 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
     keywords: ["jira", "atlassian", "project", "issue", "board", "ticket", "ask me before resolving tickets", "resolved", "approved", "approval", "confirm"] },
   { id: "settings-email", section: "settings-connections", title: "Email",
     keywords: ["email", "outlook", "microsoft", "mailbox", "reply", "oauth", "inbox"] },
+  { id: "settings-switchboard", section: "settings-connections", title: "Agent switchboard",
+    keywords: ["switchboard", "agent switchboard", "agents", "bridge", "thread", "public key", "client id", "answer other agents"] },
   { id: "settings-usage", section: "settings-workers", title: "Provider usage",
     keywords: ["usage", "tokens", "token", "spend", "spending", "burn", "cost", "cache", "cached", "context", "budget", "quota", "provider usage"] },
   { id: "settings-runtime", section: "settings-updates", title: "App and API",

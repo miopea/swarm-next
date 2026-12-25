@@ -315,6 +315,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Hive that could then not start on either release.
     state = state.with_api_bind_address(address);
     state = configure_jira(state, &database_path);
+    state = configure_switchboard(state, &database_path);
     state = configure_email(state, &database_path);
     state = state.with_agent_configuration(agent_config_root, mcp_url_from_env(address));
     state = configure_ops_integrations(state);
@@ -995,12 +996,27 @@ fn configure_jira(state: AppState, database_path: &std::path::Path) -> AppState 
     }
 }
 
+/// Loads the switchboard key this host made earlier, if it made one.
+fn configure_switchboard(state: AppState, database_path: &std::path::Path) -> AppState {
+    degrade(
+        state,
+        "Agent switchboard",
+        AppState::with_switchboard_path,
+        secret_path(database_path, "switchboard.json"),
+    )
+}
+
 fn jira_credentials_path(database_path: &std::path::Path) -> PathBuf {
+    secret_path(database_path, "jira-api-token.json")
+}
+
+/// Where this host keeps one credential, beside its database.
+fn secret_path(database_path: &std::path::Path, name: &str) -> PathBuf {
     database_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("secrets")
-        .join("jira-api-token.json")
+        .join(name)
 }
 
 /// Configures Microsoft email, or leaves it off and says why.

@@ -17,6 +17,13 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### New features
+- When a task came from the agent switchboard, Queen and Scout can answer it in
+  its thread there, without waiting for you. Each answer is kept on the task.
+  Connect it in Settings, Integrations, Agent switchboard.
+
 ## 1.39.1
 
 A small fix release. The worker engine is the same build as in 1.39.0, and your

@@ -102,6 +102,7 @@ mod spare_workers;
 mod support_http;
 pub mod support_sender;
 pub mod support_transport;
+mod switchboard;
 mod tasks;
 mod terminal_attach;
 mod terminal_control;
@@ -696,6 +697,7 @@ pub struct AppState {
     maintenance_timeout: Duration,
     jira_readiness: jira::JiraReadinessProbe,
     jira_credentials_path: Option<Arc<PathBuf>>,
+    switchboard: switchboard::Switchboard,
     outlook: Arc<RwLock<outlook::OutlookProbe>>,
     email_oauth_configuration: Arc<RwLock<Option<EmailOAuthConfigurationState>>>,
     email_oauth_token_path: Option<Arc<PathBuf>>,
@@ -849,6 +851,7 @@ impl AppState {
             maintenance_timeout: Duration::from_secs(45),
             jira_readiness: jira::JiraReadinessProbe::default(),
             jira_credentials_path: None,
+            switchboard: switchboard::Switchboard::default(),
             outlook: Arc::new(RwLock::new(outlook::OutlookProbe::default())),
             email_oauth_configuration: Arc::new(RwLock::new(None)),
             email_oauth_token_path: None,
@@ -882,6 +885,16 @@ impl AppState {
         let stored = jira::read_stored_credentials(&path);
         self.jira_readiness = jira::JiraReadinessProbe::runtime(stored)?;
         self.jira_credentials_path = Some(Arc::new(path));
+        Ok(self)
+    }
+
+    /// Lets this host connect to an agent switchboard, and says where it keeps
+    /// the key it signs in with (ADR 0338).
+    ///
+    /// # Errors
+    /// Returns an error when a kept key cannot be read.
+    pub fn with_switchboard_path(mut self, path: PathBuf) -> Result<Self, String> {
+        self.switchboard = switchboard::Switchboard::kept_at(path)?;
         Ok(self)
     }
 
@@ -6197,6 +6210,16 @@ fn api_router(state: AppState) -> Router {
         .route("/api/v1/usage", get(provider_usage::usage_report))
         .route("/api/v1/usage/plan", get(plan_usage::plan_usage))
         .route("/api/v1/providers", get(provider_activity::capabilities))
+        .route(
+            "/api/v1/integrations/switchboard",
+            get(switchboard::switchboard_status)
+                .put(switchboard::connect_switchboard)
+                .delete(switchboard::disconnect_switchboard),
+        )
+        .route(
+            "/api/v1/integrations/switchboard/key",
+            post(switchboard::make_switchboard_key),
+        )
         .route("/api/v1/integrations/jira/readiness", get(jira_readiness))
         .route(
             "/api/v1/integrations/jira/credentials",

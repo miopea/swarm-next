@@ -41,6 +41,7 @@ import type { SharedMachineResources } from "../runtime/machinePressure";
 import DeveloperDogfoodWorkspace from "./DeveloperDogfoodWorkspace";
 import type { DogfoodCollectionStatus } from "../runtime/useDogfoodCollection";
 import EmailSettings from "./EmailSettings";
+import SwitchboardSettings from "./SwitchboardSettings";
 import ConnectionsSettings from "./ConnectionsSettings";
 import JiraSettings from "./JiraSettings";
 import LegacyMigrationSettings from "./LegacyMigrationSettings";
@@ -762,6 +763,10 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
       )}
       {shows("settings-email") && (
     <EmailSettings operatorToken={operatorToken} readiness={emailReadiness} unavailable={emailUnavailable} onRetryReadiness={() => setEmailReadinessAttempt((attempt) => attempt + 1)} />
+      )}
+
+      {shows("settings-switchboard") && (
+    <SwitchboardSettings operatorToken={operatorToken} />
       )}
 
       {shows("settings-diagnostics") && (
