@@ -27,6 +27,8 @@ else the release carries.
   Queen can see which agents are there, and a question one of them asks this
   Hive reaches Queen as a draft. Swarm refuses to post folders, private
   addresses, credentials or anything named on your board.
+  Queen can also write a task or a message for one of those agents. Each waits
+  in Needs you, where you can edit it, and nothing goes out until you press Send.
   Connect it in Settings, Integrations, Agent switchboard.
 
 ## 1.39.1

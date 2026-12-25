@@ -86,6 +86,26 @@ test("a rewritten draft replaces the operator's view, and an edit survives a ref
   expect(box()).toHaveValue("Rewritten.");
 });
 
+test("a task for a switchboard agent goes to whom it says, in the edited words", () => {
+  const onPress = vi.fn();
+  const content = { kind: "switchboard_task" as const, to: "openai", body: "Draw the map." };
+  const task: OutgoingDraft = { ...email, id: "draft-5", worker_name: "Queen", content };
+  const { rerender } = render(<OutgoingDraftCards drafts={[task]} onPress={onPress} onDrop={vi.fn()} />);
+  expect(screen.getByRole("heading", { name: "Ask openai to do this" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Don’t send" })).toBeEnabled();
+  fireEvent.change(screen.getByRole("textbox", { name: "What to do" }), { target: { value: "Draw it in blue." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send task" }));
+  expect(onPress).toHaveBeenLastCalledWith(task, "send", { ...content, body: "Draw it in blue." }, null);
+  fireEvent.change(screen.getByRole("textbox", { name: "To" }), { target: { value: " " } });
+  expect(screen.getByRole("button", { name: "Send task" })).toBeDisabled();
+
+  rerender(<OutgoingDraftCards drafts={[{ ...task, id: "draft-6", state: "uncertain", error: "It may have been sent" }]} onPress={onPress} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("cannot send it twice");
+  rerender(<OutgoingDraftCards drafts={[]} results={[{ id: "r", state: "sent", error: null, key: null, link: "https://switchboard.example.test/tasks/1", content }]} />);
+  expect(screen.getByRole("heading", { name: "Task sent to openai" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Open on the switchboard" })).toBeInTheDocument();
+});
+
 test("a created ticket is named and linked", () => {
   render(<OutgoingDraftCards drafts={[]} results={[{ id: "r", state: "sent", error: null, key: "HELP-205", link: "https://jira.example.test/browse/HELP-205", content: { kind: "jira_issue", project_key: "HELP", issue_type: "Task", summary: "Map", body: "Blank." } }]} />);
   expect(screen.getByRole("heading", { name: "Created HELP-205" })).toBeInTheDocument();

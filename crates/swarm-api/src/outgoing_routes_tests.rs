@@ -304,3 +304,69 @@ async fn an_unconfirmed_post_stays_and_says_it_may_be_there() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(hive.sent().len(), 1, "never sent again by itself");
 }
+
+/// ADR 0342: nothing reaches the switchboard before the press, the press sends
+/// the operator's words once, and the check stands behind their edit too.
+#[tokio::test]
+async fn a_switchboard_task_goes_out_on_the_press_and_only_then() {
+    let outside = crate::switchboard::tests::outside().await;
+    let directory = tempfile::tempdir().unwrap();
+    let store = TaskStore::in_memory().unwrap();
+    let worker = store.ensure_queen("/workspace/queen").unwrap().id;
+    let mut state = AppState::default()
+        .with_terminal_host(
+            swarm_terminal::HostClient::new("/tmp/fictional-missing.sock"),
+            "secret",
+        )
+        .with_task_store(store.clone());
+    state.switchboard = outside.connected(directory.path()).await;
+    let hive = Hive {
+        app: crate::router(state),
+        store,
+        worker,
+        seen: Seen::default(),
+        _directory: directory,
+    };
+    let calls = || outside.seen.lock().unwrap().calls.clone();
+    let before = calls().len();
+    let task = |body: &str| json!({ "kind": "switchboard_task", "to": "openai", "body": body });
+    let id = hive.draft(task("Draw the map."));
+    hive.call("GET", "", Value::Null).await;
+    assert_eq!(calls().len(), before, "drafting and reading send nothing");
+
+    let (_, answer) = hive
+        .press(&id, 1, "send", task("Draw /home/robin/map."))
+        .await;
+    assert_eq!(answer["state"], "refused", "{answer}");
+    assert_eq!(calls().len(), before);
+
+    // An unknown result: the second press carries the first one's id.
+    outside.answers_next(vec![
+        (StatusCode::BAD_GATEWAY, Value::Null),
+        (StatusCode::BAD_GATEWAY, Value::Null),
+    ]);
+    let (_, answer) = hive.press(&id, 3, "send", task("Draw it in blue.")).await;
+    assert_eq!(answer["state"], "uncertain", "{answer}");
+    let there = uuid::Uuid::new_v4();
+    outside.answers_next(vec![(
+        StatusCode::OK,
+        crate::switchboard::tests::said(&json!({ "task_id": there }), false),
+    )]);
+    let (_, answer) = hive.press(&id, 5, "send", task("Draw it in blue.")).await;
+    assert_eq!(answer["state"], "sent", "{answer}");
+    assert!(
+        answer["link"]
+            .as_str()
+            .unwrap()
+            .contains(&there.to_string()),
+        "{answer}"
+    );
+    let sent = &calls()[before..];
+    assert_eq!(sent.len(), 3);
+    for call in sent {
+        assert_eq!(call["name"], "send_task");
+        assert_eq!(call["arguments"], sent[0]["arguments"]);
+    }
+    assert_eq!(sent[0]["arguments"]["to"], "openai");
+    assert_eq!(sent[0]["arguments"]["body"], "Draw it in blue.");
+}

@@ -1,11 +1,12 @@
 import { authenticatedFetch } from "./request";
 
-/** What a worker wrote for the operator to send (ADR 0336). */
+/** What a worker wrote for the operator to send (ADR 0336, ADR 0342). */
 export type OutgoingContent =
   | { kind: "email"; to: string[]; cc: string[]; subject: string; body: string }
   | { kind: "email_reply"; task_id: string; body: string }
   | { kind: "jira_comment"; issue_key: string; body: string }
-  | { kind: "jira_issue"; project_key: string; issue_type: string; summary: string; body: string; assignee?: { account_id: string; name: string } };
+  | { kind: "jira_issue"; project_key: string; issue_type: string; summary: string; body: string; assignee?: { account_id: string; name: string } }
+  | { kind: "switchboard_task" | "switchboard_message"; to: string; body: string };
 
 export type OutgoingDraft = {
   id: string;
@@ -35,7 +36,7 @@ export async function fetchOutgoingDrafts(operatorToken: string, signal?: AbortS
   return response.json() as Promise<OutgoingList>;
 }
 
-/** Sends the operator's edit; Outlook or Jira has answered before this does. */
+/** Sends the operator's edit; whoever takes it has answered before this does. */
 export async function sendOutgoingDraft(
   operatorToken: string,
   id: string,

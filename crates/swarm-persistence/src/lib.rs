@@ -782,7 +782,10 @@ const OUTGOING_TICKET_KEY_SCHEMA_MARKER: i64 = 284;
 /// How far each switchboard thread was read, and Swarm's word to Queen of a
 /// message in one (ADR 0340).
 const SWITCHBOARD_THREADS_SCHEMA_MARKER: i64 = 285;
-const CURRENT_SCHEMA_VERSION: i64 = SWITCHBOARD_THREADS_SCHEMA_MARKER;
+/// Tasks and messages for a switchboard agent among the drafts the operator
+/// sends (ADR 0342).
+const SWITCHBOARD_DRAFTS_SCHEMA_MARKER: i64 = 286;
+const CURRENT_SCHEMA_VERSION: i64 = SWITCHBOARD_DRAFTS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6128,6 +6131,12 @@ fn migrate_operators_choice_schema_steps(
         switchboard_threads::migrate_switchboard_threads(
             transaction,
             SWITCHBOARD_THREADS_SCHEMA_MARKER,
+        )?;
+    }
+    if schema_version < SWITCHBOARD_DRAFTS_SCHEMA_MARKER {
+        crate::outgoing_drafts::migrate_switchboard_drafts(
+            transaction,
+            SWITCHBOARD_DRAFTS_SCHEMA_MARKER,
         )?;
     }
     Ok(())
@@ -13370,6 +13379,33 @@ mod tests {
                     WHERE name = 'thread_read_to')
                 + (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
                     AND name = 'task_messages' AND sql NOT LIKE '%sender <> ''swarm'' OR%') = 2",
+        },
+        // Drafts for a switchboard agent (ADR 0342): a rebuilt CHECK.
+        SchemaStep {
+            table: "outgoing_drafts",
+            artifact: "switchboard_task",
+            undo_sql: "ALTER TABLE outgoing_drafts RENAME TO outgoing_drafts_undo;
+                CREATE TABLE outgoing_drafts (
+                    id TEXT PRIMARY KEY CHECK (length(id) = 36),
+                    kind TEXT NOT NULL
+                        CHECK (kind IN ('email', 'email_reply', 'jira_comment', 'jira_issue')),
+                    content TEXT NOT NULL CHECK (json_valid(content)),
+                    source_id TEXT REFERENCES email_message_links(id) ON DELETE CASCADE,
+                    drafted_by TEXT NOT NULL,
+                    drafted_at INTEGER NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN
+                        ('waiting', 'sending', 'refused', 'uncertain', 'sent', 'saved', 'dropped')),
+                    error TEXT,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    finished_at INTEGER,
+                    ticket_key TEXT,
+                    CHECK ((kind = 'email_reply') = (source_id IS NOT NULL))
+                );
+                INSERT INTO outgoing_drafts SELECT * FROM outgoing_drafts_undo;
+                DROP TABLE outgoing_drafts_undo;
+                CREATE INDEX outgoing_drafts_by_state ON outgoing_drafts(state, drafted_at)",
+            probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'outgoing_drafts' AND sql LIKE '%switchboard_task%'",
         },
     ];
 

@@ -292,3 +292,64 @@ async fn a_question_about_no_task_reaches_queen_once() {
     assert_eq!(look(&store, &hive).await, (took(0, 0), None));
     assert_eq!(store.list_tasks().unwrap().len(), 1);
 }
+
+/// ADR 0342: the answer to a task this Hive sent is one draft for Queen, with
+/// what was asked. That the other agent took it is not an answer.
+#[tokio::test]
+async fn an_answer_to_a_task_this_hive_sent_reaches_queen() {
+    let outside = outside().await;
+    let directory = tempfile::tempdir().unwrap();
+    let hive = outside.connected(directory.path()).await;
+    let store = TaskStore::in_memory().unwrap();
+    store.ensure_queen("/workspace/queen").unwrap();
+    let task = Uuid::now_v7();
+    let page = |message: Value| ok(&json!({ "messages": [message] }));
+    let asked = || {
+        ok(&json!({
+            "task": { "to": "agent:openai", "status": "claimed" },
+            "messages": [said_in(Some(task), 1, "agent:swarm", "request", "Draw the map.")],
+        }))
+    };
+    let from = |seq, kind: &str, body: &str| said_in(Some(task), seq, "agent:openai", kind, body);
+    let read = ok(&json!({ "seq": 7 }));
+
+    outside.answers_next(vec![
+        ok(&unread()),
+        page(from(2, "claim", "")),
+        asked(),
+        read.clone(),
+    ]);
+    assert_eq!(look(&store, &hive).await, (took(0, 0), None));
+    assert!(store.list_tasks().unwrap().is_empty());
+
+    // The second look reads the same message, as when the mark was lost.
+    for noted in [1, 0] {
+        let mut done = from(3, "done", "Drawn.");
+        done["evidence"] = json!(["https://example.test/map.svg"]);
+        let done = page(done);
+        outside.answers_next(if noted == 1 {
+            vec![ok(&unread()), done, asked(), read.clone()]
+        } else {
+            vec![ok(&unread()), done, read.clone()]
+        });
+        assert_eq!(look(&store, &hive).await, (took(0, noted), None));
+    }
+    let drafts = store.list_tasks().unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].title, "Answer from agent:openai: Draw the map.");
+    assert_eq!(drafts[0].state, TaskState::Draft);
+    let intake = store.intake_for_tasks(&[drafts[0].id]).unwrap();
+    let link = intake[&drafts[0].id].source.link.as_deref();
+    assert_eq!(hive.place_named_by(link), Some(Place::Task(task)));
+    let notes = store.list_task_activity(drafts[0].id, 50).unwrap().events;
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|n| n.note.contains("map.svg") && n.note.contains("Drawn."))
+            .count(),
+        1
+    );
+    let told = store.task_messages(drafts[0].id).unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].body.contains("sent its result") && !told[0].body.contains("Drawn."));
+}

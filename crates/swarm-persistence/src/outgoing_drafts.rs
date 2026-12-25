@@ -1,5 +1,6 @@
-//! Email and Jira posts a worker drafts when the operator asks, for the
-//! operator to send from Needs you (ADR 0336).
+//! Email and Jira posts a worker drafts when the operator asks, and what Queen
+//! would send a switchboard agent, for the operator to send from Needs you
+//! (ADR 0336, ADR 0342).
 //!
 //! A worker never sends. It records what would go out and to whom; the
 //! operator edits it and presses. The press moves the draft to `sending`
@@ -51,6 +52,16 @@ pub enum OutgoingContent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assignee: Option<OutgoingAssignee>,
     },
+    /// Asks an agent on the switchboard for work (ADR 0342).
+    SwitchboardTask {
+        to: String,
+        body: String,
+    },
+    /// Says something to an agent or person there, about no task.
+    SwitchboardMessage {
+        to: String,
+        body: String,
+    },
 }
 
 /// Who a new ticket is assigned to: Jira's own id, and the name the card shows.
@@ -68,6 +79,8 @@ impl OutgoingContent {
             Self::EmailReply { .. } => "email_reply",
             Self::JiraComment { .. } => "jira_comment",
             Self::JiraIssue { .. } => "jira_issue",
+            Self::SwitchboardTask { .. } => "switchboard_task",
+            Self::SwitchboardMessage { .. } => "switchboard_message",
         }
     }
 
@@ -144,6 +157,14 @@ impl OutgoingContent {
                         .transpose()?,
                 }
             }
+            Self::SwitchboardTask { to, body } => Self::SwitchboardTask {
+                to: member(&to)?,
+                body: text(&body)?,
+            },
+            Self::SwitchboardMessage { to, body } => Self::SwitchboardMessage {
+                to: member(&to)?,
+                body: text(&body)?,
+            },
         })
     }
 }
@@ -176,6 +197,21 @@ fn line(value: &str, what: &str) -> Result<String, TaskStoreError> {
         )));
     }
     Ok(value.to_owned())
+}
+
+/// One name on the switchboard, as its directory gives it. The label a message
+/// from there carries, `agent:name`, is taken as the name.
+fn member(value: &str) -> Result<String, TaskStoreError> {
+    let value = value.trim();
+    let name = value
+        .strip_prefix("agent:")
+        .or_else(|| value.strip_prefix("person:"))
+        .unwrap_or(value);
+    let name = line(name, "the name on the switchboard")?;
+    if name.contains(|character: char| character.is_whitespace() || ",;:".contains(character)) {
+        return Err(invalid("\"to\" takes one name from the switchboard"));
+    }
+    Ok(name)
 }
 
 /// Plain addresses only. A name beside one, or two in one entry, is refused,
@@ -297,6 +333,52 @@ pub(crate) fn migrate_outgoing_drafts(
          CREATE INDEX IF NOT EXISTS outgoing_drafts_by_state
              ON outgoing_drafts(state, drafted_at);",
     )?;
+    transaction.pragma_update(None, "user_version", version)
+}
+
+/// Lets a draft be for the switchboard. `SQLite` cannot change a CHECK in
+/// place, so the table is rebuilt with every row kept. Nothing refers to it.
+pub(crate) fn migrate_switchboard_drafts(
+    transaction: &Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    let done: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+             AND name = 'outgoing_drafts' AND sql LIKE '%switchboard_task%')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !done {
+        transaction.execute_batch(
+            "ALTER TABLE outgoing_drafts RENAME TO outgoing_drafts_v285;
+             CREATE TABLE outgoing_drafts (
+                 id TEXT PRIMARY KEY CHECK (length(id) = 36),
+                 kind TEXT NOT NULL
+                     CHECK (kind IN ('email', 'email_reply', 'jira_comment', 'jira_issue',
+                                     'switchboard_task', 'switchboard_message')),
+                 content TEXT NOT NULL CHECK (json_valid(content)),
+                 -- The email a reply answers. Its thread is fixed when it is drafted.
+                 source_id TEXT REFERENCES email_message_links(id) ON DELETE CASCADE,
+                 drafted_by TEXT NOT NULL,
+                 drafted_at INTEGER NOT NULL,
+                 state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN
+                     ('waiting', 'sending', 'refused', 'uncertain', 'sent', 'saved', 'dropped')),
+                 error TEXT,
+                 revision INTEGER NOT NULL DEFAULT 1,
+                 finished_at INTEGER,
+                 ticket_key TEXT,
+                 CHECK ((kind = 'email_reply') = (source_id IS NOT NULL))
+             );
+             INSERT INTO outgoing_drafts (
+                 id, kind, content, source_id, drafted_by, drafted_at, state, error, revision,
+                 finished_at, ticket_key
+             ) SELECT id, kind, content, source_id, drafted_by, drafted_at, state, error,
+                      revision, finished_at, ticket_key
+               FROM outgoing_drafts_v285;
+             DROP TABLE outgoing_drafts_v285;
+             CREATE INDEX outgoing_drafts_by_state ON outgoing_drafts(state, drafted_at);",
+        )?;
+    }
     transaction.pragma_update(None, "user_version", version)
 }
 

@@ -256,9 +256,9 @@ impl TaskStore {
         Ok(kept)
     }
 
-    /// The first title in `words` of another task on this board, or of a
-    /// decision (ADR 0341). What the task's
-    /// own text already says is not told by repeating it.
+    /// The first title in `words` of a task on this board, or of a decision
+    /// (ADR 0341). For words about `task_id`, what that task's own text already
+    /// says is not told by repeating it.
     ///
     /// Short titles are left out: they are ordinary words. So are workers'
     /// names, which are mostly the names of the products they work on.
@@ -267,7 +267,7 @@ impl TaskStore {
     /// Returns an error when persistence is unavailable.
     pub fn board_title_in(
         &self,
-        task_id: TaskId,
+        task_id: Option<TaskId>,
         words: &str,
     ) -> Result<Option<String>, TaskStoreError> {
         Ok(self
@@ -277,7 +277,7 @@ impl TaskStore {
                               FROM tasks WHERE id = ?1),
                       named(name) AS (
                           SELECT title FROM tasks
-                           WHERE id <> ?1 AND length(title) >= ?3
+                           WHERE id IS NOT ?1 AND length(title) >= ?3
                              AND instr(lower(?2), lower(title)) > 0
                           UNION ALL
                           SELECT title FROM decision_requests
@@ -286,7 +286,11 @@ impl TaskStore {
                  WHERE NOT EXISTS (SELECT 1 FROM own
                                    WHERE instr(lower(own.text), lower(named.name)) > 0)
                  LIMIT 1",
-                params![task_id.to_string(), words, SHORTEST_TELLING_TITLE],
+                params![
+                    task_id.map(|id| id.to_string()),
+                    words,
+                    SHORTEST_TELLING_TITLE
+                ],
                 |row| row.get(0),
             )
             .optional()?)
@@ -433,7 +437,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                store.board_title_in(task, words).unwrap().as_deref(),
+                store.board_title_in(Some(task), words).unwrap().as_deref(),
                 found,
                 "{words}"
             );

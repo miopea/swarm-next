@@ -4,7 +4,7 @@
 - Date: 2026-12-25
 - Decided by: Queen, who routed parts 1, 2 and 4 of task
   01a2aefe-0edf-7743-8577-abdc972f7403. Part 3, sending work to another agent,
-  is not here. The operator chose "Ask me first for each one" for it (decision
+  is ADR 0342. The operator chose "Ask me first for each one" for it (decision
   01a2aefe-6f9b-7e31-81ad-b9a25e9d9be6).
 - Builds on: ADR 0338, ADR 0339 and ADR 0340.
 - Amends: ADR 0338 §3. The rule on what may be posted was the writer's alone.

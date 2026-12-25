@@ -14,6 +14,31 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use reqwest::Url;
+use swarm_domain::TaskId;
+use swarm_persistence::{TaskStore, TaskStoreError};
+
+use super::{AppState, unix_timestamp};
+
+/// What in `words` may not leave this Hive, if anything. For words about
+/// `task_id`, that task's own text may be repeated.
+pub(super) fn held_back_from_the_switchboard(
+    state: &AppState,
+    store: &TaskStore,
+    task_id: Option<TaskId>,
+    words: &str,
+) -> Result<Option<String>, TaskStoreError> {
+    let own_host = state
+        .public_base_url
+        .as_deref()
+        .and_then(|link| Url::parse(link).ok())
+        .and_then(|link| link.host_str().map(str::to_owned));
+    if let Some(held) = held_back(words, own_host.as_deref(), unix_timestamp()) {
+        return Ok(Some(held));
+    }
+    Ok(store
+        .board_title_in(task_id, words)?
+        .map(|name| format!("a title from this Hive's board (\"{name}\")")))
+}
 
 /// Folders of this machine. `~/` and drive letters are told apart below.
 const FOLDERS: [&str; 14] = [
@@ -73,7 +98,7 @@ const RANDOM_LENGTH: usize = 32;
 
 /// Why `words` may not be posted, or `None` when nothing here objects.
 /// `own_host` is this Hive's public name; `now` is in unix seconds.
-pub(super) fn held_back(words: &str, own_host: Option<&str>, now: i64) -> Option<String> {
+fn held_back(words: &str, own_host: Option<&str>, now: i64) -> Option<String> {
     if has_credential(words) {
         return Some("what looks like a credential".into());
     }

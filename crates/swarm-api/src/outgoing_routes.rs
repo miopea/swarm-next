@@ -1,6 +1,7 @@
-//! Email and Jira posts the operator sends from Needs you (ADR 0336).
+//! Email and Jira posts, and tasks and messages for a switchboard agent, that
+//! the operator sends from Needs you (ADR 0336, ADR 0342).
 //!
-//! The press sends in the request itself and answers with what Outlook or Jira
+//! The press sends in the request itself and answers with what the other side
 //! said. The send runs on its own task, so a page closed mid-press does not
 //! leave it half done.
 
@@ -13,12 +14,17 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use swarm_persistence::{OutgoingContent, OutgoingDraft, OutgoingOutcome, TaskStoreError};
+use uuid::Uuid;
 
 use super::{
     ApiError, AppState, authorize,
     jira::{JiraPostError, JiraPosted, NewIssue},
     outlook::{NewMail, OutlookDraft, OutlookError, OutlookProbe},
+    switchboard::SwitchboardError,
+    switchboard_outgoing::held_back_from_the_switchboard,
     task_store, task_store_error, unix_timestamp,
 };
 
@@ -213,7 +219,69 @@ async fn carry(
                 })
                 .await,
         ),
+        OutgoingContent::SwitchboardTask { to, body } => {
+            to_the_switchboard(state, &draft.id, "send_task", to, body).await
+        }
+        OutgoingContent::SwitchboardMessage { to, body } => {
+            to_the_switchboard(state, &draft.id, "send_message", to, body).await
+        }
     }
+}
+
+/// Sends one switchboard draft as this Hive's agent. The operator's edit is
+/// checked as the draft was: every post there is (ADR 0341).
+async fn to_the_switchboard(
+    state: &AppState,
+    draft_id: &str,
+    tool: &str,
+    to: &str,
+    body: &str,
+) -> PressAnswer {
+    let held =
+        task_store(state).map(|store| held_back_from_the_switchboard(state, store, None, body));
+    match held {
+        Ok(Ok(None)) => {}
+        Ok(Ok(Some(held))) => return refused(format!("The words hold {held}")),
+        _ => return refused("Swarm could not check the words against its board"),
+    }
+    let arguments = json!({
+        "to": to,
+        "body": body,
+        "client_id": write_id(draft_id, tool, to, body),
+    });
+    match state.switchboard.call(tool, &arguments).await {
+        Ok(answer) => {
+            let id = |name: &str| {
+                answer[name]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+            };
+            let link = match id("task_id") {
+                Some(task) => state.switchboard.link_to(task),
+                None => id("conversation_id")
+                    .and_then(|talk| state.switchboard.link_to_conversation(talk)),
+            };
+            done("sent", None, link)
+        }
+        Err(SwitchboardError::Refused(why)) => refused(why),
+        Err(SwitchboardError::Uncertain(why)) => {
+            uncertain(&format!("It may have been sent: {why}"))
+        }
+    }
+}
+
+/// The switchboard stores a write once for each of these, so pressing again
+/// after an unknown result sends the same words once. Edited words are another
+/// write, as it refuses one id for two.
+fn write_id(draft_id: &str, tool: &str, to: &str, body: &str) -> Uuid {
+    let mut hash = Sha256::new();
+    for part in [draft_id, tool, to, body] {
+        hash.update(part.len().to_be_bytes());
+        hash.update(part);
+    }
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash.finalize()[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
 
 /// Answers from the mailbox that was written to. A filed message has a new
