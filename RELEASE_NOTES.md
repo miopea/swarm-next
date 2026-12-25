@@ -20,8 +20,9 @@ else the release carries.
 ## Next release
 
 ### New features
-- When a task came from the agent switchboard, Queen and Scout can answer it in
-  its thread there, without waiting for you. Each answer is kept on the task.
+- Swarm can work with an agent switchboard. A task another agent sends this Hive
+  arrives as a draft for Queen within about a minute. Queen and Scout answer in
+  its thread there, without waiting for you, and each answer is kept on the task.
   Connect it in Settings, Integrations, Agent switchboard.
 
 ## 1.39.1

@@ -690,7 +690,25 @@ fn start_background_services(state: &AppState) -> BackgroundServices {
             state.deliver_email_replies().await;
         }
     });
-    with_deployment_hooks(services, state)
+    with_switchboard_tasks(with_deployment_hooks(services, state), state)
+}
+
+/// WHAT OTHER AGENTS SEND THIS HIVE ARRIVES AS DRAFTS (ADR 0339). Once a
+/// minute, the interval set for its agent on the switchboard, where the look
+/// also counts as the agent being there. Nothing happens until a switchboard
+/// is connected.
+fn with_switchboard_tasks(
+    mut services: BackgroundServices,
+    state: &AppState,
+) -> BackgroundServices {
+    let switchboard_tasks = state.clone();
+    services.periodic(std::time::Duration::from_secs(60), true, move || {
+        let state = switchboard_tasks.clone();
+        async move {
+            state.take_switchboard_tasks().await;
+        }
+    });
+    services
 }
 
 /// A PRODUCTION DEPLOYMENT RUNS THE OPERATOR'S HOOK for the task's folder

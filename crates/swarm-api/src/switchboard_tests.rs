@@ -137,7 +137,7 @@ pub(crate) async fn outside() -> Outside {
 }
 
 /// A tool's answer, as the switchboard wraps one.
-fn said(answer: &Value, is_error: bool) -> Value {
+pub(crate) fn said(answer: &Value, is_error: bool) -> Value {
     json!({ "jsonrpc": "2.0", "id": 1, "result": {
         "content": [{ "type": "text", "text": answer.to_string() }],
         "isError": is_error,
@@ -159,7 +159,7 @@ impl Outside {
         self.seen.lock().unwrap().registered = Some(serde_json::from_str(&shown).unwrap());
     }
 
-    fn answers_next(&self, answers: Vec<(StatusCode, Value)>) {
+    pub(crate) fn answers_next(&self, answers: Vec<(StatusCode, Value)>) {
         self.seen.lock().unwrap().next = answers;
     }
 

@@ -72,6 +72,14 @@ pub struct OpenTaskTitle {
     pub filed_by_reader: bool,
 }
 
+fn link_is_filed(connection: &rusqlite::Connection, link: &str) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_intake WHERE source_link = ?1)",
+        [link],
+        |row| row.get(0),
+    )
+}
+
 impl TaskStore {
     /// Files a draft and what the tool said about it in one transaction, so no
     /// intake task exists without its record.
@@ -83,6 +91,39 @@ impl TaskStore {
         filing: &IntakeFiling<'_>,
         actor: &TaskActivityActor,
     ) -> Result<Task, TaskStoreError> {
+        self.file_intake(filing, actor, false)?
+            .ok_or(TaskStoreError::NotFound)
+    }
+
+    /// Files a draft unless one was filed from the same link before, closed
+    /// and removed ones included. `None` means one was.
+    ///
+    /// For a source that lists the same work again and again (ADR 0339).
+    ///
+    /// # Errors
+    /// Returns an error for invalid content or unavailable persistence.
+    pub fn file_intake_task_once_as(
+        &self,
+        filing: &IntakeFiling<'_>,
+        actor: &TaskActivityActor,
+    ) -> Result<Option<Task>, TaskStoreError> {
+        self.file_intake(filing, actor, true)
+    }
+
+    /// Whether a task was ever filed from this link.
+    ///
+    /// # Errors
+    /// Returns an error when persistence is unavailable.
+    pub fn intake_link_is_filed(&self, link: &str) -> Result<bool, TaskStoreError> {
+        Ok(link_is_filed(&*self.connection()?, link)?)
+    }
+
+    fn file_intake(
+        &self,
+        filing: &IntakeFiling<'_>,
+        actor: &TaskActivityActor,
+        once: bool,
+    ) -> Result<Option<Task>, TaskStoreError> {
         let named = filing
             .workspace
             .map(str::trim)
@@ -90,6 +131,12 @@ impl TaskStore {
         let hive_id = self.local_hive_identity()?.hive.id;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
+        if once
+            && let Some(link) = &filing.source.link
+            && link_is_filed(&transaction, link)?
+        {
+            return Ok(None);
+        }
         let id = insert_draft(
             &transaction,
             hive_id,
@@ -122,7 +169,7 @@ impl TaskStore {
         }
         transaction.commit()?;
         drop(connection);
-        self.get_task(id)
+        self.get_task(id).map(Some)
     }
 
     /// What was said at intake about each of these tasks that has a record.

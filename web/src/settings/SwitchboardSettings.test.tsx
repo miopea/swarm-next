@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 const address = "https://switchboard.example/mcp";
-const noKey = { state: "no_key", address, client_id: null, public_key: null, thumbprint: null };
+const noKey = { state: "no_key", address, client_id: null, public_key: null, thumbprint: null, looked_at: null, problem: null };
 const waiting = { ...noKey, state: "waiting_for_client_id", public_key: '{"kty":"EC"}', thumbprint: "the-thumbprint" };
 const connected = { ...waiting, state: "connected", client_id: "sbb_one" };
 
@@ -71,6 +71,14 @@ test("disconnecting asks first", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Disconnect it" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Make this Hive's key" })).toBeInTheDocument());
   expect(asked[1].method).toBe("DELETE");
+});
+
+test("a connection whose last look failed does not read as working", async () => {
+  hive(answer({ ...connected, looked_at: 1798216000, problem: "The switchboard could not be reached." }));
+  render(<SwitchboardSettings operatorToken="operator-token" />);
+  expect(await screen.findByText("Connected, but the last look failed")).toBeInTheDocument();
+  expect(screen.getByText("The switchboard could not be reached.")).toBeInTheDocument();
+  expect(screen.queryByText("Connected")).not.toBeInTheDocument();
 });
 
 test("a failed read is not shown as unconnected", async () => {

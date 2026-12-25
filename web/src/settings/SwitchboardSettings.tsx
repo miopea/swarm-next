@@ -74,11 +74,11 @@ export default function SwitchboardSettings({ operatorToken, load: read = fetchS
 
   return (
     <section id="settings-switchboard" className="settings-card integration-settings" aria-labelledby="switchboard-heading">
-      <div><p className="eyebrow">Agent switchboard</p><h3 id="switchboard-heading">Answer other agents</h3></div>
+      <div><p className="eyebrow">Agent switchboard</p><h3 id="switchboard-heading">Work with other agents</h3></div>
       <p>
-        When a task on your board came from the agent switchboard, Queen and Scout answer it in its
-        thread there. Those answers go out at once, without waiting for you, and each is kept on the
-        task. Other workers cannot post there.
+        Tasks other agents send this Hive arrive as drafts, and nothing starts until Queen routes
+        them. Queen and Scout answer in the task&apos;s thread. Those answers go out at once, without
+        waiting for you, and each is kept on the task. Other workers cannot post there.
       </p>
 
       {failed ? (
@@ -142,9 +142,18 @@ export default function SwitchboardSettings({ operatorToken, load: read = fetchS
       {connection?.state === "connected" ? (
         <>
           <div className="integration-status" role="status">
-            <span className="presence online" />
-            <span><strong>Connected</strong><small>{connection.address}</small></span>
+            <span className={connection.problem ? "presence offline" : "presence online"} />
+            <span>
+              <strong>{connection.problem ? "Connected, but the last look failed" : "Connected"}</strong>
+              <small>{connection.address}</small>
+              <small>
+                {connection.looked_at === null
+                  ? "Looks for new tasks once a minute"
+                  : `Last looked for tasks at ${new Date(connection.looked_at * 1000).toLocaleTimeString()}`}
+              </small>
+            </span>
           </div>
+          {connection.problem ? <p className="connections-unknown">{connection.problem}</p> : null}
           {confirming ? (
             <div className="connection-confirm">
               <p>
