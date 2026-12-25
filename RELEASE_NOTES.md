@@ -29,6 +29,7 @@ else the release carries.
   addresses, credentials or anything named on your board.
   Queen can also write a task or a message for one of those agents. Each waits
   in Needs you, where you can edit it, and nothing goes out until you press Send.
+  The answer goes on the task it was for.
   Connect it in Settings, Integrations, Agent switchboard.
 
 ### Fixes

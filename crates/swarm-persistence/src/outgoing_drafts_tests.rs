@@ -398,9 +398,14 @@ fn a_finished_draft_is_forgotten_after_thirty_days() {
 #[test]
 fn a_switchboard_draft_goes_to_one_name() {
     let (store, worker) = hive();
+    let here = store
+        .create_task("Map the garden", "/workspace/garden")
+        .unwrap()
+        .id;
     let task = |to: &str| OutgoingContent::SwitchboardTask {
         to: to.into(),
         body: "Draw the map.".into(),
+        task_id: Some(here),
     };
     for wrong in ["", "openai, petal", "open ai", "agent:"] {
         assert!(
@@ -418,6 +423,21 @@ fn a_switchboard_draft_goes_to_one_name() {
         store.outgoing_drafts_awaiting().unwrap()[0].content,
         task("openai")
     );
+    assert_eq!(
+        store.outgoing_drafts_awaiting().unwrap()[0]
+            .for_task
+            .as_deref(),
+        Some("Map the garden")
+    );
+    let for_nothing = OutgoingContent::SwitchboardTask {
+        to: "openai".into(),
+        body: "Draw the map.".into(),
+        task_id: None,
+    };
+    assert!(matches!(
+        store.press_outgoing_draft(&id, 1, for_nothing),
+        Err(TaskStoreError::InvalidOutgoingDraft(_))
+    ));
     assert_eq!(needs_you_kinds(&store).len(), 1);
     let message = OutgoingContent::SwitchboardMessage {
         to: "openai".into(),

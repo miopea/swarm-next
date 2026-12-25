@@ -56,6 +56,9 @@ pub enum OutgoingContent {
     SwitchboardTask {
         to: String,
         body: String,
+        /// The task here it is for, which its replies go on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<TaskId>,
     },
     /// Says something to an agent or person there, about no task.
     SwitchboardMessage {
@@ -157,9 +160,10 @@ impl OutgoingContent {
                         .transpose()?,
                 }
             }
-            Self::SwitchboardTask { to, body } => Self::SwitchboardTask {
+            Self::SwitchboardTask { to, body, task_id } => Self::SwitchboardTask {
                 to: member(&to)?,
                 body: text(&body)?,
+                task_id,
             },
             Self::SwitchboardMessage { to, body } => Self::SwitchboardMessage {
                 to: member(&to)?,
@@ -272,6 +276,8 @@ pub struct OutgoingDraft {
     pub content: OutgoingContent,
     /// Set for a reply only.
     pub thread: Option<OutgoingThread>,
+    /// The title of the task here that a switchboard task is for.
+    pub for_task: Option<String>,
     /// `waiting`, `sending`, `refused` or `uncertain`.
     pub state: String,
     pub error: Option<String>,
@@ -416,7 +422,9 @@ fn read_drafts(
         "SELECT draft.id, worker.name, draft.content, draft.state, draft.error, draft.revision,
                 draft.drafted_at, source.integration_id, source.message_id,
                 source.internet_message_id, source.sender_name, source.sender_address,
-                source.received_at, task.title
+                source.received_at, task.title,
+                (SELECT title FROM tasks WHERE draft.kind = 'switchboard_task'
+                     AND id = json_extract(draft.content, '$.task_id'))
          FROM outgoing_drafts draft
          LEFT JOIN worker_profiles worker ON worker.id = draft.drafted_by
          LEFT JOIN email_message_links source ON source.id = draft.source_id
@@ -450,6 +458,7 @@ fn read_drafts(
                         body: String::new(),
                     },
                     thread,
+                    for_task: row.get(14)?,
                     state: row.get(3)?,
                     error: row.get(4)?,
                     revision: row.get(5)?,
@@ -632,10 +641,16 @@ impl TaskStore {
                 OutgoingContent::EmailReply { task_id: was, .. },
                 OutgoingContent::EmailReply { task_id: is, .. },
             ) => was == is,
+            (
+                OutgoingContent::SwitchboardTask { task_id: was, .. },
+                OutgoingContent::SwitchboardTask { task_id: is, .. },
+            ) => was == is,
             (was, is) => was.kind() == is.kind(),
         };
         if !same {
-            return Err(invalid("an edit cannot change what kind of draft this is"));
+            return Err(invalid(
+                "an edit cannot change what kind of draft this is, or the task it is for",
+            ));
         }
         let pressed = transaction.execute(
             "UPDATE outgoing_drafts

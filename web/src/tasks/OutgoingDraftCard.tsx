@@ -116,6 +116,7 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
         <p>
           {draft.worker_name ?? "A worker"} wrote this. Nothing goes out until you press.
           {draft.thread ? ` It answers ${draft.thread.sender_address}, about “${draft.thread.task_title}”.` : ""}
+          {draft.for_task ? ` It is for “${draft.for_task}”, and the answer comes back there.` : ""}
         </p>
         {content.kind === "email" ? (
           <>

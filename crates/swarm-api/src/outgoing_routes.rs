@@ -16,6 +16,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
+use swarm_domain::TaskId;
 use swarm_persistence::{OutgoingContent, OutgoingDraft, OutgoingOutcome, TaskStoreError};
 use uuid::Uuid;
 
@@ -219,11 +220,20 @@ async fn carry(
                 })
                 .await,
         ),
-        OutgoingContent::SwitchboardTask { to, body } => {
-            to_the_switchboard(state, &draft.id, "send_task", to, body).await
+        OutgoingContent::SwitchboardTask { to, body, task_id } => {
+            let answer =
+                to_the_switchboard(state, &draft.id, "send_task", *task_id, to, body).await;
+            if let (Some(task_id), "sent", Some(link)) = (task_id, answer.state, &answer.link)
+                && let Ok(store) = task_store(state)
+                && let Err(error) = store.record_sent_switchboard_task(*task_id, link, to)
+            {
+                // It is sent all the same. Its answer comes as a new draft.
+                tracing::warn!(%error, "a sent switchboard task could not be tied to its task here");
+            }
+            answer
         }
         OutgoingContent::SwitchboardMessage { to, body } => {
-            to_the_switchboard(state, &draft.id, "send_message", to, body).await
+            to_the_switchboard(state, &draft.id, "send_message", None, to, body).await
         }
     }
 }
@@ -234,11 +244,12 @@ async fn to_the_switchboard(
     state: &AppState,
     draft_id: &str,
     tool: &str,
+    for_task: Option<TaskId>,
     to: &str,
     body: &str,
 ) -> PressAnswer {
     let held =
-        task_store(state).map(|store| held_back_from_the_switchboard(state, store, None, body));
+        task_store(state).map(|store| held_back_from_the_switchboard(state, store, for_task, body));
     match held {
         Ok(Ok(None)) => {}
         Ok(Ok(Some(held))) => return refused(format!("The words hold {held}")),

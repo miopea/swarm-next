@@ -88,10 +88,11 @@ test("a rewritten draft replaces the operator's view, and an edit survives a ref
 
 test("a task for a switchboard agent goes to whom it says, in the edited words", () => {
   const onPress = vi.fn();
-  const content = { kind: "switchboard_task" as const, to: "openai", body: "Draw the map." };
-  const task: OutgoingDraft = { ...email, id: "draft-5", worker_name: "Queen", content };
+  const content = { kind: "switchboard_task" as const, to: "openai", body: "Draw the map.", task_id: "task-1" };
+  const task: OutgoingDraft = { ...email, id: "draft-5", worker_name: "Queen", for_task: "Map the garden", content };
   const { rerender } = render(<OutgoingDraftCards drafts={[task]} onPress={onPress} onDrop={vi.fn()} />);
   expect(screen.getByRole("heading", { name: "Ask openai to do this" })).toBeInTheDocument();
+  expect(screen.getByText(/It is for “Map the garden”/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Don’t send" })).toBeEnabled();
   fireEvent.change(screen.getByRole("textbox", { name: "What to do" }), { target: { value: "Draw it in blue." } });
   fireEvent.click(screen.getByRole("button", { name: "Send task" }));
