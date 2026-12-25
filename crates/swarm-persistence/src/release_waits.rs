@@ -3077,7 +3077,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn swarm_writes_only_to_a_worker() {
+    fn swarm_reminds_only_a_worker() {
         let hive = hive();
         let task = hive.store.create_task("Anything", WORKSPACE).unwrap();
         for (from, to) in [
@@ -3091,12 +3091,6 @@ pub(crate) mod tests {
                 Err(TaskStoreError::InvalidTaskMessage { .. })
             ));
         }
-        let refused = hive.store.connection().unwrap().execute(
-            "INSERT INTO task_messages (id, task_id, sender, recipient, body)
-             VALUES ('m', ?1, 'swarm', 'queen', 'hello')",
-            [task.id.to_string()],
-        );
-        assert!(refused.is_err(), "the schema refuses it too");
     }
     /// ADR 0246: a workspace's longest Awaiting release stay is Queen's once
     /// it has waited a day, whatever git says of its merge, in her wake and in

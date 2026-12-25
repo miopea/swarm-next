@@ -16,6 +16,8 @@
   one card for the release line, whose Release it is their go.
 - Amended by: ADR 0278. A row makes its task Queen's, and the operator's answer
   to a card that names the task ends it.
+- Amended by: ADR 0340. Swarm also writes to Queen, of a message in a
+  switchboard thread.
 - Amended by: ADR 0280. Work whose release waits for a task Queen named raises
   no row and no reminder, and its wait starts again when that task is done.
 - Amends:

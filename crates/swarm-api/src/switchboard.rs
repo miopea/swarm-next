@@ -644,6 +644,21 @@ fn write_stored(path: &Path, stored: Option<&Stored>) -> std::io::Result<()> {
     std::fs::rename(temporary, path)
 }
 
+/// Cuts words from or for a thread to what one note on a task holds.
+pub(super) fn as_note(mut words: String) -> String {
+    const CUT: &str = "\n[Cut here: the whole text is in the thread.]";
+    let limit = swarm_persistence::MAX_TASK_ACTIVITY_NOTE_BYTES;
+    if words.len() > limit {
+        let mut end = limit - CUT.len();
+        while !words.is_char_boundary(end) {
+            end -= 1;
+        }
+        words.truncate(end);
+        words.push_str(CUT);
+    }
+    words
+}
+
 /// What Queen or the Scout does on a switchboard task.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -732,17 +747,7 @@ impl SwitchboardTaskInput {
             line.push_str("\n- ");
             line.push_str(evidence);
         }
-        let limit = swarm_persistence::MAX_TASK_ACTIVITY_NOTE_BYTES;
-        if line.len() > limit {
-            const CUT: &str = "\n[Cut here: the whole text is in the thread.]";
-            let mut end = limit - CUT.len();
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line.truncate(end);
-            line.push_str(CUT);
-        }
-        line
+        as_note(line)
     }
 }
 
