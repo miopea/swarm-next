@@ -3421,6 +3421,10 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
 .jira-auth-action { width: fit-content; min-width: 12rem; }
 .email-settings { grid-column: 1 / -1; }
 .email-callback-field input { color: var(--text); font-family: var(--font-mono); font-size: .75rem; }
+.switchboard-steps { display: grid; gap: 14px; max-width: 78ch; }
+.switchboard-steps > p { margin: 0; color: var(--muted); font-size: .82rem; line-height: 1.55; }
+.switchboard-steps code { overflow-wrap: anywhere; }
+.switchboard-steps textarea, .switchboard-steps input { width: 100%; color: var(--text); font-family: var(--font-mono); font-size: .75rem; }
 .email-account-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .email-account { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel-raised); }
 .email-account > span { display: grid; gap: 1px; min-width: 0; }

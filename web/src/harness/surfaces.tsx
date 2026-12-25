@@ -62,6 +62,8 @@ import OutgoingDraftCards from "../tasks/OutgoingDraftCard";
 import JiraReplyAttentionCard from "../tasks/JiraReplyAttentionCard";
 import GithubReviewAttentionCard from "../tasks/GithubReviewAttentionCard";
 import ConnectionsSettings from "../settings/ConnectionsSettings";
+import SwitchboardSettings from "../settings/SwitchboardSettings";
+import type { SwitchboardConnection } from "../api/switchboard";
 import MachinePressureBadge from "../runtime/MachinePressureBadge";
 import StaleBundleNotice from "../StaleBundleNotice";
 import WorkerContextBar from "../workers/WorkerContextBar";
@@ -203,6 +205,19 @@ const MACHINE_STATES: { name: string; state: MachineResourceState }[] = [
  * the one most worth looking at — an empty list is the reassuring answer and
  * would be a lie — and no real API response can produce it.
  */
+const switchboardStates: [string, () => Promise<SwitchboardConnection>][] = [
+  ["No key yet.", async () => ({ state: "no_key", address: "https://switchboard.example/mcp", client_id: null, public_key: null, thumbprint: null })],
+  ["The key is made; the client id comes back from the agent's card.", async () => ({
+    state: "waiting_for_client_id",
+    address: "https://switchboard.example/mcp",
+    client_id: null,
+    public_key: '{"crv":"P-256","kty":"EC","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}',
+    thumbprint: "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U",
+  })],
+  ["Connected.", async () => ({ state: "connected", address: "https://switchboard.example/mcp", client_id: "sbb_example", public_key: "{}", thumbprint: "x" })],
+  ["The read failed.", async () => { throw new Error("offline"); }],
+];
+
 const connectedTools: Connection[] = [
   {
     id: "01a04a00-0000-7000-8000-000000000001",
@@ -783,6 +798,21 @@ export const SURFACES: Surface[] = [
           </p>
           <ConnectionsSettings operatorToken="harness" load={async () => { throw new Error("offline"); }} />
         </div>
+      </div>
+    ),
+  },
+  {
+    id: "switchboard-connection",
+    title: "Agent switchboard connection",
+    why: "each step of connecting, with a key and a thumbprint at their real lengths",
+    render: () => (
+      <div className="harness-machine-states">
+        {switchboardStates.map(([caption, load]) => (
+          <div key={caption} className="harness-machine-state">
+            <p className="harness-machine-caption">{caption}</p>
+            <SwitchboardSettings operatorToken="harness" load={load} />
+          </div>
+        ))}
       </div>
     ),
   },
