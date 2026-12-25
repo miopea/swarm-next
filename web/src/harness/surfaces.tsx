@@ -206,15 +206,18 @@ const MACHINE_STATES: { name: string; state: MachineResourceState }[] = [
  * would be a lie — and no real API response can produce it.
  */
 const switchboardStates: [string, () => Promise<SwitchboardConnection>][] = [
-  ["No key yet.", async () => ({ state: "no_key", address: "https://switchboard.example/mcp", client_id: null, public_key: null, thumbprint: null })],
+  ["No key yet.", async () => ({ state: "no_key", address: "https://switchboard.example/mcp", client_id: null, public_key: null, thumbprint: null, looked_at: null, problem: null })],
   ["The key is made; the client id comes back from the agent's card.", async () => ({
     state: "waiting_for_client_id",
     address: "https://switchboard.example/mcp",
     client_id: null,
     public_key: '{"crv":"P-256","kty":"EC","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}',
     thumbprint: "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U",
+    looked_at: null,
+    problem: null,
   })],
-  ["Connected.", async () => ({ state: "connected", address: "https://switchboard.example/mcp", client_id: "sbb_example", public_key: "{}", thumbprint: "x" })],
+  ["Connected.", async () => ({ state: "connected", address: "https://switchboard.example/mcp", client_id: "sbb_example", public_key: "{}", thumbprint: "x", looked_at: 1798216000, problem: null })],
+  ["Connected, and the last look for tasks failed.", async () => ({ state: "connected", address: "https://switchboard.example/mcp", client_id: "sbb_example", public_key: "{}", thumbprint: "x", looked_at: 1798216000, problem: "The switchboard no longer accepts this Hive. The operator can check the agent's card there, and connect again in Settings, Integrations, Agent switchboard." })],
   ["The read failed.", async () => { throw new Error("offline"); }],
 ];
 

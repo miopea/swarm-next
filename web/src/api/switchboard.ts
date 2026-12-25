@@ -8,6 +8,10 @@ export type SwitchboardConnection = {
   /** The public half only. The private key never leaves the Hive. */
   public_key: string | null;
   thumbprint: string | null;
+  /** Unix seconds when this Hive last looked for tasks there. */
+  looked_at: number | null;
+  /** Why that look failed, if it did. */
+  problem: string | null;
 };
 
 const PATH = "/api/v1/integrations/switchboard";

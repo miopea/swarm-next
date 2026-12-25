@@ -50,7 +50,13 @@ const MAX_KEY_DRAWS: usize = 8;
 /// call needs no handshake before it.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The tools this Hive uses there, and so what its connection must allow.
-const TOOLS_USED: [&str; 3] = ["read_thread", "send_message", "update_task"];
+const TOOLS_USED: [&str; 5] = [
+    "check_in",
+    "read_thread",
+    "mark_read",
+    "send_message",
+    "update_task",
+];
 
 /// What is kept on this host, in one private file.
 #[derive(Clone, Deserialize, Serialize)]
@@ -73,6 +79,13 @@ struct Token {
     good_until: i64,
 }
 
+/// The last look for tasks (ADR 0339), since this Hive started.
+#[derive(Clone, Default)]
+struct Look {
+    at: Option<i64>,
+    problem: Option<String>,
+}
+
 /// Why a call to the switchboard did not succeed.
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum SwitchboardError {
@@ -88,6 +101,7 @@ pub(super) struct Switchboard {
     path: Option<Arc<PathBuf>>,
     stored: Arc<RwLock<Option<Stored>>>,
     token: Arc<RwLock<Option<Token>>>,
+    look: Arc<RwLock<Look>>,
     http: reqwest::Client,
 }
 
@@ -97,6 +111,7 @@ impl Default for Switchboard {
             path: None,
             stored: Arc::default(),
             token: Arc::default(),
+            look: Arc::default(),
             http: reqwest::Client::new(),
         }
     }
@@ -122,6 +137,7 @@ impl Switchboard {
             path: Some(Arc::new(path)),
             stored: Arc::new(RwLock::new(stored)),
             token: Arc::default(),
+            look: Arc::default(),
             // A redirect would carry this Hive's token to wherever it points.
             http: reqwest::Client::builder()
                 .timeout(CALL_TIMEOUT)
@@ -148,6 +164,28 @@ impl Switchboard {
             .filter_map(|part| Uuid::parse_str(part).ok());
         let task = named.next()?;
         named.all(|other| other == task).then_some(task)
+    }
+
+    /// The link a task there is filed with, which `task_named_by` reads back.
+    pub(super) fn link_to(&self, task: Uuid) -> Option<String> {
+        let address = Url::parse(&self.stored()?.connection?.address).ok()?;
+        Some(address.join(&format!("/tasks/{task}")).ok()?.into())
+    }
+
+    pub(super) fn is_connected(&self) -> bool {
+        self.stored().is_some_and(|s| s.connection.is_some())
+    }
+
+    /// Keeps how the last look for tasks went, for Settings. Returns a problem
+    /// only when the look before it had none, so a log says it once.
+    pub(super) fn looked(&self, at: i64, problem: Option<String>) -> Option<String> {
+        let mut look = self.look.write().unwrap_or_else(PoisonError::into_inner);
+        let new = look.problem.is_none().then(|| problem.clone()).flatten();
+        *look = Look {
+            at: Some(at),
+            problem,
+        };
+        new
     }
 
     fn stored(&self) -> Option<Stored> {
@@ -368,10 +406,17 @@ impl Switchboard {
                 client_id: None,
                 public_key: None,
                 thumbprint: None,
+                looked_at: None,
+                problem: None,
             });
         };
         let (public_key, thumbprint) = public_jwk(&signing_key(&stored)?);
         let connection = stored.connection;
+        let look = self
+            .look
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         Ok(SwitchboardStatus {
             state: if connection.is_some() {
                 "connected"
@@ -384,6 +429,8 @@ impl Switchboard {
             client_id: connection.map(|c| c.client_id),
             public_key: Some(public_key),
             thumbprint: Some(thumbprint),
+            looked_at: look.at,
+            problem: look.problem,
         })
     }
 
@@ -418,6 +465,7 @@ impl Switchboard {
             path: None,
             stored: Arc::new(RwLock::new(Some(stored.clone()))),
             token: Arc::default(),
+            look: Arc::default(),
             http: self.http.clone(),
         };
         let listed =
@@ -442,6 +490,7 @@ impl Switchboard {
         self.keep(Some(&stored))?;
         *self.stored.write().unwrap_or_else(PoisonError::into_inner) = Some(stored);
         self.set_token(None);
+        *self.look.write().unwrap_or_else(PoisonError::into_inner) = Look::default();
         Ok(())
     }
 
@@ -451,6 +500,7 @@ impl Switchboard {
         self.keep(None)?;
         *stored = None;
         self.set_token(None);
+        *self.look.write().unwrap_or_else(PoisonError::into_inner) = Look::default();
         Ok(())
     }
 
@@ -705,6 +755,10 @@ struct SwitchboardStatus {
     client_id: Option<String>,
     public_key: Option<String>,
     thumbprint: Option<String>,
+    /// When this Hive last looked for tasks there, and what went wrong if
+    /// anything did.
+    looked_at: Option<i64>,
+    problem: Option<String>,
 }
 
 #[derive(Deserialize)]

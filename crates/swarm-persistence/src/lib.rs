@@ -378,7 +378,7 @@ pub use workers::{
     ActiveWorkerSession, ConnectionProfile, GeometryContention, ScoutRoutingFacts,
     WorkerProfileEdit,
 };
-pub(crate) const MAX_TASK_TITLE_BYTES: usize = 240;
+pub const MAX_TASK_TITLE_BYTES: usize = 240;
 /// Matches the ceiling the Outlook fetcher accepts for a message body, because
 /// an imported email becomes a description verbatim. Anything smaller fetches
 /// the mail successfully and then fails to import it, which no operator sees.

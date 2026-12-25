@@ -50,7 +50,7 @@ the operator's press.
 - Queen and Scout see the tool once they reconnect (tool surface 91).
 - No schema change. The connection is one private file, as Jira's is.
 - Closing a task here posts nothing in the thread. Queen answers first.
-- Bringing switchboard tasks in over this same connection is separate work.
+- Switchboard tasks arrive over this same connection (ADR 0339).
 - Shown on 2026-12-25 against the switchboard's own server run locally: sign-in,
   read, claim, message, question and done, and its audit naming `swarm` for each.
   Not shown: the live switchboard, which did not yet offer this sign-in.
