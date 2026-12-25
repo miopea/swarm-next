@@ -50,7 +50,8 @@ const MAX_KEY_DRAWS: usize = 8;
 /// call needs no handshake before it.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The tools this Hive uses there, and so what its connection must allow.
-const TOOLS_USED: [&str; 6] = [
+const TOOLS_USED: [&str; 7] = [
+    "send_task",
     "check_in",
     "list_agents",
     "read_thread",
@@ -717,6 +718,8 @@ pub(super) enum SwitchboardAction {
     Done,
     Decline,
     Acknowledge,
+    /// Accepts the result of a task this Hive sent (ADR 0342).
+    Accept,
 }
 
 #[derive(Debug, Deserialize)]
@@ -801,6 +804,7 @@ impl SwitchboardTaskInput {
             SwitchboardAction::Done => "done",
             SwitchboardAction::Decline => "decline",
             SwitchboardAction::Acknowledge => "acknowledge",
+            SwitchboardAction::Accept => "accept",
         }
     }
 

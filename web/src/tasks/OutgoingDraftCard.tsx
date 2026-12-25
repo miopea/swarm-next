@@ -17,23 +17,48 @@ function heading(draft: OutgoingDraft): string {
     case "email_reply": return `Reply to ${thread?.sender_name || thread?.sender_address || "an email"}`;
     case "jira_comment": return `Comment on ${content.issue_key}`;
     case "jira_issue": return `Create a ticket in ${content.project_key}`;
+    case "switchboard_task": return `Ask ${content.to} to do this`;
+    case "switchboard_message": return `Write to ${content.to}`;
   }
 }
 
+const isSwitchboard = (content: OutgoingContent) => content.kind === "switchboard_task" || content.kind === "switchboard_message";
+
 function sendLabel(content: OutgoingContent): string {
-  if (isEmail(content)) return "Send";
-  return content.kind === "jira_issue" ? "Create ticket" : "Post comment";
+  switch (content.kind) {
+    case "jira_comment": return "Post comment";
+    case "jira_issue": return "Create ticket";
+    case "switchboard_task": return "Send task";
+    case "switchboard_message": return "Send message";
+    default: return "Send";
+  }
+}
+
+function origin(content: OutgoingContent): string {
+  if (isSwitchboard(content)) return "For the agent switchboard";
+  return isEmail(content) ? "Email you asked for" : "Jira post you asked for";
+}
+
+function bodyLabel(content: OutgoingContent): string {
+  switch (content.kind) {
+    case "jira_issue": return "Description";
+    case "jira_comment": return "Comment";
+    case "switchboard_task": return "What to do";
+    default: return "Message";
+  }
 }
 
 /** One address per comma, semicolon, space or line, as people paste them. */
 const addressList = (value: string) => value.split(/[\s,;]+/).filter(Boolean);
 
 /**
- * An email or a Jira post the operator asked a worker for (ADR 0336).
+ * An email or a Jira post the operator asked a worker for (ADR 0336), or a
+ * task or message Queen would send a switchboard agent (ADR 0342).
  *
  * THE PRESS IS THE ONLY THING THAT SENDS. The card shows everyone it goes to
  * and every word, all of it editable, because the operator may have asked for
- * it in a terminal hours ago. It goes out under their name.
+ * it in a terminal hours ago. Email and Jira go out under their name, and the
+ * switchboard's as this Hive's agent.
  */
 export default function OutgoingDraftCards({ drafts, mailboxes = [], results = [], busy = false, onPress, onDrop, onReconnect, onDismissResult }: {
   drafts: OutgoingDraft[];
@@ -86,7 +111,7 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
     <section className="queen-attention-card outgoing-card" aria-labelledby={headingId}>
       <span className="queen-attention-bee" aria-hidden="true"><BeeMascot expression="focused" /></span>
       <div>
-        <p className="eyebrow">{email ? "Email you asked for" : "Jira post you asked for"}</p>
+        <p className="eyebrow">{origin(content)}</p>
         <h3 id={headingId}>{heading(draft)}</h3>
         <p>
           {draft.worker_name ?? "A worker"} wrote this. Nothing goes out until you press.
@@ -107,6 +132,7 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
             {field("Subject", content.subject, (subject) => setContent({ ...content, subject }))}
           </>
         ) : null}
+        {content.kind === "switchboard_task" || content.kind === "switchboard_message" ? field("To", content.to, (name) => setContent({ ...content, to: name })) : null}
         {content.kind === "jira_comment" ? field("Ticket", content.issue_key, (issue_key) => setContent({ ...content, issue_key })) : null}
         {content.kind === "jira_issue" ? (
           <>
@@ -131,7 +157,7 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
           </>
         ) : null}
         <label className="outgoing-field">
-          <span className="field-caption">{content.kind === "jira_issue" ? "Description" : content.kind === "jira_comment" ? "Comment" : "Message"}</span>
+          <span className="field-caption">{bodyLabel(content)}</span>
           <textarea rows={7} value={content.body} disabled={locked} onChange={(event) => setContent({ ...content, body: event.target.value })} />
         </label>
         <DraftStatus draft={draft} busy={busy} onReconnect={onReconnect} />
@@ -146,7 +172,7 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
           </button>
         ) : null}
         <button className="secondary-button" type="button" disabled={locked || !onDrop} onClick={() => onDrop?.(draft.id)}>
-          {email ? "Don’t send" : "Don’t post"}
+          {email || isSwitchboard(content) ? "Don’t send" : "Don’t post"}
         </button>
       </div>
     </section>
@@ -159,6 +185,7 @@ function missingPart(content: OutgoingContent, account: OutgoingMailbox | undefi
     if (content.to.length === 0) return "Add an address first";
     if (!content.subject.trim()) return "Add a subject first";
   }
+  if ((content.kind === "switchboard_task" || content.kind === "switchboard_message") && !content.to.trim()) return "Say who it goes to first";
   if (content.kind === "jira_comment" && !content.issue_key.trim()) return "Name the ticket first";
   if (content.kind === "jira_issue" && !(content.project_key.trim() && content.issue_type.trim() && content.summary.trim())) {
     return "Fill in the project, type and title first";
@@ -169,6 +196,9 @@ function missingPart(content: OutgoingContent, account: OutgoingMailbox | undefi
 function DraftStatus({ draft, busy, onReconnect }: { draft: OutgoingDraft; busy: boolean; onReconnect?: () => void }) {
   if (draft.state === "sending") return <p className="muted" role="status">Sending…</p>;
   if (draft.state === "uncertain") {
+    if (isSwitchboard(draft.content)) {
+      return <p className="unanswered-email-failure" role="alert">{draft.error}. Pressing again with the same words cannot send it twice.</p>;
+    }
     const where = isEmail(draft.content) ? "your Sent Items" : "Jira";
     return <p className="unanswered-email-failure" role="alert">{draft.error}. Check {where} before you press again, or it may go out twice.</p>;
   }
@@ -191,17 +221,19 @@ function ResultCard({ result, onDismiss }: { result: OutgoingResult; onDismiss?:
     : content.kind === "email" ? `Email sent to ${content.to.join(", ")}`
     : content.kind === "email_reply" ? "Reply sent"
     : content.kind === "jira_issue" ? `Created ${result.key ?? "the ticket"}`
-    : `Comment posted on ${result.key ?? content.issue_key}`;
+    : content.kind === "jira_comment" ? `Comment posted on ${result.key ?? content.issue_key}`
+    : `${content.kind === "switchboard_task" ? "Task" : "Message"} sent to ${content.to}`;
+  const place = isSwitchboard(content) ? "the switchboard" : isEmail(content) ? "Outlook" : "Jira";
   return (
     <section className="queen-attention-card outgoing-card" aria-labelledby={headingId}>
       <span className="queen-attention-bee" aria-hidden="true"><BeeMascot expression="focused" /></span>
       <div role="status">
-        <p className="eyebrow">{isEmail(content) ? "Email" : "Jira"}</p>
+        <p className="eyebrow">{isSwitchboard(content) ? "Agent switchboard" : isEmail(content) ? "Email" : "Jira"}</p>
         <h3 id={headingId}>{said}</h3>
         {result.state === "saved" ? <p>Swarm did not send it. Finish it in Outlook.</p> : null}
       </div>
       <div className="queen-attention-actions">
-        {result.link ? <a className="text-button" href={result.link} target="_blank" rel="noreferrer">{isEmail(content) ? "Open in Outlook" : "Open in Jira"}</a> : null}
+        {result.link ? <a className="text-button" href={result.link} target="_blank" rel="noreferrer">{isSwitchboard(content) ? "Open on" : "Open in"} {place}</a> : null}
         <button className="text-button" type="button" onClick={() => onDismiss?.(result.id)}>Dismiss</button>
       </div>
     </section>

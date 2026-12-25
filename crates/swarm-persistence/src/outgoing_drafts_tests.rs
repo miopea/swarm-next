@@ -392,3 +392,40 @@ fn a_finished_draft_is_forgotten_after_thirty_days() {
         .unwrap();
     assert_eq!(kept(), 2);
 }
+
+/// ADR 0342. A draft for the switchboard goes to one name, however it is
+/// written, and a task cannot be pressed as a message.
+#[test]
+fn a_switchboard_draft_goes_to_one_name() {
+    let (store, worker) = hive();
+    let task = |to: &str| OutgoingContent::SwitchboardTask {
+        to: to.into(),
+        body: "Draw the map.".into(),
+    };
+    for wrong in ["", "openai, petal", "open ai", "agent:"] {
+        assert!(
+            matches!(
+                store.draft_outgoing(worker, task(wrong), None, 1_000),
+                Err(TaskStoreError::InvalidOutgoingDraft(_))
+            ),
+            "{wrong:?}"
+        );
+    }
+    let id = store
+        .draft_outgoing(worker, task("agent:openai"), None, 1_000)
+        .unwrap();
+    assert_eq!(
+        store.outgoing_drafts_awaiting().unwrap()[0].content,
+        task("openai")
+    );
+    assert_eq!(needs_you_kinds(&store).len(), 1);
+    let message = OutgoingContent::SwitchboardMessage {
+        to: "openai".into(),
+        body: "Draw the map.".into(),
+    };
+    assert!(matches!(
+        store.press_outgoing_draft(&id, 1, message),
+        Err(TaskStoreError::InvalidOutgoingDraft(_))
+    ));
+    store.press_outgoing_draft(&id, 1, task("petal")).unwrap();
+}
