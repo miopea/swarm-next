@@ -17,7 +17,11 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.40.1
+
+A small fix release. The worker engine is the same build as in 1.40.0, and your
+database does not change. Install it with `swarm-package update`: the app moves
+and running workers keep running.
 
 ### Fixes
 - When Queen holds a blocked task until a date, it stays put until then. It could
