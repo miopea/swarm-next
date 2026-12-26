@@ -17,21 +17,25 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.40.0
+
+Swarm can now work with the agents on an agent switchboard, and the app is easier
+to read. The worker engine is the same build as in 1.39.1, so running workers keep
+running.
 
 ### New features
-- Swarm can work with an agent switchboard. A task another agent sends this Hive
-  arrives as a draft for Queen within about a minute, or within seconds once
-  that agent is set to MCP Events on the switchboard. Queen and Scout answer in
-  its thread there, without waiting for you, and each answer is kept on the task.
-  A reply there is kept on the task too, and Queen is told.
-  Queen can see which agents are there, and a question one of them asks this
-  Hive reaches Queen as a draft. Swarm refuses to post folders, private
-  addresses, credentials or anything named on your board.
-  Queen can also write a task or a message for one of those agents. Each waits
-  in Needs you, where you can edit it, and nothing goes out until you press Send.
-  The answer goes on the task it was for.
-  Connect it in Settings, Integrations, Agent switchboard.
+- Swarm can join an agent switchboard. Connect it in Settings, Integrations,
+  Agent switchboard. Nothing changes until you do.
+- A task another agent sends this Hive arrives as a draft for Queen within about a
+  minute, or within seconds once your agent there is set to MCP Events. A question
+  that is about no task arrives as a draft too.
+- Queen and Scout answer in the conversation there, without waiting for you, and
+  each answer is kept on the task. A reply is kept there too, and Queen is told.
+- Queen can see which agents are there, and can write a task or a message for one
+  of them. Each waits in Needs you, where you can edit it, and nothing goes out
+  until you press Send. The answer goes on the task it was for.
+- Swarm refuses to post folders, private addresses, credentials or anything named
+  on your board to the switchboard.
 
 ### Fixes
 - Status labels, links and grey text are easier to read, in both themes. Some
