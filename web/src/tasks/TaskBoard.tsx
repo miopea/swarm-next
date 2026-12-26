@@ -717,7 +717,7 @@ export default function TaskBoard({
                 className={`task-tab tab-${tab.id}`}
                 onClick={() => onViewChange?.({ tab: tab.id, open: null })}
               >
-                <span>{tab.label}</span>
+                <span>{tab.label}</span>{" "}
                 <span className="count-badge" aria-label={shown === all ? tasksCount(all) : `${shown} of ${tasksCount(all)}`}>{shown === all ? all : `${shown}/${all}`}</span>
               </button>
             );

@@ -303,10 +303,10 @@ export default function QueuesView({
       {queenWait && <p className="queue-meaning">{queenWait}</p>}
       {(groups.length > 0 || commandCards.length > 0) && <nav className="queue-owner-index" aria-label="Jump to queue owner">
         {groups.map(group => <a key={group.owner} href={`#${queueId}-${group.owner}`} data-owner={group.owner}>
-          <span>{OWNER_LABELS[group.owner]}</span><strong>{group.tasks.length}</strong>
+          <span>{OWNER_LABELS[group.owner]}</span>{" "}<strong>{group.tasks.length}</strong>
         </a>)}
         {commandCards.length > 0 && <a href={`#${queueId}-queen-cards`} data-owner="queen">
-          <span>Queen's cards</span><strong>{commandCards.length}</strong>
+          <span>Queen's cards</span>{" "}<strong>{commandCards.length}</strong>
         </a>}
       </nav>}
       {queenCards}
