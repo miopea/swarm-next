@@ -30,7 +30,7 @@
     "@types/react-dom": "^19.1.7",
     "@vitejs/plugin-react": "^5.0.2",
     "fake-indexeddb": "^6.2.5",
-    "jsdom": "^31.3.0",
+    "jsdom": "^26.1.0",
     "typescript": "^5.9.2",
     "vite": "^7.3.8",
     "vitest": "^4.1.12"

@@ -3,3 +3,9 @@ packages:
 
 allowBuilds:
   esbuild: true
+
+# jsdom 26 (web tests only) asks for parse5 7, which has a denial-of-service
+# alert patched only in 8.1.1. Newer jsdom takes parse5 8, but reports real
+# inline styles, which 26 web tests do not expect. Drop this with that upgrade.
+overrides:
+  "jsdom@26>parse5": ^8.1.1
