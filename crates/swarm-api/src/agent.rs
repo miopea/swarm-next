@@ -9261,7 +9261,7 @@ fn reassess_task_block_tool() -> Tool {
             "expected_activity_sequence":{"type":"integer","minimum":1},
             "reason":{"type":"string","minLength":1,"maxLength":1000},
             "evidence":{"type":"string","minLength":1,"maxLength":2000},
-            "not_before":{"type":["integer","null"],"description":"Verified future Unix timestamp in seconds, or null for no scheduled hold."}
+            "not_before":{"type":["integer","null"],"description":"Verified future Unix timestamp in seconds, or null for no scheduled hold. When it is later than the wait's own Recheck or date, it governs; cleared, that Recheck governs again."}
         },"required":["task_id","expected_activity_sequence","reason","evidence"],"additionalProperties":false}),
         false,
     )

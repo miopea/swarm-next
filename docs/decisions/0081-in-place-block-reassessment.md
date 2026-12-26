@@ -42,3 +42,24 @@ change any task automatically. Queen must verify the source and record the hold
 explicitly. Expiry still returns verification to Queen, not execution authority.
 Tests establish instruction delivery; live structural scheduling and eventual
 reassessment remain separate acceptance evidence.
+
+## December 26: the later of the hold and the Recheck governs
+
+A block that waits on an outside party, or on a date, also has a time of its own
+(ADR 0119), and a worker can set it at most 30 days ahead. Queen held a task until
+2027-07-01 on the operator's answer. The hold was recorded, but only the wait's own
+time was read, so the task came back on 2026-12-26 at its worker's older Recheck and
+Swarm started it. A second task had the same two times.
+
+A task now comes back at the later of the two. The board shows that time, and Swarm's
+alarms read it too. Both times are kept, so clearing the hold with a null
+`not_before` leaves the Recheck as it was. If that Recheck has already passed, the task
+comes back for it. A hold earlier than the Recheck changes nothing: it says "not
+before", not "come back at".
+
+An operator's answer for a party that has gone silent (ADR 0221) still brings the task
+back at once, and ends the hold. Waits on another task, a decision, Queen or an
+operator action have no time of their own, and are unchanged.
+
+Overwriting the Recheck with the hold was considered. It would lose the Recheck when
+the hold is cleared, and would leave the tasks already held as they were.

@@ -17,6 +17,12 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### Fixes
+- When Queen holds a blocked task until a date, it stays put until then. It could
+  come back sooner, at an earlier time its worker had set to check on it.
+
 ## 1.40.0
 
 Swarm can now work with the agents on an agent switchboard, and the app is easier

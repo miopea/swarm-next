@@ -254,6 +254,29 @@ macro_rules! wait_gates_clear {
 }
 pub(crate) use wait_gates_clear;
 
+/// When wait `$wait` on task `$task` comes back: its own Recheck or date, or the
+/// hold recorded on the task when that is later (ADR 0081). Null for a wait
+/// with no time.
+///
+/// ⚠️ TWO TIMES, AND ONLY THE WAIT'S WAS READ. Queen held a task until July
+/// 2027 on the operator's word, and it came back in December on the 30-day
+/// Recheck its worker had written before (2026-12-26). Both are kept, so
+/// clearing the hold leaves the Recheck as it was.
+macro_rules! wait_returns_at {
+    ($wait:literal, $task:literal) => {
+        concat!(
+            "MAX(",
+            $wait,
+            ".resume_at, IFNULL(",
+            $task,
+            ".blocked_until, ",
+            $wait,
+            ".resume_at))"
+        )
+    };
+}
+pub(crate) use wait_returns_at;
+
 /// The current wait on task `t` as JSON, for the task projection. Only while
 /// blocked, and only the row anchored to the current block entry. One
 /// definition, shared by the projection and by `resume_cleared_waits`, so what
@@ -262,7 +285,9 @@ macro_rules! current_wait_json {
     () => {
         concat!(
             "(SELECT json_object('kind', w.kind, 'needs', w.needs, 'party', w.party,
-                 'resume_at', w.resume_at, 'done_at', w.done_at,
+                 'resume_at', ",
+            crate::task_waits::wait_returns_at!("w", "t"),
+            ", 'done_at', w.done_at,
                  'cleared', json(CASE WHEN ",
             crate::task_waits::wait_cleared!(),
             " THEN 'true' ELSE 'false' END),
@@ -286,7 +311,9 @@ macro_rules! wait_cleared {
             crate::task_waits::wait_gates_clear!(),
             ") AND (w.kind IN ('task','decision')
                 OR (w.kind IN ('operator_action','queen') AND w.done_at IS NOT NULL)
-                OR (w.kind IN ('outside','date') AND w.resume_at <= unixepoch())))"
+                OR (w.kind IN ('outside','date') AND ",
+            crate::task_waits::wait_returns_at!("w", "t"),
+            " <= unixepoch())))"
         )
     };
 }
@@ -308,7 +335,9 @@ macro_rules! typed_wait_holds {
             $task,
             ".id AND entry.kind = 'state_changed')
                AND ((wait.kind = 'operator_action' AND wait.done_at IS NULL)
-                 OR (wait.kind IN ('outside','date') AND wait.resume_at > ",
+                 OR (wait.kind IN ('outside','date') AND ",
+            crate::task_waits::wait_returns_at!("wait", $task),
+            " > ",
             $now,
             "))))"
         )
@@ -733,6 +762,11 @@ fn clear_silent_recheck(
              WHERE task_id = ?1 AND block_sequence = ?2",
             params![task_id.to_string(), block, now],
         )?;
+        // The operator's answer is newer than any hold on the task.
+        transaction.execute(
+            "UPDATE tasks SET blocked_until = NULL WHERE id = ?1",
+            [task_id.to_string()],
+        )?;
     }
     Ok(())
 }
@@ -1010,9 +1044,13 @@ pub struct ResumedWaits {
 /// The block's own wait has cleared, apart from its gates: a wait on tasks or
 /// a decision clears with them, Done or Queen's answer clears the others, and
 /// a time clears when it comes. `?1` is now.
-const OWN_WAIT_CLEARED: &str = "(w.kind IN ('task','decision')
+const OWN_WAIT_CLEARED: &str = concat!(
+    "(w.kind IN ('task','decision')
      OR (w.kind IN ('operator_action','queen') AND w.done_at IS NOT NULL)
-     OR (w.kind IN ('outside','date') AND w.resume_at <= ?1))";
+     OR (w.kind IN ('outside','date') AND ",
+    wait_returns_at!("w", "t"),
+    " <= ?1))"
+);
 
 /// The note the worker wrote when the task entered its current block.
 const BLOCK_NOTE: &str =
@@ -3994,6 +4032,92 @@ mod tests {
         assert_eq!(wait.party.as_deref(), Some("App Review"));
         assert_eq!(wait.resume_at, Some(recheck));
         assert_eq!(moved.blocked_until, None, "the old date is gone");
+    }
+
+    /// Holds a blocked task until `until`, or clears its hold, as Queen does.
+    fn hold(store: &TaskStore, task: TaskId, until: Option<i64>) -> swarm_domain::Task {
+        store
+            .reassess_task_block(
+                &swarm_domain::TaskBlockReassessment {
+                    task_id: task,
+                    expected_activity_sequence: store.list_task_activity(task, 1).unwrap().events
+                        [0]
+                    .sequence,
+                    reason: "The operator's date".into(),
+                    evidence: "Their answer, read at its source".into(),
+                    not_before: until,
+                },
+                &TaskActivityActor::operator(),
+                now(store),
+            )
+            .unwrap()
+    }
+
+    /// Queen held a task until July on the operator's word, and it came back
+    /// in December on its worker's earlier Recheck (2026-12-26). The later of
+    /// the two decides, in what the board says and in what brings it back.
+    #[test]
+    fn a_hold_later_than_the_recheck_keeps_the_task_until_the_hold() {
+        let (store, task) = active_task("Switch the sweep on before the season");
+        block_on_app_review(&store, task, "the build approved");
+        let recheck = store.get_task(task).unwrap().wait.unwrap().resume_at;
+        let recheck = recheck.expect("an outside wait has a Recheck");
+        let until = recheck + 180 * 86_400;
+
+        let held = hold(&store, task, Some(until)).wait.unwrap();
+        assert_eq!((held.resume_at, held.cleared), (Some(until), false));
+        assert_eq!(held.party.as_deref(), Some("App Review"));
+        for early in [recheck, until - 1] {
+            assert!(
+                store
+                    .resume_cleared_waits(early)
+                    .unwrap()
+                    .resumed
+                    .is_empty(),
+                "it comes back before its hold"
+            );
+        }
+        assert_eq!(store.resume_cleared_waits(until).unwrap().resumed, [task]);
+    }
+
+    /// A hold earlier than the Recheck brings nothing back sooner, and
+    /// clearing a hold gives the Recheck back.
+    #[test]
+    fn an_earlier_or_cleared_hold_leaves_the_recheck_as_it_was() {
+        let (store, task) = active_task("Switch the sweep on before the season");
+        block_on_app_review(&store, task, "the build approved");
+        let recheck = store.get_task(task).unwrap().wait.unwrap().resume_at;
+
+        let earlier = hold(&store, task, Some(now(&store) + 60));
+        assert_eq!(earlier.wait.unwrap().resume_at, recheck);
+        hold(&store, task, recheck.map(|at| at + 86_400));
+        let cleared = hold(&store, task, None);
+        assert_eq!(cleared.state, TaskState::Blocked);
+        assert_eq!(cleared.wait.unwrap().resume_at, recheck);
+        assert_eq!(
+            store
+                .resume_cleared_waits(recheck.unwrap())
+                .unwrap()
+                .resumed,
+            [task]
+        );
+    }
+
+    /// The operator's answer for a silent party brings the task back now,
+    /// whatever hold it had.
+    #[test]
+    fn an_answer_for_a_silent_party_ends_a_hold() {
+        let (store, task) = active_task("Ship the store build");
+        block_on_app_review(&store, task, "the build approved");
+        for _ in 0..3 {
+            recheck_finds_nothing(&store, task);
+            block_on_app_review(&store, task, "the build approved");
+        }
+        hold(&store, task, Some(now(&store) + 90 * 86_400));
+        store
+            .answer_operator_wait(task, "They approved it this morning.", now(&store))
+            .unwrap();
+        assert_eq!(store.get_task(task).unwrap().state, TaskState::Active);
     }
 
     /// Only a Blocked task has a wait to change, and the change has to name
