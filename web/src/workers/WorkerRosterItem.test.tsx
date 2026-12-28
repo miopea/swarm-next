@@ -65,6 +65,15 @@ test("a worker with shells running reads as buzzing, with the count under its na
   expect(screen.queryByText("Resting")).not.toBeInTheDocument();
 });
 
+// The operator, 2026-12-28: "Real truth is taking up three lines ... when there
+// is room to put things on a singe line." The stylesheet wraps the group.
+test("the title, both counts and what still runs sit in one wrapping group", () => {
+  render(<WorkerRosterItem worker={{ ...queen, attention_state: "resting", background_work: true, background_shells: 1 }} selected detail="Nothing waiting" workSummary="1 active · 3 waiting" sharedWork={{ ready: 0, waiting: 5, waitingDetail: "5 on a date", repository: "shop" }} busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} />);
+
+  const group = screen.getByText("Nothing waiting").parentElement;
+  expect([...group!.children].map((part) => part.textContent)).toEqual(["Nothing waiting", "1 active · 3 waiting", "Shared: 5 waiting", "1 shell running"]);
+});
+
 test("shows a durable operator decision as awaiting you", () => {
   render(<WorkerRosterItem worker={{ ...queen, attention_state: "awaiting_operator" }} selected={false} detail="Decision requested" busy={false} onOpen={vi.fn()} onStart={vi.fn()} onStop={vi.fn()} />);
 

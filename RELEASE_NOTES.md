@@ -17,6 +17,12 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### Fixes
+- A worker's own counts, its shared counts and what it left running now sit on
+  one line in the worker list when there is room, instead of taking a line each
+
 ## 1.40.1
 
 A small fix release. The worker engine is the same build as in 1.40.0, and your

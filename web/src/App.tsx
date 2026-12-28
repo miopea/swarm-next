@@ -2907,8 +2907,10 @@ export function App() {
                             {detail.rest ? <span className={`mobile-worker-detail-rest${titleLine?.untracked ? " worker-untracked" : ""}`}>{detail.rest}</span> : null}
                           </small>
                         )}
-                        {work?.summary ? <span className="worker-work-summary" title={`${worker.name}: ${work.detail ?? work.summary}`}>Open work · {work.summary}</span> : null}
-                        <SharedWorkLine shared={sharedWorkByWorker.get(worker.id)} keptOut={Boolean(worker.no_shared_work)} />
+                        <span className="worker-counts">
+                          {work?.summary ? <span className="worker-work-summary" title={`${worker.name}: ${work.detail ?? work.summary}`}>Open work · {work.summary}</span> : null}
+                          <SharedWorkLine shared={sharedWorkByWorker.get(worker.id)} keptOut={Boolean(worker.no_shared_work)} />
+                        </span>
                       </span>
                       <span className={`presence ${detail.presence}`} aria-label={detail.state} />
                     </button>

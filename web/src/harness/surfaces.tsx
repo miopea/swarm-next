@@ -1406,7 +1406,7 @@ export const SURFACES: Surface[] = [
       <div className="harness-roster">
         {[
           ...demoWorkers,
-          { ...demoWorkers[2], id: "orchard-docs", name: "Orchard Docs", background_work: true, background_shells: 2 },
+          { ...demoWorkers[2], id: "orchard-docs", name: "Orchard Docs", background_work: true, background_shells: 1 },
           // Held by the operator, with a CI watch it left running.
           { ...demoWorkers[2], id: "orchard-ci", name: "Orchard CI", running: true, attention_state: "with_operator" as const, engagement_expires_at: 4_000_000_000, background_work: true, background_monitors: 1 },
           // ADR 0123: what Claude reports about its own turn.
@@ -1421,11 +1421,12 @@ export const SURFACES: Surface[] = [
             key={worker.id}
             worker={worker}
             selected={index === 0}
-            detail={worker.workspace.split("/").pop() ?? ""}
-            workSummary={index === 1 ? "1 active · 1 review · 28 waiting · 2 ready" : undefined}
+            // A long title fills its line; a short one shares it with the counts.
+            detail={worker.id === "orchard-docs" ? "Before the switch, one release: cookie notice, footer links and the new contact page" : worker.id === "orchard-ci" ? "Nothing waiting" : worker.workspace.split("/").pop() ?? ""}
+            workSummary={index === 1 ? "1 active · 1 review · 28 waiting · 2 ready" : worker.id === "orchard-docs" ? "1 active · 3 waiting" : undefined}
             workDetail={index === 1 ? "Open work: 1 active · 1 review · 28 waiting · 2 ready. 28 waiting: 9 on another task · 10 on a date · 9 on a person." : undefined}
             // Two workers of one repository, one at work and one asleep.
-            sharedWork={index === 1 || index === 3 || worker.no_shared_work ? { ready: 70, waiting: 7, waitingDetail: "5 on another task · 2 not yet routed", repository: "orchard-web" } : undefined}
+            sharedWork={index === 1 || index === 3 || worker.id === "orchard-docs" || worker.id === "orchard-ci" || worker.no_shared_work ? { ready: worker.id === "orchard-docs" ? 0 : 70, waiting: worker.id === "orchard-docs" ? 3 : 7, waitingDetail: worker.id === "orchard-docs" ? "3 on another task" : "5 on another task · 2 not yet routed", repository: "orchard-web" } : undefined}
             busy={false}
             onOpen={noop}
             onStart={noop}
