@@ -17,6 +17,13 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## Next release
+
+### Fixes
+- When work that came in by email finishes without a reply, Swarm writes one, so
+  the card in Needs you opens with a reply to read and send. If it cannot, the
+  card says why
+
 ## 1.40.2
 
 A small fix release. The worker engine is the same build as in 1.40.1, and your

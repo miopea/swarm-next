@@ -733,6 +733,24 @@ fn with_switchboard_tasks(
     services
 }
 
+/// A FINISHED EMAIL TASK REACHES THE OPERATOR WITH ITS REPLY WRITTEN (ADR
+/// 0344). Most passes find every reply already written by its worker.
+fn with_missing_email_replies(
+    mut services: BackgroundServices,
+    state: &AppState,
+) -> BackgroundServices {
+    let missing_replies = state.clone();
+    let writer = std::sync::Arc::new(swarm_api::EmailReplyWriter::default());
+    services.periodic(std::time::Duration::from_secs(30), false, move || {
+        let state = missing_replies.clone();
+        let writer = writer.clone();
+        async move {
+            state.write_missing_email_replies(&writer).await;
+        }
+    });
+    services
+}
+
 /// A PRODUCTION DEPLOYMENT RUNS THE OPERATOR'S HOOK for the task's folder
 /// (ADR 0317). Thirty seconds, so a tracker reads the work live within a
 /// minute of the worker recording it.
@@ -744,7 +762,7 @@ fn with_deployment_hooks(mut services: BackgroundServices, state: &AppState) -> 
             state.run_deployment_hooks().await;
         }
     });
-    services
+    with_missing_email_replies(services, state)
 }
 
 fn recover_interrupted_deliveries(state: &AppState) -> Result<(), Box<dyn std::error::Error>> {

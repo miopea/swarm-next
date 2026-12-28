@@ -386,7 +386,7 @@ fn held_deliveries(
 fn emails_awaiting_a_reply(
     transaction: &Transaction<'_>,
 ) -> Result<Vec<NeedsYouSubject>, TaskStoreError> {
-    let mut statement = transaction.prepare(
+    let mut statement = transaction.prepare(&format!(
         "SELECT t.id, MIN(link.received_at)
          FROM tasks t
          JOIN email_message_links link ON link.task_id = t.id
@@ -398,8 +398,10 @@ fn emails_awaiting_a_reply(
            AND NOT EXISTS (
                SELECT 1 FROM email_reply_outcomes outcome WHERE outcome.task_id = t.id
            )
+           AND NOT {}
          GROUP BY t.id",
-    )?;
+        crate::email::REPLY_BEING_WRITTEN,
+    ))?;
     let rows = statement.query_map([], |row| {
         let id: String = row.get(0)?;
         Ok(NeedsYouSubject {

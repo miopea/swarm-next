@@ -33,6 +33,7 @@ mod diagnostic_log;
 mod dogfood_evidence;
 mod email_attachments;
 mod email_reply_ai;
+mod email_reply_writer;
 mod federation_events;
 mod fleet_health;
 mod member_diagnostics;
@@ -41,6 +42,7 @@ mod takeover_relay;
 mod watch_producer;
 mod watch_relay;
 pub use diagnostic_log::{DiagnosticLog, diagnostic_layer};
+pub use email_reply_writer::EmailReplyWriter;
 pub use federation_events::{MemberEventBackoff, poll_member_events};
 pub use idle_engine_update::PACKAGE_LIFECYCLE_LOCK;
 mod check_gate_routes;
@@ -10440,9 +10442,12 @@ async fn email_tasks_awaiting_a_reply(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers)?;
-    let awaiting = task_store(&state)?
+    let mut awaiting = task_store(&state)?
         .completed_email_tasks_awaiting_a_reply()
         .map_err(|error| task_store_error(&error))?;
+    // The operator reads a reply and sends it. Until there is one, or nobody is
+    // still writing it, there is nothing for them to do (ADR 0344).
+    awaiting.retain(|item| !item.being_written);
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(awaiting)).into_response())
 }
 
@@ -10651,10 +10656,8 @@ async fn revise_email_reply_draft(
     else {
         // Nothing written yet, so the instruction asks for the first reply.
         // Refusing left work gated to analysis only with nobody to write one.
-        let history = store
-            .list_task_activity(task_id, swarm_persistence::MAX_TASK_ACTIVITY_PAGE)
+        let context = email_reply_writer::context_for(store, &task)
             .map_err(|error| task_store_error(&error))?;
-        let context = email_reply_ai::first_reply_context(&task.description, &history.events);
         let written = email_reply_ai::write_first_reply(&context, &request.instruction)
             .await
             .map_err(|error| email_reply_ai_failure(task_id, &error))?;

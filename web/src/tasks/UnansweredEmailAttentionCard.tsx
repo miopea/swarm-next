@@ -182,7 +182,7 @@ function UnansweredEmailCard({ item, busy, onOpenTask, onSendReply, onSaveReply,
             theirs. When no reply exists, say what happened instead of leaving
             the blank to imply an instruction. */}
         {!item.sending && !item.draft_body && !item.drafted && item.no_reply_reason ? (
-          <p className="unanswered-email-no-reply">{item.no_reply_reason} Writing it is the worker&rsquo;s job, not yours.</p>
+          <p className="unanswered-email-no-reply">{item.no_reply_reason} {item.no_reply_reason.startsWith("Swarm could not") ? "Press Write the reply to ask Claude again." : <>Writing it is the worker&rsquo;s job, not yours.</>}</p>
         ) : null}
         {editing ? (
           <div className="unanswered-email-editor">
