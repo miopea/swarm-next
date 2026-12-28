@@ -58,6 +58,18 @@ test("says why no reply exists rather than leaving the blank to imply the operat
   expect(screen.getByText(/Writing it is the worker/)).toBeInTheDocument();
 });
 
+test("a reply Swarm could not write says so, and how to ask again", () => {
+  render(
+    <UnansweredEmailAttentionCard
+      awaiting={[{ ...waiting, no_reply_reason: "Swarm could not write this email reply: Claude Code is not available." }]}
+      onOpenTask={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText(/Swarm could not write this email reply.*Press Write the reply to ask Claude again/)).toBeInTheDocument();
+  expect(screen.queryByText(/Writing it is the worker/)).not.toBeInTheDocument();
+});
+
 test("separates a reply that was written from one that was sent", () => {
   // Drafting is not answering; the requester has still heard nothing.
   render(<UnansweredEmailAttentionCard awaiting={[{ ...waiting, drafted: true }]} onOpenTask={vi.fn()} />);

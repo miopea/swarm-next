@@ -339,6 +339,27 @@ mod tests {
             .count()
     }
 
+    /// The phone waits for a reply to read, as the queue does (ADR 0344).
+    ///
+    /// ABLATION: drop `REPLY_BEING_WRITTEN` from the attention query and this
+    /// fails.
+    #[test]
+    fn needs_you_does_not_count_an_email_whose_reply_is_still_being_written() {
+        let store = TaskStore::in_memory().unwrap();
+        let (task_id, _) = completed_email_task(&store, None);
+        assert_eq!(needs_you_email_subjects(&store), 0);
+
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = unixepoch() - 660 WHERE task_id = ?1",
+                [task_id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(needs_you_email_subjects(&store), 1);
+    }
+
     /// The operator's case: "Sometimes we don't need to send an email." The
     /// card used to offer only Send, so the item could never leave Needs you.
     #[test]

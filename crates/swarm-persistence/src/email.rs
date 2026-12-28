@@ -218,7 +218,33 @@ pub struct UnansweredEmailTask {
     /// A reply Microsoft may already have delivered, by id, so the card can
     /// offer the retry. Its text is in `draft_body`.
     pub uncertain_reply_id: Option<String>,
+    /// The work has only just finished and nobody has written the reply yet:
+    /// its worker or Swarm still may (ADR 0344), so the operator is not asked
+    /// about it. See [`REPLY_BEING_WRITTEN`].
+    pub being_written: bool,
 }
+
+/// True for a completed email task `t` whose reply may still be on its way
+/// (ADR 0344): it finished within the last ten minutes, nothing has been
+/// written, and Swarm has not given up. The queue and the phone both read this,
+/// so neither asks about a reply before there is one to read.
+///
+/// Bounded by the clock and not by the writer, so a writer that never runs
+/// delays the card and cannot hide it.
+pub(crate) const REPLY_BEING_WRITTEN: &str = "(
+    NOT EXISTS (SELECT 1 FROM email_reply_deliveries written WHERE written.task_id = t.id)
+    AND NOT EXISTS (
+        SELECT 1 FROM task_activity gave_up
+        WHERE gave_up.task_id = t.id AND gave_up.kind = 'noted'
+          AND gave_up.actor_kind = 'system'
+          AND gave_up.note LIKE 'Swarm could not write this email reply%'
+    )
+    AND EXISTS (
+        SELECT 1 FROM task_activity finished
+        WHERE finished.task_id = t.id AND finished.to_state = 'completed'
+          AND finished.occurred_at > unixepoch() - 600
+    )
+)";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EmailReplyDispatch {
@@ -536,7 +562,7 @@ impl TaskStore {
         &self,
     ) -> Result<Vec<UnansweredEmailTask>, TaskStoreError> {
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(&format!(
             "SELECT t.id, t.title, link.sender_name, link.sender_address,
                     MIN(link.received_at),
                     -- UNCERTAIN IS WRITTEN TOO. Leaving it out made a reply
@@ -575,11 +601,12 @@ impl TaskStore {
                     -- and leaves them to conclude the writing is theirs.
                     (SELECT a.note FROM task_activity a
                      WHERE a.task_id = t.id AND a.kind = 'noted'
-                       AND a.note LIKE '%email reply%refused%'
+                       AND (a.note LIKE '%email reply%refused%' OR a.note LIKE 'Swarm could not write this email reply%')
                      ORDER BY a.sequence DESC LIMIT 1),
                     (SELECT r.id FROM email_reply_deliveries r
                      WHERE r.task_id = t.id AND r.state = 'uncertain'
-                     ORDER BY r.updated_at DESC, r.id DESC LIMIT 1)
+                     ORDER BY r.updated_at DESC, r.id DESC LIMIT 1),
+                    {REPLY_BEING_WRITTEN}
              FROM tasks t
              JOIN email_message_links link ON link.task_id = t.id
              WHERE t.state = 'completed' AND t.removed_at IS NULL
@@ -611,7 +638,7 @@ impl TaskStore {
                -- card says so and the operator can dismiss it knowing why.
              GROUP BY t.id
              ORDER BY MIN(link.received_at), t.id",
-        )?;
+        ))?;
         let rows = statement
             .query_map([], |row| {
                 Ok((
@@ -629,10 +656,78 @@ impl TaskStore {
                     row.get::<_, Option<String>>(11)?,
                     row.get::<_, Option<String>>(12)?,
                     row.get::<_, Option<String>>(13)?,
+                    row.get::<_, bool>(14)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter().map(unanswered_email_task).collect()
+    }
+
+    /// Finished email tasks Swarm should write the reply for (ADR 0344):
+    /// nothing written, not closed without a reply, not given up on, and
+    /// finished at least two minutes ago, so a worker writing its own as it
+    /// hands the work off goes first.
+    ///
+    /// # Errors
+    /// Returns a persistence error when the queue cannot be read.
+    pub fn email_replies_to_write(&self) -> Result<Vec<TaskId>, TaskStoreError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT t.id FROM tasks t
+             WHERE t.state = 'completed' AND t.removed_at IS NULL
+               AND EXISTS (SELECT 1 FROM email_message_links link WHERE link.task_id = t.id)
+               AND NOT EXISTS (
+                   SELECT 1 FROM email_reply_deliveries reply WHERE reply.task_id = t.id
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM email_reply_outcomes outcome WHERE outcome.task_id = t.id
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM task_activity a
+                   WHERE a.task_id = t.id AND a.kind = 'noted' AND a.actor_kind = 'system'
+                     AND a.note LIKE 'Swarm could not write this email reply%'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM task_activity a
+                   WHERE a.task_id = t.id AND a.to_state = 'completed'
+                     AND a.occurred_at > unixepoch() - 120
+               )
+             ORDER BY t.updated_at, t.id",
+        )?;
+        let ids = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.iter()
+            .map(|id| {
+                TaskId::from_str(id).map_err(|_| TaskStoreError::Sql(rusqlite::Error::InvalidQuery))
+            })
+            .collect()
+    }
+
+    /// Records on the task that Swarm wrote its reply draft, or why it could
+    /// not. The second also ends the wait: the card then shows, with this.
+    ///
+    /// # Errors
+    /// Returns a persistence error when the note cannot be written.
+    pub fn note_written_email_reply(
+        &self,
+        task_id: TaskId,
+        failure: Option<&str>,
+    ) -> Result<(), TaskStoreError> {
+        let note = failure.map_or_else(
+            || {
+                "Swarm wrote a draft email reply, because the work finished without one. The \
+                 operator reads and sends it."
+                    .to_owned()
+            },
+            |why| format!("Swarm could not write this email reply: {why}."),
+        );
+        self.connection()?.execute(
+            "INSERT INTO task_activity (task_id, kind, note, actor_kind)
+             VALUES (?1, 'noted', ?2, 'system')",
+            params![task_id.to_string(), note],
+        )?;
+        Ok(())
     }
 
     /// Records operator-approved deployment evidence for a completed task.
@@ -2286,6 +2381,7 @@ type UnansweredEmailRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    bool,
 );
 
 fn unanswered_email_task(row: UnansweredEmailRow) -> Result<UnansweredEmailTask, TaskStoreError> {
@@ -2304,6 +2400,7 @@ fn unanswered_email_task(row: UnansweredEmailRow) -> Result<UnansweredEmailTask,
         delivery_failure,
         no_reply_reason,
         uncertain_reply_id,
+        being_written,
     ) = row;
     Ok(UnansweredEmailTask {
         task_id: TaskId::from_str(&id)
@@ -2321,6 +2418,7 @@ fn unanswered_email_task(row: UnansweredEmailRow) -> Result<UnansweredEmailTask,
         delivery_failure,
         no_reply_reason,
         uncertain_reply_id,
+        being_written,
     })
 }
 
@@ -3013,6 +3111,100 @@ mod tests {
         assert_eq!(awaiting[0].task_id, imported.task.id);
         assert_eq!(awaiting[0].sender_address, "member@example.test");
         assert!(!awaiting[0].drafted, "nothing has been written yet");
+    }
+
+    /// The operator, 2026-12-28: "there should be a reply generated for me when
+    /// I see the card". So a task that has just finished is marked as still
+    /// being written, Swarm is told to write it once its worker has had two
+    /// minutes, and neither wait can hide the card for good.
+    ///
+    /// ABLATION: drop the clock from `REPLY_BEING_WRITTEN`, or the two minutes
+    /// from `email_replies_to_write`, and this fails.
+    #[test]
+    fn a_reply_nobody_wrote_is_swarms_to_write_before_the_operator_is_asked() {
+        let store = TaskStore::in_memory().unwrap();
+        let id = store
+            .import_email_message(&message(&[]), TaskPriority::Normal)
+            .unwrap()
+            .task
+            .id;
+        for state in [
+            TaskState::Ready,
+            TaskState::Active,
+            TaskState::Review,
+            TaskState::Completed,
+        ] {
+            store.transition_task(id, state).unwrap();
+        }
+        let finished = |seconds_ago: i64| {
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE task_activity SET occurred_at = unixepoch() - ?2
+                     WHERE task_id = ?1 AND to_state = 'completed'",
+                    params![id.to_string(), seconds_ago],
+                )
+                .unwrap();
+        };
+        let being_written =
+            || store.completed_email_tasks_awaiting_a_reply().unwrap()[0].being_written;
+
+        assert!(being_written());
+        assert!(store.email_replies_to_write().unwrap().is_empty());
+
+        finished(180);
+        assert!(being_written());
+        assert_eq!(store.email_replies_to_write().unwrap(), vec![id]);
+
+        // A writer that never ran does not keep the card from the operator.
+        finished(660);
+        assert!(!being_written());
+        assert_eq!(store.email_replies_to_write().unwrap(), vec![id]);
+
+        // Giving up shows the card at once, says why, and is not repeated.
+        finished(180);
+        store
+            .note_written_email_reply(id, Some("Claude Code is not available"))
+            .unwrap();
+        let shown = store.completed_email_tasks_awaiting_a_reply().unwrap();
+        assert!(!shown[0].being_written);
+        assert_eq!(
+            shown[0].no_reply_reason.as_deref(),
+            Some("Swarm could not write this email reply: Claude Code is not available.")
+        );
+        assert!(store.email_replies_to_write().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_written_or_closed_reply_is_not_written_again() {
+        let store = TaskStore::in_memory().unwrap();
+        let id = store
+            .import_email_message(&message(&[]), TaskPriority::Normal)
+            .unwrap()
+            .task
+            .id;
+        for state in [
+            TaskState::Ready,
+            TaskState::Active,
+            TaskState::Review,
+            TaskState::Completed,
+        ] {
+            store.transition_task(id, state).unwrap();
+        }
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET occurred_at = unixepoch() - 180",
+                [],
+            )
+            .unwrap();
+        store.prepare_email_reply(id, "This is fixed.").unwrap();
+
+        assert!(store.email_replies_to_write().unwrap().is_empty());
+        let shown = store.completed_email_tasks_awaiting_a_reply().unwrap();
+        assert!(!shown[0].being_written, "a written reply is shown at once");
     }
 
     #[test]

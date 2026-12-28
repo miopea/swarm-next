@@ -124,8 +124,13 @@ impl BackgroundServices {
         // pass is NOT bounded in time: it ends on the stop signal instead,
         // which it waits on beside the stream. It writes nothing, so being
         // dropped there loses nothing.
+        //
+        // 16 since 2026-12-28, for the email replies finished work was closed
+        // without (ADR 0344), on the same terms: owned here, and each pass is
+        // bounded. It writes at most two, each turn is stopped after 45
+        // seconds, and the child is killed if the pass is dropped.
         assert!(
-            self.tasks.len() < 15,
+            self.tasks.len() < 16,
             "all background services need a bounded owner"
         );
         let mut stop = self.stop.subscribe();
