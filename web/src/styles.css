@@ -547,6 +547,13 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 /* A worker's own counts wrap between parts and are never cut short. */
 .worker-own-work { white-space: normal; text-overflow: clip; }
 .worker-own-work > span { white-space: nowrap; }
+/* A worker's counts share a line while they fit. Each carries the dot before
+   it, and the dot of the first on a line falls in the strip clipped off the
+   left, so a line that wraps never starts or ends with one. */
+:is(.worker-copy, .mobile-worker-choice-copy) > .worker-counts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 0; min-width: 0; margin-left: -10px; clip-path: inset(-2px -2px -2px 10px); }
+:is(.worker-copy, .mobile-worker-choice-copy) > .worker-counts:empty { display: none; }
+.worker-counts > * { position: relative; min-width: 0; max-width: 100%; padding-left: 10px; }
+.worker-counts > *::before { position: absolute; left: 3px; color: var(--muted); content: "·"; content: "·" / ""; }
 .worker-notice { overflow: hidden; color: var(--warn-strong); font-size: var(--size-xs); font-weight: 700; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
 .worker-menu-trigger { min-height: 30px; padding: 0; border-color: transparent; color: var(--quiet); background: transparent; letter-spacing: 1px; }
 .worker-menu-trigger:hover:not(:disabled) { border-color: transparent; color: var(--text); background: var(--surface); }
@@ -881,7 +888,7 @@ input[aria-invalid="true"] { border-color: var(--bad); }
 .mobile-worker-detail .worker-attention-label { flex: 0 0 auto; }
 .mobile-worker-detail-rest { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .mobile-worker-detail-rest.worker-untracked { color: var(--warn-strong); font-weight: 700; }
-.mobile-worker-choice-copy > .worker-work-summary { color: var(--good-strong); }
+.mobile-worker-choice-copy .worker-work-summary { color: var(--good-strong); }
 .mobile-manage-workers { width: 100%; }
 
 .keeper-control-room { width: 100%; min-height: 0; padding: 28px; overflow-y: auto; }

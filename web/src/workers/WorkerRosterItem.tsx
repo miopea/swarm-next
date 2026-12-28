@@ -104,19 +104,24 @@ export default function WorkerRosterItem({ worker, selected, detail, untracked =
               title="Swarm wrote a briefing to this worker and could not confirm it landed"
             >!</span>
           ) : null}</span></span>
-          {untracked
-            ? <small className="worker-untracked" title="Busy with no task Active, so the board cannot see what it is doing">{detail}</small>
-            : <small title={detail}>{detail}</small>}
-          {workSummary ? (
-            // Each part whole, wrapping only between them, as the Shared line
-            // does: cut short, the rail hid "ready", the word that tells the
-            // two lines apart.
-            <span className="worker-work-summary worker-own-work" title={workDetail ?? `Open work: ${workSummary}`}>
-              {workSummary.split(" · ").map((part, index) => <Fragment key={part}>{index ? " · " : null}<span>{part}</span></Fragment>)}
-            </span>
-          ) : null}
-          <SharedWorkLine shared={sharedWork} keptOut={Boolean(worker.no_shared_work)} />
-          {attention.backgroundWork ? <span className="worker-work-summary">{attention.backgroundWork}</span> : null}
+          {/* One line while they fit, wrapping only between them (the operator,
+              2026-12-28): a line each left most of a wide rail empty. A long
+              first line fills its own. */}
+          <span className="worker-counts">
+            {untracked
+              ? <small className="worker-untracked" title="Busy with no task Active, so the board cannot see what it is doing">{detail}</small>
+              : <small title={detail}>{detail}</small>}
+            {workSummary ? (
+              // Each part whole, wrapping only between them, as the Shared line
+              // does: cut short, the rail hid "ready", the word that tells the
+              // two lines apart.
+              <span className="worker-work-summary worker-own-work" title={workDetail ?? `Open work: ${workSummary}`}>
+                {workSummary.split(" · ").map((part, index) => <Fragment key={part}>{index ? " · " : null}<span>{part}</span></Fragment>)}
+              </span>
+            ) : null}
+            <SharedWorkLine shared={sharedWork} keptOut={Boolean(worker.no_shared_work)} />
+            {attention.backgroundWork ? <span className="worker-work-summary">{attention.backgroundWork}</span> : null}
+          </span>
           {attention.notice ? <span className="worker-notice" title={attention.notice}>{attention.notice}</span> : null}
         </span>
         <span className={`presence ${attention.presence}`} title={attention.label} aria-hidden="true" />

@@ -1,9 +1,8 @@
 import type { SharedWork } from "./workerWork";
 
 /**
- * The work of a worker's repository that no worker holds, on a line of its
- * own: the summary above it is cut short in a narrow rail, and these numbers
- * must not be. It starts "Shared:" and uses the summary's own words, so
+ * The work of a worker's repository that no worker holds, beside the worker's
+ * own counts and never cut short. It starts "Shared:" and uses the summary's own words, so
  * "ready" and "waiting" mean the same on both lines and only whose differs.
  *
  * A worker the operator keeps out of shared work (ADR 0330) is handed none of
