@@ -13,6 +13,7 @@ import {
   type TaskUpdateInput,
   type Worker,
 } from "../api";
+import { isClosedTaskState } from "../api/tasks";
 import { useModalFocus } from "../shared/useModalFocus";
 import ModalPortal from "../shared/ModalPortal";
 import UnsavedChangesPrompt from "../shared/UnsavedChangesPrompt";
@@ -48,7 +49,16 @@ function nextMove(task: Task, workers: readonly Worker[]): string {
   return task.next_move_owner ? nextMoveLabels[task.next_move_owner] : "Not recorded";
 }
 
-export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, workers = noWorkers, operatorToken, busy, onClose, onSave, onRemove, onMove, onChangeWait }: {
+/** Whose task it is, or whose it was once it is finished. */
+function workerOf(task: Task, workers: readonly Worker[]): string {
+  if (task.assigned_worker_id) {
+    return workers.find((worker) => worker.id === task.assigned_worker_id)?.name ?? "A worker no longer on the roster";
+  }
+  if (isClosedTaskState(task.state)) return "Not recorded";
+  return task.shared ? "Shared, nobody yet" : "Nobody yet";
+}
+
+export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, workers = noWorkers, operatorToken, busy, onClose, onSave, onRemove, onMove, onChangeWait, onShowOnBoard }: {
   task: Task;
   /** For naming who moves the task this one waits on (ADR 0248). */
   workers?: readonly Worker[];
@@ -63,6 +73,8 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
   onMove?: (state: TaskState, note: string) => Promise<void>;
   /** Changes what a Blocked task waits on, in place (ADR 0239). */
   onChangeWait?: (note: string) => Promise<void>;
+  /** Where the view was opened away from the board: goes to its card, which has its history. */
+  onShowOnBoard?: () => void;
 }) {
   const titleId = useId();
   const formId = useId();
@@ -203,6 +215,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
         </header>
         <div className="task-detail-summary" aria-label="Task summary">
           <span><small>Swarm status</small><strong>{taskStateLabel(task)}</strong></span>
+          <span><small>{isClosedTaskState(task.state) ? "Worked on by" : "Worker"}</small><strong>{workerOf(task, workers)}</strong></span>
           <span><small>Priority</small><strong>{priorityLabels[task.priority]}</strong></span>
           <span><small>Next move</small><strong>{nextMove(task, workers)}</strong></span>
           {task.wait && <span><small>Waiting for</small><strong>{waitLabel(task.wait)}</strong></span>}
@@ -276,6 +289,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
         <footer>
           {closeConfirm ? <UnsavedChangesPrompt label="Unsaved task changes" description="Your edits have not joined the task history." onDiscard={onClose} onKeep={() => setCloseConfirm(false)} /> : <><div className="task-detail-footer-secondary">
             {jiraLink?.issue_url && <a className="button-link" href={jiraLink.issue_url} target="_blank" rel="noreferrer">Open in Jira</a>}
+            {onShowOnBoard && <button type="button" className="secondary-button" disabled={dirty} title={dirty ? "Save or discard your changes first" : undefined} onClick={onShowOnBoard}>Show on the board</button>}
             {!removeConfirm ? (
               <button type="button" className="secondary-button danger-text" disabled={busy || task.state === "active" || task.state === "review"} onClick={() => setRemoveConfirm(true)}>Remove from Hive</button>
             ) : (

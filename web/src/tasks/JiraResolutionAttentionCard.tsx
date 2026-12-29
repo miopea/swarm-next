@@ -1,5 +1,6 @@
 import type { HeldJiraResolution } from "../api";
 import BeeMascot from "../brand/BeeMascot";
+import JiraLink from "./JiraLink";
 
 /**
  * Finished tickets whose Jira resolution waits for the operator (ADR 0120) —
@@ -16,8 +17,10 @@ import BeeMascot from "../brand/BeeMascot";
  * card says so; it does not refuse, since a ticket answered by phone is the
  * operator's call.
  */
-export default function JiraResolutionAttentionCard({ held, busy, onConfirm, onLeaveOpen, onOpenTask }: {
+export default function JiraResolutionAttentionCard({ held, issueUrls, busy, onConfirm, onLeaveOpen, onOpenTask }: {
   held: HeldJiraResolution[];
+  /** Each task's ticket in the browser. */
+  issueUrls?: ReadonlyMap<string, string>;
   busy?: boolean;
   onConfirm: (taskId: string) => void;
   onLeaveOpen: (taskId: string) => void;
@@ -54,6 +57,7 @@ export default function JiraResolutionAttentionCard({ held, busy, onConfirm, onL
               <button className="text-button" type="button" onClick={() => onOpenTask(item.task_id)}>
                 Open the task
               </button>
+              <JiraLink url={issueUrls?.get(item.task_id)} issueKey={item.issue_key} />
             </div>
           </section>
         );

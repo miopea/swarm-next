@@ -25,6 +25,10 @@ sentences.
 3. **An open notice is laid out.** Dashes and numbers become lists, and a line
    that is plainly a heading becomes one. Anything else keeps its words and its
    line breaks. Text only: no notice can add markup of its own.
+   A long notice opens as its headings, with only its short parts open. A list
+   shows three items and a long line is cut, each with the rest one press away
+   (the operator, later the same day: "The long wall of text still makes it not
+   very useful").
 4. **The morning notice has named sections and short lines.** A line quotes at
    most 90 characters of a title and 160 of what somebody wrote. Queen's counts
    are one sentence, and each of Queen's lists holds five items.

@@ -2517,6 +2517,48 @@ test("a drafted Jira reply is posted and resolved from Needs you in the operator
 });
 
 /**
+ * Operator, 2026-12-29: "this 'open task' doesn't open the actual task and just
+ * goes to the task board". The ticket's task had finished after the page loaded,
+ * so the board held no such task.
+ */
+test("Open the task shows a task that finished since the page loaded, over Needs you", async () => {
+  window.sessionStorage.setItem("swarm-next.surface.v1", "decisions");
+  const base = bootFetch();
+  const reply = {
+    task_id: "task-204", issue_key: "HELP-204", project_name: "Help Desk", title: "The garden map will not load",
+    worker_name: "Garden", requester_name: "Robin Vale", body: "It loads again.", drafted_at: 1_792_700_000,
+    resolution_held: true, resolution_waiting: false, posted: null, queen_may_post_as: [],
+  };
+  let finished: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn((input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/v1/integrations/jira/replies") return Promise.resolve(ok([reply]));
+    if (url.includes("/api/v1/tasks/settled")) return Promise.resolve(ok(finished));
+    if (url.includes("/control-room/events")) return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true }));
+    return base(input);
+  }));
+  render(<App />);
+  const open = await screen.findByRole("button", { name: "Open the task" });
+
+  fireEvent.click(open);
+  expect(await screen.findByText(/That task could not be found/)).toBeInTheDocument();
+
+  finished = [{
+    id: "task-204", title: "The garden map will not load", description: "", priority: "normal", workspace: "/workspace",
+    state: "completed", position: 1, assigned_worker_id: null, created_at: 1, updated_at: 2,
+  }];
+  fireEvent.click(open);
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("The garden map will not load")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Reply on HELP-204", hidden: true })).toBeInTheDocument();
+  expect(screen.queryByText(/That task could not be found/)).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Show on the board" }));
+  expect(await screen.findByRole("article", { name: "The garden map will not load" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+/**
  * Operator, 2026-09-13, asked whether the hamburger was the most obvious icon
  * and then chose the answer: "it should be a up/down chevron".
  *

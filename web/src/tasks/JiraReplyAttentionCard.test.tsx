@@ -146,3 +146,13 @@ test("nothing waiting renders nothing", () => {
   const { container } = render(<JiraReplyAttentionCard replies={[]} onOpenTask={vi.fn()} />);
   expect(container).toBeEmptyDOMElement();
 });
+
+test("the card opens its ticket in the browser when Swarm knows the address", () => {
+  const url = "https://jira.example.test/browse/HELP-204";
+  const { rerender } = render(<JiraReplyAttentionCard replies={[drafted]} issueUrls={new Map([["task-204", url]])} onOpenTask={vi.fn()} />);
+  const link = screen.getByRole("link", { name: "Open HELP-204 in Jira" });
+  expect(link).toHaveAttribute("href", url);
+  expect(link).toHaveAttribute("target", "_blank");
+  rerender(<JiraReplyAttentionCard replies={[drafted]} onOpenTask={vi.fn()} />);
+  expect(screen.queryByRole("link")).not.toBeInTheDocument();
+});

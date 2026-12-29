@@ -82,6 +82,30 @@ test("two notices opened together both stay open", async () => {
   await vi.waitFor(() => expect(props.onMarkRead).toHaveBeenCalledTimes(1));
 });
 
+test("a long notice opens as its headings, with its short parts open and long lines cut", () => {
+  const long = `The reason starts here ${"and goes on ".repeat(100)}to its end.`;
+  const [first] = list().notices;
+  page({ list: { ...list(), notices: [{ ...first, body: `## Waiting on you\n\n- Sign it\n\n## Releases held\n\n- ${long}` }] } });
+  const item = screen.getAllByRole("listitem")[0];
+  fireEvent.click(toggle(item));
+  const [waiting, held] = [...item.querySelectorAll("details")];
+  expect(waiting.open).toBe(true);
+  expect(held.open).toBe(false);
+  expect(held).not.toHaveTextContent("to its end.");
+  fireEvent.click(within(held).getByText("more"));
+  expect(held).toHaveTextContent("to its end.");
+});
+
+test("a long list shows its first three items until asked for the rest", () => {
+  const [first] = list().notices;
+  page({ list: { ...list(), notices: [{ ...first, body: "- a\n- b\n- c\n- d\n- e" }] } });
+  const item = screen.getAllByRole("listitem")[0];
+  fireEvent.click(toggle(item));
+  expect(within(item).getAllByRole("listitem")).toHaveLength(3);
+  fireEvent.click(within(item).getByRole("button", { name: "Show 2 more" }));
+  expect(within(item).getAllByRole("listitem")).toHaveLength(5);
+});
+
 test("notices sit under the day they were posted", () => {
   const now = Math.floor(Date.now() / 1000);
   const [first, second] = list().notices;
