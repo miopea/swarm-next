@@ -43,6 +43,10 @@ else the release carries.
   task was found in, and Clear filters shows everything again
 
 ### Fixes
+- A Jira ticket waits until its fix is in production, not only released, before
+  Swarm drafts the reply saying so and offers to resolve it
+- A Jira reply written or changed for you knows whether the fix is live. One said
+  "not live yet" about a fix that was, taken from an older report
 - When work that came in by email finishes without a reply, Swarm writes one, so
   the card in Needs you opens with a reply to read and send. If it cannot, the
   card says why

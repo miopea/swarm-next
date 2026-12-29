@@ -24,6 +24,7 @@ function postedBy(item: JiraReplyAwaiting): string {
 /** Where a task that carries the fix stands, in words. */
 const OPEN_WORK_STATE: Partial<Record<TaskState, string>> = {
   draft: "not started", ready: "not started", active: "in progress", blocked: "waiting", review: "in review", awaiting_release: "waiting for its release",
+  completed: "released, not in production yet",
 };
 
 /** Jira's refusal codes, in words the operator can act on. */
@@ -141,7 +142,7 @@ export default function JiraReplyAttentionCard({
               {item.open_work.length > 0 ? (
                 <div className="jira-open-work">
                   <p>
-                    <strong>The fix is not live yet.</strong> {item.issue_key} stays open until {item.open_work.length === 1 ? "this task is" : "these tasks are"} finished.
+                    <strong>The fix is not live yet.</strong> {item.issue_key} stays open until {item.open_work.length === 1 ? "this task is" : "these tasks are"} live.
                     {" "}Swarm then writes a reply that says so, and you can resolve it.
                   </p>
                   <ul aria-label={`Work ${item.issue_key} waits for`}>
