@@ -337,10 +337,13 @@ pub(crate) fn summary_lines(
     )?;
     statement
         .query_map(params![from, to, RETURNED_BY_AN_ANSWER], |row| {
-            let task: String = row.get(0)?;
+            let task = excerpt(&row.get::<_, String>(0)?, crate::daily_notices::LINE_TITLE);
             let card: Option<String> = row.get(1)?;
             Ok(match card {
-                Some(card) => format!("- {task}: you answered \"{card}\"."),
+                Some(card) => format!(
+                    "- {task}: you answered \"{}\".",
+                    excerpt(&card, crate::daily_notices::LINE_TITLE)
+                ),
                 None => format!("- {task}."),
             })
         })?

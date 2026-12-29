@@ -11,6 +11,8 @@
   - ADR 0166, which refuses a board worker named as a wait;
   - ADR 0248, a hand-back that waits on another task;
   - ADR 0256, the operator's morning notice.
+- Amended by: ADR 0346. Releases waiting for the same thing share a line in the
+  morning notice.
 
 ## Context
 

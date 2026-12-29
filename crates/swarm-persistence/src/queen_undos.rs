@@ -216,6 +216,8 @@ pub(crate) fn summary_lines(
     from: i64,
     to: i64,
 ) -> Result<Vec<String>, TaskStoreError> {
+    use crate::daily_notices::{LINE_TITLE, LINE_WORDS};
+    use crate::release_cards::excerpt;
     Ok(transaction
         .prepare(
             "SELECT task.title, undo.undone, COALESCE(undo.report, undo.broke)
@@ -229,7 +231,8 @@ pub(crate) fn summary_lines(
         .query_map(params![from, to], |row| {
             let (title, undone, said): (String, Option<bool>, String) =
                 (row.get(0)?, row.get(1)?, row.get(2)?);
-            let said: String = said.chars().take(300).collect();
+            let title = excerpt(&title, LINE_TITLE);
+            let said = excerpt(&said, LINE_WORDS);
             Ok(match undone {
                 Some(true) => format!("- \"{title}\" was undone: {said}"),
                 Some(false) => format!("- \"{title}\" could not be undone: {said}"),

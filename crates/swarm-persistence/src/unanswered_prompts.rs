@@ -172,6 +172,7 @@ pub(crate) fn summary_lines(
             if task.is_empty() {
                 format!("- {worker}: {tool}{times}.")
             } else {
+                let task = crate::release_cards::excerpt(&task, crate::daily_notices::LINE_TITLE);
                 format!("- {worker}: {tool}{times}, on \"{task}\".")
             }
         })

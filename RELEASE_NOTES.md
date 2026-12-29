@@ -24,6 +24,8 @@ else the release carries.
   its notice stays at the top, marked in words, until it is over
 - One morning notice instead of two, and much shorter. A new one marks the
   earlier ones read, so they no longer pile up
+- Notices is a list you can scan: one line each, by day. Opening one marks it
+  read and shows its text with headings and lists
 
 ### Fixes
 - When work that came in by email finishes without a reply, Swarm writes one, so
@@ -31,6 +33,7 @@ else the release carries.
   card says why
 - Work from a Jira ticket now moves on once its pull request merges. It stayed in
   Review. The ticket keeps its status until the work is finished
+- The unread count beside Notices lines up with the other counts in the menu
 
 ## 1.40.2
 

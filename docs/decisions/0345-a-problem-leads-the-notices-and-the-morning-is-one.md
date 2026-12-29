@@ -7,6 +7,7 @@
   problems, until the problem is fixed; and make the two morning notices one
   short one that is marked read when the next arrives.
 - Amends: ADR 0209, ADR 0256, ADR 0259, ADR 0274.
+- Amended by: ADR 0346. Each notice is one line until opened.
 
 ## Context
 

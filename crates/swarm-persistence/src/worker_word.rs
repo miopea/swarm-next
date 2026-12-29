@@ -573,6 +573,8 @@ pub(crate) fn summary_lines(
     from: i64,
     to: i64,
 ) -> Result<Vec<String>, TaskStoreError> {
+    use crate::daily_notices::{LINE_TITLE, LINE_WORDS};
+    use crate::release_cards::excerpt;
     type Row = (
         String,
         String,
@@ -611,7 +613,9 @@ pub(crate) fn summary_lines(
         let doubt = doubt.as_deref().unwrap_or_default();
         if let Some(against) = against {
             spelled_out.push(format!(
-                "- {worker}: not done, because it goes against your {against}. {doubt}"
+                "- {worker}: not done, because it goes against your {}. {}",
+                excerpt(against, LINE_WORDS),
+                excerpt(doubt, LINE_WORDS)
             ));
         } else if doubt.is_empty() {
             *undoubted.entry(worker).or_default() += 1;
@@ -622,7 +626,9 @@ pub(crate) fn summary_lines(
             };
             let title = title.as_deref().unwrap_or("A task that is gone");
             spelled_out.push(format!(
-                "- {worker}: \"{title}\"{more}. What she doubts: {doubt}"
+                "- {worker}: \"{}\"{more}. What she doubts: {}",
+                excerpt(title, LINE_TITLE),
+                excerpt(doubt, LINE_WORDS)
             ));
         }
     }

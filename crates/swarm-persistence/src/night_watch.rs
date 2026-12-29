@@ -64,6 +64,22 @@ impl NightWatchConfiguration {
             .date_naive())
     }
 
+    /// `at` as the configured zone's clock shows it, such as "Dec 23, 7:00 PM".
+    ///
+    /// # Errors
+    /// Rejects unsupported timestamps or invalid persisted configuration.
+    pub(crate) fn local_time(&self, at: i64) -> Result<String, TaskStoreError> {
+        let invalid = || {
+            TaskStoreError::IntegrityFailure("invalid Night Watch clock or configuration".into())
+        };
+        let zone = self.timezone.parse::<Tz>().map_err(|_| invalid())?;
+        Ok(DateTime::<Utc>::from_timestamp(at, 0)
+            .ok_or_else(invalid)?
+            .with_timezone(&zone)
+            .format("%b %-d, %-I:%M %p")
+            .to_string())
+    }
+
     /// When `day` starts in the configured zone, Unix seconds. A midnight the
     /// clocks skip is taken an hour later, and one they repeat the first time.
     ///

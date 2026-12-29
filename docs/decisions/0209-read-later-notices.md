@@ -8,6 +8,8 @@
   them. First use: the translation proofing digest.
 - Amended by: ADR 0345. A problem that is not over leads the page, and a new
   morning notice marks the earlier ones read.
+- Amended by: ADR 0346. A notice is one line until opened, and opening it marks
+  it read.
 - Builds on: ADR 0091 (bounded private history), ADR 0127 (Needs you
   notifications).
 
