@@ -12,6 +12,8 @@ export type Notice = {
   posted_by_name: string | null;
   posted_at: number;
   read_at: number | null;
+  // Set when something broke and was not undone (ADR 0345).
+  problem: "open" | "over" | null;
 };
 export type NoticeList = {
   notices: Notice[];

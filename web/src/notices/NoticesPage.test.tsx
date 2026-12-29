@@ -11,9 +11,9 @@ function list(): NoticeList {
     notices: [
       { id: "n1", title: "Proofing digest", body: "Two values flagged.\nEverything else ships as written.",
         task_id: "t1", task_title: "Proof the German strings", posted_by: "w1", posted_by_name: "Platform",
-        posted_at: 1_796_600_000, read_at: null },
+        posted_at: 1_796_600_000, read_at: null, problem: null },
       { id: "n2", title: "Heads-up", body: "Nothing to do.", task_id: null, task_title: null,
-        posted_by: "w2", posted_by_name: null, posted_at: 1_796_500_000, read_at: 1_796_550_000 },
+        posted_by: "w2", posted_by_name: null, posted_at: 1_796_500_000, read_at: 1_796_550_000, problem: null },
     ],
   };
 }
@@ -40,6 +40,16 @@ test("an unread notice says so in words, keeps its line breaks, and links its ta
   expect(within(read).getByText(/A worker no longer on the roster/)).toBeInTheDocument();
   expect(screen.getByText(/Nothing waits on them; what needs you is in Needs you/)).toBeInTheDocument();
   expect(screen.getByText("2 shown of 2 kept · up to 1,000 for 90 days.")).toBeInTheDocument();
+});
+
+test("a problem says in words whether it is still one", () => {
+  const [first, second] = list().notices;
+  page({ list: { ...list(), notices: [{ ...first, problem: "open" }, { ...second, problem: "over" }] } });
+  const [open, over] = screen.getAllByRole("listitem");
+  expect(within(open).getByText(/Problem, not fixed yet ·/)).toBeInTheDocument();
+  expect(open).toHaveAttribute("data-problem", "open");
+  expect(within(over).getByText(/Problem, now over ·/)).toBeInTheDocument();
+  expect(within(over).queryByText(/not fixed yet/)).not.toBeInTheDocument();
 });
 
 test("marking read calls through once, and a failure stays on that notice", async () => {

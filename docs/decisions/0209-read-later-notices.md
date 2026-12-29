@@ -6,6 +6,8 @@
   a notices page outside Needs you, a worker tool to post to it (title, body,
   task link), and notices the operator marks read with nothing waiting on
   them. First use: the translation proofing digest.
+- Amended by: ADR 0345. A problem that is not over leads the page, and a new
+  morning notice marks the earlier ones read.
 - Builds on: ADR 0091 (bounded private history), ADR 0127 (Needs you
   notifications).
 

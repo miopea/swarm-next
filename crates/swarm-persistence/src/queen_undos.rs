@@ -241,7 +241,9 @@ pub(crate) fn summary_lines(
 
 #[cfg(test)]
 mod tests {
-    use swarm_domain::{ProviderKind, TaskId, TaskState, WorkerId, WorkerMessagePurpose};
+    use swarm_domain::{
+        NoticeProblem, ProviderKind, TaskId, TaskState, WorkerId, WorkerMessagePurpose,
+    };
 
     use crate::{TaskStore, TaskStoreError};
 
@@ -432,6 +434,91 @@ mod tests {
             summary(&hive, 1_050, 1_200),
             ["- \"Ship the sale page\" could not be undone: the swap back was refused"]
         );
+    }
+
+    /// ADR 0345. Each notice's problem, in the order the page shows them.
+    fn problems(hive: &Hive) -> Vec<(String, Option<NoticeProblem>)> {
+        let list = hive.store.notices(1_300, 10).unwrap().notices;
+        list.into_iter()
+            .map(|notice| (notice.title, notice.problem))
+            .collect()
+    }
+
+    const FAILED: &str = "Broke: checkout answers 500.\nNot undone: the swap back was refused.";
+
+    #[test]
+    fn a_failed_undo_leads_the_page_until_it_is_put_back() {
+        let hive = hive();
+        answer(&hive, FAILED).unwrap();
+        let digest = hive
+            .store
+            .post_notice(hive.worker, "Digest", "Later.", None, 1_150)
+            .unwrap()
+            .unwrap();
+        let failed = || "Not undone: Ship the sale page".to_owned();
+        let first = [
+            (failed(), Some(NoticeProblem::Open)),
+            ("Digest".to_owned(), None),
+        ];
+        assert_eq!(problems(&hive), first, "ahead of a newer notice");
+        for notice in hive.store.notices(1_160, 10).unwrap().notices {
+            hive.store.mark_notice_read(notice.id, 1_160).unwrap();
+        }
+        assert_eq!(problems(&hive), first, "reading it does not fix it");
+        assert_eq!(hive.store.notices(1_160, 1).unwrap().notices.len(), 1);
+        assert_ne!(hive.store.notices(1_160, 1).unwrap().notices[0].id, digest);
+
+        hive.store
+            .message_queen_from_worker(
+                hive.task,
+                hive.worker,
+                "Undone: the last slot serves again.",
+                None,
+                1_200,
+            )
+            .unwrap();
+        assert_eq!(
+            problems(&hive),
+            [
+                ("Undone: Ship the sale page".to_owned(), None),
+                ("Digest".to_owned(), None),
+                (failed(), Some(NoticeProblem::Over)),
+            ]
+        );
+    }
+
+    /// ABLATION: end a problem whenever its task is closed, and the second half
+    /// fails: one reported after the close would never lead the page.
+    #[test]
+    fn closing_the_task_ends_only_a_problem_reported_before_it() {
+        for (closed_at, unread) in [(1_200, NoticeProblem::Over), (1_050, NoticeProblem::Open)] {
+            let hive = hive();
+            answer(&hive, FAILED).unwrap();
+            let connection = hive.store.connection().unwrap();
+            connection
+                .execute(
+                    "UPDATE tasks SET state = 'completed' WHERE id = ?1",
+                    [hive.task.to_string()],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO task_activity
+                         (task_id, kind, from_state, to_state, note, actor_kind, occurred_at)
+                     VALUES (?1, 'state_changed', 'review', 'completed', '', 'system', ?2)",
+                    rusqlite::params![hive.task.to_string(), closed_at],
+                )
+                .unwrap();
+            drop(connection);
+            assert_eq!(problems(&hive)[0].1, Some(unread), "closed at {closed_at}");
+            let id = hive.store.notices(1_300, 1).unwrap().notices[0].id;
+            hive.store.mark_notice_read(id, 1_300).unwrap();
+            assert_eq!(
+                problems(&hive)[0].1,
+                Some(NoticeProblem::Over),
+                "nothing later on a closed task would end it, so reading it does"
+            );
+        }
     }
 
     #[test]

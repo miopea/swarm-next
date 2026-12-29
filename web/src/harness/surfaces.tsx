@@ -70,6 +70,7 @@ import WorkerContextBar from "../workers/WorkerContextBar";
 import WhatsNewModal from "../runtime/WhatsNewModal";
 import UnsettledReviewCard from "../decisions/UnsettledReviewCard";
 import OperatorWaitCard, { OperatorWaitItem } from "../decisions/OperatorWaitCard";
+import NoticesPage from "../notices/NoticesPage";
 import { machinePressureNotice, type MachineResourceState } from "../runtime/machinePressure";
 
 /**
@@ -1106,6 +1107,28 @@ export const SURFACES: Surface[] = [
             ? { kind: "external_condition", condition: "The provider's approval of the fictional account", evidence: "Their status page still says the account is under review.", source: "The provider's status page" }
             : { kind: "operator_deferral", condition: "The launch the operator named", evidence: "They asked for this after the launch.", source: "Their saved decision" },
         } })) }} />;
+    },
+  },
+  {
+    id: "notices",
+    title: "Notices, with a problem first",
+    why: "invented notices: a problem that is not over leads a newer morning notice, and one that is over does not (ADR 0345)",
+    render: () => {
+      const base = { task_id: null, task_title: null, posted_by: "w1", posted_by_name: "Queen", read_at: null, problem: null };
+      return <NoticesPage unavailable={false} onMarkRead={asyncNoop} onOpenTask={noop} onRefresh={noop} list={{
+        retention_days: 90, max_retained: 1000, retained_count: 4, unread_count: 2,
+        notices: [
+          { ...base, id: "n1", title: "Not undone: [shop][checkout] Move the checkout to the new payment provider, with its receipts and refunds", problem: "open",
+            task_id: "t1", task_title: "[shop][checkout] Move the checkout to the new payment provider, with its receipts and refunds", posted_by_name: "Shop",
+            posted_at: now - 90_000, read_at: now - 80_000,
+            body: "What broke, in the worker's words: 2 of 8 receipts do not open.\n\nWhy it was not undone, in the worker's words: putting the whole step back would undo 269 to fix two." },
+          { ...base, id: "n2", title: "2 things have waited on you a day or more, and 1 release is held", posted_at: now - 7_200,
+            body: "As of this morning, oldest first. This list decides nothing: answer each in Needs you.\n\n- Which payment provider?: waiting 2 days, from Shop. Holds up: Checkout rework.\n- Sign the vendor contract: waiting 1 day, for Shop's task \"Vendor contract\".\n\nWhat Queen did since yesterday morning\n\nCounted from the record, from yesterday's morning to this one. Each task's history has the details.\n\n- Routed 12 tasks (a draft made Ready, or assigned)\n- Released 8 merges (a GO carrying its command)\n\nOn the word of a worker you named (ADR 0274):\n- Lookout: 9 requests done, with no doubts.\n- Lookout: \"Sale page\" and 1 more. What she doubts: The banner was due tomorrow." },
+          { ...base, id: "n3", title: "Proofing digest", posted_by_name: "Shop", posted_at: now - 20_000, body: "Two values flagged." },
+          { ...base, id: "n4", title: "Not undone: Ship the sale page", posted_by_name: "Shop", problem: "over", posted_at: now - 200_000, read_at: now - 190_000,
+            body: "What broke, in the worker's words: checkout answers 500.\n\nWhy it was not undone, in the worker's words: the swap back was refused." },
+        ],
+      }} />;
     },
   },
   {

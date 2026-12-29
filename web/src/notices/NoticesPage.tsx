@@ -16,7 +16,8 @@ function when(seconds: number): string {
 /**
  * Read-later notices (ADR 0209). Nothing here waits on the operator: what needs
  * them is in Needs you, so this page counts unread notices and never raises
- * them as pending work.
+ * them as pending work. A problem that is not over leads the list, which the
+ * API orders (ADR 0345).
  */
 export default function NoticesPage({ list, unavailable, onMarkRead, onOpenTask, onRefresh }: Props) {
   const [marking, setMarking] = useState<string>();
@@ -41,7 +42,7 @@ export default function NoticesPage({ list, unavailable, onMarkRead, onOpenTask,
       {list.notices.map(notice => {
         const unread = notice.read_at === null;
         const taskId = notice.task_id;
-        return <li key={notice.id} data-unread={unread || undefined}>
+        return <li key={notice.id} data-unread={unread || undefined} data-problem={notice.problem ?? undefined}>
           <article aria-labelledby={`notice-${notice.id}`}>
             <div className="parked-row">
               <h3 id={`notice-${notice.id}`} className="parked-title notice-title">{notice.title}</h3>
@@ -50,6 +51,8 @@ export default function NoticesPage({ list, unavailable, onMarkRead, onOpenTask,
                 : <span className="muted notice-read">Read {when(notice.read_at ?? notice.posted_at)}</span>}
             </div>
             <p className="muted parked-meta">
+              {notice.problem === "open" && <strong className="notice-problem">Problem, not fixed yet · </strong>}
+              {notice.problem === "over" && <span>Problem, now over · </span>}
               {unread && <strong className="notice-unread">Unread · </strong>}
               {notice.posted_by_name ?? "A worker no longer on the roster"} · <time dateTime={new Date(notice.posted_at * 1000).toISOString()}>{when(notice.posted_at)}</time>
               {taskId && <> · <button type="button" className="linklike" onClick={() => onOpenTask(taskId)}>{notice.task_title ?? "Open its task"}</button></>}

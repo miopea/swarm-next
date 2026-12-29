@@ -19,6 +19,12 @@ else the release carries.
 
 ## Next release
 
+### New features
+- Notices shows a problem first: when something broke and could not be put back,
+  its notice stays at the top, marked in words, until it is over
+- One morning notice instead of two, and much shorter. A new one marks the
+  earlier ones read, so they no longer pile up
+
 ### Fixes
 - When work that came in by email finishes without a reply, Swarm writes one, so
   the card in Needs you opens with a reply to read and send. If it cannot, the
