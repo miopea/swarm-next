@@ -120,3 +120,15 @@ test("carries one operator instruction, apart from the brief", () => {
     operator_instruction: "Interview me first",
   }));
 });
+
+test.each([
+  [{ state: "completed", assigned_worker_id: "worker-p" }, "Worked on byPlatform"],
+  [{ state: "active", assigned_worker_id: "worker-p" }, "WorkerPlatform"],
+  [{ state: "completed", assigned_worker_id: "worker-gone" }, "Worked on byA worker no longer on the roster"],
+  [{ state: "abandoned" }, "Worked on byNot recorded"],
+  [{ state: "ready", shared: true }, "WorkerShared, nobody yet"],
+])("the summary names the task's worker: %j", (fields, said) => {
+  const platform = { id: "worker-p", name: "Platform", role: "worker" } as unknown as import("../api").Worker;
+  render(<TaskDetailDialog task={{ ...task, ...fields } as Task} workers={[platform]} operatorToken="token" busy={false} onClose={vi.fn()} onSave={vi.fn()} onRemove={vi.fn()} />);
+  expect(screen.getByLabelText("Task summary")).toHaveTextContent(said);
+});

@@ -37,7 +37,8 @@ else the release carries.
 - Work from a Jira ticket now moves on once its pull request merges. It stayed in
   Review. The ticket keeps its status until the work is finished
 - Open the task, in Needs you and Notices, opens the task itself over the page
-  you are on. It used to go to the board, which has no place for a finished task
+  you are on. It used to go to the board, which has no place for a finished task.
+  It also says which worker has the task, or worked on it
 - The unread count beside Notices lines up with the other counts in the menu
 
 ## 1.40.2

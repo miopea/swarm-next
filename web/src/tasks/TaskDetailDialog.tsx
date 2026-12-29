@@ -13,6 +13,7 @@ import {
   type TaskUpdateInput,
   type Worker,
 } from "../api";
+import { isClosedTaskState } from "../api/tasks";
 import { useModalFocus } from "../shared/useModalFocus";
 import ModalPortal from "../shared/ModalPortal";
 import UnsavedChangesPrompt from "../shared/UnsavedChangesPrompt";
@@ -46,6 +47,15 @@ function nextMove(task: Task, workers: readonly Worker[]): string {
     return `${nextMoveLabels.release} waits for ${moverName(through.moved_by, workers)}, on “${through.title}”`;
   }
   return task.next_move_owner ? nextMoveLabels[task.next_move_owner] : "Not recorded";
+}
+
+/** Whose task it is, or whose it was once it is finished. */
+function workerOf(task: Task, workers: readonly Worker[]): string {
+  if (task.assigned_worker_id) {
+    return workers.find((worker) => worker.id === task.assigned_worker_id)?.name ?? "A worker no longer on the roster";
+  }
+  if (isClosedTaskState(task.state)) return "Not recorded";
+  return task.shared ? "Shared, nobody yet" : "Nobody yet";
 }
 
 export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, workers = noWorkers, operatorToken, busy, onClose, onSave, onRemove, onMove, onChangeWait, onShowOnBoard }: {
@@ -205,6 +215,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
         </header>
         <div className="task-detail-summary" aria-label="Task summary">
           <span><small>Swarm status</small><strong>{taskStateLabel(task)}</strong></span>
+          <span><small>{isClosedTaskState(task.state) ? "Worked on by" : "Worker"}</small><strong>{workerOf(task, workers)}</strong></span>
           <span><small>Priority</small><strong>{priorityLabels[task.priority]}</strong></span>
           <span><small>Next move</small><strong>{nextMove(task, workers)}</strong></span>
           {task.wait && <span><small>Waiting for</small><strong>{waitLabel(task.wait)}</strong></span>}
