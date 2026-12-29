@@ -23,6 +23,8 @@ else the release carries.
 - When work that came in by email finishes without a reply, Swarm writes one, so
   the card in Needs you opens with a reply to read and send. If it cannot, the
   card says why
+- Work from a Jira ticket now moves on once its pull request merges. It stayed in
+  Review. The ticket keeps its status until the work is finished
 
 ## 1.40.2
 
