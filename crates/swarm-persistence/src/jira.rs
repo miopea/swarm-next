@@ -1037,7 +1037,10 @@ impl TaskStore {
                AND task.removed_at IS NULL AND NOT EXISTS (
                    SELECT 1 FROM jira_reply_drafts draft WHERE draft.task_id = task.id AND ",
             crate::jira_replies::jira_reply_owed!(),
-            ") ORDER BY delivery.updated_at, task.id LIMIT ?1"
+            ") AND NOT ",
+            // Nor while its fix is not live (ADR 0347).
+            crate::ticket_work::ticket_not_ready!("task.id"),
+            " ORDER BY delivery.updated_at, task.id LIMIT ?1"
         ))?;
         statement
             .query_map([MAX_HELD_RESOLUTIONS_LISTED], |row| {
@@ -1061,7 +1064,8 @@ impl TaskStore {
     /// racing a sync that already settled it, changes nothing.
     ///
     /// # Errors
-    /// Returns a persistence error.
+    /// `TicketWorkNotLive` while the ticket's fix is not live (ADR 0347); a
+    /// persistence error.
     pub fn confirm_jira_resolution(&self, task_id: TaskId) -> Result<bool, TaskStoreError> {
         self.settle_held_resolution(
             task_id,
@@ -1103,6 +1107,9 @@ impl TaskStore {
         let Some(issue_key) = issue_key else {
             return Ok(false);
         };
+        if state == "queued" {
+            crate::ticket_work::ensure_live(&transaction, task_id)?;
+        }
         transaction.execute(
             "UPDATE jira_transition_deliveries
              SET state = ?2, available_at = unixepoch(), updated_at = unixepoch()
@@ -1461,14 +1468,17 @@ pub(super) fn queue_jira_transition(
     // completion anyone else made is HELD: the task completes here exactly as
     // before, and the Jira write waits for them. Their own completion is the
     // confirmation, so it is never held.
-    let state = if target == TaskState::Completed
-        && confirm_resolution
+    //
+    // Nor is a ticket resolved while its fix is not live, on any project
+    // (ADR 0347): a task that found the cause completes, and its ticket waits
+    // for the tasks that carry the fix.
+    let held = target == TaskState::Completed
         && actor.kind != TaskActivityActorKind::Operator
-    {
-        "held"
-    } else {
-        "queued"
-    };
+        && (confirm_resolution || {
+            crate::ticket_work::link(transaction, task_id)?;
+            !crate::ticket_work::open_work(transaction, task_id)?.is_empty()
+        });
+    let state = if held { "held" } else { "queued" };
     // A held write is superseded like a queued one: it has not been sent, and
     // the newest state is the one Jira should end at. A queued write backing
     // off keeps its backoff; confirming a held one makes it available then.

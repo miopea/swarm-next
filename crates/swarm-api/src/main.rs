@@ -741,11 +741,14 @@ fn with_missing_email_replies(
 ) -> BackgroundServices {
     let missing_replies = state.clone();
     let writer = std::sync::Arc::new(swarm_api::EmailReplyWriter::default());
+    let ticket_writer = std::sync::Arc::new(swarm_api::EmailReplyWriter::default());
     services.periodic(std::time::Duration::from_secs(30), false, move || {
         let state = missing_replies.clone();
         let writer = writer.clone();
+        let ticket_writer = ticket_writer.clone();
         async move {
             state.write_missing_email_replies(&writer).await;
+            state.follow_ticket_work(&ticket_writer).await;
         }
     });
     services

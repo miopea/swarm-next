@@ -16,7 +16,7 @@ const drafted: JiraReplyAwaiting = {
   body: "The map loads again on phones.",
   drafted_at: 1_792_700_000,
   resolution_held: false,
-  resolution_waiting: false,
+  resolution_waiting: false, open_work: [],
   posted: null,
   queen_may_post_as: [],
 };
@@ -155,4 +155,27 @@ test("the card opens its ticket in the browser when Swarm knows the address", ()
   expect(link).toHaveAttribute("target", "_blank");
   rerender(<JiraReplyAttentionCard replies={[drafted]} onOpenTask={vi.fn()} />);
   expect(screen.queryByRole("link")).not.toBeInTheDocument();
+});
+
+/** ADR 0347: IS-11153 offered "Post reply and resolve" beside a reply saying the fix was not in place. */
+test("a ticket whose fix is not live can be answered and not resolved", () => {
+  const onOpenTask = vi.fn();
+  render(<JiraReplyAttentionCard
+    replies={[{ ...drafted, open_work: [{ task_id: "fix-1", title: "Send the name", state: "awaiting_release" }] }]}
+    onPost={vi.fn()} onDiscard={vi.fn()} onOpenTask={onOpenTask}
+  />);
+  expect(screen.getByRole("button", { name: "Post reply" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Post reply and resolve" })).not.toBeInTheDocument();
+  expect(screen.getByText("The fix is not live yet.")).toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "Work HELP-204 waits for" })).toHaveTextContent("waiting for its release");
+  fireEvent.click(screen.getByRole("button", { name: "Send the name" }));
+  expect(onOpenTask).toHaveBeenCalledWith("fix-1");
+});
+
+test("a newer draft replaces what was typed over the older one", () => {
+  const card = (item: JiraReplyAwaiting) => <JiraReplyAttentionCard replies={[item]} onPost={vi.fn()} onDiscard={vi.fn()} onOpenTask={vi.fn()} />;
+  const { rerender } = render(card(drafted));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Not yet." } });
+  rerender(card({ ...drafted, body: "It is fixed.", drafted_at: drafted.drafted_at + 1 }));
+  expect(screen.getByRole("textbox")).toHaveValue("It is fixed.");
 });

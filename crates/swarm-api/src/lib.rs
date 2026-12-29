@@ -39,6 +39,7 @@ mod fleet_health;
 mod member_diagnostics;
 mod takeover_producer;
 mod takeover_relay;
+mod ticket_reply_writer;
 mod watch_producer;
 mod watch_relay;
 pub use diagnostic_log::{DiagnosticLog, diagnostic_layer};
@@ -12967,6 +12968,11 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
         TaskStoreError::JiraCommentQueueFull => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "jira_comment_queue_full",
+            error.to_string(),
+        ),
+        TaskStoreError::TicketWorkNotLive => ApiError::new(
+            StatusCode::CONFLICT,
+            "ticket_work_not_live",
             error.to_string(),
         ),
         TaskStoreError::JiraReplyNotDrafted => ApiError::new(

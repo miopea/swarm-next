@@ -72,6 +72,8 @@ pub struct TicketReplyDraft {
 struct Facts {
     state: TaskState,
     in_production: bool,
+    /// The ticket's fix goes on in tasks that are not live (ADR 0347).
+    fix_to_come: bool,
     asks: bool,
 }
 
@@ -122,6 +124,9 @@ const fn refusal(kind: TicketUpdateKind, facts: &Facts) -> Option<&'static str> 
         TicketUpdateKind::Done if !matches!(facts.state, TaskState::Completed) => {
             Some("a \"done\" update needs the task completed, and it is not")
         }
+        TicketUpdateKind::Done if facts.fix_to_come => {
+            Some("a \"done\" update needs the ticket's fix live, and tasks that carry it are open")
+        }
         TicketUpdateKind::Deployed if !facts.in_production => Some(
             "a \"deployed\" update needs a production deployment recorded on the task, and \
              there is none",
@@ -153,6 +158,7 @@ fn facts(connection: &Connection, task: TaskId, body: &str) -> Result<Facts, Tas
         in_production: environments
             .iter()
             .any(|environment| swarm_domain::deployment_names_production(environment)),
+        fix_to_come: !crate::ticket_work::open_work(connection, task)?.is_empty(),
         asks: body.contains('?'),
     })
 }

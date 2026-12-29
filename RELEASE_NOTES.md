@@ -39,6 +39,11 @@ else the release carries.
 - Open the task, in Needs you and Notices, opens the task itself over the page
   you are on. It used to go to the board, which has no place for a finished task.
   It also says which worker has the task, or worked on it
+- A Jira ticket stays open until its fix is live. When a worker finds the cause
+  and the fix goes on in other tasks, the card in Needs you lists them and offers
+  only Post reply. Once they are finished, Swarm writes the reply that says so,
+  and only then offers to resolve the ticket. A ticket whose own work was just
+  released is now offered too
 - The unread count beside Notices lines up with the other counts in the menu
 
 ## 1.40.2

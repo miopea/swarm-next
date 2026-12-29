@@ -2483,7 +2483,7 @@ test("a drafted Jira reply is posted and resolved from Needs you in the operator
     body: "The map loads again on phones.",
     drafted_at: 1_792_700_000,
     resolution_held: true,
-    resolution_waiting: false,
+    resolution_waiting: false, open_work: [],
     posted: null,
     queen_may_post_as: [],
   };
@@ -2527,7 +2527,7 @@ test("Open the task shows a task that finished since the page loaded, over Needs
   const reply = {
     task_id: "task-204", issue_key: "HELP-204", project_name: "Help Desk", title: "The garden map will not load",
     worker_name: "Garden", requester_name: "Robin Vale", body: "It loads again.", drafted_at: 1_792_700_000,
-    resolution_held: true, resolution_waiting: false, posted: null, queen_may_post_as: [],
+    resolution_held: true, resolution_waiting: false, open_work: [], posted: null, queen_may_post_as: [],
   };
   let finished: unknown[] = [];
   vi.stubGlobal("fetch", vi.fn((input: string | URL | Request, init?: RequestInit) => {

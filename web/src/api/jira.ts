@@ -1,5 +1,5 @@
 import { authenticatedFetch } from "./request";
-import type { Task, TaskState } from "./tasks";
+import type { Task, TaskSplitPiece, TaskState } from "./tasks";
 
 export type JiraConnectionState =
   | "not_connected"
@@ -103,6 +103,8 @@ export type JiraReplyAwaiting = {
   resolution_held: boolean;
   /** The task is complete and its resolution goes to Jira once this reply is posted or dropped. */
   resolution_waiting: boolean;
+  /** The tasks that carry the ticket's fix and are not live yet; the ticket cannot be resolved while there are any (ADR 0347). */
+  open_work: TaskSplitPiece[];
   posted: JiraReplyPosted | null;
   /** The facts Queen could post this draft as herself; empty leaves it to the operator (ADR 0258). */
   queen_may_post_as: ("done" | "deployed" | "needs_information")[];

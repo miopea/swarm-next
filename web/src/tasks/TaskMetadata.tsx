@@ -1,5 +1,5 @@
 import type { JiraTaskLink, Task, TaskPriority, TaskState } from "../api";
-import { prerequisiteOutstanding } from "../api/tasks";
+import { isOpenTaskState, prerequisiteOutstanding } from "../api/tasks";
 import { comesBackByItself, laneOf } from "./taskWait";
 import TaskCiStatus from "./TaskCiStatus";
 import { taskAge, taskAgeTitle, taskCreatedOn } from "./taskAge";
@@ -126,7 +126,9 @@ export default function TaskMetadata({ task, jiraLink, busy, onRetryJira, operat
               {jiraLink.outbound_state === "queued" || jiraLink.outbound_state === "dispatching"
                 ? "Updating Jira…"
                 : jiraLink.outbound_state === "held"
-                  ? "Waiting for you to resolve it in Jira"
+                  ? (task.split_into ?? []).some((piece) => isOpenTaskState(piece.state))
+                    ? "Open in Jira until its fix is live"
+                    : "Waiting for you to resolve it in Jira"
                   : jiraLink.outbound_state === "declined"
                     ? "Left open in Jira"
                     : jiraLink.outbound_state === "conflict"
