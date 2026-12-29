@@ -61,6 +61,8 @@ else the release carries.
   and only then offers to resolve the ticket. A ticket whose own work was just
   released is now offered too
 - The unread count beside Notices lines up with the other counts in the menu
+- For a Hive that builds its own code: Settings no longer says the checkout needs
+  to catch up, or blocks a reload, when it already holds the code that is running
 
 ## 1.40.2
 
