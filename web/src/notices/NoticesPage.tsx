@@ -1,5 +1,7 @@
 import { useState } from "react";
-import type { NoticeList } from "../api/notices";
+import type { Notice, NoticeList } from "../api/notices";
+import { renderTokens, tokenizeInline } from "../runtime/inlineMarkdown";
+import { noticeBlocks, noticeGist, splitLabel } from "./noticeText";
 
 type Props = {
   list: NoticeList | undefined;
@@ -9,17 +11,59 @@ type Props = {
   onRefresh: () => void;
 };
 
-function when(seconds: number): string {
-  return new Date(seconds * 1000).toLocaleString();
+const DAY_MS = 86_400_000;
+
+function dayName(seconds: number, now: Date): string {
+  const at = new Date(seconds * 1000);
+  const midnight = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  // Rounded, because a day is 23 or 25 hours when the clocks change.
+  const ago = Math.round((midnight(now) - midnight(at)) / DAY_MS);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  return at.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+}
+
+function clockTime(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+/** The notices as the API ordered them, under what is not fixed and then each day. */
+function groups(notices: Notice[], now: Date) {
+  const grouped: { name: string; notices: Notice[] }[] = [];
+  for (const notice of notices) {
+    const name = notice.problem === "open" ? "Not fixed yet" : dayName(notice.posted_at, now);
+    const last = grouped[grouped.length - 1];
+    if (last?.name === name) last.notices.push(notice);
+    else grouped.push({ name, notices: [notice] });
+  }
+  return grouped;
+}
+
+function NoticeText({ body }: { body: string }) {
+  const inline = (text: string, key: string) => renderTokens(tokenizeInline(text), key);
+  return <div className="notice-body">{noticeBlocks(body).map((block, index) => {
+    const key = `b${index}`;
+    if (block.kind === "heading") return <h5 key={key}>{inline(block.text, key)}</h5>;
+    if (block.kind === "paragraph") {
+      const { label, rest } = splitLabel(block.text);
+      return <p key={key}>{label && <span className="notice-label">{label}</span>}{inline(rest, key)}</p>;
+    }
+    const items = block.items.map((item, at) =>
+      <li key={`${key}-${at}`} value={block.ordered ? item.value : undefined}>{inline(item.text, `${key}-${at}`)}</li>);
+    return block.ordered ? <ol key={key}>{items}</ol> : <ul key={key}>{items}</ul>;
+  })}</div>;
 }
 
 /**
  * Read-later notices (ADR 0209). Nothing here waits on the operator: what needs
  * them is in Needs you, so this page counts unread notices and never raises
  * them as pending work. A problem that is not over leads the list, which the
- * API orders (ADR 0345).
+ * API orders (ADR 0345). Each is one line until it is opened, and opening it
+ * marks it read, except a problem: reading one can end it, and it would move
+ * down the page while being read (ADR 0346).
  */
 export default function NoticesPage({ list, unavailable, onMarkRead, onOpenTask, onRefresh }: Props) {
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [marking, setMarking] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const markRead = async (id: string) => {
@@ -33,36 +77,59 @@ export default function NoticesPage({ list, unavailable, onMarkRead, onOpenTask,
       setMarking(undefined);
     }
   };
+  const toggle = (notice: Notice) => {
+    const opening = !opened.has(notice.id);
+    setOpened(current => {
+      const next = new Set(current);
+      if (opening) next.add(notice.id);
+      else next.delete(notice.id);
+      return next;
+    });
+    if (opening && notice.read_at === null && notice.problem !== "open") void markRead(notice.id);
+  };
   return <section className="queues notices" aria-label="Notices">
-    <p className="muted parked-blurb">Notices are for reading when it suits you. Nothing waits on them; what needs you is in Needs you.</p>
+    <p className="muted parked-blurb">For reading when it suits you. Nothing waits on these; what needs you is in Needs you.</p>
     {unavailable && <p role="status">Notices are unavailable. Any shown are last known.</p>}
     {!unavailable && !list && <p role="status">Loading notices…</p>}
     {list?.notices.length === 0 && <p className="muted">No notices. Workers post here what they want you to read.</p>}
-    {list && list.notices.length > 0 && <ul className="parked-list notice-list">
-      {list.notices.map(notice => {
-        const unread = notice.read_at === null;
-        const taskId = notice.task_id;
-        return <li key={notice.id} data-unread={unread || undefined} data-problem={notice.problem ?? undefined}>
-          <article aria-labelledby={`notice-${notice.id}`}>
-            <div className="parked-row">
-              <h3 id={`notice-${notice.id}`} className="parked-title notice-title">{notice.title}</h3>
-              {unread
-                ? <button type="button" className="secondary-button parked-open" disabled={marking === notice.id} onClick={() => void markRead(notice.id)}>Mark read</button>
-                : <span className="muted notice-read">Read {when(notice.read_at ?? notice.posted_at)}</span>}
-            </div>
-            <p className="muted parked-meta">
-              {notice.problem === "open" && <strong className="notice-problem">Problem, not fixed yet · </strong>}
-              {notice.problem === "over" && <span>Problem, now over · </span>}
-              {unread && <strong className="notice-unread">Unread · </strong>}
-              {notice.posted_by_name ?? "A worker no longer on the roster"} · <time dateTime={new Date(notice.posted_at * 1000).toISOString()}>{when(notice.posted_at)}</time>
-              {taskId && <> · <button type="button" className="linklike" onClick={() => onOpenTask(taskId)}>{notice.task_title ?? "Open its task"}</button></>}
-            </p>
-            <p className="notice-body">{notice.body}</p>
-            {failed === notice.id && <p role="alert">Could not mark this read. Try again.</p>}
-          </article>
-        </li>;
-      })}
-    </ul>}
+    {list && list.notices.length > 0 && <div className="notice-days">
+      {groups(list.notices, new Date()).map(group => <section key={`${group.name}-${group.notices[0].id}`} className="notice-day" aria-label={group.name}>
+        <h3>{group.name}</h3>
+        <ul className="notice-list">
+          {group.notices.map(notice => {
+            const unread = notice.read_at === null;
+            const open = opened.has(notice.id);
+            const taskId = notice.task_id;
+            return <li key={notice.id} data-unread={unread || undefined} data-problem={notice.problem ?? undefined}>
+              <h4 className="notice-title">
+                <button type="button" className="notice-toggle" aria-expanded={open} aria-controls={`notice-${notice.id}`} onClick={() => toggle(notice)}>
+                  <span className="notice-name">{notice.title}</span>
+                  <time dateTime={new Date(notice.posted_at * 1000).toISOString()} title={new Date(notice.posted_at * 1000).toLocaleString()}>
+                    {notice.problem === "open" ? `${dayName(notice.posted_at, new Date())}, ${clockTime(notice.posted_at)}` : clockTime(notice.posted_at)}
+                  </time>
+                  <span className="notice-gist">
+                    {notice.problem === "open" && <strong className="notice-problem">Problem, not fixed yet · </strong>}
+                    {notice.problem === "over" && <span>Problem, now over · </span>}
+                    {unread && <strong>Unread · </strong>}
+                    {notice.posted_by_name ?? "A worker no longer on the roster"}
+                    {!open && <> · {noticeGist(notice.body)}</>}
+                  </span>
+                </button>
+              </h4>
+              <div id={`notice-${notice.id}`} className="notice-open" hidden={!open}>
+                {open && <>
+                  {taskId && <p className="notice-meta">Task: <button type="button" className="linklike" onClick={() => onOpenTask(taskId)}>{notice.task_title ?? "Open its task"}</button></p>}
+                  <NoticeText body={notice.body} />
+                  {unread && (notice.problem === "open" || failed === notice.id) &&
+                    <button type="button" className="secondary-button" disabled={marking === notice.id} onClick={() => void markRead(notice.id)}>Mark read</button>}
+                  {failed === notice.id && <p role="alert">Could not mark this read. Try again.</p>}
+                </>}
+              </div>
+            </li>;
+          })}
+        </ul>
+      </section>)}
+    </div>}
     {list && <small className="muted">{list.notices.length} shown of {list.retained_count} kept · up to {list.max_retained.toLocaleString()} for {list.retention_days} days.</small>}
     <div><button type="button" className="secondary-button" onClick={onRefresh}>Refresh notices</button></div>
   </section>;

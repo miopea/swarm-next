@@ -57,7 +57,11 @@ export function capitalizeFirst(tokens: InlineToken[]): InlineToken[] {
 }
 
 export function renderInline(source: string, keyPrefix: string): ReactNode[] {
-  return capitalizeFirst(tokenizeInline(source)).map((token, index) => {
+  return renderTokens(capitalizeFirst(tokenizeInline(source)), keyPrefix);
+}
+
+export function renderTokens(tokens: InlineToken[], keyPrefix: string): ReactNode[] {
+  return tokens.map((token, index) => {
     const key = `${keyPrefix}-${index}`;
     if (token.kind === "bold") return <strong key={key}>{token.value}</strong>;
     if (token.kind === "code") return <code key={key}>{token.value}</code>;

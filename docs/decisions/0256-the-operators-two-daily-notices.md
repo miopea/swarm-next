@@ -10,6 +10,7 @@
   the Hive's morning), ADR 0249 (Queen's own limits), ADR 0250 (spare
   workers), ADR 0255 (one ask reaches the operator once).
 - Amended by: ADR 0345. The two are one notice, and shorter.
+- Amended by: ADR 0346. It has named sections and short lines.
 - Amended by: ADR 0274. Queen's notice also lists what she did on the word of a
   worker the operator named.
 - Amended by: ADR 0275. The list of what waited also has the prompts nobody

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { NoticeList } from "../api/notices";
 import NoticesPage from "./NoticesPage";
@@ -24,44 +24,70 @@ function page(overrides: Partial<Parameters<typeof NoticesPage>[0]> = {}) {
   return props;
 }
 
-test("an unread notice says so in words, keeps its line breaks, and links its task", () => {
+const toggle = (item: HTMLElement) => within(item).getByRole("button", { expanded: false });
+
+test("a notice is one line until opened, which marks it read and shows its text and task", async () => {
   const props = page();
   const [unread, read] = screen.getAllByRole("listitem");
-  expect(within(unread).getByRole("heading", { name: "Proofing digest" })).toBeInTheDocument();
+  expect(within(unread).getByRole("heading", { name: /Proofing digest/ })).toBeInTheDocument();
   expect(unread).toHaveAttribute("data-unread");
   expect(within(unread).getByText(/Unread ·/)).toBeInTheDocument();
+  expect(unread.querySelector(".notice-body")).toBeNull();
+  expect(unread).not.toHaveTextContent("Everything else ships");
+  fireEvent.click(toggle(unread));
   // Read raw: the default matcher collapses the very line break being checked.
   expect(unread.querySelector(".notice-body")?.textContent).toBe("Two values flagged.\nEverything else ships as written.");
+  await vi.waitFor(() => expect(props.onMarkRead).toHaveBeenCalledExactlyOnceWith("n1"));
   fireEvent.click(within(unread).getByRole("button", { name: "Proof the German strings" }));
   expect(props.onOpenTask).toHaveBeenCalledWith("t1");
   expect(read).not.toHaveAttribute("data-unread");
-  expect(within(read).queryByRole("button", { name: "Mark read" })).not.toBeInTheDocument();
-  expect(within(read).getByText(/^Read /)).toBeInTheDocument();
+  fireEvent.click(toggle(read));
+  expect(props.onMarkRead).toHaveBeenCalledTimes(1);
   expect(within(read).getByText(/A worker no longer on the roster/)).toBeInTheDocument();
-  expect(screen.getByText(/Nothing waits on them; what needs you is in Needs you/)).toBeInTheDocument();
   expect(screen.getByText("2 shown of 2 kept · up to 1,000 for 90 days.")).toBeInTheDocument();
 });
 
-test("a problem says in words whether it is still one", () => {
+test("a problem says in words whether it is still one, and opening it does not mark it read", async () => {
   const [first, second] = list().notices;
-  page({ list: { ...list(), notices: [{ ...first, problem: "open" }, { ...second, problem: "over" }] } });
-  const [open, over] = screen.getAllByRole("listitem");
+  const props = page({ list: { ...list(), notices: [{ ...first, problem: "open" }, { ...second, problem: "over" }] } });
+  const open = within(screen.getByRole("region", { name: "Not fixed yet" })).getByRole("listitem");
+  const over = screen.getAllByRole("listitem")[1];
   expect(within(open).getByText(/Problem, not fixed yet ·/)).toBeInTheDocument();
   expect(open).toHaveAttribute("data-problem", "open");
   expect(within(over).getByText(/Problem, now over ·/)).toBeInTheDocument();
   expect(within(over).queryByText(/not fixed yet/)).not.toBeInTheDocument();
+  fireEvent.click(toggle(open));
+  expect(props.onMarkRead).not.toHaveBeenCalled();
+  fireEvent.click(within(open).getByRole("button", { name: "Mark read" }));
+  await vi.waitFor(() => expect(props.onMarkRead).toHaveBeenCalledExactlyOnceWith("n1"));
 });
 
-test("marking read calls through once, and a failure stays on that notice", async () => {
+test("a failure to mark read stays on that notice and can be tried again", async () => {
   const onMarkRead = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(undefined);
   page({ onMarkRead });
   const unread = screen.getAllByRole("listitem")[0];
-  fireEvent.click(within(unread).getByRole("button", { name: "Mark read" }));
+  fireEvent.click(toggle(unread));
   expect(await within(unread).findByRole("alert")).toHaveTextContent("Could not mark this read");
   fireEvent.click(within(unread).getByRole("button", { name: "Mark read" }));
   await vi.waitFor(() => expect(within(unread).queryByRole("alert")).not.toBeInTheDocument());
   expect(onMarkRead).toHaveBeenCalledTimes(2);
   expect(onMarkRead).toHaveBeenLastCalledWith("n1");
+});
+
+test("two notices opened together both stay open", async () => {
+  const props = page();
+  const [one, two] = screen.getAllByRole("listitem").map(toggle);
+  act(() => { one.click(); two.click(); });
+  expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(2);
+  await vi.waitFor(() => expect(props.onMarkRead).toHaveBeenCalledTimes(1));
+});
+
+test("notices sit under the day they were posted", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const [first, second] = list().notices;
+  page({ list: { ...list(), notices: [{ ...first, posted_at: now }, second] } });
+  expect(within(screen.getByRole("region", { name: "Today" })).getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.getAllByRole("region").length).toBeGreaterThan(2);
 });
 
 test("an unavailable list is never shown as an empty one", () => {

@@ -13,6 +13,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use swarm_domain::{NOTICE_BODY_MAX_BYTES, NOTICE_TITLE_MAX_CHARS};
 
 use crate::night_watch::NightWatchConfiguration;
+use crate::release_cards::excerpt;
 use crate::{OperatorWait, TaskStore, TaskStoreError};
 
 const DAY: i64 = 86_400;
@@ -23,8 +24,16 @@ const LATE_LIMIT: i64 = 6 * 3_600;
 const MAX_ITEMS: usize = 10;
 /// What each half of the notice may hold: what waits, and what Queen did.
 const HALF: usize = NOTICE_BODY_MAX_BYTES / 2;
+/// The most items under each of Queen's own headings.
+const MAX_QUEEN_ITEMS: usize = 5;
+/// How much of a title, and of what somebody wrote, one line quotes. The task
+/// has the rest: whole ones made the notice a wall of text (ADR 0346).
+pub(crate) const LINE_TITLE: usize = 90;
+pub(crate) const LINE_WORDS: usize = 160;
 /// The most open tasks named under one card.
 const MAX_HELD_TASKS: usize = 3;
+
+const QUEEN_DID: &str = "What Queen did since yesterday morning";
 
 const WAITING: &str = "waiting";
 const QUEEN: &str = "queen";
@@ -70,12 +79,12 @@ fn days(since: i64, at: i64) -> String {
     }
 }
 
-/// `lines` under `head`, cut to `most` bytes, naming how many were left out
-/// and where to find them.
-fn body(head: &str, lines: &[String], rest_where: &str, most: usize) -> String {
+/// `lines` under `head`, at most `items` of them and cut to `most` bytes,
+/// naming how many were left out and where to find them.
+fn body(head: &str, lines: &[String], rest_where: &str, items: usize, most: usize) -> String {
     let mut text = head.to_owned();
     let mut shown = 0;
-    for line in lines.iter().take(MAX_ITEMS) {
+    for line in lines.iter().take(items) {
         // Room for the line, its break and the closing count.
         if text.len() + line.len() + 200 > most {
             break;
@@ -85,7 +94,7 @@ fn body(head: &str, lines: &[String], rest_where: &str, most: usize) -> String {
         shown += 1;
     }
     if shown < lines.len() {
-        let _ = write!(text, "\n…and {} more {rest_where}.", lines.len() - shown);
+        let _ = write!(text, "\n\n…and {} more {rest_where}.", lines.len() - shown);
     }
     text
 }
@@ -107,7 +116,7 @@ fn waiting_notice(
     let waiting = waiting_lines(tx, waits, morning)?;
     let (unanswered, prompts) = crate::unanswered_prompts::summary_lines(tx, previous, morning)?;
     let returned = crate::parked_answers::summary_lines(tx, previous, morning)?;
-    let held = held_release_lines(tx, morning)?;
+    let (held_count, held) = held_release_lines(tx, morning)?;
     // Each list that is there gets an equal share of this half of the notice,
     // so one long list cannot leave the others out.
     let lists = [&waiting, &prompts, &returned, &held];
@@ -120,9 +129,10 @@ fn waiting_notice(
             count => format!("{count} things have waited on you a day or more"),
         });
         sections.push(body(
-            "As of this morning, oldest first. This list decides nothing: answer each in Needs you.\n",
+            "## Waiting on you\n\nOldest first. Answer each in Needs you.\n",
             &waiting,
             "in Needs you",
+            MAX_ITEMS,
             share,
         ));
     }
@@ -137,10 +147,11 @@ fn waiting_notice(
             said_no
         });
         sections.push(body(
-            "Nobody answered these prompts in 30 minutes, so Swarm answered no and the worker \
-             went on without it (ADR 0275). What it could not read or run is on its task.\n",
+            "## Prompts nobody answered\n\nAfter 30 minutes Swarm answered no, and the worker \
+             went on without it.\n",
             &prompts,
             "in task history",
+            MAX_ITEMS,
             share,
         ));
     }
@@ -150,25 +161,24 @@ fn waiting_notice(
             count => format!("{count} tasks are back in the queue"),
         });
         sections.push(body(
-            "You answered the card these stopped on, and nothing else would have brought them \
-             back, so Swarm put them in the queue without asking (ADR 0281).\n",
+            "## Back in the queue\n\nYou answered the card each had stopped on.\n",
             &returned,
             "in task history",
+            MAX_ITEMS,
             share,
         ));
     }
     if !held.is_empty() {
-        heading.push(match held.len() {
+        heading.push(match held_count {
             1 => "1 release is held".to_owned(),
             count => format!("{count} releases are held"),
         });
         sections.push(body(
-            "Merged work held back from its release as of this morning, oldest first, each with \
-             what it waits for and the reason it was given. A hold ends by itself when that \
-             happens. One whose reason no longer stands is Queen's to lift: tell her on its \
-             task (ADR 0303).\n",
+            "## Releases held\n\nEach goes out when what it waits for happens. If one should not \
+             wait any longer, tell Queen.\n",
             &held,
             "on the board, in Awaiting release",
+            MAX_ITEMS,
             share,
         ));
     }
@@ -180,19 +190,33 @@ fn waiting_notice(
     Ok(Some((title(&heading), sections.join("\n\n"))))
 }
 
-/// Every hold standing on merged work in Awaiting release at `morning`,
-/// oldest first: what it waits for, for how long, and the reason given
-/// (ADR 0303).
+/// One release held, with its title and reason already cut to a line.
+struct Held {
+    since: i64,
+    task: String,
+    waits_for: String,
+    reason: String,
+    dated: bool,
+}
+
+/// Every hold standing on merged work in Awaiting release at `morning`, and
+/// how many there are. Oldest first, with what each waits for and for how long
+/// (ADR 0303). Those waiting for the same thing share a line; one on its own
+/// gives its reason, and one held to a date is always on its own.
 ///
 /// ⚠️ A HOLD'S REASON WAS READ BY NOBODY ONCE IT WAS WRITTEN. A release held
 /// until a date on an operator's budget ruling stood after they raised the
 /// budget, until someone happened to look. Only holds on parked work are
 /// listed: a row on a task that has since shipped holds nothing, and is kept
 /// only for the release-wait measure.
-fn held_release_lines(tx: &Transaction<'_>, morning: i64) -> Result<Vec<String>, TaskStoreError> {
+fn held_release_lines(
+    tx: &Transaction<'_>,
+    morning: i64,
+) -> Result<(usize, Vec<String>), TaskStoreError> {
+    let clock = crate::night_watch::read(tx)?;
     let parked = "JOIN tasks parked ON parked.id = hold.task_id
          AND parked.state = 'awaiting_release' AND parked.removed_at IS NULL";
-    let mut items: Vec<(i64, String)> = Vec::new();
+    let mut items: Vec<Held> = Vec::new();
     let mut add = |sql: String, what: &dyn Fn(&str, Option<i64>) -> String| {
         let rows = tx
             .prepare(&sql)?
@@ -207,28 +231,24 @@ fn held_release_lines(tx: &Transaction<'_>, morning: i64) -> Result<Vec<String>,
             })?
             .collect::<Result<Vec<_>, _>>()?;
         for (created_at, task, waits_for, until, reason) in rows {
-            items.push((
-                created_at,
-                format!(
-                    "- \"{task}\" waits for {}, held {}: {}",
-                    what(&waits_for, until),
-                    days(created_at, morning),
-                    reason.trim()
-                ),
-            ));
+            items.push(Held {
+                since: created_at,
+                task: excerpt(&task, LINE_TITLE),
+                waits_for: what(&waits_for, until),
+                reason: excerpt(&reason, LINE_WORDS),
+                dated: until.is_some(),
+            });
         }
         Ok::<_, TaskStoreError>(())
     };
     add(
         format!(
-            "SELECT hold.created_at, parked.title,
-                    '\"' || needed.title || '\" (' || replace(needed.state, '_', ' ') || ')',
-                    NULL, hold.reason
+            "SELECT hold.created_at, parked.title, needed.title, NULL, hold.reason
              FROM release_holds hold {parked}
              JOIN tasks needed ON needed.id = hold.needed_id
              WHERE hold.ended_at IS NULL AND hold.created_at <= ?1"
         ),
-        &|needed, _| needed.to_owned(),
+        &|needed, _| format!("the task \"{}\"", excerpt(needed, LINE_TITLE)),
     )?;
     add(
         format!(
@@ -236,7 +256,7 @@ fn held_release_lines(tx: &Transaction<'_>, morning: i64) -> Result<Vec<String>,
              FROM release_dates hold {parked}
              WHERE hold.ended_at IS NULL AND hold.created_at <= ?1"
         ),
-        &|_, until| until.map_or_else(|| "a date".to_owned(), swarm_domain::format_rfc3339_seconds),
+        &|_, until| until.map_or_else(|| "a date".to_owned(), |at| local_time(clock.as_ref(), at)),
     )?;
     add(
         format!(
@@ -245,10 +265,59 @@ fn held_release_lines(tx: &Transaction<'_>, morning: i64) -> Result<Vec<String>,
              JOIN decision_requests card ON card.id = hold.decision_id
              WHERE hold.ended_at IS NULL AND hold.created_at <= ?1"
         ),
-        &|card, _| format!("the card \"{card}\" to run"),
+        &|card, _| format!("the card \"{}\" to run", excerpt(card, LINE_TITLE)),
     )?;
-    items.sort_by_key(|(since, _)| *since);
-    Ok(items.into_iter().map(|(_, line)| line).collect())
+    items.sort_by_key(|held| held.since);
+    Ok((items.len(), held_lines(items, morning)))
+}
+
+/// One line for each thing `items` wait for, in the order given.
+fn held_lines(items: Vec<Held>, morning: i64) -> Vec<String> {
+    let mut groups: Vec<Vec<Held>> = Vec::new();
+    for held in items {
+        let same = groups
+            .iter_mut()
+            .find(|group| !held.dated && group[0].waits_for == held.waits_for);
+        match same {
+            Some(group) => group.push(held),
+            None => groups.push(vec![held]),
+        }
+    }
+    groups
+        .iter()
+        .map(|group| {
+            let oldest = &group[0];
+            let age = days(oldest.since, morning);
+            if let [only] = group.as_slice() {
+                return format!(
+                    "- \"{}\" waits for {}, held {age}. {}",
+                    only.task, only.waits_for, only.reason
+                );
+            }
+            let named: Vec<_> = group
+                .iter()
+                .take(MAX_HELD_TASKS)
+                .map(|held| format!("\"{}\"", held.task))
+                .collect();
+            let more = match group.len() - named.len() {
+                0 => String::new(),
+                more => format!("; and {more} more"),
+            };
+            format!(
+                "- {} wait for {}, held up to {age}: {}{more}",
+                group.len(),
+                oldest.waits_for,
+                named.join("; ")
+            )
+        })
+        .collect()
+}
+
+/// `at` as the operator's clock shows it, or in UTC on a Hive with no clock.
+fn local_time(clock: Option<&NightWatchConfiguration>, at: i64) -> String {
+    clock
+        .and_then(|clock| clock.local_time(at).ok())
+        .unwrap_or_else(|| swarm_domain::format_rfc3339_seconds(at))
 }
 
 /// Every card of the operator's, and every operator wait, that had waited a
@@ -291,12 +360,14 @@ fn waiting_lines(
         let holds = if held.is_empty() {
             String::new()
         } else {
+            let held: Vec<_> = held.iter().map(|task| excerpt(task, LINE_TITLE)).collect();
             format!(" Holds up: {}.", held.join("; "))
         };
         items.push((
             created_at,
             format!(
-                "- {card}: waiting {}, from {asker}.{holds}",
+                "- {}: waiting {}, from {asker}.{holds}",
+                excerpt(&card, LINE_WORDS),
                 days(created_at, morning)
             ),
         ));
@@ -310,15 +381,15 @@ fn waiting_lines(
             Some(silence) => format!(
                 "- No answer from {} on \"{}\": {}. Waiting {}.",
                 silence.party,
-                wait.task_title,
-                wait.needs,
+                excerpt(&wait.task_title, LINE_TITLE),
+                excerpt(&wait.needs, LINE_WORDS),
                 days(wait.waiting_since, morning)
             ),
             None => format!(
                 "- {}: waiting {}, for {worker}'s task \"{}\".",
-                wait.needs,
+                excerpt(&wait.needs, LINE_WORDS),
                 days(wait.waiting_since, morning),
-                wait.task_title
+                excerpt(&wait.task_title, LINE_TITLE)
             ),
         };
         items.push((wait.waiting_since, line));
@@ -344,8 +415,8 @@ fn count(
     Ok(counted)
 }
 
-/// One line of Queen's summary: what she did, the noun for one and for
-/// several, what it means, and how it is counted.
+/// One count in Queen's summary: what she did, the noun for one and for
+/// several, what follows it, and how it is counted.
 type Counted = (
     &'static str,
     &'static str,
@@ -369,45 +440,45 @@ fn counted() -> [Counted; 10] {
     };
     [
         (
-            "Routed",
+            "routed",
             "task",
             "tasks",
-            " (a draft made Ready, or assigned)",
+            "",
             format!(
                 "{ACTIVITY}((kind = 'state_changed' AND from_state = 'draft' AND to_state = 'ready')
                     OR kind = 'assigned')"
             ),
         ),
         (
-            "Reviewed",
+            "reviewed",
             "task",
             "tasks",
             "",
             format!("{ACTIVITY}kind = 'corrected' AND note LIKE 'Queen review (%'"),
         ),
         (
-            "Accepted",
+            "accepted",
             "task",
             "tasks",
-            " into Awaiting release",
+            " for release",
             format!("{ACTIVITY}kind = 'state_changed' AND to_state = 'awaiting_release'"),
         ),
         (
-            "Completed",
+            "completed",
             "task",
             "tasks",
             "",
             format!("{ACTIVITY}kind = 'state_changed' AND to_state = 'completed'"),
         ),
         (
-            "Abandoned",
+            "abandoned",
             "task",
             "tasks",
             "",
             format!("{ACTIVITY}kind = 'state_changed' AND to_state = 'abandoned'"),
         ),
         (
-            "Granted",
+            "granted",
             "command card",
             "command cards",
             "",
@@ -415,25 +486,19 @@ fn counted() -> [Counted; 10] {
              WHERE granted_by_queen = ?3 AND resolved_at >= ?1 AND resolved_at < ?2"
                 .to_owned(),
         ),
+        ("released", "merge", "merges", "", go("merge", "command")),
         (
-            "Released",
-            "merge",
-            "merges",
-            " (a GO carrying its command)",
-            go("merge", "command"),
-        ),
-        (
-            "Released",
+            "released",
             "deploy",
             "deploys",
-            " (a GO carrying its command)",
+            "",
             go("deploy", "task_id || ' ' || command"),
         ),
         (
-            "Posted",
-            "ticket update",
-            "ticket updates",
-            " to a Jira ticket",
+            "posted",
+            "Jira update",
+            "Jira updates",
+            "",
             // Only what Jira took: a reply it refused is back with the
             // operator (ADR 0258).
             "SELECT count(*) FROM queen_ticket_updates posted
@@ -443,10 +508,10 @@ fn counted() -> [Counted; 10] {
                 .to_owned(),
         ),
         (
-            "Woke",
+            "woke",
             "sleeping worker",
             "sleeping workers",
-            " for work waiting on them",
+            "",
             "SELECT count(*) FROM coordinator_actions
              WHERE kind = 'wake_assigned_worker' AND state = 'completed'
                AND finished_at >= ?1 AND finished_at < ?2"
@@ -481,8 +546,7 @@ fn what_failed(
             to,
         )?;
         failures.push(format!(
-            "- {incomplete} of her {runs} runs ended incomplete: work she was woken for was \
-             still on her list when the run ended."
+            "- {incomplete} of her {runs} runs ended with work still on her list."
         ));
     }
     let unsure_wakes = count(
@@ -528,7 +592,8 @@ fn what_failed(
         } else {
             "may not have arrived"
         };
-        let why: String = reason.chars().take(200).collect();
+        let task = excerpt(task, LINE_TITLE);
+        let why = excerpt(reason, LINE_WORDS);
         if why.is_empty() {
             format!("- Her message on \"{task}\" {what}.")
         } else {
@@ -547,36 +612,38 @@ fn queen_part(
     from: i64,
     to: i64,
 ) -> Result<Option<String>, TaskStoreError> {
-    let mut lines = Vec::new();
+    let mut counts = Vec::new();
     for (did, one, many, meaning, sql) in &counted() {
         let n = count(tx, sql, queen, from, to)?;
         if n > 0 {
             let what = if n == 1 { one } else { many };
-            lines.push(format!("- {did} {n} {what}{meaning}"));
+            counts.push(format!("{did} {n} {what}{meaning}"));
         }
     }
     let failures = what_failed(tx, queen, from, to)?;
     let undone = crate::queen_undos::summary_lines(tx, from, to)?;
     let asked = crate::worker_word::summary_lines(tx, from, to)?;
-    if lines.is_empty() && failures.is_empty() && undone.is_empty() && asked.is_empty() {
+    if counts.is_empty() && failures.is_empty() && undone.is_empty() && asked.is_empty() {
         return Ok(None);
     }
-    let mut text = format!(
-        "Counted from the record, from yesterday's morning to this one. Each task's \
-         history has the details.\n\n{}",
-        if lines.is_empty() {
-            "Nothing she did is counted.".to_owned()
-        } else {
-            lines.join("\n")
-        }
-    );
+    let mut text = if counts.is_empty() {
+        format!("## {QUEEN_DID}\n\nNothing she did is counted.")
+    } else {
+        format!("## {QUEEN_DID}\n\nQueen {}.", counts.join(", "))
+    };
     for (head, list) in [
-        ("Undone (ADR 0259):", &undone),
-        ("What failed:", &failures),
-        ("On the word of a worker you named (ADR 0274):", &asked),
+        ("Changes that broke something", &undone),
+        ("What failed", &failures),
+        ("Asked for through a worker you named", &asked),
     ] {
         if !list.is_empty() {
-            text = body(&format!("{text}\n\n{head}"), list, "in task history", HALF);
+            text = body(
+                &format!("{text}\n\n## {head}\n"),
+                list,
+                "in task history",
+                MAX_QUEEN_ITEMS,
+                HALF,
+            );
         }
     }
     Ok(Some(text))
@@ -591,13 +658,10 @@ fn morning_notice(
     previous: i64,
     morning: i64,
 ) -> Result<Option<(String, String)>, TaskStoreError> {
-    const QUEEN_DID: &str = "What Queen did since yesterday morning";
     let waiting = waiting_notice(tx, waits, previous, morning)?;
     let queen = queen_part(tx, queen, previous, morning)?;
     Ok(match (waiting, queen) {
-        (Some((title, waiting)), Some(queen)) => {
-            Some((title, format!("{waiting}\n\n{QUEEN_DID}\n\n{queen}")))
-        }
+        (Some((title, waiting)), Some(queen)) => Some((title, format!("{waiting}\n\n{queen}"))),
         (Some(waiting), None) => Some(waiting),
         (None, Some(queen)) => Some((title(QUEEN_DID), queen)),
         (None, None) => None,
@@ -981,19 +1045,58 @@ mod tests {
         assert_eq!(title, "2 releases are held");
         let pinned = body
             .find(
-                "- \"Pin the actions\" waits for 2026-12-23T00:00:00Z, held 3 days: \
+                "- \"Pin the actions\" waits for Dec 22, 7:00 PM, held 3 days. \
                  Actions budget stays $500.",
             )
             .expect(body);
         let linked = body
             .find(
-                "- \"Admin preview links\" waits for \"Platform route\" (ready), held 2 days: \
+                "- \"Admin preview links\" waits for the task \"Platform route\", held 2 days. \
                  Its button calls the route.",
             )
             .expect(body);
         assert!(pinned < linked, "oldest first: {body}");
         assert!(!body.contains("Shipped"), "{body}");
         assert!(!body.contains("Late hold"), "{body}");
+    }
+
+    /// ADR 0346: five of the seven holds listed on 2026-12-29 waited for one
+    /// card, each repeating it in full.
+    #[test]
+    fn holds_waiting_for_the_same_thing_share_a_line() {
+        let hive = hive(true);
+        let route = hive
+            .store
+            .create_task("Platform route", "/workspace/platform")
+            .unwrap()
+            .id;
+        for (index, title) in ["Oldest", "Second", "Third", "Fourth"].iter().enumerate() {
+            let task = working(&hive, title);
+            for state in [TaskState::Review, TaskState::AwaitingRelease] {
+                hive.store.transition_task(task, state).unwrap();
+            }
+            sql(
+                &hive.store,
+                "INSERT INTO release_holds (task_id, needed_id, whole_release, reason,
+                     actor_kind, created_at) VALUES (?1, ?2, 0, 'It calls the route.',
+                     'operator', ?3)",
+                rusqlite::params![
+                    task.to_string(),
+                    route.to_string(),
+                    morning() - 3 * DAY + i64::try_from(index).unwrap()
+                ],
+            );
+        }
+        hive.store.post_daily_notices(morning() + 60).unwrap();
+        let (title, body) = notices(&hive.store).remove(0);
+        assert_eq!(title, "4 releases are held", "each is counted");
+        assert!(
+            body.ends_with(
+                "- 4 wait for the task \"Platform route\", held up to 3 days: \"Oldest\"; \
+                 \"Second\"; \"Third\"; and 1 more"
+            ),
+            "{body}"
+        );
     }
 
     #[test]
@@ -1101,7 +1204,7 @@ mod tests {
         let line = format!("- {}", "é".repeat(230));
         let lines = vec![line; 60];
         let share = NOTICE_BODY_MAX_BYTES / 3;
-        let one = body("Head.\n", &lines, "in task history", share);
+        let one = body("Head.\n", &lines, "in task history", 10, share);
         assert!(one.ends_with("more in task history."), "{one}");
         assert!([one.as_str(); 3].join("\n\n").len() <= NOTICE_BODY_MAX_BYTES);
     }
@@ -1296,10 +1399,10 @@ mod tests {
             .find(|(title, _)| title == "What Queen did since yesterday morning")
             .expect("her summary is posted");
         assert!(
-            body.lines().any(|line| line == "- Completed 1 task"),
+            body.lines().any(|line| line == "Queen completed 1 task."),
             "{body}"
         );
-        assert!(!body.contains("Abandoned"), "{body}");
+        assert!(!body.contains("abandoned"), "{body}");
     }
 
     #[test]
@@ -1355,42 +1458,27 @@ mod tests {
         let (title, body) = &posted[0];
         assert_eq!(title, "What Queen did since yesterday morning");
         assert!(
-            body.contains("- Routed 1 task (a draft made Ready, or assigned)"),
-            "only hers, and only since yesterday's morning: {body}"
-        );
-        assert!(
-            body.contains("- Released 1 merge (a GO carrying its command)"),
-            "{body}"
-        );
-        assert!(
-            body.contains("- Posted 1 ticket update to a Jira ticket"),
-            "the one Jira refused is not counted: {body}"
-        );
-        assert!(
-            body.contains("- Released 2 deploys (a GO carrying its command)"),
-            "two tasks with one deploy text are two deploys: {body}"
-        );
-        assert!(
-            !body.contains("Granted"),
-            "nothing counted is not listed: {body}"
-        );
-        assert!(
-            body.contains("- Woke 1 sleeping worker for work waiting on them"),
-            "{body}"
+            body.contains(
+                "Queen routed 1 task, released 1 merge, released 2 deploys, posted 1 Jira update, \
+                 woke 1 sleeping worker.\n"
+            ),
+            "hers only, since yesterday's morning; the update Jira refused is not counted, and \
+             two tasks with one deploy text are two deploys: {body}"
         );
         assert!(
             body.contains(
-                "Undone (ADR 0259):\n- \"Route me\" was undone: the last slot serves again"
+                "## Changes that broke something\n\n- \"Route me\" was undone: the last slot \
+                 serves again"
             ),
             "{body}"
         );
-        assert!(body.contains("What failed:"), "{body}");
+        assert!(body.contains("## What failed\n"), "{body}");
         assert!(
             body.contains("- 1 wake was not confirmed to have started."),
             "{body}"
         );
         assert!(
-            body.contains("- 2 of her 3 runs ended incomplete"),
+            body.contains("- 2 of her 3 runs ended with work still on her list."),
             "{body}"
         );
         assert!(
@@ -1476,7 +1564,7 @@ mod tests {
         let did = body
             .find("What Queen did since yesterday morning")
             .expect(&body);
-        assert!(asked < did && did < body.find("- Routed 1 task").expect(&body));
+        assert!(asked < did && did < body.find("Queen routed 1 task.").expect(&body));
 
         // A morning with nothing new still lists the card, so it replaces it.
         assert_eq!(
