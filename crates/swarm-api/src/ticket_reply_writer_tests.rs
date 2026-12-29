@@ -114,3 +114,30 @@ async fn a_reply_that_fails_three_times_leaves_the_ticket_to_the_operator() {
     }
     assert_eq!(store.held_jira_resolutions().unwrap().len(), 1);
 }
+
+/// IS-11153: the operator asked for another reply an hour after the fix went
+/// live, and it said "not live yet", out of a report written before the
+/// release.
+///
+/// ABLATION: leave the standing out of the context and both halves fail.
+#[test]
+fn a_reply_is_told_where_the_fix_stands_whatever_the_reports_say() {
+    let store = TaskStore::in_memory().unwrap();
+    let ticket = ticket_with_a_live_fix(&store);
+    let live = context_for(&store, ticket).unwrap();
+    assert!(live.starts_with("--- WHERE IT STANDS NOW"), "{live}");
+    assert!(live.contains("LIVE NOW") && live.contains("out of date"));
+
+    let more = store
+        .create_task("The other half", "/workspace")
+        .unwrap()
+        .id;
+    let named = swarm_domain::TaskDetailsUpdate {
+        description: Some("Also for HELP-204.".to_owned()),
+        ..swarm_domain::TaskDetailsUpdate::default()
+    };
+    store.update_task_details(more, &named).unwrap();
+    store.follow_ticket_work().unwrap();
+    let open = context_for(&store, ticket).unwrap();
+    assert!(open.contains("NOT live yet") && !open.contains("LIVE NOW"));
+}

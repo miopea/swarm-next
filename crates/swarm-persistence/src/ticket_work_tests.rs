@@ -229,3 +229,62 @@ fn a_released_tickets_resolution_waits_for_the_operator() {
         .unwrap();
     assert_eq!(store.held_jira_resolutions().unwrap().len(), 1);
 }
+
+fn deploy(store: &TaskStore, id: TaskId, environment: &str, at: i64) {
+    store
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO task_deployments
+                 (id, task_id, environment, reference, deployed_at, approved_by_operator_id)
+             VALUES (?1 || ?2, ?1, ?2, 'v1', ?3, (SELECT id FROM operators LIMIT 1))",
+            rusqlite::params![id.to_string(), environment, at],
+        )
+        .unwrap();
+}
+
+/// IS-11153's fix completed when its release was tagged, seven minutes before
+/// production ran it, and the requester could have been told it was live.
+///
+/// ABLATION: judge the fix by its state alone and the ticket is offered at the
+/// tag; ask only for its own record and the second half never opens.
+#[test]
+fn a_released_fix_waits_until_the_project_is_in_production() {
+    let store = TaskStore::in_memory().unwrap();
+    let (ticket, fix) = diagnosed(&store, true);
+    let earlier = filed(&store, "An earlier change", "Shipped before.");
+    deploy(&store, earlier, "release", 1_000);
+    deploy(&store, earlier, "production", 1_100);
+    store.follow_ticket_work().unwrap();
+    finish(&store, fix);
+    deploy(&store, fix, "release", 2_000);
+
+    assert!(store.ticket_replies_to_write().unwrap().is_empty());
+    assert!(matches!(
+        store.confirm_jira_resolution(ticket.id),
+        Err(TaskStoreError::TicketWorkNotLive)
+    ));
+
+    // The next production deployment of the project carries it, recorded on
+    // another task and from another checkout of the same repository.
+    let next = store
+        .create_task("The next change", "/workspace-2")
+        .unwrap()
+        .id;
+    deploy(&store, next, "production", 2_400);
+    assert_eq!(store.ticket_replies_to_write().unwrap(), vec![ticket.id]);
+}
+
+/// A project that only releases has no production step to wait for.
+#[test]
+fn a_project_with_no_production_step_is_live_at_its_release() {
+    let store = TaskStore::in_memory().unwrap();
+    let (ticket, fix) = diagnosed(&store, true);
+    let elsewhere = store.create_task("Elsewhere", "/another").unwrap().id;
+    deploy(&store, elsewhere, "release", 1_000);
+    deploy(&store, elsewhere, "production", 1_100);
+    store.follow_ticket_work().unwrap();
+    finish(&store, fix);
+    deploy(&store, fix, "release", 2_000);
+    assert_eq!(store.ticket_replies_to_write().unwrap(), vec![ticket.id]);
+}

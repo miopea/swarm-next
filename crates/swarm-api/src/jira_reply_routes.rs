@@ -142,12 +142,17 @@ pub(super) async fn revise_jira_reply(
 ) -> Result<Response, ApiError> {
     authorize(&state, &headers)?;
     let task_id = parse_task_id(&task_id)?;
-    let task = task_store(&state)?
+    let store = task_store(&state)?;
+    let task = store
         .get_task(task_id)
         .map_err(|error| task_store_error(&error))?;
-    let room = email_reply_ai::MAX_CONTEXT_BYTES.saturating_sub(request.body.len() + 128);
+    // So "say it is live" is a fact Claude has, not one it would be inventing.
+    let standing =
+        ticket_reply_writer::standing(store, task_id).map_err(|error| task_store_error(&error))?;
+    let room =
+        email_reply_ai::MAX_CONTEXT_BYTES.saturating_sub(standing.len() + request.body.len() + 128);
     let context = format!(
-        "--- ORIGINAL MESSAGE, A SUPPORT TICKET ---\n{}\n\n--- CURRENT DRAFT ---\n{}",
+        "{standing}--- ORIGINAL MESSAGE, A SUPPORT TICKET ---\n{}\n\n--- CURRENT DRAFT ---\n{}",
         email_reply_ai::prefix_within(&task.description, room),
         request.body
     );
@@ -174,9 +179,12 @@ pub(super) async fn write_jira_reply(
     let store = task_store(&state)?;
     let context = ticket_reply_writer::context_for(store, task_id)
         .map_err(|error| task_store_error(&error))?;
-    let body = email_reply_ai::write_ticket_reply(&context, &request.instruction)
-        .await
-        .map_err(|error| email_reply_ai_failure(task_id, &error))?;
+    let body = email_reply_ai::write_ticket_reply(
+        &context,
+        &ticket_reply_writer::asked_for(&request.instruction),
+    )
+    .await
+    .map_err(|error| email_reply_ai_failure(task_id, &error))?;
     store
         .draft_jira_reply_by(None, task_id, &body, unix_timestamp())
         .map_err(|error| task_store_error(&error))?;

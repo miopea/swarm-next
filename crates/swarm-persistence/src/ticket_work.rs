@@ -23,6 +23,51 @@ macro_rules! reply_writing_limit {
     };
 }
 
+/// When `piece`, a task that shipped in a release, was first shown to be in
+/// production: by its own record, or by a later production deployment of the
+/// same project, which carries it. NULL until then, and for a task no release
+/// closed. A project's checkouts differ only in a trailing number.
+macro_rules! piece_reached_production {
+    () => {
+        "(SELECT MIN(live.recorded_at) FROM task_deployments shipped
+          JOIN task_deployments live ON live.environment LIKE 'production%'
+          JOIN tasks carrier ON carrier.id = live.task_id
+          WHERE shipped.task_id = piece.id AND shipped.environment LIKE 'release%'
+            AND (live.task_id = piece.id
+                 OR (live.deployed_at >= shipped.deployed_at
+                     AND rtrim(carrier.workspace, '-0123456789')
+                         = rtrim(piece.workspace, '-0123456789'))))"
+    };
+}
+
+/// Whether `piece` is work that is not live. A release completes a task when it
+/// is tagged, minutes before production runs it, so on a project that goes on
+/// to production the ticket waits for that record too (ADR 0350). A project
+/// that records none in 30 days has no such step to wait for.
+macro_rules! piece_not_live {
+    () => {
+        concat!(
+            "(piece.state NOT IN ('completed', 'abandoned')
+              OR (piece.state = 'completed'
+                  AND EXISTS (SELECT 1 FROM task_deployments shipped
+                              WHERE shipped.task_id = piece.id
+                                AND shipped.environment LIKE 'release%')
+                  AND ",
+            crate::ticket_work::piece_reached_production!(),
+            " IS NULL
+                  AND EXISTS (SELECT 1 FROM task_deployments went
+                              JOIN task_deployments first ON first.task_id = went.task_id
+                               AND first.environment LIKE 'release%'
+                              JOIN tasks kin ON kin.id = went.task_id
+                              WHERE went.environment LIKE 'production%'
+                                AND went.recorded_at > unixepoch() - 2592000
+                                AND rtrim(kin.workspace, '-0123456789')
+                                    = rtrim(piece.workspace, '-0123456789'))))"
+        )
+    };
+}
+pub(crate) use {piece_not_live, piece_reached_production};
+
 /// Work of task `$task`'s ticket that is not live yet.
 macro_rules! ticket_work_open {
     ($task:literal) => {
@@ -30,17 +75,21 @@ macro_rules! ticket_work_open {
             "EXISTS (SELECT 1 FROM task_splits work JOIN tasks piece ON piece.id = work.piece_task_id
                      WHERE work.task_id = ",
             $task,
-            " AND piece.removed_at IS NULL AND piece.state NOT IN ('completed', 'abandoned'))"
+            " AND piece.removed_at IS NULL AND ",
+            crate::ticket_work::piece_not_live!(),
+            ")"
         )
     };
 }
 pub(crate) use ticket_work_open;
 
-/// When the last of a ticket's work closed, or NULL when it had none.
+/// When the last of a ticket's work closed and was live, or NULL when it had none.
 macro_rules! ticket_work_closed_at {
     ($task:literal) => {
         concat!(
-            "(SELECT MAX(closed.occurred_at) FROM task_splits work
+            "(SELECT MAX(MAX(closed.occurred_at, COALESCE(",
+            crate::ticket_work::piece_reached_production!(),
+            ", 0))) FROM task_splits work
               JOIN tasks piece ON piece.id = work.piece_task_id AND piece.removed_at IS NULL
               JOIN task_activity closed ON closed.task_id = piece.id
                AND closed.to_state IN ('completed', 'abandoned')
@@ -130,13 +179,13 @@ pub(crate) fn open_work(
     task_id: TaskId,
 ) -> Result<Vec<TaskSplitPiece>, TaskStoreError> {
     connection
-        .prepare(
+        .prepare(concat!(
             "SELECT piece.id, piece.title, piece.state
              FROM task_splits work JOIN tasks piece ON piece.id = work.piece_task_id
-             WHERE work.task_id = ?1 AND piece.removed_at IS NULL
-               AND piece.state NOT IN ('completed', 'abandoned')
-             ORDER BY work.recorded_at, piece.id",
-        )?
+             WHERE work.task_id = ?1 AND piece.removed_at IS NULL AND ",
+            piece_not_live!(),
+            " ORDER BY work.recorded_at, piece.id"
+        ))?
         .query_map([task_id.to_string()], |row| {
             Ok(TaskSplitPiece {
                 task_id: parse_domain_id(&row.get::<_, String>(0)?)?,
@@ -168,6 +217,8 @@ pub struct TicketWorkDone {
     pub earlier_reply: Option<(String, bool)>,
     /// The tasks the work went on in.
     pub work: Vec<TaskSplitPiece>,
+    /// Whether any of that work is not live yet, as the ticket's card reads it.
+    pub open: bool,
 }
 
 impl TaskStore {
@@ -287,6 +338,7 @@ impl TaskStore {
         Ok(TicketWorkDone {
             earlier_reply,
             work,
+            open: !open_work(&connection, task_id)?.is_empty(),
         })
     }
 
