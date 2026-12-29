@@ -166,6 +166,7 @@ mod task_prerequisites;
 mod task_read_links;
 mod task_splits;
 mod task_waits;
+mod ticket_work;
 mod turn_context_holds;
 mod untold_answers;
 mod wait_images;
@@ -197,6 +198,7 @@ pub use task_outcomes::{
     CompletionEvidence, CompletionExemptionRecord, ReviewedSettlementPage, TaskEvidenceRecord,
 };
 pub use task_waits::{DeliveredWord, OperatorWait, QueenLate, ResumedWaits};
+pub use ticket_work::TicketWorkDone;
 pub use untold_answers::OperatorAnswer;
 pub use wait_images::WaitImage;
 mod apiary_enrollment;
@@ -1257,6 +1259,10 @@ pub enum TaskStoreError {
     InvalidJiraComment,
     #[error("this Hive already has the maximum number of pending Jira comments")]
     JiraCommentQueueFull,
+    #[error(
+        "this ticket's fix is not live yet, so it cannot be resolved; it can be once the tasks its work went on in are finished"
+    )]
+    TicketWorkNotLive,
     #[error("there is no reply drafted for this task to post, or it is already on its way to Jira")]
     JiraReplyNotDrafted,
     #[error(

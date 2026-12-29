@@ -13,12 +13,15 @@
 
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
-use swarm_domain::{ControlRoomEventKind, TaskId, WorkerId};
+use swarm_domain::{ControlRoomEventKind, TaskId, TaskSplitPiece, WorkerId};
 
 use crate::jira::{MAX_COMMENT_BYTES, queue_comment_in};
 use crate::{
     TaskStore, TaskStoreError, TicketUpdateKind, insert_control_room_event, parse_domain_id,
 };
+
+/// Who drafted a reply Swarm wrote itself.
+const DRAFTED_BY_SWARM: &str = "swarm";
 
 /// The most replies one read returns. Each is one ticket, so a Hive with more
 /// than this waiting has a backlog the cards already show.
@@ -90,6 +93,9 @@ pub struct JiraReplyAwaiting {
     /// The task is complete and its resolution is queued for Jira, waiting
     /// only for this reply to land or be dropped.
     pub resolution_waiting: bool,
+    /// The ticket's work that is not live yet (ADR 0347). While there is any,
+    /// the reply can be posted and the ticket cannot be resolved.
+    pub open_work: Vec<TaskSplitPiece>,
     /// Set once the operator pressed and Jira has not taken it yet.
     pub posted: Option<JiraReplyPosted>,
     /// What Queen could post this draft as herself (ADR 0258). Empty while
@@ -134,7 +140,23 @@ impl TaskStore {
         body: &str,
         now: i64,
     ) -> Result<(), TaskStoreError> {
+        self.draft_jira_reply_by(Some(worker_id), task_id, body, now)
+    }
+
+    /// As [`Self::draft_jira_reply`], or by Swarm itself with no worker: the
+    /// reply that says a ticket's fix is live (ADR 0347).
+    ///
+    /// # Errors
+    /// As [`Self::draft_jira_reply`].
+    pub fn draft_jira_reply_by(
+        &self,
+        worker_id: Option<WorkerId>,
+        task_id: TaskId,
+        body: &str,
+        now: i64,
+    ) -> Result<(), TaskStoreError> {
         let body = valid_body(body)?;
+        let author = worker_id.map(|id| id.to_string());
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let issue_key = issue_key(&transaction, task_id)?.ok_or(TaskStoreError::NotFound)?;
@@ -165,7 +187,12 @@ impl TaskStore {
                  body = excluded.body, drafted_by = excluded.drafted_by,
                  drafted_at = excluded.drafted_at, comment_id = NULL, posted_at = NULL,
                  resolve = 0",
-            params![task_id.to_string(), body, worker_id.to_string(), now],
+            params![
+                task_id.to_string(),
+                body,
+                author.as_deref().unwrap_or(DRAFTED_BY_SWARM),
+                now
+            ],
         )?;
         if let Some(failed) = failed {
             transaction.execute(
@@ -175,13 +202,14 @@ impl TaskStore {
         }
         transaction.execute(
             "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
-             VALUES (?1, 'details_updated', ?2, 'worker', ?3)",
+             VALUES (?1, 'details_updated', ?2, ?3, ?4)",
             params![
                 task_id.to_string(),
                 format!(
                     "Drafted a reply for {issue_key}. It waits in Needs you for the operator to post it."
                 ),
-                worker_id.to_string(),
+                if author.is_some() { "worker" } else { "system" },
+                author,
             ],
         )?;
         insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
@@ -198,9 +226,13 @@ impl TaskStore {
         let connection = self.connection()?;
         let mut statement = connection.prepare(concat!(
             "SELECT task.id, link.issue_key, COALESCE(binding.project_name, ''), task.title,
-                    worker.name, draft.body, draft.drafted_at,
+                    CASE WHEN draft.drafted_by = 'swarm' THEN 'Swarm' ELSE worker.name END,
+                    draft.body, draft.drafted_at,
                     EXISTS (SELECT 1 FROM jira_transition_deliveries held
-                            WHERE held.task_id = task.id AND held.state = 'held'),
+                            WHERE held.task_id = task.id AND held.state = 'held')
+                      AND NOT ",
+            crate::ticket_work::ticket_not_ready!("task.id"),
+            ",
                     comment.state, comment.last_error, draft.posted_at, draft.resolve,
                     EXISTS (SELECT 1 FROM jira_transition_deliveries waiting
                             WHERE waiting.task_id = task.id AND waiting.state = 'queued'
@@ -238,11 +270,15 @@ impl TaskStore {
                     drafted_at: row.get(6)?,
                     resolution_held: row.get(7)?,
                     resolution_waiting: row.get(12)?,
+                    open_work: Vec::new(),
                     posted,
                     queen_may_post_as: Vec::new(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        for reply in &mut replies {
+            reply.open_work = crate::ticket_work::open_work(&connection, reply.task_id)?;
+        }
         for reply in replies.iter_mut().filter(|reply| reply.posted.is_none()) {
             reply.queen_may_post_as =
                 crate::queen_ticket_updates::postable_as(&connection, reply.task_id, &reply.body)?;
@@ -265,7 +301,8 @@ impl TaskStore {
     /// # Errors
     /// `JiraReplyNotDrafted` when there is no such draft, or its comment is
     /// on its way or already delivered; `InvalidJiraComment`;
-    /// `JiraCommentQueueFull`; a persistence error.
+    /// `JiraCommentQueueFull`; `TicketWorkNotLive` for `resolve` while the
+    /// ticket's fix is not live (ADR 0347); a persistence error.
     pub fn post_jira_reply(
         &self,
         task_id: TaskId,
@@ -279,6 +316,9 @@ impl TaskStore {
         let Some((issue_key, failed)) = postable(&transaction, task_id)? else {
             return Err(TaskStoreError::JiraReplyNotDrafted);
         };
+        if resolve {
+            crate::ticket_work::ensure_live(&transaction, task_id)?;
+        }
         let posted = queue_reply(&transaction, task_id, body, resolve, failed.as_deref(), now)?;
         transaction.execute(
             "INSERT INTO task_activity (task_id, kind, note, actor_kind)
@@ -376,11 +416,14 @@ pub(crate) fn release_resolution_after_reply(
 ) -> rusqlite::Result<bool> {
     let held = transaction
         .query_row(
-            "SELECT draft.task_id, link.issue_key FROM jira_reply_drafts draft
+            concat!(
+                "SELECT draft.task_id, link.issue_key FROM jira_reply_drafts draft
              JOIN jira_issue_links link ON link.task_id = draft.task_id
              JOIN jira_transition_deliveries held
                ON held.task_id = draft.task_id AND held.state = 'held'
-             WHERE draft.comment_id = ?1 AND draft.resolve = 1",
+             WHERE draft.comment_id = ?1 AND draft.resolve = 1 AND NOT ",
+                crate::ticket_work::ticket_work_open!("draft.task_id")
+            ),
             [comment_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )

@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import type { JiraReplyAwaiting, JiraReplyPress } from "../api";
+import type { JiraReplyAwaiting, JiraReplyPress, TaskState } from "../api";
 import BeeMascot from "../brand/BeeMascot";
 import JiraLink from "./JiraLink";
 
@@ -19,6 +19,11 @@ function postedBy(item: JiraReplyAwaiting): string {
   const facts = item.queen_may_post_as.map((kind) => QUEEN_FACTS[kind]).join(" or that ");
   return `Queen may post it as written if it only says that ${facts}. Otherwise it waits for you.`;
 }
+
+/** Where a task that carries the fix stands, in words. */
+const OPEN_WORK_STATE: Partial<Record<TaskState, string>> = {
+  draft: "not started", ready: "not started", active: "in progress", blocked: "waiting", review: "in review", awaiting_release: "waiting for its release",
+};
 
 /** Jira's refusal codes, in words the operator can act on. */
 const JIRA_ERRORS: Record<string, string> = {
@@ -79,7 +84,9 @@ export default function JiraReplyAttentionCard({
     <>
       {replies.map((item) => {
         const heading = `jira-reply-${item.task_id}`;
-        const body = drafts[item.task_id] ?? item.body;
+        // An edit belongs to the draft it was made on: a newer draft shows itself.
+        const edit = `${item.task_id}:${item.drafted_at}`;
+        const body = drafts[edit] ?? item.body;
         const inFlight = item.posted ? IN_FLIGHT.has(item.posted.state) : false;
         const disabled = busy || inFlight || !onPost;
         const empty = body.trim() === "";
@@ -114,11 +121,26 @@ export default function JiraReplyAttentionCard({
                   disabled={busy || inFlight}
                   onChange={(event) => {
                     const value = event.target.value;
-                    setDrafts((current) => ({ ...current, [item.task_id]: value }));
+                    setDrafts((current) => ({ ...current, [edit]: value }));
                   }}
                 />
               </label>
-              {item.resolution_held ? (
+              {item.open_work.length > 0 ? (
+                <div className="jira-open-work">
+                  <p>
+                    <strong>The fix is not live yet.</strong> {item.issue_key} stays open until {item.open_work.length === 1 ? "this task is" : "these tasks are"} finished.
+                    {" "}Swarm then writes a reply that says so, and you can resolve it.
+                  </p>
+                  <ul aria-label={`Work ${item.issue_key} waits for`}>
+                    {item.open_work.map((piece) => (
+                      <li key={piece.task_id}>
+                        <button className="text-button" type="button" onClick={() => onOpenTask(piece.task_id)}>{piece.title}</button>
+                        <span className="muted">{OPEN_WORK_STATE[piece.state] ?? piece.state.replaceAll("_", " ")}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : item.resolution_held ? (
                 <p className="muted">
                   The ticket is complete here and waits for you to resolve it in Jira. Post reply and resolve
                   resolves it once Jira has the reply.

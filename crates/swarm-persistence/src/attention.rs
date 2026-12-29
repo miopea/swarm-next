@@ -183,7 +183,8 @@ fn held_jira_resolutions(
            AND NOT EXISTS (
                SELECT 1 FROM jira_reply_drafts draft WHERE draft.task_id = t.id AND ",
         crate::jira_replies::jira_reply_owed!(),
-        ")"
+        ") AND NOT ",
+        crate::ticket_work::ticket_not_ready!("t.id")
     ))?;
     let rows = statement.query_map([], |row| {
         let id: String = row.get(0)?;

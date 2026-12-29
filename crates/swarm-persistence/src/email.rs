@@ -2463,6 +2463,13 @@ fn settle_released_work(
         crate::check_gate::note_unchecked_close(transaction, task_id, why)?;
     }
     crate::proof_entries::on_close(transaction, task_id, deployed_at)?;
+    // Its ticket can be resolved now: the work is live (ADR 0347).
+    crate::jira::queue_jira_transition(
+        transaction,
+        task_id,
+        TaskState::Completed,
+        &swarm_domain::TaskActivityActor::system(),
+    )?;
     // This deployment has started the checks it names. Any left named another
     // environment, which the change reached no later than this one.
     crate::task_checks::settle_closed(transaction, task_id, TaskState::Completed, deployed_at)

@@ -29,6 +29,20 @@ pub struct EmailReplyWriter {
     tries: Mutex<HashMap<TaskId, u8>>,
 }
 
+impl EmailReplyWriter {
+    /// Counts a failed try, and says whether it was the last one.
+    pub(crate) async fn failed(&self, task_id: TaskId) -> bool {
+        let mut tries = self.tries.lock().await;
+        let count = tries.entry(task_id).or_default();
+        *count += 1;
+        let given_up = *count >= MAX_TRIES;
+        if given_up {
+            tries.remove(&task_id);
+        }
+        given_up
+    }
+}
+
 /// What a first reply to this task's email is written from.
 pub(crate) fn context_for(store: &TaskStore, task: &Task) -> Result<String, TaskStoreError> {
     let history = store.list_task_activity(task.id, swarm_persistence::MAX_TASK_ACTIVITY_PAGE)?;
@@ -71,18 +85,10 @@ async fn write_missing<W, F>(
 {
     for task_id in waiting.into_iter().take(MAX_PER_PASS) {
         if let Err(why) = write_one(store, task_id, &write).await {
-            let tries = {
-                let mut tries = writer.tries.lock().await;
-                let count = tries.entry(task_id).or_default();
-                *count += 1;
-                *count
-            };
-            tracing::warn!(%task_id, tries, reason = %why, "an email reply was not written");
-            if tries >= MAX_TRIES {
-                writer.tries.lock().await.remove(&task_id);
-                if let Err(error) = store.note_written_email_reply(task_id, Some(&why)) {
-                    tracing::warn!(%task_id, %error, "could not record a reply nobody wrote");
-                }
+            let given_up = writer.failed(task_id).await;
+            tracing::warn!(%task_id, given_up, reason = %why, "an email reply was not written");
+            if given_up && let Err(error) = store.note_written_email_reply(task_id, Some(&why)) {
+                tracing::warn!(%task_id, %error, "could not record a reply nobody wrote");
             }
         }
     }
