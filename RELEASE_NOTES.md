@@ -39,6 +39,8 @@ else the release carries.
 - Making a task from an email has How to approach this, the note to the worker
   that a task already has, so it no longer goes into the email's own text. The
   note holds 500 characters instead of 280, everywhere it appears
+- The search on the Tasks page sits above the list, says which other state a
+  task was found in, and Clear filters shows everything again
 
 ### Fixes
 - When work that came in by email finishes without a reply, Swarm writes one, so

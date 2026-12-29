@@ -1,6 +1,6 @@
 import type { TaskPriority, Worker } from "../api";
 import type { TaskBoardSort, TaskBoardSource } from "./taskBoardModel";
-import type { TaskView } from "./taskView";
+import { CLEARED_FILTERS, isFiltered, type TaskView } from "./taskView";
 
 export type TaskProjectChoice = { key: string; name: string; url?: string };
 
@@ -43,7 +43,7 @@ export default function TaskBoardControls({ view, onChange, workers, projects, r
 
   return (
     <div className="task-board-controls">
-      <label><span>Find work</span><input value={view.text} type="search" placeholder="Title, description, Jira key, or project" onChange={(event) => onChange({ text: event.target.value })} /></label>
+      {isFiltered(view) ? <button type="button" className="secondary-button" onClick={() => onChange(CLEARED_FILTERS)}>Clear filters</button> : null}
       <label><span>Sort by</span><select value={view.sort} onChange={(event) => onChange({ sort: event.target.value as TaskBoardSort })}>{(Object.keys(SORT_LABELS) as TaskBoardSort[]).map((sort) => <option key={sort} value={sort}>{SORT_LABELS[sort]}</option>)}</select></label>
       <label><span>Repository</span><select value={view.repository} onChange={(event) => onChange({ repository: event.target.value })}>
         <option value="all">All repositories</option>

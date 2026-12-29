@@ -1424,6 +1424,9 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
    rather than scroll, so every state and its count shows at any width. */
 .task-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 /* What the open work is: the total, then the parts that add up to it. */
+.task-search { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.task-search input { flex: 1 1 260px; max-width: 560px; min-height: 38px; padding: 7px 11px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text); font: inherit; font-size: var(--size-sm); }
+.task-found-elsewhere { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 6px 0 0; }
 .open-work-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 10px; color: var(--muted); font-size: var(--size-sm); }
 .open-work-line > strong { margin-right: 4px; color: var(--text); }
 .open-work-line button { min-height: 30px; padding: 3px 10px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: none; color: var(--muted); font: inherit; cursor: pointer; }

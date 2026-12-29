@@ -33,6 +33,14 @@ export const DEFAULT_TASK_VIEW: TaskView = {
 /** The filters, which a reset clears; the tab, order and open card stay. */
 export const TASK_VIEW_FILTERS = ["text", "source", "project", "worker", "repository", "priority", "recent", "shared", "waitingOnYou", "part"] as const;
 
+/** Whether any filter is on, the search included. */
+export function isFiltered(view: TaskView): boolean {
+  return TASK_VIEW_FILTERS.some((key) => view[key] !== DEFAULT_TASK_VIEW[key]);
+}
+
+/** The change that turns every filter off. */
+export const CLEARED_FILTERS: Partial<TaskView> = Object.fromEntries(TASK_VIEW_FILTERS.map((key) => [key, DEFAULT_TASK_VIEW[key]]));
+
 const SORTS: readonly TaskBoardSort[] = ["default", "queue", "newest", "oldest", "in_state", "returns", "updated", "priority", "worker", "project"];
 const SOURCES: readonly TaskBoardSource[] = ["all", "jira", "email", "local"];
 const PRIORITIES: readonly (TaskPriority | "all")[] = ["all", "urgent", "high", "normal", "low"];
