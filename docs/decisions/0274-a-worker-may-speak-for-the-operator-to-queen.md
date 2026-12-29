@@ -11,6 +11,8 @@
 - Builds on: ADR 0243 (the operator's credential), ADR 0247 (the operator's
   recorded orders), ADR 0252 (what Queen may move on), ADR 0271 (a message read
   on its task is delivered).
+- Amended by: ADR 0345. The morning notice counts what Queen did without a
+  doubt, and spells out only what she doubted or held.
 - Amends: ADR 0257, which lists what closes work Queen says will not be done;
   ADR 0256, which lists what is in her daily notice.
 

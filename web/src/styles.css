@@ -4023,8 +4023,10 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
 /* Read-later notices (ADR 0209). An unread one has the accent edge AND the
    word "Unread", never colour alone. The body keeps a digest's line breaks. */
 .notice-list > li[data-unread] { border-left-color: var(--action); }
+.notice-list > li[data-problem="open"] { border-left: 4px solid var(--bad-strong); }
+.notice-problem { color: var(--bad-strong); }
 .notice-title { margin: 0; font-size: var(--size-md); overflow-wrap: anywhere; }
-.notice-read { flex: 0 0 auto; font-size: var(--size-sm); }
+.notice-read { flex: 0 1 auto; max-width: 35%; text-align: right; font-size: var(--size-sm); }
 .notice-body { margin: 0.5rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A button that reads as a link. Keeps the control a real button for keyboard
    and assistive technology while looking like the text it opens. */

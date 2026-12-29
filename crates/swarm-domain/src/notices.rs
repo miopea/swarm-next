@@ -23,6 +23,16 @@ pub struct Notice {
     pub posted_by_name: Option<String>,
     pub posted_at: i64,
     pub read_at: Option<i64>,
+    /// Set on a notice that something broke and was not undone (ADR 0345).
+    pub problem: Option<NoticeProblem>,
+}
+
+/// Whether what a notice says is broken still is, as far as Swarm knows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeProblem {
+    Open,
+    Over,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

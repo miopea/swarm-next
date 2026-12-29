@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use swarm_domain::{
-    NOTICE_BODY_MAX_BYTES, NOTICE_TITLE_MAX_CHARS, Notice, NoticeId, NoticeList, NoticeRefusal,
-    TaskId, WorkerId, validate_notice,
+    NOTICE_BODY_MAX_BYTES, NOTICE_TITLE_MAX_CHARS, Notice, NoticeId, NoticeList, NoticeProblem,
+    NoticeRefusal, TaskId, WorkerId, validate_notice,
 };
 
 use crate::{TaskStore, TaskStoreError};
@@ -14,6 +14,29 @@ const RETENTION_DAYS: u32 = 90;
 const RETENTION_SECONDS: i64 = RETENTION_DAYS as i64 * 86_400;
 /// The most one read returns.
 const MAX_READ: u32 = 200;
+/// Whether `notice` says something broke and was not undone, and whether that
+/// is over (ADR 0345): 1 while it is open, 0 once it is over, NULL otherwise.
+///
+/// ⚠️ A CLOSED TASK ENDS ONLY WHAT WAS SAID BEFORE IT CLOSED. On 2026-12-22 a
+/// worker reported a failed undo five minutes after its task completed. Nothing
+/// later on that task would end it, so reading it does.
+const PROBLEM: &str = "CASE WHEN EXISTS (
+         SELECT 1 FROM queen_undos failed
+         WHERE failed.task_id = notice.task_id AND failed.reported_at = notice.posted_at
+           AND failed.undone = 0 AND failed.broke IS NOT NULL
+           AND notice.title LIKE 'Not undone: %')
+     THEN NOT (
+         EXISTS (SELECT 1 FROM queen_undos later
+                 WHERE later.task_id = notice.task_id AND later.undone = 1
+                   AND later.reported_at > notice.posted_at)
+         OR task.removed_at IS NOT NULL
+         OR (task.state IN ('completed', 'abandoned')
+             AND (notice.read_at IS NOT NULL
+                  OR EXISTS (SELECT 1 FROM task_activity closed
+                             WHERE closed.task_id = task.id
+                               AND closed.to_state IN ('completed', 'abandoned')
+                               AND closed.occurred_at >= notice.posted_at))))
+     END";
 
 pub(super) fn migrate(tx: &Transaction<'_>, version: i64) -> rusqlite::Result<()> {
     tx.execute_batch(&format!(
@@ -106,7 +129,8 @@ impl TaskStore {
         Ok(Ok(id))
     }
 
-    /// The newest notices, at most 200, with how many are unread.
+    /// The newest notices, at most 200, with how many are unread. A problem
+    /// that is not over comes first, however old (ADR 0345).
     ///
     /// # Errors
     /// Returns invalid clocks, persistence failures, or stored ids that do
@@ -124,14 +148,16 @@ impl TaskStore {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let notices = {
-            let mut statement = tx.prepare(
+            let mut statement = tx.prepare(&format!(
                 "SELECT notice.id, notice.title, notice.body, notice.task_id, task.title,
-                        notice.posted_by, worker.name, notice.posted_at, notice.read_at
+                        notice.posted_by, worker.name, notice.posted_at, notice.read_at,
+                        {PROBLEM} AS problem
                  FROM notices notice
                  LEFT JOIN tasks task ON task.id = notice.task_id
                  LEFT JOIN worker_profiles worker ON worker.id = notice.posted_by
-                 ORDER BY notice.posted_at DESC, notice.id DESC LIMIT ?1",
-            )?;
+                 ORDER BY COALESCE(problem, 0) DESC, notice.posted_at DESC, notice.id DESC
+                 LIMIT ?1"
+            ))?;
             let rows = statement.query_map([limit.min(MAX_READ)], |row| {
                 Ok(Notice {
                     id: parsed(&row.get::<_, String>(0)?)?,
@@ -146,6 +172,13 @@ impl TaskStore {
                     posted_by_name: row.get(6)?,
                     posted_at: row.get(7)?,
                     read_at: row.get(8)?,
+                    problem: row.get::<_, Option<bool>>(9)?.map(|open| {
+                        if open {
+                            NoticeProblem::Open
+                        } else {
+                            NoticeProblem::Over
+                        }
+                    }),
                 })
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?

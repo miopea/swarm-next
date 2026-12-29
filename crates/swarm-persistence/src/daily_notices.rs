@@ -1,10 +1,11 @@
-//! The operator's two daily notices (ADR 0256): what has waited on them a
-//! day or more, with the prompts nobody answered (ADR 0275) and the releases
-//! held (ADR 0303), and what Queen did on her own since the morning before.
+//! The operator's morning notice (ADR 0256, one since ADR 0345): what has
+//! waited on them a day or more, with the prompts nobody answered (ADR 0275)
+//! and the releases held (ADR 0303), then what Queen did on her own since the
+//! morning before.
 //!
-//! Both are ordinary read-later notices (ADR 0209), posted once each morning
-//! at the end of Night Watch (07:00 New York on this Hive), and each is
-//! recorded per morning so a second pass, or a reload, never posts it twice.
+//! It is an ordinary read-later notice (ADR 0209), posted once each morning at
+//! the end of Night Watch (07:00 New York on this Hive), and recorded per
+//! morning so a second pass, or a reload, never posts it twice.
 
 use std::fmt::Write as _;
 
@@ -18,8 +19,10 @@ const DAY: i64 = 86_400;
 /// A morning missed by more than this is skipped rather than posted late: a
 /// "this morning" list read in the evening says what was true hours ago.
 const LATE_LIMIT: i64 = 6 * 3_600;
-/// The most items either notice lists; the rest are counted.
-const MAX_ITEMS: usize = 40;
+/// The most items each list in the notice holds; the rest are counted.
+const MAX_ITEMS: usize = 10;
+/// What each half of the notice may hold: what waits, and what Queen did.
+const HALF: usize = NOTICE_BODY_MAX_BYTES / 2;
 /// The most open tasks named under one card.
 const MAX_HELD_TASKS: usize = 3;
 
@@ -105,10 +108,10 @@ fn waiting_notice(
     let (unanswered, prompts) = crate::unanswered_prompts::summary_lines(tx, previous, morning)?;
     let returned = crate::parked_answers::summary_lines(tx, previous, morning)?;
     let held = held_release_lines(tx, morning)?;
-    // Each list that is there gets an equal share of what a notice holds, so
-    // one long list cannot leave the others out.
+    // Each list that is there gets an equal share of this half of the notice,
+    // so one long list cannot leave the others out.
     let lists = [&waiting, &prompts, &returned, &held];
-    let share = NOTICE_BODY_MAX_BYTES / lists.iter().filter(|list| !list.is_empty()).count().max(1);
+    let share = HALF / lists.iter().filter(|list| !list.is_empty()).count().max(1);
     let mut heading: Vec<String> = Vec::new();
     let mut sections: Vec<String> = Vec::new();
     if !waiting.is_empty() {
@@ -535,15 +538,15 @@ fn what_failed(
     Ok(failures)
 }
 
-/// What Queen did between the two mornings, as counts, then what she did on a
-/// named worker's word, what was undone and what failed (ADR 0256, 0259,
+/// What Queen did between the two mornings, as counts, then what was undone,
+/// what failed, and what she did on a named worker's word (ADR 0256, 0259,
 /// 0274). `None` when there is none of it.
-fn queen_notice(
+fn queen_part(
     tx: &Transaction<'_>,
     queen: &str,
     from: i64,
     to: i64,
-) -> Result<Option<(String, String)>, TaskStoreError> {
+) -> Result<Option<String>, TaskStoreError> {
     let mut lines = Vec::new();
     for (did, one, many, meaning, sql) in &counted() {
         let n = count(tx, sql, queen, from, to)?;
@@ -558,7 +561,7 @@ fn queen_notice(
     if lines.is_empty() && failures.is_empty() && undone.is_empty() && asked.is_empty() {
         return Ok(None);
     }
-    let head = format!(
+    let mut text = format!(
         "Counted from the record, from yesterday's morning to this one. Each task's \
          history has the details.\n\n{}",
         if lines.is_empty() {
@@ -567,44 +570,42 @@ fn queen_notice(
             lines.join("\n")
         }
     );
-    let head = if asked.is_empty() {
-        head
-    } else {
-        body(
-            &format!("{head}\n\nOn the word of a worker you named (ADR 0274):"),
-            &asked,
-            "in task history",
-            NOTICE_BODY_MAX_BYTES,
-        )
-    };
-    let head = if undone.is_empty() {
-        head
-    } else {
-        body(
-            &format!("{head}\n\nUndone (ADR 0259):"),
-            &undone,
-            "in task history",
-            NOTICE_BODY_MAX_BYTES,
-        )
-    };
-    let text = if failures.is_empty() {
-        head
-    } else {
-        body(
-            &format!("{head}\n\nWhat failed:"),
-            &failures,
-            "in task history",
-            NOTICE_BODY_MAX_BYTES,
-        )
-    };
-    Ok(Some((
-        title("What Queen did since yesterday morning"),
-        text,
-    )))
+    for (head, list) in [
+        ("Undone (ADR 0259):", &undone),
+        ("What failed:", &failures),
+        ("On the word of a worker you named (ADR 0274):", &asked),
+    ] {
+        if !list.is_empty() {
+            text = body(&format!("{text}\n\n{head}"), list, "in task history", HALF);
+        }
+    }
+    Ok(Some(text))
+}
+
+/// This morning's one notice: what waits on the operator, then what Queen did.
+/// `None` when there is neither.
+fn morning_notice(
+    tx: &Transaction<'_>,
+    waits: &[OperatorWait],
+    queen: &str,
+    previous: i64,
+    morning: i64,
+) -> Result<Option<(String, String)>, TaskStoreError> {
+    const QUEEN_DID: &str = "What Queen did since yesterday morning";
+    let waiting = waiting_notice(tx, waits, previous, morning)?;
+    let queen = queen_part(tx, queen, previous, morning)?;
+    Ok(match (waiting, queen) {
+        (Some((title, waiting)), Some(queen)) => {
+            Some((title, format!("{waiting}\n\n{QUEEN_DID}\n\n{queen}")))
+        }
+        (Some(waiting), None) => Some(waiting),
+        (None, Some(queen)) => Some((title(QUEEN_DID), queen)),
+        (None, None) => None,
+    })
 }
 
 impl TaskStore {
-    /// When the next daily notices fall due: the next end of Night Watch, or
+    /// When the next morning notice falls due: the next end of Night Watch, or
     /// `None` on a Hive without Night Watch hours (ADR 0256).
     ///
     /// # Errors
@@ -616,12 +617,12 @@ impl TaskStore {
             .transpose()
     }
 
-    /// Posts this morning's daily notices if they are due and not yet posted
-    /// (ADR 0256). Returns how many were posted.
+    /// Posts this morning's notice if it is due and not yet posted, and marks
+    /// the earlier ones read (ADR 0256, 0345). Returns how many were posted.
     ///
     /// Due from the end of Night Watch until six hours after it. A Hive with
-    /// no Night Watch hours, or no Queen, posts none. A list with nothing in
-    /// it is recorded and not posted.
+    /// no Night Watch hours, or no Queen, posts none. A morning with nothing
+    /// to say is recorded and not posted.
     ///
     /// # Errors
     /// Persistence failures, or a Night Watch clock that cannot be read.
@@ -640,7 +641,7 @@ impl TaskStore {
                 [morning],
                 |row| row.get(0),
             )?;
-            if written >= 2 {
+            if written > 0 {
                 return Ok(0);
             }
             (morning, last_morning(&clock, morning - 1)?)
@@ -660,28 +661,34 @@ impl TaskStore {
         else {
             return Ok(0);
         };
+        let claimed = tx.execute(
+            "INSERT OR IGNORE INTO daily_notices (morning, kind, written_at) VALUES (?1, ?2, ?3)",
+            params![morning, WAITING, now],
+        )?;
+        if claimed == 0 {
+            return Ok(0);
+        }
         let mut posted = 0;
-        for kind in [WAITING, QUEEN] {
-            let claimed = tx.execute(
-                "INSERT OR IGNORE INTO daily_notices (morning, kind, written_at) VALUES (?1, ?2, ?3)",
-                params![morning, kind, now],
+        let mut notice_id = None;
+        if let Some((title, body)) = morning_notice(&tx, &waits, &queen, previous, morning)? {
+            // The last one said what was true then, and this one replaces it.
+            tx.execute(
+                "UPDATE notices SET read_at = max(?1, posted_at)
+                 WHERE read_at IS NULL AND id IN (SELECT notice_id FROM daily_notices)",
+                [now],
             )?;
-            if claimed == 0 {
-                continue;
-            }
-            let notice = if kind == WAITING {
-                waiting_notice(&tx, &waits, previous, morning)?
-            } else {
-                queen_notice(&tx, &queen, previous, morning)?
-            };
-            if let Some((title, body)) = notice {
-                let id = crate::notices::insert(&tx, &queen, &title, &body, None, now)?;
-                tx.execute(
-                    "UPDATE daily_notices SET notice_id = ?3 WHERE morning = ?1 AND kind = ?2",
-                    params![morning, kind, id.to_string()],
-                )?;
-                posted += 1;
-            }
+            let id = crate::notices::insert(&tx, &queen, &title, &body, None, now)?;
+            notice_id = Some(id.to_string());
+            posted = 1;
+        }
+        // Both kinds are settled, so a release that still posts two adds none.
+        for kind in [WAITING, QUEEN] {
+            tx.execute(
+                "INSERT INTO daily_notices (morning, kind, notice_id, written_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(morning, kind) DO UPDATE SET notice_id = excluded.notice_id",
+                params![morning, kind, notice_id, now],
+            )?;
         }
         tx.commit()?;
         Ok(posted)
@@ -1432,35 +1439,68 @@ mod tests {
         assert!(!body.contains("Choose the courier"), "listed twice: {body}");
     }
 
-    #[test]
-    fn a_notice_another_pass_claimed_is_not_posted_again() {
-        let hive = hive(true);
-        card(&hive, None, "Which courier?", morning() - 2 * DAY);
-        let queen = TaskActivityActor::worker(hive.queen);
-        let routed = hive
-            .store
-            .create_task("Route me", "/workspace/shop")
-            .unwrap()
-            .id;
+    /// Queen routes one task an hour before `before`.
+    fn routes(hive: &Hive, title: &str, before: i64) {
+        let task = hive.store.create_task(title, "/workspace/shop").unwrap().id;
         hive.store
-            .transition_task_with_note_as(routed, TaskState::Ready, "For Shop.", &queen)
+            .transition_task_with_note_as(
+                task,
+                TaskState::Ready,
+                "For Shop.",
+                &TaskActivityActor::worker(hive.queen),
+            )
             .unwrap();
         sql(
             &hive.store,
             "UPDATE task_activity SET occurred_at = ?2 WHERE task_id = ?1",
-            rusqlite::params![routed.to_string(), morning() - 3600],
+            rusqlite::params![task.to_string(), before - 3600],
         );
-        // A pass that began first has claimed the list and not yet finished.
+    }
+
+    /// ADR 0345: the operator let days of two notices a morning pile up unread.
+    #[test]
+    fn a_morning_is_one_notice_and_marks_the_one_before_it_read() {
+        let hive = hive(true);
+        card(&hive, None, "Which courier?", morning() - 2 * DAY);
+        routes(&hive, "Route me", morning());
+        let own = hive
+            .store
+            .post_notice(hive.worker, "Proofing digest", "Two.", None, morning())
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 1);
+        let (title, body) = notices(&hive.store).pop().unwrap();
+        assert_eq!(title, "1 thing has waited on you a day or more");
+        let asked = body.find("Which courier?").expect(&body);
+        let did = body
+            .find("What Queen did since yesterday morning")
+            .expect(&body);
+        assert!(asked < did && did < body.find("- Routed 1 task").expect(&body));
+
+        // A morning with nothing new still lists the card, so it replaces it.
+        assert_eq!(
+            hive.store.post_daily_notices(morning() + DAY + 60).unwrap(),
+            1
+        );
+        let list = hive.store.notices(morning() + DAY + 60, 10).unwrap();
+        assert_eq!(list.unread_count, 2, "today's, and the worker's own");
+        assert_eq!(list.notices[0].read_at, None);
+        assert_eq!(list.notices[1].read_at, Some(morning() + DAY + 60));
+        assert_eq!((list.notices[2].id, list.notices[2].read_at), (own, None));
+    }
+
+    #[test]
+    fn a_morning_another_pass_claimed_is_not_posted_again() {
+        let hive = hive(true);
+        card(&hive, None, "Which courier?", morning() - 2 * DAY);
         sql(
             &hive.store,
             "INSERT INTO daily_notices (morning, kind, written_at) VALUES (?1, 'waiting', ?2)",
             [morning(), morning() + 30],
         );
-
-        assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 1);
-        let posted = notices(&hive.store);
-        assert_eq!(posted.len(), 1, "{posted:?}");
-        assert_eq!(posted[0].0, "What Queen did since yesterday morning");
+        assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 0);
+        assert!(notices(&hive.store).is_empty());
     }
 
     #[test]

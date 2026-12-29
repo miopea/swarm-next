@@ -6,6 +6,7 @@
   (`docs/specs/queen-scope.md`) as written on 2026-12-11. This ADR builds the
   last of the six authority changes in part 5 of its "To build" list.
 - Amends: ADR 0256 (Queen's daily summary now lists what was undone).
+- Amended by: ADR 0345. A failed undo's notice leads the page until it is over.
 - Builds on: ADR 0203 (which undos are Queen's to answer), ADR 0209 (notices),
   ADR 0257 (a line in a message, checked by Swarm).
 

@@ -102,7 +102,7 @@ because it is something that needs them. It is not part of a summary.
 
 ## What the operator sees
 
-Both of these go on the **notices** page:
+Both of these go on the **notices** page, as one notice (ADR 0345):
 
 - **A daily list of what waits on them.** It includes every card of theirs
   that has waited a day, oldest first, with what each one holds up. Nothing is

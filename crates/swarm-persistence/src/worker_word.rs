@@ -566,7 +566,8 @@ impl TaskStore {
 }
 
 /// What Queen did on a named worker's word in the window, for her daily
-/// summary: one line a message, then the messages she recorded nothing about.
+/// summary: how many she did without a doubt, each one she doubted or held, then
+/// the messages she recorded nothing about.
 pub(crate) fn summary_lines(
     transaction: &Transaction<'_>,
     from: i64,
@@ -601,28 +602,40 @@ pub(crate) fn summary_lines(
             ))
         })?
         .collect::<Result<_, _>>()?;
-    let mut lines: Vec<String> = Vec::new();
+    // Only what she doubts or held is spelled out: with every change listed,
+    // this was most of a 15,000-character notice nobody read (ADR 0345).
+    let mut undoubted: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut spelled_out: Vec<String> = Vec::new();
     for group in rows.chunk_by(|one, next| one.0 == next.0 && one.4 == next.4 && one.5 == next.5) {
-        let (_, worker, _, _, doubt, against) = &group[0];
+        let (_, worker, title, _, doubt, against) = &group[0];
         let doubt = doubt.as_deref().unwrap_or_default();
-        lines.push(if let Some(against) = against {
-            format!("- {worker}: not done, because it goes against your {against}. {doubt}")
+        if let Some(against) = against {
+            spelled_out.push(format!(
+                "- {worker}: not done, because it goes against your {against}. {doubt}"
+            ));
+        } else if doubt.is_empty() {
+            *undoubted.entry(worker).or_default() += 1;
         } else {
-            let did = group
-                .iter()
-                .filter_map(|(_, _, title, did, ..)| {
-                    Some(format!("\"{}\": {}", title.as_ref()?, did.as_ref()?))
-                })
-                .collect::<Vec<_>>()
-                .join("; ");
-            let doubts = if doubt.is_empty() {
-                String::new()
-            } else {
-                format!(" What she doubts: {doubt}")
+            let more = match group.len() {
+                1 => String::new(),
+                count => format!(" and {} more", count - 1),
             };
-            format!("- {worker}: {did}{doubts}")
-        });
+            let title = title.as_deref().unwrap_or("A task that is gone");
+            spelled_out.push(format!(
+                "- {worker}: \"{title}\"{more}. What she doubts: {doubt}"
+            ));
+        }
     }
+    let mut lines: Vec<String> = undoubted
+        .into_iter()
+        .map(|(worker, count)| {
+            format!(
+                "- {worker}: {count} {} done, with no doubts.",
+                if count == 1 { "request" } else { "requests" }
+            )
+        })
+        .collect();
+    lines.append(&mut spelled_out);
     let unrecorded = transaction
         .prepare(
             "SELECT p.name, count(*) FROM task_messages m
@@ -916,8 +929,7 @@ mod tests {
         assert_eq!(
             summary(&hive),
             vec![
-                "- Lookout: \"Sale page\": Put it first.; \"Old banner\": Moved it behind the \
-                 sale page. What she doubts: The banner was due tomorrow."
+                "- Lookout: \"Sale page\" and 1 more. What she doubts: The banner was due tomorrow."
             ]
         );
     }
