@@ -13,6 +13,7 @@ const unanswered: HeldJiraResolution = {
   title: "Photo downloads are slow",
   held_since: 1_792_700_000,
   last_reply_at: null,
+  last_reply: null,
   handoff: "The library throttles downloads above 20 photos; batching fixes it.",
 };
 
@@ -48,4 +49,21 @@ test("one card per ticket, and an answered one does not warn", () => {
 test("nothing waiting renders nothing", () => {
   const { container } = render(<JiraResolutionAttentionCard held={[]} onConfirm={vi.fn()} onLeaveOpen={vi.fn()} onOpenTask={vi.fn()} />);
   expect(container).toBeEmptyDOMElement();
+});
+
+/** The operator read the worker's technical report as what Jira would be sent. */
+test("the card shows what was posted, and folds the report nobody posts", () => {
+  render(<JiraResolutionAttentionCard held={[{ ...unanswered, last_reply_at: 1_792_700_100, last_reply: "It is fixed." }]} onConfirm={vi.fn()} onLeaveOpen={vi.fn()} onOpenTask={vi.fn()} />);
+  expect(screen.getByText(/Resolving posts nothing more/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Last reply on IS-10736")).toHaveTextContent("It is fixed.");
+  expect(screen.getByLabelText("What the worker reported").closest("details")).not.toHaveAttribute("open");
+});
+
+test("a reply can be written first, as the operator says", () => {
+  const onWriteReply = vi.fn();
+  render(<JiraResolutionAttentionCard held={[unanswered]} onConfirm={vi.fn()} onLeaveOpen={vi.fn()} onWriteReply={onWriteReply} onOpenTask={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Write a reply first" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "What should the reply say?" }), { target: { value: "Two sentences" } });
+  fireEvent.click(screen.getByRole("button", { name: "Write it for me to read" }));
+  expect(onWriteReply).toHaveBeenCalledWith("task-10736", "Two sentences");
 });

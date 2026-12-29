@@ -46,7 +46,7 @@ import TaskRow from "./TaskRow";
 import OpenWorkLine from "./OpenWorkLine";
 import { OpenChecks } from "./TaskChecks";
 import { TASK_TABS, buildTaskBoardView, queueOf, repositoryChoices, tabOf, withOthersInPlace } from "./taskBoardModel";
-import { DEFAULT_TASK_VIEW, TASK_VIEW_FILTERS, type TaskView } from "./taskView";
+import { CLEARED_FILTERS, DEFAULT_TASK_VIEW, isFiltered, type TaskView } from "./taskView";
 import { projectTaskQueues } from "../queues/taskQueueProjection";
 
 import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
@@ -388,7 +388,7 @@ export default function TaskBoard({
   }, [canCreateApiaryWork, workScope]);
   const { rows, unverified: unverifiedTasks, completed: completedTasks, jiraByTask } = taskView;
   const focusedTaskCompleted = Boolean(focusTaskId && completedTasks.some((task) => task.id === focusTaskId));
-  const filtered = TASK_VIEW_FILTERS.some((key) => view[key] !== DEFAULT_TASK_VIEW[key]);
+  const filtered = isFiltered(view);
   // Ready work has the order the ranking gave it, and a move there names the
   // task it goes above, so a filter hides nothing the move depends on
   // (ADR 0262). It moves within its own queue: another queue's order says
@@ -447,7 +447,7 @@ export default function TaskBoard({
     const tab = tabOf(focused);
     if (!tab) return;
     const hidden = !buildTaskBoardView([focused], jiraTaskLinks, workers, { ...view, tab }, new Set(emailTaskSources.map((item) => item.task_id)), now).rows.length;
-    onViewChange?.({ tab, open: focusTaskId, ...(hidden ? Object.fromEntries(TASK_VIEW_FILTERS.map((key) => [key, DEFAULT_TASK_VIEW[key]])) : {}) });
+    onViewChange?.({ tab, open: focusTaskId, ...(hidden ? CLEARED_FILTERS : {}) });
     // Only a new request moves the view; the operator may change it after.
   }, [focusTaskId, focusRequest]);
 
@@ -553,7 +553,7 @@ export default function TaskBoard({
   }
 
   function clearTaskView() {
-    onViewChange?.(Object.fromEntries(TASK_VIEW_FILTERS.map((key) => [key, DEFAULT_TASK_VIEW[key]])));
+    onViewChange?.(CLEARED_FILTERS);
   }
 
   return (
@@ -679,7 +679,7 @@ export default function TaskBoard({
       </section>
 
       <details className="task-mobile-controls">
-        <summary>Find, filter, and sort <span>{rows.length}/{taskView.allTabCounts[view.tab]}</span></summary>
+        <summary>Filter and sort <span>{rows.length}/{taskView.allTabCounts[view.tab]}</span></summary>
         <TaskBoardControls view={view} onChange={(change) => onViewChange?.(change)} workers={workers} projects={projects} repositories={repositories} busy={busy} onSync={onJiraSync} />
       </details>
 
@@ -700,6 +700,13 @@ export default function TaskBoard({
       {/* A tab per open state over one list (ADR 0211). Blocked waits on the
           board and Scheduled comes back by itself (ADR 0210). */}
       <section className="task-section task-tabs-section" aria-label="Open work">
+        {/* Above what it searches: in the side rail the operator read the page as
+            having no search at all. */}
+        <div className="task-search">
+          <label className="sr-only" htmlFor="task-search">Find a task</label>
+          <input id="task-search" type="search" value={view.text} autoComplete="off" placeholder="Find a task by title, description, Jira key, or project" onChange={(event) => onViewChange?.({ text: event.target.value })} />
+          {filtered ? <button type="button" className="secondary-button" onClick={clearTaskView}>Clear filters</button> : null}
+        </div>
         <OpenWorkLine total={taskView.allOpenCount} counts={taskView.partCounts} chosen={view.part} onChoose={choosePart} checks={openChecks.length} checksOpen={checksOpen} onToggleChecks={toggleChecks} />
         {checksOpen && openChecks.length > 0 && <OpenChecks checks={openChecks} workerNames={new Map(workers.map((worker) => [worker.id, worker.name]))} onOpenTask={onOpenTask} />}
         <div className="task-tabs" role="tablist" aria-label="Open work by state">
@@ -725,7 +732,10 @@ export default function TaskBoard({
         </div>
         <div id="task-tab-panel" role="tabpanel" aria-labelledby={`task-tab-${view.tab}`} className="task-tab-panel">
           {rows.length === 0 ? (
-            <div className="empty-card"><BeeMascot className="empty-bee" expression="available" /><div><strong>{taskView.allTabCounts[view.tab] ? "No work here matches this view" : "Nothing here"}</strong><span>{taskView.allTabCounts[view.tab] ? "One or more board filters are hiding it." : "No open task is in this state."}</span>{taskView.allTabCounts[view.tab] ? <button type="button" className="secondary-button" onClick={clearTaskView}>Show all of it</button> : null}</div></div>
+            <div className="empty-card"><BeeMascot className="empty-bee" expression="available" /><div><strong>{taskView.allTabCounts[view.tab] ? "No work here matches this view" : "Nothing here"}</strong><span>{taskView.allTabCounts[view.tab] ? "One or more board filters are hiding it." : "No open task is in this state."}</span>{taskView.allTabCounts[view.tab] ? <button type="button" className="secondary-button" onClick={clearTaskView}>Show all of it</button> : null}
+              {/* What was searched for is often in another state than the one on screen. */}
+              {filtered && TASK_TABS.some((tab) => taskView.tabCounts[tab.id]) ? <p className="task-found-elsewhere">Found in {TASK_TABS.filter((tab) => taskView.tabCounts[tab.id]).map((tab) => <button key={tab.id} type="button" className="text-button" onClick={() => onViewChange?.({ tab: tab.id, open: null })}>{tab.label} ({taskView.tabCounts[tab.id]})</button>)}</p> : null}
+            </div></div>
           ) : (
             <ul className="task-rows">
               {rows.map((task, index) => {

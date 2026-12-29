@@ -45,6 +45,8 @@ import {
   fetchOutgoingDrafts,
   sendOutgoingDraft,
   postJiraReply,
+  reviseJiraReply,
+  writeJiraReply,
   discardJiraReply,
   fetchStartSurface,
   setStartSurface as setStartSurfaceRequest,
@@ -1597,6 +1599,25 @@ export function App() {
     }, resolve ? "Posting the reply and resolving…" : "Posting the reply to Jira…");
   }
 
+  /** Claude rewrites a drafted reply; the card shows it, and nothing is saved or posted. */
+  async function reviseDraftedJiraReply(taskId: string, body: string, instruction: string): Promise<string | null> {
+    if (!operatorToken) return null;
+    let revised: string | null = null;
+    await perform(async () => {
+      revised = await reviseJiraReply(operatorToken, taskId, body, instruction);
+    }, "Claude is revising the reply…");
+    return revised;
+  }
+
+  /** Claude writes a reply on a finished ticket, which then waits on its own card. */
+  async function writeReplyOnTicket(taskId: string, instruction: string) {
+    if (!operatorToken) return;
+    await perform(async () => {
+      await writeJiraReply(operatorToken, taskId, instruction);
+      await refreshJiraReplyCards(operatorToken);
+    }, "Claude is writing the reply…");
+  }
+
   /** Reads both lists a reply's press can change, as the polls do. */
   async function refreshJiraReplyCards(token: string) {
     const [replies, held] = await Promise.all([fetchJiraReplies(token), fetchHeldJiraResolutions(token)]);
@@ -3111,8 +3132,8 @@ export function App() {
                 <OperatorWaitCard waits={operatorWaits} onOpenTask={openTaskView} />
                 <UnansweredEmailAttentionCard awaiting={awaitingReply} busy={busy} onSendReply={sendAwaitingReply} onSaveReply={saveAwaitingReply} onReviseReply={reviseAwaitingReply} onRetryReply={(replyId) => void retryAwaitingReply(replyId)} onDontSend={(taskId) => void dontSendAwaitingReply(taskId)} onSaveAsDraft={saveAwaitingReplyAsDraft} onReconnectForDrafts={() => void reconnectMailboxForDrafts()} onOpenTask={openTaskView} />
                 <OutgoingDraftCards drafts={outgoing.drafts} mailboxes={outgoing.mailboxes} results={outgoingResults} busy={busy} onPress={(draft, action, content, accountId) => void pressOutgoing(draft, action, content, accountId)} onDrop={(id) => void dropOutgoing(id)} onReconnect={() => void reconnectMailboxForDrafts()} onDismissResult={(id) => setOutgoingResults((current) => current.filter((result) => result.id !== id))} />
-                <JiraReplyAttentionCard issueUrls={jiraIssueUrls} replies={jiraReplies} results={jiraReplyResults} busy={busy} onPost={(item, body, resolve) => void postDraftedJiraReply(item, body, resolve)} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={openTaskView} />
-                <JiraResolutionAttentionCard issueUrls={jiraIssueUrls} held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onOpenTask={openTaskView} />
+                <JiraReplyAttentionCard issueUrls={jiraIssueUrls} replies={jiraReplies} results={jiraReplyResults} busy={busy} onPost={(item, body, resolve) => void postDraftedJiraReply(item, body, resolve)} onRevise={reviseDraftedJiraReply} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={openTaskView} />
+                <JiraResolutionAttentionCard issueUrls={jiraIssueUrls} held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onWriteReply={(taskId, instruction) => void writeReplyOnTicket(taskId, instruction)} onOpenTask={openTaskView} />
                 <GithubReviewAttentionCard owed={githubReviewsOwed} results={githubReviewResults} busy={busy} onSubmit={(item, verdict, comment) => void submitOwedReview(item, verdict, comment)} onDismissResult={(taskId) => setGithubReviewResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={openTaskView} />
                 <QueenAutomationAttentionCard status={queenAutomation} queenRequestPending={pendingQueenDecisionCount > 0} coveredBySpecificDecision={pendingQueenDecisionCount > 0} onOpenQueen={openQueenForAttention} onReviewSettings={() => openSettings("settings-workers")} onRetry={resumeQueenReview} />
                 <PermissionPromptCard workers={permissionPromptWorkers} onOpenWorker={openWorkerProfile} />

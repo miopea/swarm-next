@@ -91,7 +91,7 @@ test("serializes email setup, import, deployment evidence, and reviewed reply co
   await expect(beginEmailAuthorization("operator")).resolves.toContain("authorize");
   await disconnectEmail("operator");
   await expect(importEmailMessage("operator", "message/one", "high")).resolves.toEqual(emailImport);
-  const importInput = { message_ids: ["message/one", "message-two"], title: "Merged issue", description: "Two reports", priority: "urgent" as const, worker_id: null, state: "ready" as const };
+  const importInput = { message_ids: ["message/one", "message-two"], title: "Merged issue", description: "Two reports", operator_instruction: "", priority: "urgent" as const, worker_id: null, state: "ready" as const };
   await expect(importEmailTask("operator", importInput)).resolves.toEqual(emailImport);
   await recordTaskDeployment("operator", "task/one", "production", "release-42");
   await prepareEmailReply("operator", "task/one", "The issue is fixed.");

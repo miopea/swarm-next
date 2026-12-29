@@ -18,7 +18,7 @@ import { useModalFocus } from "../shared/useModalFocus";
 import ModalPortal from "../shared/ModalPortal";
 import UnsavedChangesPrompt from "../shared/UnsavedChangesPrompt";
 import ImageViewer from "../shared/ImageViewer";
-import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
+import { OPERATOR_INSTRUCTION_LIMIT, TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
 import TaskImportanceFields from "./TaskImportanceFields";
 import { importanceChange, importanceOf } from "./taskImportance";
 import { priorityLabels, taskStateLabel } from "./TaskMetadata";
@@ -253,7 +253,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
               id={`detail-instruction-${task.id}`}
               value={instruction}
               onChange={(event) => setInstruction(event.target.value)}
-              maxLength={280}
+              maxLength={OPERATOR_INSTRUCTION_LIMIT}
               placeholder="Interview me first · Analyse this, do not act on it"
               aria-describedby={`detail-instruction-help-${task.id}`}
             />

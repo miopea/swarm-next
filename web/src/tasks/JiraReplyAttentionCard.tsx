@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { JiraReplyAwaiting, JiraReplyPress, TaskState } from "../api";
 import BeeMascot from "../brand/BeeMascot";
+import AskClaudeToChange, { countWords } from "./AskClaudeToChange";
 import JiraLink from "./JiraLink";
 
 /** A press Jira took, kept after the reply leaves Needs you. */
@@ -61,6 +62,7 @@ export default function JiraReplyAttentionCard({
   results = [],
   busy = false,
   onPost,
+  onRevise,
   onDiscard,
   onDismissResult,
   onOpenTask,
@@ -72,6 +74,8 @@ export default function JiraReplyAttentionCard({
   results?: JiraReplyResult[];
   busy?: boolean;
   onPost?: (item: JiraReplyAwaiting, body: string, resolve: boolean) => void;
+  /** Rewrites the text as the operator says and returns it, saving and posting nothing. */
+  onRevise?: (taskId: string, body: string, instruction: string) => Promise<string | null>;
   onDiscard?: (taskId: string) => void;
   onDismissResult?: (taskId: string) => void;
   onOpenTask: (taskId: string) => void;
@@ -87,6 +91,7 @@ export default function JiraReplyAttentionCard({
         // An edit belongs to the draft it was made on: a newer draft shows itself.
         const edit = `${item.task_id}:${item.drafted_at}`;
         const body = drafts[edit] ?? item.body;
+        const write = (value: string) => setDrafts((current) => ({ ...current, [edit]: value }));
         const inFlight = item.posted ? IN_FLIGHT.has(item.posted.state) : false;
         const disabled = busy || inFlight || !onPost;
         const empty = body.trim() === "";
@@ -114,17 +119,25 @@ export default function JiraReplyAttentionCard({
                 “{item.title}”. {author} drafted this reply to {requester}. {postedBy(item)}
               </p>
               <label className="jira-reply-body">
-                <span className="field-caption">Reply posted on {item.issue_key}</span>
+                <span className="field-caption">Draft reply for {item.issue_key}</span>
                 <textarea
                   rows={5}
                   value={body}
                   disabled={busy || inFlight}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setDrafts((current) => ({ ...current, [edit]: value }));
-                  }}
+                  onChange={(event) => write(event.target.value)}
                 />
               </label>
+              <small className="muted">{countWords(body)} words</small>
+              {onRevise && !inFlight ? (
+                <AskClaudeToChange
+                  key={edit}
+                  body={body}
+                  busy={busy}
+                  placeholder="Shorter · no technical detail · just say it is fixed"
+                  onRevise={(instruction) => onRevise(item.task_id, body, instruction)}
+                  onChange={write}
+                />
+              ) : null}
               {item.open_work.length > 0 ? (
                 <div className="jira-open-work">
                   <p>

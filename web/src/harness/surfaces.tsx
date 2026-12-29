@@ -704,6 +704,7 @@ export const SURFACES: Surface[] = [
               results={[{ task_id: "fictional-help-done", issue_key: "HELP-201", state: "delivered", error: null, resolution: "delivered" }]}
               busy={false}
               onPost={() => undefined}
+              onRevise={() => Promise.resolve("The map loads again. Please reload the page.")}
               onDiscard={() => undefined}
               onDismissResult={() => undefined}
               onOpenTask={() => undefined}
@@ -716,11 +717,13 @@ export const SURFACES: Surface[] = [
                 project_name: "IT: Support Requests",
                 title: "Photo downloads are slow on the member site",
                 held_since: 1_792_700_000,
-                last_reply_at: null,
+                last_reply_at: 1_792_700_100,
+                last_reply: "Photo downloads are quick again. Please try yours once more.",
                 handoff: "Downloads above twenty photos are throttled by the gallery service. Batching them in groups of ten brings a 300-photo download from four minutes to forty seconds; the setting is already changed.",
               }]}
               busy={false}
               onConfirm={() => undefined}
+              onWriteReply={() => undefined}
               onLeaveOpen={() => undefined}
               onOpenTask={() => undefined}
             />

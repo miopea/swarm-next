@@ -3,7 +3,7 @@ import { useId, useState, type FormEvent } from "react";
 import type { Task, TaskPriority, TaskUpdateInput } from "../api";
 import TaskImportanceFields from "./TaskImportanceFields";
 import { importanceChange, importanceOf, type ImportanceFields } from "./taskImportance";
-import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
+import { OPERATOR_INSTRUCTION_LIMIT, TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
 
 type Fields = Required<Pick<TaskUpdateInput, "title" | "description" | "priority" | "operator_instruction">> & ImportanceFields;
 
@@ -78,7 +78,7 @@ export default function TaskFieldsForm({ task, busy, onSave }: {
           id={`${id}-instruction`}
           value={values.operator_instruction}
           onChange={(event) => edit("operator_instruction", event.target.value)}
-          maxLength={280}
+          maxLength={OPERATOR_INSTRUCTION_LIMIT}
           placeholder="Interview me first · Analyse this, do not act on it"
         />
         <label htmlFor={`${id}-priority`}>Priority</label>

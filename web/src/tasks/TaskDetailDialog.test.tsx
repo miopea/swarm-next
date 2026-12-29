@@ -112,7 +112,7 @@ test("carries one operator instruction, apart from the brief", () => {
   render(<TaskDetailDialog task={task} operatorToken="token" busy={false} onClose={vi.fn()} onSave={save} onRemove={vi.fn()} />);
 
   const instruction = screen.getByLabelText("How to approach this");
-  expect(instruction).toHaveAttribute("maxLength", "280");
+  expect(instruction).toHaveAttribute("maxLength", "500");
   fireEvent.change(instruction, { target: { value: "Interview me first" } });
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 

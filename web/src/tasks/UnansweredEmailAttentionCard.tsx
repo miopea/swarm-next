@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { UnansweredEmailTask } from "../api";
 import BeeMascot from "../brand/BeeMascot";
+import AskClaudeToChange, { countWords } from "./AskClaudeToChange";
 
 /**
  * Completed email tasks whose requester has not been answered — ONE CARD EACH,
@@ -102,13 +103,6 @@ function UnansweredEmailCard({ item, busy, onOpenTask, onSendReply, onSaveReply,
   }
   const [editing, setEditing] = useState(false);
   const [body, setBody] = useState(item.draft_body ?? "");
-  const [instruction, setInstruction] = useState("");
-  // What the last AI revision replaced. Undo is the whole safety of this
-  // feature: the operator has already said of one draft "I like how it's
-  // written", so the expensive failure is a prompt that overshoots and takes a
-  // good draft with it. Held here rather than saved, so nothing is written
-  // until they choose to write it.
-  const [undoBody, setUndoBody] = useState<string | null>(null);
   const heading = `unanswered-email-${item.task_id}`;
   // Writing the FIRST reply happens here too. Every task on this queue is
   // Completed, and completing requires settled evidence, so a reply can always
@@ -123,17 +117,6 @@ function UnansweredEmailCard({ item, busy, onOpenTask, onSendReply, onSaveReply,
   const uncertain = Boolean(item.uncertain_reply_id);
   const settled = !item.sending && !uncertain;
 
-  async function revise() {
-    if (!onReviseReply || !instruction.trim()) return;
-    const previous = body;
-    const revised = await onReviseReply(item.task_id, instruction.trim());
-    // A failed revision leaves the draft exactly as it was, and offers no undo
-    // for a change that never happened.
-    if (revised === null) return;
-    setUndoBody(previous);
-    setBody(revised);
-    setInstruction("");
-  }
   return (
     <section className="queen-attention-card" aria-labelledby={heading}>
       <span className="queen-attention-bee" aria-hidden="true"><BeeMascot expression="focused" /></span>
@@ -188,29 +171,11 @@ function UnansweredEmailCard({ item, busy, onOpenTask, onSendReply, onSaveReply,
           <div className="unanswered-email-editor">
             <label>
               <span className="field-caption">Reply to {item.sender_name || item.sender_address}</span>
-              <textarea rows={12} value={body} disabled={busy} onChange={(event) => { setBody(event.target.value); setUndoBody(null); }} />
+              <textarea rows={12} value={body} disabled={busy} onChange={(event) => { setBody(event.target.value); }} />
             </label>
             <small>{countWords(body)} words</small>
             {onReviseReply ? (
-              <div className="unanswered-email-revise">
-                <label>
-                  <span className="field-caption">Ask Claude to change it</span>
-                  <input
-                    type="text"
-                    value={instruction}
-                    disabled={busy}
-                    placeholder="Halve it · warmer · drop the second paragraph"
-                    onChange={(event) => setInstruction(event.target.value)}
-                    onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void revise(); } }}
-                  />
-                </label>
-                <button className="secondary-button" type="button" disabled={busy || !instruction.trim()} onClick={() => void revise()}>Revise</button>
-                {/* Undo is offered only when there is something to undo, so it
-                    never implies a history that does not exist. */}
-                {undoBody !== null ? (
-                  <button className="text-button" type="button" disabled={busy} onClick={() => { setBody(undoBody); setUndoBody(null); }}>Undo revision</button>
-                ) : null}
-              </div>
+              <AskClaudeToChange body={body} busy={busy} onRevise={(instruction) => onReviseReply(item.task_id, instruction)} onChange={setBody} />
             ) : null}
           </div>
         ) : item.draft_body ? (
@@ -307,9 +272,4 @@ function recipientSummary(item: UnansweredEmailTask): string {
   if (item.thread_count <= 1) return `${who} is waiting on a reply`;
   const others = item.thread_count - 1;
   return `${who} and ${others} other${others === 1 ? "" : "s"} are waiting on a reply`;
-}
-
-/** Length in words, which is how a reader judges "is this too long to send". */
-function countWords(body: string): number {
-  return body.trim().split(/\s+/).filter(Boolean).length;
 }

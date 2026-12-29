@@ -31,6 +31,16 @@ else the release carries.
   browser, and the reply box grows to show the whole reply
 - Ask any worker to change an email or Jira draft that waits in Needs you, and
   the card shows the new words. You no longer dismiss it and wait for another
+- Ask Claude to change a Jira reply before you post it, as you can with an email:
+  shorter, warmer, less detail. A finished ticket can have a reply written first,
+  and its card shows what was posted and folds away the worker's report
+- Jira replies are written shorter and plainer, and Queen leaves any over 100
+  words for you to read
+- Making a task from an email has How to approach this, the note to the worker
+  that a task already has, so it no longer goes into the email's own text. The
+  note holds 500 characters instead of 280, everywhere it appears
+- The search on the Tasks page sits above the list, says which other state a
+  task was found in, and Clear filters shows everything again
 
 ### Fixes
 - When work that came in by email finishes without a reply, Swarm writes one, so

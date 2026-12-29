@@ -6309,6 +6309,14 @@ fn api_router(state: AppState) -> Router {
             post(jira_reply_routes::discard_jira_reply),
         )
         .route(
+            "/api/v1/integrations/jira/replies/{task_id}/revision",
+            post(jira_reply_routes::revise_jira_reply),
+        )
+        .route(
+            "/api/v1/integrations/jira/replies/{task_id}/write",
+            post(jira_reply_routes::write_jira_reply),
+        )
+        .route(
             "/api/v1/outgoing-drafts",
             get(outgoing_routes::outgoing_drafts),
         )
@@ -9940,6 +9948,8 @@ struct ImportEmailTaskRequest {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    operator_instruction: String,
+    #[serde(default)]
     priority: TaskPriority,
     worker_id: Option<WorkerId>,
     state: Option<TaskState>,
@@ -10319,6 +10329,7 @@ async fn import_email_task(
             &swarm_persistence::EmailTaskDraft {
                 title: &request.title,
                 description: &request.description,
+                operator_instruction: &request.operator_instruction,
                 priority: request.priority,
                 worker_id: request.worker_id,
                 state: request.state.unwrap_or(TaskState::Draft),

@@ -78,6 +78,9 @@ export type HeldJiraResolution = {
   held_since: number;
   /** When a comment last reached the ticket; null when none ever has. */
   last_reply_at: number | null;
+  /** That comment, as it was posted. */
+  last_reply: string | null;
+  /** The worker's report to Swarm. Never posted. */
   handoff: string | null;
 };
 /** Where a reply the operator posted stands while Jira has not taken it (ADR 0177). */
@@ -261,6 +264,22 @@ export async function postJiraReply(operatorToken: string, taskId: string, reply
     body: JSON.stringify(reply),
   });
   return response.json() as Promise<JiraReplyPress>;
+}
+
+/** Rewrites a drafted reply as the operator says, and returns it unsaved. */
+export async function reviseJiraReply(operatorToken: string, taskId: string, body: string, instruction: string): Promise<string> {
+  const response = await authenticatedFetch(operatorToken, `/api/v1/integrations/jira/replies/${encodeURIComponent(taskId)}/revision`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body, instruction }),
+  });
+  const revised = await response.json() as { body: string };
+  return revised.body;
+}
+
+/** Has Claude write a reply as the operator says. It waits as a draft; nothing is posted. */
+export async function writeJiraReply(operatorToken: string, taskId: string, instruction: string): Promise<void> {
+  await authenticatedFetch(operatorToken, `/api/v1/integrations/jira/replies/${encodeURIComponent(taskId)}/write`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instruction }),
+  });
 }
 
 export async function discardJiraReply(operatorToken: string, taskId: string): Promise<void> {

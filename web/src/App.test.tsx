@@ -2500,7 +2500,7 @@ test("a drafted Jira reply is posted and resolved from Needs you in the operator
   vi.stubGlobal("fetch", fetch);
   render(<App />);
 
-  const body = await screen.findByRole("textbox", { name: "Reply posted on HELP-204" });
+  const body = await screen.findByRole("textbox", { name: "Draft reply for HELP-204" });
   fireEvent.change(body, { target: { value: "The map loads again on phones. Reload the page." } });
   fireEvent.click(screen.getByRole("button", { name: "Post reply and resolve" }));
 

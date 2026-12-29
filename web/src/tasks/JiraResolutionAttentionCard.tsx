@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import type { HeldJiraResolution } from "../api";
 import BeeMascot from "../brand/BeeMascot";
 import JiraLink from "./JiraLink";
@@ -17,15 +19,18 @@ import JiraLink from "./JiraLink";
  * card says so; it does not refuse, since a ticket answered by phone is the
  * operator's call.
  */
-export default function JiraResolutionAttentionCard({ held, issueUrls, busy, onConfirm, onLeaveOpen, onOpenTask }: {
+export default function JiraResolutionAttentionCard({ held, issueUrls, busy, onConfirm, onLeaveOpen, onWriteReply, onOpenTask }: {
   held: HeldJiraResolution[];
   /** Each task's ticket in the browser. */
   issueUrls?: ReadonlyMap<string, string>;
   busy?: boolean;
   onConfirm: (taskId: string) => void;
   onLeaveOpen: (taskId: string) => void;
+  /** Has Claude write a reply, as the operator says. It becomes a draft to read; nothing is posted. */
+  onWriteReply?: (taskId: string, instruction: string) => void;
   onOpenTask: (taskId: string) => void;
 }) {
+  const [writing, setWriting] = useState<{ taskId: string; instruction: string } | null>(null);
   if (held.length === 0) return null;
   return (
     <>
@@ -41,10 +46,26 @@ export default function JiraResolutionAttentionCard({ held, issueUrls, busy, onC
               {item.last_reply_at === null ? (
                 <p className="jira-resolution-no-reply"><strong>No reply has been posted on this ticket.</strong> Resolving it now closes it without an answer.</p>
               ) : (
-                <p>A reply was last posted on {new Date(item.last_reply_at * 1000).toLocaleString()}.</p>
+                <>
+                  <p>Resolving posts nothing more. This is the last reply, posted {new Date(item.last_reply_at * 1000).toLocaleString()}:</p>
+                  {item.last_reply ? <blockquote className="unanswered-email-draft" aria-label={`Last reply on ${item.issue_key}`}>{item.last_reply}</blockquote> : null}
+                </>
               )}
               {item.handoff ? (
-                <blockquote className="unanswered-email-draft" aria-label="What the worker reported">{item.handoff}</blockquote>
+                <details className="jira-worker-report">
+                  <summary>The worker&rsquo;s report to Swarm, which is never posted</summary>
+                  <blockquote className="unanswered-email-draft" aria-label="What the worker reported">{item.handoff}</blockquote>
+                </details>
+              ) : null}
+              {writing?.taskId === item.task_id ? (
+                <form className="unanswered-email-revise" onSubmit={(event) => { event.preventDefault(); if (writing.instruction.trim()) { onWriteReply?.(item.task_id, writing.instruction.trim()); setWriting(null); } }}>
+                  <label>
+                    <span className="field-caption">What should the reply say?</span>
+                    <input type="text" autoFocus value={writing.instruction} disabled={busy} placeholder="Two sentences: it is fixed, and what they will notice" onChange={(event) => setWriting({ taskId: item.task_id, instruction: event.target.value })} />
+                  </label>
+                  <button className="secondary-button" type="submit" disabled={busy || !writing.instruction.trim()}>Write it for me to read</button>
+                  <button className="text-button" type="button" disabled={busy} onClick={() => setWriting(null)}>Cancel</button>
+                </form>
               ) : null}
             </div>
             <div className="queen-attention-actions">
@@ -54,6 +75,11 @@ export default function JiraResolutionAttentionCard({ held, issueUrls, busy, onC
               <button className="secondary-button" type="button" disabled={busy} onClick={() => onLeaveOpen(item.task_id)}>
                 Leave open
               </button>
+              {onWriteReply && writing?.taskId !== item.task_id ? (
+                <button className="secondary-button" type="button" disabled={busy} onClick={() => setWriting({ taskId: item.task_id, instruction: "" })}>
+                  {item.last_reply_at === null ? "Write a reply first" : "Write another reply first"}
+                </button>
+              ) : null}
               <button className="text-button" type="button" onClick={() => onOpenTask(item.task_id)}>
                 Open the task
               </button>

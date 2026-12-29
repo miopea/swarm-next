@@ -619,6 +619,7 @@ mod tests {
         let held = store.held_jira_resolutions().unwrap();
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].last_reply_at, Some(1_800));
+        assert!(held[0].last_reply.is_some());
     }
 
     #[test]

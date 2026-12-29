@@ -42,7 +42,7 @@ test("the operator edits the draft and one press posts their words", () => {
   );
   expect(screen.queryByRole("button", { name: "Post reply and resolve" })).not.toBeInTheDocument();
 
-  fireEvent.change(screen.getByRole("textbox", { name: "Reply posted on HELP-204" }), { target: { value: "Edited." } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Draft reply for HELP-204" }), { target: { value: "Edited." } });
   fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
   expect(onPost).toHaveBeenCalledWith(drafted, "Edited.", false);
 });
@@ -76,7 +76,7 @@ test("an empty reply cannot be posted, and don't post drops it", () => {
   const onDiscard = vi.fn();
   render(<JiraReplyAttentionCard replies={[drafted]} onPost={onPost} onDiscard={onDiscard} onOpenTask={vi.fn()} />);
 
-  fireEvent.change(screen.getByRole("textbox", { name: "Reply posted on HELP-204" }), { target: { value: "   " } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Draft reply for HELP-204" }), { target: { value: "   " } });
   expect(screen.getByRole("button", { name: "Post reply" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Don’t post" }));
   expect(onDiscard).toHaveBeenCalledWith("task-204");
@@ -111,7 +111,7 @@ test("a reply on its way waits, and one Swarm lost track of says to check the ti
   expect(screen.getByRole("status")).toHaveTextContent("Not posted yet: Jira could not be reached. Swarm tries again by itself.");
   expect(screen.getByRole("button", { name: "Post reply" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Don’t post" })).toBeDisabled();
-  expect(screen.getByRole("textbox", { name: "Reply posted on HELP-204" })).toBeDisabled();
+  expect(screen.getByRole("textbox", { name: "Draft reply for HELP-204" })).toBeDisabled();
 
   rerender(
     <JiraReplyAttentionCard
@@ -178,4 +178,20 @@ test("a newer draft replaces what was typed over the older one", () => {
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Not yet." } });
   rerender(card({ ...drafted, body: "It is fixed.", drafted_at: drafted.drafted_at + 1 }));
   expect(screen.getByRole("textbox")).toHaveValue("It is fixed.");
+});
+
+test("the operator redirects a reply, reads the new one, and can take it back", async () => {
+  const onRevise = vi.fn().mockResolvedValue("It is fixed.");
+  const onPost = vi.fn();
+  render(<JiraReplyAttentionCard replies={[drafted]} onPost={onPost} onRevise={onRevise} onDiscard={vi.fn()} onOpenTask={vi.fn()} />);
+  const reply = screen.getByRole("textbox", { name: "Draft reply for HELP-204" });
+  fireEvent.change(reply, { target: { value: "My words, too long." } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Ask Claude to change it" }), { target: { value: "Shorter" } });
+  fireEvent.click(screen.getByRole("button", { name: "Revise" }));
+  // What is on the screen is what Claude is given, the operator's own edits included.
+  expect(onRevise).toHaveBeenCalledWith("task-204", "My words, too long.", "Shorter");
+  expect(await screen.findByDisplayValue("It is fixed.")).toBe(reply);
+  expect(onPost).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Undo revision" }));
+  expect(reply).toHaveValue("My words, too long.");
 });

@@ -1113,7 +1113,24 @@ test("the search box promises only what search matches", () => {
   // The matcher checks title, description, Jira key and project name; it
   // never matched an email address, so the box no longer offers one.
   renderBoard();
-  expect(screen.getByLabelText("Find work")).toHaveAttribute("placeholder", "Title, description, Jira key, or project");
+  expect(screen.getByLabelText("Find a task")).toHaveAttribute("placeholder", "Find a task by title, description, Jira key, or project");
+});
+
+test("a search points at the state its task is in, and the filters clear in one press", () => {
+  const onViewChange = vi.fn();
+  const ready = { ...task, state: "ready" as const, title: "Mend the fence" };
+  const draft = { ...task, id: "task-2", state: "draft" as const, title: "Paint the shed" };
+  const { rerender, props } = renderBoard({ tasks: [ready, draft], view: { ...DEFAULT_TASK_VIEW, tab: "ready" }, onViewChange });
+  const work = within(screen.getByRole("region", { name: "Open work" }));
+  expect(work.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
+  fireEvent.change(work.getByLabelText("Find a task"), { target: { value: "shed" } });
+  expect(onViewChange).toHaveBeenCalledWith({ text: "shed" });
+
+  rerender(<Board {...props} view={{ ...DEFAULT_TASK_VIEW, tab: "ready", text: "shed" }} />);
+  fireEvent.click(work.getByRole("button", { name: "Draft (1)" }));
+  expect(onViewChange).toHaveBeenLastCalledWith({ tab: "draft", open: null });
+  fireEvent.click(work.getByRole("button", { name: "Clear filters" }));
+  expect(onViewChange).toHaveBeenLastCalledWith(expect.objectContaining({ text: "", repository: "all", worker: "all", part: "all" }));
 });
 
 test("moves open tasks with keyboard-accessible ordering controls", () => {

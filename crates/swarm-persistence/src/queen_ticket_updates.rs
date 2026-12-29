@@ -75,7 +75,12 @@ struct Facts {
     /// The ticket's fix goes on in tasks that are not live (ADR 0347).
     fix_to_come: bool,
     asks: bool,
+    words: usize,
 }
+
+/// A plain fact is short. A longer reply explains, and how much to explain is
+/// the operator's to decide (ADR 0349).
+const MAX_FACT_WORDS: usize = 100;
 
 impl Facts {
     const fn closed(&self) -> bool {
@@ -120,6 +125,12 @@ pub(crate) fn enabled(connection: &Connection) -> rusqlite::Result<bool> {
 
 /// Why `kind` does not hold of these facts, or `None` when it does.
 const fn refusal(kind: TicketUpdateKind, facts: &Facts) -> Option<&'static str> {
+    if facts.words > MAX_FACT_WORDS {
+        return Some(
+            "it is longer than 100 words, so it explains more than a plain fact and the operator \
+             reads it first",
+        );
+    }
     match kind {
         TicketUpdateKind::Done if !matches!(facts.state, TaskState::Completed) => {
             Some("a \"done\" update needs the task completed, and it is not")
@@ -160,6 +171,7 @@ fn facts(connection: &Connection, task: TaskId, body: &str) -> Result<Facts, Tas
             .any(|environment| swarm_domain::deployment_names_production(environment)),
         fix_to_come: !crate::ticket_work::open_work(connection, task)?.is_empty(),
         asks: body.contains('?'),
+        words: body.split_whitespace().count(),
     })
 }
 
@@ -429,6 +441,21 @@ mod tests {
                 [environment.to_owned(), hive.task.id.to_string()],
             )
             .unwrap();
+    }
+
+    /// ADR 0349: Queen posted some 190 words on IS-11153 as a plain fact, and the
+    /// operator would have cut it.
+    #[test]
+    fn a_long_reply_is_the_operators_to_read_first() {
+        let hive = hive(true, &"word ".repeat(super::MAX_FACT_WORDS + 1));
+        settle_as_the_coordinator(&hive.store, &hive.task);
+        assert!(why(post(&hive, TicketUpdateKind::Done)).contains("longer than 100 words"));
+        assert!(waiting_comments(&hive).is_empty());
+        assert!(
+            hive.store.jira_replies_awaiting().unwrap()[0]
+                .queen_may_post_as
+                .is_empty()
+        );
     }
 
     #[test]

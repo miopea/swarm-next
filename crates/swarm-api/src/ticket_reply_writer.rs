@@ -27,11 +27,12 @@ const INSTRUCTION: &str = "Write the reply that tells the person who raised this
     an earlier reply was posted, do not repeat its explanation; say what has changed since. If it \
     was not posted, they have been told nothing yet, so also say briefly what was wrong. Work \
     marked given up was not done: say so plainly if it matters to them. Do not mention Swarm, \
-    workers or AI.";
+    workers or AI. At most 80 words, for someone who does not build software: no record or rule \
+    numbers, no account of how the systems work inside, and nothing about how it was tested.";
 
 /// What the reply is written from: the ticket, what was already said on it,
 /// and what each task that carried the work reports.
-fn context_for(store: &TaskStore, task_id: TaskId) -> Result<String, TaskStoreError> {
+pub(crate) fn context_for(store: &TaskStore, task_id: TaskId) -> Result<String, TaskStoreError> {
     let task = store.get_task(task_id)?;
     let done = store.ticket_work_done(task_id)?;
     let history = store.list_task_activity(task_id, MAX_TASK_ACTIVITY_PAGE)?;
