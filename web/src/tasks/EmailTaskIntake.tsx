@@ -15,7 +15,7 @@ import {
 } from "../api";
 import IntegrationSourceState from "../shared/IntegrationSourceState";
 import ImageViewer from "../shared/ImageViewer";
-import { TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
+import { OPERATOR_INSTRUCTION_LIMIT, TITLE_BYTE_LIMIT, clampTitleToBytes, titleByteLength, titleFits } from "./titleLimit";
 
 type Props = {
   operatorToken: string;
@@ -33,6 +33,7 @@ export default function EmailTaskIntake({ operatorToken, workers = [], onImporte
   const [query, setQuery] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [instruction, setInstruction] = useState("");
   const [priority, setPriority] = useState<TaskPriority>("normal");
   const [initialState, setInitialState] = useState<"draft" | "ready">("draft");
   const [workerId, setWorkerId] = useState("");
@@ -167,6 +168,7 @@ export default function EmailTaskIntake({ operatorToken, workers = [], onImporte
         message_ids: selectedMessages.map((item) => item.summary.id),
         title: title.trim(),
         description: description.trim(),
+        operator_instruction: instruction.trim(),
         priority,
         worker_id: workerId || null,
         state: initialState,
@@ -179,6 +181,7 @@ export default function EmailTaskIntake({ operatorToken, workers = [], onImporte
       setPreviewIndex(0);
       setTitle("");
       setDescription("");
+      setInstruction("");
       setPriority("normal");
       setInitialState("draft");
       setWorkerId("");
@@ -272,6 +275,21 @@ export default function EmailTaskIntake({ operatorToken, workers = [], onImporte
                     <button type="button" className="text-button" onClick={() => setTitle(clampTitleToBytes(title))}>Shorten it for me</button>
                   </small>
                 ) : null}
+              </div>
+              <div className="email-task-field email-task-description">
+                <label htmlFor="email-task-instruction">How to approach this</label>
+                {/* One line, however it is typed or pasted, as the task's own field is. */}
+                <textarea
+                  id="email-task-instruction"
+                  value={instruction}
+                  rows={2}
+                  maxLength={OPERATOR_INSTRUCTION_LIMIT}
+                  placeholder="Your note to the worker: Interview me first · This is for the web team"
+                  aria-describedby="email-task-instruction-help"
+                  onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }}
+                  onChange={(event) => setInstruction(event.target.value.replace(/\s*\n\s*/g, " "))}
+                />
+                <small id="email-task-instruction-help">Kept apart from the email and read out to the worker before the work.</small>
               </div>
               <div className="email-task-field email-task-description"><label htmlFor="email-task-description">Task description</label><textarea id="email-task-description" value={description} rows={6} onChange={(event) => setDescription(event.target.value)} /></div>
               <div className="email-task-field"><label htmlFor="email-task-priority">Priority</label><select id="email-task-priority" value={priority} onChange={(event) => setPriority(event.target.value as TaskPriority)}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option></select></div>

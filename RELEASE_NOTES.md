@@ -36,6 +36,9 @@ else the release carries.
   and its card shows what was posted and folds away the worker's report
 - Jira replies are written shorter and plainer, and Queen leaves any over 100
   words for you to read
+- Making a task from an email has How to approach this, the note to the worker
+  that a task already has, so it no longer goes into the email's own text. The
+  note holds 500 characters instead of 280, everywhere it appears
 
 ### Fixes
 - When work that came in by email finishes without a reply, Swarm writes one, so

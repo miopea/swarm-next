@@ -111,6 +111,8 @@ pub struct EmailImport {
 pub struct EmailTaskDraft<'a> {
     pub title: &'a str,
     pub description: &'a str,
+    /// The operator's note to the worker, kept apart from the email's words.
+    pub operator_instruction: &'a str,
     pub priority: TaskPriority,
     pub worker_id: Option<WorkerId>,
     pub state: TaskState,
@@ -344,6 +346,7 @@ impl TaskStore {
             &EmailTaskDraft {
                 title: &title,
                 description: message.body_text.trim(),
+                operator_instruction: "",
                 priority,
                 worker_id: None,
                 state: TaskState::Draft,
@@ -372,6 +375,7 @@ impl TaskStore {
         let description = draft.description.trim();
         validate_text(title, "email://inbox")?;
         validate_description(description)?;
+        crate::validate_operator_instruction(draft.operator_instruction.trim())?;
         if !matches!(draft.state, TaskState::Draft | TaskState::Ready) {
             return Err(TaskStoreError::InvalidTransition {
                 from: TaskState::Draft,
@@ -1433,8 +1437,8 @@ fn insert_email_import_task(
     transaction.execute(
         "INSERT INTO tasks (
              id, hive_id, title, description, priority, workspace, state,
-             assigned_worker_id, position
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+             assigned_worker_id, operator_instruction, position
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
              COALESCE((SELECT MAX(position) + 1 FROM tasks WHERE hive_id = ?2), 0))",
         params![
             task_id.to_string(),
@@ -1445,6 +1449,7 @@ fn insert_email_import_task(
             workspace,
             draft.state.to_string(),
             draft.worker_id.map(|id| id.to_string()),
+            draft.operator_instruction.trim(),
         ],
     )?;
     insert_email_task_activity(transaction, task_id, messages.len(), draft)?;
@@ -2869,6 +2874,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "A report with the screenshot twice",
                     description: "x",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Draft,
@@ -2901,6 +2907,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "Imported by mistake",
                     description: "x",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Draft,
@@ -2924,6 +2931,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "Where it actually belongs",
                     description: "x",
+                    operator_instruction: " Interview me first. ",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Draft,
@@ -2934,6 +2942,11 @@ mod tests {
         assert!(second.created, "a NEW task, not the removed one revived");
         assert_ne!(second.task.id, first.task.id);
         assert_eq!(second.task.title, "Where it actually belongs");
+        assert_eq!(second.task.operator_instruction, "Interview me first.");
+        assert_eq!(
+            second.task.description, "x",
+            "the note is not in the email's words"
+        );
     }
 
     /// The refusal now says which messages, and on what.
@@ -2951,6 +2964,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "Holds the first message",
                     description: "x",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Draft,
@@ -2969,6 +2983,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "Both together",
                     description: "x",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Draft,
@@ -3023,6 +3038,7 @@ mod tests {
                     // Short, valid, and entirely the operator's own.
                     title: "Chase the member form escalation",
                     description: "Body kept for context.",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Draft,
@@ -3376,6 +3392,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "Fix the member form",
                     description: "Two people reported it.",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Ready,
@@ -3452,6 +3469,7 @@ mod tests {
         let draft = EmailTaskDraft {
             title: "Fix the member form reports",
             description: "Two related reports describe the same outcome.",
+            operator_instruction: "",
             priority: TaskPriority::High,
             worker_id: None,
             state: TaskState::Ready,
@@ -3525,6 +3543,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "Fix both reported form failures",
                     description: "Two people reported the same outcome.",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Ready,
@@ -3574,6 +3593,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "Fix both reported form failures",
                     description: "Two people reported the same outcome.",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Ready,
@@ -3968,6 +3988,7 @@ mod tests {
                 &EmailTaskDraft {
                     title: "Re: Adjustment Request",
                     description: "",
+                    operator_instruction: "",
                     priority: TaskPriority::Normal,
                     worker_id: None,
                     state: TaskState::Draft,

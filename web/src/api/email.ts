@@ -54,6 +54,8 @@ export type EmailTaskImportInput = {
   message_ids: string[];
   title: string;
   description: string;
+  /** The operator's note to the worker, kept apart from the email's words. */
+  operator_instruction: string;
   priority: TaskPriority;
   worker_id: string | null;
   state: "draft" | "ready";

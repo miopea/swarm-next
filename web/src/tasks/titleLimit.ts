@@ -77,3 +77,6 @@ export function clampTitleToBytes(value: string, limit: number = TITLE_BYTE_LIMI
   }
   return `${out.trimEnd()}${ellipsis}`;
 }
+
+/** What a task's "How to approach this" holds: one line, as the server keeps it. */
+export const OPERATOR_INSTRUCTION_LIMIT = 500;

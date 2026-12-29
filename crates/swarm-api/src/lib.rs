@@ -9948,6 +9948,8 @@ struct ImportEmailTaskRequest {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    operator_instruction: String,
+    #[serde(default)]
     priority: TaskPriority,
     worker_id: Option<WorkerId>,
     state: Option<TaskState>,
@@ -10327,6 +10329,7 @@ async fn import_email_task(
             &swarm_persistence::EmailTaskDraft {
                 title: &request.title,
                 description: &request.description,
+                operator_instruction: &request.operator_instruction,
                 priority: request.priority,
                 worker_id: request.worker_id,
                 state: request.state.unwrap_or(TaskState::Draft),

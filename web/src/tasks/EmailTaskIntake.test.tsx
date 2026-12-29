@@ -53,11 +53,13 @@ test("previews an Inbox message and explicitly imports its body and attachments 
   expect(await screen.findByRole("img", { name: "screenshot.png" })).toHaveAttribute("src", "blob:private-attached-image");
   expect(screen.getByText(/source email and every attachment will stay linked/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Priority"), { target: { value: "high" } });
+  // Pasted over two lines, and kept as the one line a task's instruction is.
+  fireEvent.change(screen.getByLabelText("How to approach this"), { target: { value: "Interview me first.\nIt is the old form." } });
   fireEvent.click(screen.getByRole("button", { name: "Create task" }));
 
   await waitFor(() => expect(imported).toHaveBeenCalledOnce());
   const request = requests.find((item) => item.url.endsWith("/integrations/email/import"));
-  expect(JSON.parse(request?.body ?? "{}")).toMatchObject({ message_ids: ["message-1"], priority: "high", worker_id: null, state: "draft" });
+  expect(JSON.parse(request?.body ?? "{}")).toMatchObject({ message_ids: ["message-1"], operator_instruction: "Interview me first. It is the old form.", priority: "high", worker_id: null, state: "draft" });
   expect(await screen.findByText("1 email added as one task.")).toBeInTheDocument();
 });
 

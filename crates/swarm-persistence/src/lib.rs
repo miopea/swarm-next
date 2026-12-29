@@ -407,7 +407,7 @@ pub(crate) enum TransitionPath {
 pub const MAX_TASK_ACTIVITY_NOTE_BYTES: usize = 4_000;
 /// One line of operator direction. Long enough for "interview me before acting"
 /// and short enough that it cannot quietly become a second description.
-pub const MAX_OPERATOR_INSTRUCTION_BYTES: usize = 280;
+pub const MAX_OPERATOR_INSTRUCTION_BYTES: usize = 500;
 /// The longest answer the operator may give, in characters, to what a task
 /// waits on them for (ADR 0196). The same bound as an answer to a decision in
 /// their own words.
