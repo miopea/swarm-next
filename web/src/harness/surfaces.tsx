@@ -652,6 +652,7 @@ export const SURFACES: Surface[] = [
               onDismissResult={() => undefined}
             />
             <JiraReplyAttentionCard
+              issueUrls={new Map([["fictional-help-ticket", "https://jira.example.test/browse/HELP-204"], ["fictional-help-done", "https://jira.example.test/browse/HELP-201"]])}
               replies={[
                 {
                   task_id: "fictional-help-ticket",
@@ -690,6 +691,7 @@ export const SURFACES: Surface[] = [
               onOpenTask={() => undefined}
             />
             <JiraResolutionAttentionCard
+              issueUrls={new Map([["fictional-is-ticket", "https://jira.example.test/browse/IS-10736"]])}
               held={[{
                 task_id: "fictional-is-ticket",
                 issue_key: "IS-10736",

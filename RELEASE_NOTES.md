@@ -25,7 +25,10 @@ else the release carries.
 - One morning notice instead of two, and much shorter. A new one marks the
   earlier ones read, so they no longer pile up
 - Notices is a list you can scan: one line each, by day. Opening one marks it
-  read and shows its text with headings and lists
+  read and shows its text with headings and lists. A long one opens as its
+  headings, and you open the part you want
+- The Jira cards in Needs you have Open in Jira, which opens the ticket in your
+  browser, and the reply box grows to show the whole reply
 
 ### Fixes
 - When work that came in by email finishes without a reply, Swarm writes one, so
@@ -33,6 +36,8 @@ else the release carries.
   card says why
 - Work from a Jira ticket now moves on once its pull request merges. It stayed in
   Review. The ticket keeps its status until the work is finished
+- Open the task, in Needs you and Notices, opens the task itself over the page
+  you are on. It used to go to the board, which has no place for a finished task
 - The unread count beside Notices lines up with the other counts in the menu
 
 ## 1.40.2

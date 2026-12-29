@@ -235,6 +235,7 @@ const loadTerminalView = () => import("./terminal/TerminalView");
 const TerminalView = lazy(loadTerminalView);
 const QueuesView = lazy(() => import("./queues/QueuesView"));
 const TaskBoard = lazy(() => import("./tasks/TaskBoard"));
+const TaskDetailDialog = lazy(() => import("./tasks/TaskDetailDialog"));
 const SettingsWorkspace = lazy(() => import("./settings/SettingsWorkspace"));
 const ApiaryWorkspace = lazy(() => import("./apiary/ApiaryWorkspace"));
 /**
@@ -336,6 +337,7 @@ export function App() {
     loadSettledTasks(operatorToken);
   }, [operatorToken, loadSettledTasks]);
   const boardTasks = useMemo(() => [...tasks, ...settledTasks], [tasks, settledTasks]);
+  const jiraIssueUrls = useMemo(() => new Map(jiraTaskLinks.flatMap((link) => link.issue_url ? [[link.task_id, link.issue_url] as const] : [])), [jiraTaskLinks]);
   const keeper = hiveIdentity?.apiary_context?.mode === "federated" && hiveIdentity.apiary_context.local_role === "keeper";
   const federated = hiveIdentity?.apiary_context?.mode === "federated";
   const [terminalSelection, setTerminalSelection] = useState<TerminalSelection>({});
@@ -580,6 +582,8 @@ export function App() {
   // help offer is counted in Needs you and has its own card there.
   // A window detached to show one of them keeps showing just that.
   const inSettings = surface === "settings" || (!detached && (surface === "queues" || surface === "apiary"));
+  /** The task open over the page, from a card or a notice that names it. */
+  const [shownTaskId, setShownTaskId] = useState<string>();
   const [taskFocus, setTaskFocus] = useState<{ id: string; request: number }>();
   useSettingsDeepLinks(useCallback((section: SettingsSection) => {
     setSettingsQuery("");
@@ -1286,6 +1290,28 @@ export function App() {
    * A move made from the task view (ADR 0239). It rejects on failure, so the
    * view can say why the store refused it and keep what the operator typed.
    */
+  /**
+   * Opens one task over whatever page asked for it, finished or not.
+   *
+   * ⚠️ A FINISHED TASK HAS NO TAB ON THE BOARD, and one that finished after the
+   * page loaded is in neither list, so sending the operator to the board showed
+   * them the board. Settled work is read again before giving up on it.
+   */
+  function openTaskView(taskId: string) {
+    setOperationError(undefined);
+    setShownTaskId(taskId);
+    if (!operatorToken || boardTasks.some((task) => task.id === taskId)) return;
+    fetchSettledTasks(operatorToken).then((settled) => {
+      setSettledTasks(settled);
+      if (settled.some((task) => task.id === taskId)) return;
+      setShownTaskId(undefined);
+      setOperationError("That task could not be found. It may have been removed from this Hive.");
+    }).catch((error: unknown) => {
+      setShownTaskId(undefined);
+      setOperationError(error instanceof Error ? error.message : "The task could not be opened");
+    });
+  }
+
   async function moveTaskFromView(task: Task, state: TaskState, note: string) {
     if (!operatorToken) return;
     await perform(async () => {
@@ -2234,6 +2260,7 @@ export function App() {
    */
   const activeWorkerLine = activeWorker ? workerSwitcherLine(activeWorker) : undefined;
   const activeWorkerEngagement = activeWorker ? foreignEngagement(activeWorker, presenceDeviceId()) : undefined;
+  const shownTask = shownTaskId ? boardTasks.find((task) => task.id === shownTaskId) : undefined;
   const taskProjects = useMemo(() => [...new Map(jiraTaskLinks.map((link) => [link.project_key, {
     key: link.project_key,
     name: link.project_name,
@@ -2972,6 +2999,24 @@ export function App() {
             </TerminalLoadBoundary>
           </ShellModal>
         ) : null}
+        {operatorToken && shownTask ? <Suspense fallback={null}><TaskDetailDialog
+          key={shownTask.id}
+          task={shownTask}
+          jiraLink={jiraTaskLinks.find((link) => link.task_id === shownTask.id)}
+          workers={workers}
+          operatorToken={operatorToken}
+          busy={busy}
+          onClose={() => setShownTaskId(undefined)}
+          onSave={(input) => editTask(shownTask, input)}
+          onRemove={() => removeTaskFromHive(shownTask)}
+          onMove={(state, note) => moveTaskFromView(shownTask, state, note)}
+          onChangeWait={(note) => changeTaskWaitFromView(shownTask, note)}
+          onShowOnBoard={() => {
+            setShownTaskId(undefined);
+            setTaskFocus((current) => ({ id: shownTask.id, request: (current?.request ?? 0) + 1 }));
+            setSurface("tasks");
+          }}
+        /></Suspense> : null}
         {operatorToken && showCommands ? <CommandPalette choices={commandChoices} onClose={() => setShowCommands(false)} /> : null}
         {operatorToken ? (
           <BroadcastToWorkers
@@ -3057,18 +3102,18 @@ export function App() {
               focusRequest={decisionFocus?.request}
               additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + permissionPromptWorkers.length + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + outgoing.drafts.length + githubReviewsOwed.length}
               waits={operatorWaits}
-              renderWait={(wait) => <OperatorWaitItem wait={wait} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onAnswer={answerOperatorWait} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />}
+              renderWait={(wait) => <OperatorWaitItem wait={wait} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onAnswer={answerOperatorWait} onOpenTask={openTaskView} />}
               attentionCards={<>
                 {databaseRecoveryRequired && <DatabaseRecoveryCard />}
                 <WorkerCannotRunCard workers={workers} onOpen={openWorker} />
                 <WorkerReturnAttentionCard workers={workers} onReview={() => { setSettingsQuery(""); openSettings("settings-maintenance"); }} />
                 <WorkerEngineAttentionCard attention={engineAttention} onReview={() => { setSettingsQuery(""); openSettings("settings-updates"); }} />
-                <OperatorWaitCard waits={operatorWaits} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
-                <UnansweredEmailAttentionCard awaiting={awaitingReply} busy={busy} onSendReply={sendAwaitingReply} onSaveReply={saveAwaitingReply} onReviseReply={reviseAwaitingReply} onRetryReply={(replyId) => void retryAwaitingReply(replyId)} onDontSend={(taskId) => void dontSendAwaitingReply(taskId)} onSaveAsDraft={saveAwaitingReplyAsDraft} onReconnectForDrafts={() => void reconnectMailboxForDrafts()} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
+                <OperatorWaitCard waits={operatorWaits} onOpenTask={openTaskView} />
+                <UnansweredEmailAttentionCard awaiting={awaitingReply} busy={busy} onSendReply={sendAwaitingReply} onSaveReply={saveAwaitingReply} onReviseReply={reviseAwaitingReply} onRetryReply={(replyId) => void retryAwaitingReply(replyId)} onDontSend={(taskId) => void dontSendAwaitingReply(taskId)} onSaveAsDraft={saveAwaitingReplyAsDraft} onReconnectForDrafts={() => void reconnectMailboxForDrafts()} onOpenTask={openTaskView} />
                 <OutgoingDraftCards drafts={outgoing.drafts} mailboxes={outgoing.mailboxes} results={outgoingResults} busy={busy} onPress={(draft, action, content, accountId) => void pressOutgoing(draft, action, content, accountId)} onDrop={(id) => void dropOutgoing(id)} onReconnect={() => void reconnectMailboxForDrafts()} onDismissResult={(id) => setOutgoingResults((current) => current.filter((result) => result.id !== id))} />
-                <JiraReplyAttentionCard replies={jiraReplies} results={jiraReplyResults} busy={busy} onPost={(item, body, resolve) => void postDraftedJiraReply(item, body, resolve)} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
-                <JiraResolutionAttentionCard held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
-                <GithubReviewAttentionCard owed={githubReviewsOwed} results={githubReviewResults} busy={busy} onSubmit={(item, verdict, comment) => void submitOwedReview(item, verdict, comment)} onDismissResult={(taskId) => setGithubReviewResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }} />
+                <JiraReplyAttentionCard issueUrls={jiraIssueUrls} replies={jiraReplies} results={jiraReplyResults} busy={busy} onPost={(item, body, resolve) => void postDraftedJiraReply(item, body, resolve)} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={openTaskView} />
+                <JiraResolutionAttentionCard issueUrls={jiraIssueUrls} held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onOpenTask={openTaskView} />
+                <GithubReviewAttentionCard owed={githubReviewsOwed} results={githubReviewResults} busy={busy} onSubmit={(item, verdict, comment) => void submitOwedReview(item, verdict, comment)} onDismissResult={(taskId) => setGithubReviewResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={openTaskView} />
                 <QueenAutomationAttentionCard status={queenAutomation} queenRequestPending={pendingQueenDecisionCount > 0} coveredBySpecificDecision={pendingQueenDecisionCount > 0} onOpenQueen={openQueenForAttention} onReviewSettings={() => openSettings("settings-workers")} onRetry={resumeQueenReview} />
                 <PermissionPromptCard workers={permissionPromptWorkers} onOpenWorker={openWorkerProfile} />
                 <ConversationDriftCard workers={actionableConversationChecks} onOpenWorker={openWorkerProfile} />
@@ -3101,7 +3146,7 @@ export function App() {
               /* BELOW THE REQUESTS, not above them. Queued briefings say of
                  themselves that nothing is wrong; they were rendering ahead of
                  questions the operator has to answer before work continues. */
-              onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }}
+              onOpenTask={openTaskView}
               onFetchActivity={readRecentActivity}
               onResolve={resolveInboxDecision}
               onAnswer={answerInboxDecision}
@@ -3118,7 +3163,7 @@ export function App() {
             list={notices}
             unavailable={noticesUnavailable}
             onMarkRead={async (id) => { await markNoticeRead(operatorToken, id); await refreshNotices(); }}
-            onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); setSurface("tasks"); }}
+            onOpenTask={openTaskView}
             onRefresh={() => void refreshNotices()}
           />
         ) : surface === "queues" ? (

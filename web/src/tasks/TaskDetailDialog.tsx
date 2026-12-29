@@ -48,7 +48,7 @@ function nextMove(task: Task, workers: readonly Worker[]): string {
   return task.next_move_owner ? nextMoveLabels[task.next_move_owner] : "Not recorded";
 }
 
-export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, workers = noWorkers, operatorToken, busy, onClose, onSave, onRemove, onMove, onChangeWait }: {
+export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmailSources, workers = noWorkers, operatorToken, busy, onClose, onSave, onRemove, onMove, onChangeWait, onShowOnBoard }: {
   task: Task;
   /** For naming who moves the task this one waits on (ADR 0248). */
   workers?: readonly Worker[];
@@ -63,6 +63,8 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
   onMove?: (state: TaskState, note: string) => Promise<void>;
   /** Changes what a Blocked task waits on, in place (ADR 0239). */
   onChangeWait?: (note: string) => Promise<void>;
+  /** Where the view was opened away from the board: goes to its card, which has its history. */
+  onShowOnBoard?: () => void;
 }) {
   const titleId = useId();
   const formId = useId();
@@ -276,6 +278,7 @@ export default function TaskDetailDialog({ task, jiraLink, emailSources = noEmai
         <footer>
           {closeConfirm ? <UnsavedChangesPrompt label="Unsaved task changes" description="Your edits have not joined the task history." onDiscard={onClose} onKeep={() => setCloseConfirm(false)} /> : <><div className="task-detail-footer-secondary">
             {jiraLink?.issue_url && <a className="button-link" href={jiraLink.issue_url} target="_blank" rel="noreferrer">Open in Jira</a>}
+            {onShowOnBoard && <button type="button" className="secondary-button" disabled={dirty} title={dirty ? "Save or discard your changes first" : undefined} onClick={onShowOnBoard}>Show on the board</button>}
             {!removeConfirm ? (
               <button type="button" className="secondary-button danger-text" disabled={busy || task.state === "active" || task.state === "review"} onClick={() => setRemoveConfirm(true)}>Remove from Hive</button>
             ) : (

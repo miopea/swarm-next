@@ -17,11 +17,15 @@ const BULLET = /^\s*[-•]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,3})\.\s+(.*)$/;
 const MAX_HEADING = 80;
 
-function headingOf(line: string, next: string | undefined): string | undefined {
+function headingOf(line: string, next: string | undefined, startsBlock: boolean): string | undefined {
   const marked = /^#{1,4}\s+(.+)$/.exec(line);
   if (marked) return marked[1];
   if (line.length > MAX_HEADING || BULLET.test(line) || NUMBERED.test(line)) return undefined;
-  if (line.endsWith(":") && next !== undefined && (BULLET.test(next) || NUMBERED.test(next))) return line.slice(0, -1);
+  // Morning notices before ADR 0346 named their second half this way.
+  if (line === "What Queen did since yesterday morning") return line;
+  const beforeList = next !== undefined && (BULLET.test(next) || NUMBERED.test(next));
+  if (line.endsWith(":") && beforeList) return line.slice(0, -1);
+  if (startsBlock && beforeList && !/[.!?,;]$/.test(line)) return line;
   return /\p{Lu}{3}/u.test(line) && !/\p{Ll}/u.test(line) && !/[.!?,;]$/.test(line) ? line : undefined;
 }
 
@@ -32,7 +36,7 @@ export function noticeBlocks(body: string): NoticeBlock[] {
   lines.forEach((raw, index) => {
     const line = raw.trimEnd();
     if (!line.trim()) { open = undefined; return; }
-    const heading = headingOf(line, lines[index + 1]);
+    const heading = headingOf(line, lines[index + 1], open === undefined);
     if (heading !== undefined) {
       blocks.push({ kind: "heading", text: heading });
       open = undefined;
@@ -77,4 +81,23 @@ export function noticeGist(body: string): string {
   const first = blocks.find(block => block.kind !== "heading");
   if (!first) return headings.join(" · ");
   return noteGist(first.kind === "list" ? first.items[0].text : splitLabel(first.text).rest);
+}
+
+/** The parts under each heading, and what comes before the first. */
+export function noticeSections(blocks: NoticeBlock[]) {
+  const intro: NoticeBlock[] = [];
+  const sections: { heading: string; blocks: NoticeBlock[] }[] = [];
+  for (const block of blocks) {
+    if (block.kind === "heading") sections.push({ heading: block.text, blocks: [] });
+    else (sections.at(-1)?.blocks ?? intro).push(block);
+  }
+  return { intro, sections };
+}
+
+/** `text` whole when it is about `most` long, else cut at a word. */
+export function cutToWords(text: string, most: number): string {
+  // Cutting off a few words costs a press and saves nothing.
+  if (text.length <= most * 1.25) return text;
+  const space = text.lastIndexOf(" ", most);
+  return `${text.slice(0, space > most / 2 ? space : most).replace(/[\s.,;:]+$/, "")}…`;
 }

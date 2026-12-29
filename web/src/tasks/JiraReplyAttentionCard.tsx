@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { JiraReplyAwaiting, JiraReplyPress } from "../api";
 import BeeMascot from "../brand/BeeMascot";
+import JiraLink from "./JiraLink";
 
 /** A press Jira took, kept after the reply leaves Needs you. */
 export type JiraReplyResult = JiraReplyPress & { task_id: string; issue_key: string };
@@ -51,6 +52,7 @@ function describeJiraError(code: string | null): string {
  */
 export default function JiraReplyAttentionCard({
   replies,
+  issueUrls,
   results = [],
   busy = false,
   onPost,
@@ -59,6 +61,8 @@ export default function JiraReplyAttentionCard({
   onOpenTask,
 }: {
   replies: JiraReplyAwaiting[];
+  /** Each task's ticket in the browser. */
+  issueUrls?: ReadonlyMap<string, string>;
   /** Presses Jira took, until the operator dismisses them. */
   results?: JiraReplyResult[];
   busy?: boolean;
@@ -135,6 +139,7 @@ export default function JiraReplyAttentionCard({
               <button className="text-button" type="button" onClick={() => onOpenTask(item.task_id)}>
                 Open the task
               </button>
+              <JiraLink url={issueUrls?.get(item.task_id)} issueKey={item.issue_key} />
             </div>
           </section>
         );
@@ -156,6 +161,7 @@ export default function JiraReplyAttentionCard({
               <button className="text-button" type="button" onClick={() => onOpenTask(result.task_id)}>
                 Open the task
               </button>
+              <JiraLink url={issueUrls?.get(result.task_id)} issueKey={result.issue_key} />
             </div>
           </section>
         );

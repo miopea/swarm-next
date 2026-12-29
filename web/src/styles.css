@@ -2222,7 +2222,8 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 .github-review-card .unanswered-email-failure { margin: 8px 0 0; }
 /* ADR 0177: the reply a worker drafted for a Jira ticket, edited in place. */
 .jira-reply-body { display: block; margin-top: 8px; }
-.jira-reply-body textarea { width: 100%; min-height: 96px; margin-top: 4px; padding: 9px 11px; border: 1px solid var(--edge); border-radius: var(--radius); color: var(--text); background: var(--soft); font-size: var(--size-xs); line-height: 1.5; resize: vertical; }
+.jira-reply-body textarea { width: 100%; min-height: 96px; margin-top: 4px; padding: 9px 11px; border: 1px solid var(--edge); border-radius: var(--radius); color: var(--text); background: var(--soft); font-size: var(--size-sm); line-height: 1.5; resize: vertical; field-sizing: content; max-height: 60vh; }
+.queen-attention-actions a.jira-link { font-weight: 500; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--radius-sm); text-decoration: none; }
 .jira-reply-card p.muted, .jira-reply-card p[role="status"] { margin-top: 6px; }
 .jira-reply-card .unanswered-email-failure { margin: 8px 0 0; }
 /* ADR 0336: an email or Jira post the operator asked for, edited in place. */
@@ -3182,7 +3183,7 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   .queen-attention-bee { width: 36px; height: 36px; }
   .queen-attention-bee svg { width: 34px; height: 34px; }
   .queen-attention-actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; }
-  .queen-attention-actions button { width: 100%; min-height: 44px; }
+  .queen-attention-actions :is(button, a.jira-link) { width: 100%; min-height: 44px; }
   .attention-tabs { margin-bottom: 16px; }
   .decision-inbox-intro { align-items: start; flex-direction: column; gap: 12px; }
   .decision-inbox-controls { width: 100%; align-items: stretch; flex-direction: column; gap: 12px; }
@@ -4052,6 +4053,14 @@ li[data-unread] .notice-name { font-weight: 700; }
 .notice-body p { margin: 0.6rem 0; white-space: pre-wrap; }
 .notice-body :is(ul, ol) { display: grid; gap: 0.45rem; margin: 0.5rem 0; padding-left: 1.4rem; }
 .notice-body li::marker { color: var(--muted); }
+.notice-section { border-top: 1px solid var(--line); }
+.notice-section > summary { display: flex; min-height: 44px; align-items: center; gap: 10px; cursor: pointer; list-style: none; }
+.notice-section > summary::-webkit-details-marker { display: none; }
+.notice-section > summary::before { width: 7px; height: 7px; flex: 0 0 auto; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; content: ""; transform: rotate(-45deg); }
+.notice-section[open] > summary::before { transform: rotate(45deg); }
+.notice-section > summary h5 { margin: 0; }
+.notice-section-text { padding: 0 0 12px 17px; }
+.notice-body .notice-more { min-height: 0; padding: 0; color: var(--muted); line-height: inherit; }
 .notice-label { display: block; color: var(--muted); font-size: var(--size-sm); font-weight: 600; }
 /* A problem's time carries its day, which leaves a phone no room for the title. */
 @media (max-width: 680px) { .notice-list > li[data-problem="open"] .notice-toggle { grid-template-columns: minmax(0, 1fr); } }
