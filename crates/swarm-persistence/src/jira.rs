@@ -504,7 +504,12 @@ impl TaskStore {
                     && target_state == TaskState::Active
                     && !remote_changed
                     && crate::set_aside::set_aside(&transaction, task_id)?.is_some();
+                // A state no ticket can say is not news from Jira when the ticket
+                // is where it was, or moved only by this Hive's own write.
+                let held_here =
+                    !jira_can_hold(previous_state) && (!remote_changed || remote_acknowledged);
                 let synchronized_state = if set_aside
+                    || held_here
                     || (delivery_target.is_some() && !remote_acknowledged && !remote_changed)
                 {
                     previous_state
@@ -1375,12 +1380,22 @@ impl TaskStore {
     }
 }
 
+/// Whether a ticket can say this state. The mapping an operator makes offers no
+/// status for merged work waiting to ship or for work given up on, and neither
+/// table can store one, so the ticket stays where it is until the task moves on.
+const fn jira_can_hold(state: TaskState) -> bool {
+    !matches!(state, TaskState::AwaitingRelease | TaskState::Abandoned)
+}
+
 pub(super) fn queue_jira_transition(
     transaction: &rusqlite::Transaction<'_>,
     task_id: TaskId,
     target: TaskState,
     actor: &TaskActivityActor,
 ) -> Result<(), TaskStoreError> {
+    if !jira_can_hold(target) {
+        return Ok(());
+    }
     let link = transaction
         .query_row(
             "SELECT link.binding_id, link.jira_status_id,
@@ -2466,6 +2481,67 @@ pub(crate) mod tests {
         }
 
         assert_eq!(sync("4", "In Review").state, TaskState::Active);
+    }
+
+    /// No Jira status stands for merged work waiting to ship, or for work given
+    /// up on, so the ticket stays where it is. Queueing one broke the queue's
+    /// CHECK and took the task's own move down with it: on 2026-12-28 WWD-7209
+    /// stayed in Review after its pull request merged. A sync then leaves the
+    /// task alone until somebody moves the ticket.
+    ///
+    /// ABLATION: queue either state, or drop `held_here` from the sync, and
+    /// this fails.
+    #[test]
+    fn a_state_jira_has_no_status_for_leaves_the_ticket_and_survives_a_sync() {
+        for resting in [TaskState::AwaitingRelease, TaskState::Abandoned] {
+            let store = TaskStore::in_memory().unwrap();
+            let binding = website_project(&store);
+            let mapping = |id: &str, name: &str, task_state| JiraStatusMapping {
+                jira_status_id: id.into(),
+                jira_status_name: name.into(),
+                task_state,
+            };
+            store
+                .replace_jira_status_mappings(
+                    binding.id,
+                    &[
+                        mapping("3", "In Progress", TaskState::Active),
+                        mapping("4", "In Review", TaskState::Review),
+                        mapping("5", "Done", TaskState::Completed),
+                    ],
+                )
+                .unwrap();
+            let sync = |status_id: &str, status_name: &str| {
+                store
+                    .sync_jira_issues(
+                        binding.id,
+                        &[answer_endpoint_in(status_id, status_name, "Bring it back.")],
+                    )
+                    .unwrap()
+                    .remove(0)
+            };
+            let task = sync("4", "In Review").id;
+
+            store
+                .transition_task_with_note(task, resting, "Merged.")
+                .unwrap_or_else(|error| panic!("{resting}: {error}"));
+
+            let writes: i64 = store
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM jira_transition_deliveries",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(writes, 0, "{resting}: nothing is sent to the ticket");
+            for _ in 0..2 {
+                assert_eq!(sync("4", "In Review").state, resting);
+            }
+            // A move somebody makes in Jira still counts.
+            assert_eq!(sync("5", "Done").state, TaskState::Completed);
+        }
     }
 
     /// A hand-back takes its task out of Review as a set-aside, not a
