@@ -17,7 +17,13 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.41.0
+
+You can redirect a drafted reply before it goes out, a Jira ticket waits for
+production before Swarm calls it fixed, and Notices and Tasks are easier to use.
+The worker engine is the same build as in 1.40.2, and your database does not
+change. Install it with `swarm-package update`: the app moves and running
+workers keep running.
 
 ### New features
 - Notices shows a problem first: when something broke and could not be put back,
