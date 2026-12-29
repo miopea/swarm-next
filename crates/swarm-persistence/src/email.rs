@@ -1074,6 +1074,49 @@ impl TaskStore {
         })
     }
 
+    /// A worker writes the reply again while it waits for the operator, and
+    /// the task says who did (ADR 0348). Returns `None` when no draft waits.
+    ///
+    /// # Errors
+    /// `InvalidEmailReply` for text that cannot be sent; a persistence error.
+    pub fn revise_email_reply(
+        &self,
+        worker_id: swarm_domain::WorkerId,
+        task_id: TaskId,
+        body: &str,
+    ) -> Result<Option<EmailReplyDispatch>, TaskStoreError> {
+        let body = body.trim();
+        if !bounded_text(body, MAX_EMAIL_REPLY_BYTES) {
+            return Err(TaskStoreError::InvalidEmailReply);
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE email_reply_deliveries SET body = ?2, updated_at = unixepoch()
+             WHERE task_id = ?1 AND state = 'draft'",
+            params![task_id.to_string(), body],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        transaction.execute(
+            "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+             VALUES (?1, 'details_updated', ?2, 'worker', ?3)",
+            params![
+                task_id.to_string(),
+                "Wrote the waiting email reply again. The operator reads and sends it.",
+                worker_id.to_string()
+            ],
+        )?;
+        crate::insert_control_room_event(
+            &transaction,
+            swarm_domain::ControlRoomEventKind::TasksChanged,
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        self.email_reply_for_task(task_id)
+    }
+
     /// Updates a reply while it is still an operator-reviewed draft.
     ///
     /// # Errors

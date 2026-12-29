@@ -29,6 +29,8 @@ else the release carries.
   headings, and you open the part you want
 - The Jira cards in Needs you have Open in Jira, which opens the ticket in your
   browser, and the reply box grows to show the whole reply
+- Ask any worker to change an email or Jira draft that waits in Needs you, and
+  the card shows the new words. You no longer dismiss it and wait for another
 
 ### Fixes
 - When work that came in by email finishes without a reply, Swarm writes one, so

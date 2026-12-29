@@ -102,3 +102,38 @@ async fn an_email_closed_while_its_reply_was_being_written_stays_closed() {
 
     assert!(store.email_reply_for_task(id).unwrap().is_none());
 }
+
+/// ADR 0348: a waiting reply is written again in place, and one that has been
+/// queued is not.
+#[test]
+fn a_waiting_reply_is_changed_in_place_until_it_is_sent() {
+    let store = TaskStore::in_memory().unwrap();
+    let id = finished_email_task(&store);
+    let worker = swarm_domain::WorkerId::new();
+    assert!(
+        store
+            .revise_email_reply(worker, id, "New.")
+            .unwrap()
+            .is_none()
+    );
+    let first = store.prepare_email_reply(id, "Old.").unwrap();
+    let revised = store
+        .revise_email_reply(worker, id, "New.")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (revised.id.clone(), revised.body.as_str()),
+        (first.id, "New.")
+    );
+    assert_eq!(revised.targets.len(), 1);
+    store
+        .record_task_deployment(id, "production", "v1", 2_000)
+        .unwrap();
+    store.queue_email_reply(&revised.id).unwrap();
+    assert!(
+        store
+            .revise_email_reply(worker, id, "Late.")
+            .unwrap()
+            .is_none()
+    );
+}

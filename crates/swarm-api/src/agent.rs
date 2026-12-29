@@ -1310,7 +1310,10 @@ struct AgentMcp {
 /// 92: `swarm_list_switchboard_agents`, for the same two (ADR 0341).
 /// 93: drafts for a switchboard agent, and `accept` for its result (ADR 0342).
 /// 94: `link` on `swarm_switchboard_task`, for a task with several threads.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 94;
+/// 95: every waiting draft in `swarm_list_outgoing_drafts`, and the three draft
+/// tools change another worker's (ADR 0348). A session holding the older wording
+/// tells the operator to dismiss a draft and ask again.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 95;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -4848,14 +4851,36 @@ impl AgentMcp {
     /// The worker's own task in any state, including completed: a reply is
     /// often what is left once the work is done. See
     /// `task_this_worker_finished`.
+    /// Whoever did the work writes its reply. Once one waits in Needs you, any
+    /// worker the operator asks may change it: nothing goes out without their
+    /// press (ADR 0348).
+    fn may_write_reply(
+        &self,
+        task_id: TaskId,
+        waiting: impl FnOnce() -> Result<bool, TaskStoreError>,
+    ) -> Result<(), ApplicationError> {
+        match self
+            .tasks
+            .task_this_worker_finished(self.principal, task_id)
+        {
+            Err(ApplicationError::NotAuthorized) if waiting()? => Ok(()),
+            other => other.map(|_| ()),
+        }
+    }
+
     fn draft_jira_reply(&self, arguments: Value) -> Result<CallToolResult, ApplicationError> {
         let input = parse::<DraftJiraReplyInput>(arguments)?;
         let task_id = TaskId::from_str(&input.task_id)
             .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
-        let task_id = self
-            .tasks
-            .task_this_worker_finished(self.principal, task_id)?
-            .id;
+        let waiting = || {
+            Ok(self
+                .tasks
+                .store()
+                .jira_replies_awaiting()?
+                .iter()
+                .any(|reply| reply.task_id == task_id))
+        };
+        self.may_write_reply(task_id, waiting)?;
         self.tasks.store().draft_jira_reply(
             self.principal.worker_id,
             task_id,
@@ -4904,8 +4929,18 @@ impl AgentMcp {
             _ => None,
         };
         if let OutgoingContent::EmailReply { task_id, .. } = &content {
-            self.tasks
-                .task_this_worker_finished(self.principal, *task_id)?;
+            // Changing a waiting answer to the same email (ADR 0348).
+            self.may_write_reply(*task_id, || {
+                Ok(self
+                    .tasks
+                    .store()
+                    .outgoing_drafts_awaiting()?
+                    .iter()
+                    .any(|draft| {
+                        Some(&draft.id) == replaces.as_ref()
+                            && matches!(&draft.content, OutgoingContent::EmailReply { task_id: answered, .. } if answered == task_id)
+                    }))
+            })?;
         }
         match &content {
             OutgoingContent::SwitchboardTask { body, task_id, .. } => {
@@ -5150,7 +5185,57 @@ impl AgentMcp {
                 }))
             })
             .collect();
-        structured(Self::stamped(json!({ "drafts": drafts })))
+        structured(Self::stamped(
+            json!({ "drafts": drafts, "waiting_for_operator": self.drafts_in_needs_you()? }),
+        ))
+    }
+
+    /// Every draft waiting for the operator, whoever wrote it, with its words
+    /// and the call that changes it (ADR 0348).
+    fn drafts_in_needs_you(&self) -> Result<Vec<Value>, ApplicationError> {
+        let store = self.tasks.store();
+        let mut waiting = Vec::new();
+        for draft in store.outgoing_drafts_awaiting()? {
+            if matches!(
+                draft.content,
+                OutgoingContent::SwitchboardTask { .. }
+                    | OutgoingContent::SwitchboardMessage { .. }
+            ) {
+                continue;
+            }
+            waiting.push(without_empty_fields(json!({
+                "change_with": "swarm_draft_outgoing",
+                "draft_id": draft.id,
+                "written_by": draft.worker_name,
+                "state": draft.state,
+                "content": draft.content,
+            })));
+        }
+        for reply in store.jira_replies_awaiting()? {
+            waiting.push(without_empty_fields(json!({
+                "change_with": "swarm_draft_jira_reply",
+                "task_id": reply.task_id,
+                "ticket": reply.issue_key,
+                "title": reply.title,
+                "to": reply.requester_name,
+                "written_by": reply.worker_name,
+                "state": reply.posted.map_or_else(|| "waiting".to_owned(), |posted| posted.state),
+                "body": reply.body,
+            })));
+        }
+        for reply in store.completed_email_tasks_awaiting_a_reply()? {
+            if let Some(body) = reply.draft_body {
+                waiting.push(without_empty_fields(json!({
+                    "change_with": "swarm_draft_email_reply",
+                    "task_id": reply.task_id,
+                    "title": reply.title,
+                    "to": reply.sender_name,
+                    "state": if reply.sending { "sending" } else { "waiting" },
+                    "body": body,
+                })));
+            }
+        }
+        Ok(waiting)
     }
 
     /// Records where and what the worker deployed, as part of finishing.
@@ -5544,14 +5629,19 @@ impl AgentMcp {
         // dispatch tells to use it. See task_this_worker_finished.
         let task_id = TaskId::from_str(&input.task_id)
             .map_err(|_| ApplicationError::MalformedIdentifier("task id"))?;
-        let task_id = self
-            .tasks
-            .task_this_worker_finished(self.principal, task_id)?
-            .id;
-        let reply = self
-            .tasks
-            .store()
-            .prepare_email_reply(task_id, &input.body)?;
+        let store = self.tasks.store();
+        self.may_write_reply(task_id, || {
+            Ok(store
+                .completed_email_tasks_awaiting_a_reply()?
+                .iter()
+                .any(|item| item.task_id == task_id && item.drafted && !item.sending))
+        })?;
+        let reply =
+            match store.revise_email_reply(self.principal.worker_id, task_id, &input.body)? {
+                Some(revised) => revised,
+                None => store.prepare_email_reply(task_id, &input.body)?,
+            };
+        self.state.control_room_notify.notify_waiters();
         structured(json!({
             "task_id": task_id,
             "state": reply.state.to_string(),
@@ -10206,7 +10296,7 @@ fn withdraw_no_deployment_tool() -> Tool {
 fn draft_email_reply_tool() -> Tool {
     tool(
         "swarm_draft_email_reply",
-        "Write the reply for a task that came in by email, as part of finishing it. A person is waiting on that thread and finishing the work tells them nothing. Write for them: what changed, what they can do now, and no internal implementation detail. KEEP IT SHORT — aim for under 150 words, and match the length of what you are replying to rather than the size of the work you did. A person who asked a one-line question does not want six paragraphs, and length is the single most common reason a draft is rejected: the drafts written before this instruction existed ran 273 to 627 words. Say what changed, say what they can do, stop. This drafts only — the operator reviews and sends. Needs the task reported to review or completed, with its deployment recorded.",
+        "Write the reply for a task that came in by email, as part of finishing it. A person is waiting on that thread and finishing the work tells them nothing. Write for them: what changed, what they can do now, and no internal implementation detail. KEEP IT SHORT — aim for under 150 words, and match the length of what you are replying to rather than the size of the work you did. A person who asked a one-line question does not want six paragraphs, and length is the single most common reason a draft is rejected: the drafts written before this instruction existed ran 273 to 627 words. Say what changed, say what they can do, stop. This drafts only — the operator reviews and sends. Needs the task reported to review or completed, with its deployment recorded. CALLED AGAIN, it replaces the reply that waits, on another worker's task too when the operator asks you to change it: read it first with swarm_list_outgoing_drafts.",
         &json!({
             "type": "object",
             "properties": {
@@ -10240,7 +10330,7 @@ fn comment_jira_task_tool() -> Tool {
 fn draft_jira_reply_tool() -> Tool {
     tool(
         "swarm_draft_jira_reply",
-        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. Write for the requester: what changed and what they can do now, plainly and short. A later draft replaces an earlier one. IF THE FIX IS STILL TO COME, say so in the reply, and name the tasks that carry it in your Review handoff with \"Split into: <full task id>, <full task id>\": the ticket stays open until they are live, and Swarm then drafts the reply that says it is fixed. For a Jira-linked task assigned to you, including one already completed.",
+        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. Write for the requester: what changed and what they can do now, plainly and short. A later draft replaces an earlier one, on another worker's ticket too when the operator asks you to change it: read it first with swarm_list_outgoing_drafts. IF THE FIX IS STILL TO COME, say so in the reply, and name the tasks that carry it in your Review handoff with \"Split into: <full task id>, <full task id>\": the ticket stays open until they are live, and Swarm then drafts the reply that says it is fixed. For a Jira-linked task assigned to you, including one already completed.",
         &json!({
             "type": "object",
             "properties": {
@@ -10257,7 +10347,7 @@ fn draft_jira_reply_tool() -> Tool {
 fn list_outgoing_drafts_tool() -> Tool {
     tool(
         "swarm_list_outgoing_drafts",
-        "What became of the emails, Jira posts and switchboard drafts you drafted with swarm_draft_outgoing: your newest 20, newest first, with finished ones kept 30 days. `state` is waiting (the operator has not pressed), sending, sent, saved (in their Outlook drafts), dropped (they chose not to send it), refused (it did not go out, `error` says why, and it is still on its card) or uncertain (it may have gone out: say so, and do not draft it again). `ticket_key` is the ticket Jira created or took the comment on. Read it when the operator asks about one, or before you say one was sent; do not poll it. Sent means Outlook, Jira or the switchboard took it, not that anybody has read it.",
+        "What became of the emails, Jira posts and switchboard drafts you drafted with swarm_draft_outgoing: your newest 20, newest first, with finished ones kept 30 days. `state` is waiting (the operator has not pressed), sending, sent, saved (in their Outlook drafts), dropped (they chose not to send it), refused (it did not go out, `error` says why, and it is still on its card) or uncertain (it may have gone out: say so, and do not draft it again). `ticket_key` is the ticket Jira created or took the comment on. Read it when the operator asks about one, or before you say one was sent; do not poll it. `waiting_for_operator` is every draft in Needs you, whoever wrote it, with its words. WHEN THE OPERATOR ASKS YOU TO CHANGE ONE, change it in place: read it here, then call the tool in `change_with` with its id and the whole new text. Never ask them to dismiss it first, and change none they did not ask about. One that is sending cannot be changed. Sent means Outlook, Jira or the switchboard took it, not that anybody has read it.",
         &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         true,
     )
@@ -10280,7 +10370,7 @@ fn draft_outgoing_tool() -> Tool {
                 "project_key": { "type": "string", "maxLength": 64, "description": "jira_issue: such as HELP." },
                 "issue_type": { "type": "string", "maxLength": 255, "description": "jira_issue: as the project names it. Task when left out." },
                 "assignee": { "type": "string", "minLength": 1, "maxLength": 255, "description": "jira_issue: who it is for, by the name or email Jira knows. Swarm looks them up in that project and refuses a name that fits nobody or several, naming them. Left out, nobody is assigned." },
-                "draft_id": { "type": "string", "format": "uuid", "description": "Replaces a draft of yours that nobody has sent yet." }
+                "draft_id": { "type": "string", "format": "uuid", "description": "Replaces a draft that waits in Needs you, yours or another worker's. Give every field again, changed or not." }
             },
             "required": ["kind", "body"],
             "additionalProperties": false
@@ -24658,6 +24748,89 @@ prefix"
             (&after[0]["state"], &after[0]["ticket_key"]),
             (&json!("sent"), &json!("FAR-10"))
         );
+    }
+
+    /// ADR 0348. THE OPERATOR: "I have to just dismiss it, and then you issue a
+    /// new one." The worker they ask changes the draft that waits, whoever
+    /// wrote it, and only one that waits.
+    ///
+    /// ABLATION: match the author again in `draft_outgoing`, or drop
+    /// `may_write_reply`'s second arm, and this fails.
+    #[tokio::test]
+    async fn any_worker_changes_a_draft_that_waits() {
+        let (bridge, state, store, token, (_, other), posted) = jira_comment_hive().await;
+        let author = store
+            .create_worker(
+                "Clover2",
+                ProviderKind::ClaudeCode,
+                "/workspace/clover2",
+                false,
+                1,
+            )
+            .unwrap()
+            .id;
+        let call = |tool: &'static str, arguments: Value| {
+            let (bridge, state, token) = (&bridge, &state, &token);
+            async move { call_as(bridge, state, token, tool, arguments).await }
+        };
+        let reply = json!({ "task_id": other, "body": "It is fixed." });
+        let refused = call("swarm_draft_jira_reply", reply.clone()).await;
+        assert_eq!(
+            refused["result"]["isError"], true,
+            "no draft waits: {refused}"
+        );
+
+        store
+            .draft_jira_reply(author, other, "Not yet.", 1_000)
+            .unwrap();
+        let outgoing = store
+            .draft_outgoing(
+                author,
+                OutgoingContent::JiraComment {
+                    issue_key: "FAR-9".into(),
+                    body: "Helo.".into(),
+                },
+                None,
+                1_000,
+            )
+            .unwrap();
+        let elsewhere = store
+            .draft_outgoing(
+                author,
+                OutgoingContent::SwitchboardMessage {
+                    to: "openai".into(),
+                    body: "Hi.".into(),
+                },
+                None,
+                1_000,
+            )
+            .unwrap();
+
+        let listed = call("swarm_list_outgoing_drafts", json!({})).await;
+        let waiting = listed["result"]["structuredContent"]["waiting_for_operator"].clone();
+        assert_eq!(waiting.as_array().unwrap().len(), 2, "{waiting}");
+        assert_eq!(waiting[0]["content"]["body"], "Helo.");
+        assert_eq!(waiting[1]["body"], "Not yet.");
+        assert_eq!(waiting[1]["change_with"], "swarm_draft_jira_reply");
+
+        let comment = |id: &str| json!({ "kind": "jira_comment", "issue_key": "FAR-9", "body": "Hello.", "draft_id": id });
+        for changed in [
+            call("swarm_draft_jira_reply", reply).await,
+            call("swarm_draft_outgoing", comment(&outgoing)).await,
+        ] {
+            assert_eq!(changed["result"]["isError"], false, "{changed}");
+        }
+        let refused = call("swarm_draft_outgoing", comment(&elsewhere)).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert_eq!(
+            store.jira_replies_awaiting().unwrap()[0].body,
+            "It is fixed."
+        );
+        let cards = store.outgoing_drafts_awaiting().unwrap();
+        assert_eq!(cards.len(), 2, "changed in place, not added");
+        assert!(cards.iter().any(|card| card.id == outgoing
+            && matches!(&card.content, OutgoingContent::JiraComment { body, .. } if body == "Hello.")));
+        assert!(posted.lock().unwrap().is_empty());
     }
 
     /// ADR 0177. The reply to whoever raised the ticket is drafted for the

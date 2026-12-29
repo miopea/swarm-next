@@ -185,7 +185,8 @@ impl TaskStore {
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(task_id) DO UPDATE SET
                  body = excluded.body, drafted_by = excluded.drafted_by,
-                 drafted_at = excluded.drafted_at, comment_id = NULL, posted_at = NULL,
+                 drafted_at = MAX(excluded.drafted_at, jira_reply_drafts.drafted_at + 1),
+                 comment_id = NULL, posted_at = NULL,
                  resolve = 0",
             params![
                 task_id.to_string(),
