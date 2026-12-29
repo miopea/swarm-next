@@ -9,7 +9,7 @@ The operator's vocabulary, settled 2026-08-26:
 
 | Word | Means |
 | --- | --- |
-| **commit** | commit and push to main. Nothing else. |
+| **commit** | commit and push to a branch with a pull request. Nothing else. |
 | **reload** | rebuild this Hive from the checkout and restart. Local, nothing published. |
 | **deploy** | everything below. A release that reaches people. |
 
@@ -19,8 +19,12 @@ end of every change — so do not reach for this unless the word was used.
 ## The order matters, and here is why
 
 `build-release.sh` **refuses an untagged commit**, and refuses a tag whose
-version disagrees with `Cargo.toml`. That is a deliberate gate. It forces
-verify → bump → tag → build, and you cannot shortcut it.
+version disagrees with `Cargo.toml`. That is a deliberate gate. The order is
+notes and bump on a release branch → pull request → checks green on that commit
+→ tag it → build → manifest on the same branch → merge.
+
+Main takes changes only through a pull request with its required checks, so
+nothing here pushes to main.
 
 ## 1. Verify — GitHub runs the checks, you read them
 
@@ -48,30 +52,25 @@ the incremental cache, each masking real errors.
 
 ### Read CI on the commit you are releasing, not on whatever main is
 
-**CI CANNOT HAVE RUN ON WORK YOU HAVE NOT PUSHED.** 0.8.18 was cut with 33
-commits unpushed: `origin/main` was 32 behind, its four checks were green, and
-every one of them described work from hours earlier. Reading that as "CI is
-green" is the same false green this file already warns about, arriving through
-a different door — the answer was real, it was just to a different question.
+Checks describe only a commit that was pushed, and a green result from an
+ancestor looks the same as one from yours. 0.8.18 was cut on four green checks
+that all described work from hours earlier.
 
-So the order is **push, wait, check, THEN tag**. Push first (step 3 up to the
-push, without the tag), then:
+So the order is **push, wait, check, THEN tag** (step 5):
 
 ```bash
-# The commit CI must have run on is the one you are about to tag.
+# The release commit: the head of the release branch, pushed. It is what you tag.
 HEAD_SHA=$(git rev-parse HEAD)
-gh api repos/miopea/swarm-next/commits/main --jq '.sha'   # must equal HEAD_SHA
-until [ "$(gh api repos/miopea/swarm-next/commits/main/check-runs \
-           --jq '[.check_runs[] | select(.status != "completed")] | length')" = "0" ]; do
+checks() { gh api "repos/miopea/swarm-next/commits/$HEAD_SHA/check-runs" --jq "$1"; }
+until [ "$(checks '.total_count')" -gt 0 ] \
+   && [ "$(checks '[.check_runs[] | select(.status != "completed")] | length')" = 0 ]; do
   sleep 20
 done
-gh api repos/miopea/swarm-next/commits/main/check-runs \
-  --jq '.check_runs[] | "\(.name): \(.conclusion)"'
+checks '.check_runs[] | "\(.name): \(.conclusion)"'
 ```
 
-**Compare the sha before you believe the conclusions.** A green result from an
-ancestor is not a green result for your release, and nothing in the output says
-which commit it belongs to.
+All five must be there and say success: `rust`, `rust-arm64`, `web`,
+`rust-audit` and `linux-package`.
 
 **Do not tag while `rust` is failing.** A pending run is not a failure — wait
 for it, as the loop above does, or note plainly that you released without
@@ -80,7 +79,9 @@ tag is awkward to walk back.
 
 ## 2. Write the notes — this is the step that gets skipped
 
-Add a section to `RELEASE_NOTES.md` for the version being cut:
+Notes collect under `## Next release` as work merges. Rename that heading to the
+version being cut, and add whatever else the release carries. Leave no
+`## Next release` behind: it is matched to no version and reaches nobody.
 
 ```markdown
 ## X.Y.Z
@@ -122,26 +123,17 @@ cutting 0.9.0 are silently ignored, and the output looks fine either way.
 git diff v<previous>..HEAD -- crates/swarm-terminal/src/ipc.rs | grep PROTOCOL_VERSION
 ```
 
-If `PROTOCOL_VERSION` changed, **say so in the release notes and the GitHub
-release**, because a Hive installs it with a different command:
+If it changed, look at `OLDEST_ENGINE_PROTOCOL` in the same file. It decides
+what a Hive does with this release. `swarm-package update` takes every release;
+nobody has to choose another command.
 
-```bash
-swarm-package migrate-protocol <bundle>     # NOT update
-```
-
-`update` refuses a protocol change on purpose — a host and an API speaking
-different protocols is the failure that guard exists to prevent. The migration
-drains the terminal host, defers if any worker session is live, and swaps the
-API and the host together.
-
-**Tell the operator their workers will be stopped.** A protocol migration is the
-one install that cannot preserve running terminals, because both processes have
-to move at once. Everything else in this file leaves workers alone.
-
-On 2026-08-27 a protocol bump reached main without this step, every operator
-reload died at the install guard for three hours, and the release was reverted
-rather than migrated — the command existed the whole time and the error did not
-name it.
+- **This app still drives the installed engine** (its protocol is at least
+  `OLDEST_ENGINE_PROTOCOL`): only the app is installed and workers keep running.
+  The engine moves later, with the worker engine update (ADR 0157).
+- **It does not:** `update` swaps the app and the engine together, and **every
+  worker session ends**. Say so in the release notes and the GitHub release, and
+  tell the operator before you tag. A development reload refuses here instead,
+  and names `migrate-protocol`.
 
 ### And whether the worker engine build moved
 
@@ -164,33 +156,31 @@ If it moved, the notes owe the operator two things:
 - Every change that lives in the engine ends with
   `(after the worker engine update)`, unless it also takes effect in the app.
   The engine is `swarm-terminal-host` and the workspace crates it depends on,
-  the same list the script hashes. Each merge into main that changes them, or
+  the same list the script hashes. Each change on main that touches them, or
   `Cargo.lock`, is one:
 
   ```bash
   ENGINE=$(cargo tree --locked --offline --color never -p swarm-terminal-host --edges normal --prefix none \
     | sed -n 's#^\(swarm-[a-z0-9-]*\) v.*#crates/\1#p' | sort -u)
-  for merge in $(git rev-list --first-parent --merges --reverse "v<previous>..HEAD"); do
-    git diff --quiet "$merge^1" "$merge" -- $ENGINE Cargo.lock || git log -1 --format='%h %s' "$merge"
+  for change in $(git rev-list --first-parent --reverse "v<previous>..HEAD"); do
+    git diff --quiet "$change^1" "$change" -- $ENGINE Cargo.lock || git log -1 --format='%h %s' "$change"
   done
   ```
 
-  Compare each merge with main before it, as this does. `git log --merges --
-  <paths>` simplifies history and drops merges: it missed two of four when
-  this was written. A `Cargo.lock` change may move a dependency only the app
-  uses, so read each before marking it.
+  Not `--merges`: pull requests land as squashes, which it skips. A
+  `Cargo.lock` change may move a dependency only the app uses, and every release
+  commit changes it, so read each before marking it.
 
 The id also moves with rustc or a dependency, with no change of ours behind
 it. Then the opening paragraph still says so, and there is no bullet to mark.
 
 Nothing else catches this. The manifest carries the id for Hives, so they
 install correctly either way. What goes missing is the line telling a person
-why their workers will restart, and which fixes wait until they do. #182 to #185
-reached main without one, and the reminder lived only in messages.
+why their workers will restart, and which fixes wait until they do.
 
 ## 4. Bump — then READ IT BACK
 
-Edit `version` in the root `Cargo.toml` (eight crates share it), then let cargo
+Edit `version` in the root `Cargo.toml` (every crate in the workspace shares it), then let cargo
 refresh the lock:
 
 ```bash
@@ -206,17 +196,9 @@ GOT=$(sed -n -E 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Cargo.toml | hea
 CARGO_INCREMENTAL=0 cargo check --workspace --quiet
 ```
 
-**A LINE-ADDRESSED `sed` MATCHES NOTHING AND SAYS NOTHING.** The previous
-version of this step was `sed -i '15s/...'`, and the version line has moved
-since it was written. During 0.8.18 it was run against line 14, changed
-nothing, and reported success — caught only because `git diff --stat` came back
-empty. A release then goes out carrying the PREVIOUS version number while every
-log line says the bump worked.
-
-That is the failure shape this repository keeps producing: a check that cannot
-fail. Same as the reconcile that compares a symlink against itself, and the
-schema tests that passed against empty databases. The guard is reading the
-value back, not writing it more carefully.
+Read the version back because a `sed` that matches nothing still reports
+success. 0.8.18's bump did exactly that, and a release would have gone out under
+the previous version number.
 
 Ask the operator for the version if it is anything other than a patch bump.
 Patch is right almost always, and wrong exactly when it matters.
@@ -224,56 +206,46 @@ Patch is right almost always, and wrong exactly when it matters.
 ### If this release carries a schema migration, say the number out loud
 
 ```bash
-git diff --unified=0 "v$(git tag --list 'v*' --sort=-v:refname | head -1 | tr -d v)"..HEAD \
-  -- crates/swarm-persistence/src/lib.rs | grep -E '^\+const .*_SCHEMA_VERSION' || echo "none"
+PREVIOUS=$(git tag --list 'v*' --sort=-v:refname | head -1)   # before you tag
+git diff --unified=0 "$PREVIOUS"..HEAD -- crates/swarm-persistence/src/lib.rs \
+  | sed -n -E 's/^\+(pub(\([a-z]+\))? )?const ([A-Z0-9_]+_SCHEMA_(VERSION|MARKER)): i64 = ([0-9]+);.*/\5 \3/p' \
+  | sort -n | grep . || echo none
 ```
 
-0.8.18 went out as a PATCH carrying migrations 96 through 102, one of which
-rebuilds `worker_profiles` — the table seventeen others hold foreign keys into,
-and one that had already failed once on the operator's real database. Nothing
-in this procedure noticed, because a patch bump asks no questions.
+Migrations since 186 are named `_SCHEMA_MARKER`, the older ones
+`_SCHEMA_VERSION`; it reads both. A patch bump asks no questions, and 0.8.18 went
+out as one carrying seven migrations, one of them rebuilding `worker_profiles`.
 
-If that command prints anything, tell the operator the range and the version
+If that command prints a migration, tell the operator the range and the version
 you intend, and get an explicit answer before tagging. This is not a versioning
 policy — it is refusing to make the choice silently.
 
-## 5. Commit, tag, push
+## 5. Commit on the release branch, check, then tag
 
 ```bash
-git add Cargo.toml Cargo.lock
+git switch -c release/X.Y.Z         # from an up-to-date main, carrying the edits above
+git add Cargo.toml Cargo.lock RELEASE_NOTES.md
 git commit -m "release: X.Y.Z"      # say what a Hive taking it gets
-git tag -a vX.Y.Z -m "Swarm X.Y.Z"
-git push origin main && git push origin vX.Y.Z
+git status --short                  # no tracked file left changed: the build refuses a dirty tree
+git push -u origin release/X.Y.Z    # then open its pull request
+```
+
+Wait for the checks on that commit, as step 1 says. **Only then** tag it:
+
+```bash
+git tag -a vX.Y.Z -m "Swarm X.Y.Z" "$HEAD_SHA"
+git push origin vX.Y.Z
 ```
 
 **Say in the message whether it carries a schema migration**, so an operator
 correlating a problem afterwards can see at a glance whether their database
 moved.
 
-⚠️ DO NOT TELL THEM TO COPY `swarm.sqlite3` FIRST. This step used to say the
-backup guard covered a reload from a checkout and not a tarball install, and
-that an upgrading Hive migrated unprotected. That is FALSE and was corrected on
-2026-09-20 by reading `packaging/linux/swarm-package` rather than trusting this
-file.
-
-`install_or_update()` calls `create_update_backup` (line 1570), and so does
-`activate_protocol_migration()` (1958) — so `install`, `update` and
-`migrate-protocol` are all covered. The capture happens BEFORE the new release
-can migrate anything; its own comment says so, because a rollback has to tell
-"the database is untouched" apart from "the database moved on and the release we
-are rolling back to cannot read it". It PREFERS an API snapshot over a file
-copy, since a copy of a database being written is not consistent, and falls back
-to a copy so the repair never depends on the thing that is broken. Backups land
-in `$state_root/backups` at 0700, are pruned, and `test-package-lifecycle.sh`
-exercises the missing-backup failure path.
-
-So the manual copy this file used to recommend was both unnecessary and WORSE
-than what already runs. Recommending it also implied the installer was unsafe,
-which would make an operator hesitate over the one path that is actually
-protected.
-
-The honest shape of the warning: name the migration range, say the pre-update
-backup is automatic, and leave the operator nothing to do.
+**Do not tell them to copy `swarm.sqlite3` first.** `swarm-package` copies the
+database itself before anything can migrate it, on `install`, `update` and a
+protocol migration alike (`create_update_backup`), and keeps the copies in
+`$state_root/backups`. Name the migration range, say the backup is automatic, and
+leave the operator nothing to do.
 
 ## 6. Build
 
@@ -447,7 +419,15 @@ pointing somewhere wrong, and it is the reason 0.8.7 cannot happen again.
 ## 11. Publish
 
 ```bash
-git add releases.json releases-linux-aarch64.json && git commit -m "release: offer X.Y.Z to Hives" && git push origin main
+# On the release branch, after the tagged commit.
+git add releases.json releases-linux-aarch64.json && git commit -m "release: offer X.Y.Z to Hives" && git push
+```
+
+When that commit's checks pass, merge the release pull request with a **merge
+commit**, never a squash: the tag names a commit on the branch, and main has to
+hold it. Then read back what main offers:
+
+```bash
 gh api repos/miopea/swarm-next/contents/releases.json --jq '.content' | base64 -d | head -8
 gh api repos/miopea/swarm-next/contents/releases-linux-aarch64.json --jq '.content' | base64 -d | head -8
 ```
@@ -503,12 +483,9 @@ tarball path. `ls` the downloads directory. Print what you found.
 
 ## Afterwards
 
-**Awaiting Release closes itself now — you do not have to.** Within five minutes
-of the tag being pushed, Swarm asks each parked task's repository whether a
-pushed tag carries every commit it recorded, and records the deployment for the
-ones it does. That is what completes them. It was added because this step was
-skipped across several releases and two tickets sat on the board saying
-"waiting" for a day after the work was in people's hands.
+**Awaiting Release closes itself.** Within five minutes of the tag being pushed,
+Swarm records the deployment for each parked task whose commits a pushed tag
+carries, which completes it.
 
 What it will NOT do, and what is therefore still yours:
 

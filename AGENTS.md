@@ -2,8 +2,10 @@
 
 Swarm is an architecture-led replacement, not a mechanical port.
 
-Before changing runtime code, read `docs/00-program-charter.md`,
-`docs/04-architecture.md`, and the relevant accepted ADRs.
+Before changing runtime code, read `docs/developing.md` and the accepted ADRs
+about what you are changing. There is no index: each file name in
+`docs/decisions/` states its decision, so search the names and the text. Where
+two disagree, the later one holds; its "Amends" or "Supersedes" line says so.
 
 ## Non-negotiable rules
 

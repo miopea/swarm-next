@@ -235,11 +235,13 @@ sidecar to the current release, and a systemd timer runs
 `reconcile-host-if-idle` every two minutes, which does the same thing once no
 session reports being mid-turn.
 
-When a release changes the terminal protocol, `update` refuses on purpose — a
-host and an API speaking different protocols is the failure that guard exists to
-prevent. Use `swarm-package migrate-protocol RELEASE_DIR`. It drains the old
-host, defers while any worker session is live, switches the API and sidecar
-together, and restores both previous pointers if health verification fails.
+When a release changes the terminal protocol, `update` still takes it. If the new
+API drives the installed host (its protocol is at least the release's
+`OLDEST_ENGINE_PROTOCOL`), only the API is installed and workers keep running;
+the host moves with the worker engine update (ADR 0157). If it cannot, `update`
+switches the API and the host together, which ends every worker session. A
+development reload refuses that second case and names
+`swarm-package migrate-protocol`, which defers while any worker session is live.
 
 ## The user service and logout
 
