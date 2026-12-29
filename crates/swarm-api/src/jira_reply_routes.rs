@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use swarm_persistence::TaskStoreError;
 
 use super::{
-    ApiError, AppState, authorize, parse_task_id, task_store, task_store_error, unix_timestamp,
+    ApiError, AppState, authorize, email_reply_ai, email_reply_ai_failure, parse_task_id,
+    task_store, task_store_error, ticket_reply_writer, unix_timestamp,
 };
 
 #[derive(Deserialize)]
@@ -114,5 +115,71 @@ pub(super) async fn discard_jira_reply(
     state.control_room_notify.notify_waiters();
     // A completion that waited for this reply can go to Jira now.
     state.deliver_jira_transitions().await;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReviseJiraReplyRequest {
+    /// The text on the card, with whatever the operator typed into it.
+    body: String,
+    instruction: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WriteJiraReplyRequest {
+    instruction: String,
+}
+
+/// Rewrites a drafted reply as the operator says and RETURNS it unsaved, as an
+/// email's revision does (ADR 0349): the card keeps the text it replaced.
+pub(super) async fn revise_jira_reply(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(request): Json<ReviseJiraReplyRequest>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let task_id = parse_task_id(&task_id)?;
+    let task = task_store(&state)?
+        .get_task(task_id)
+        .map_err(|error| task_store_error(&error))?;
+    let room = email_reply_ai::MAX_CONTEXT_BYTES.saturating_sub(request.body.len() + 128);
+    let context = format!(
+        "--- ORIGINAL MESSAGE, A SUPPORT TICKET ---\n{}\n\n--- CURRENT DRAFT ---\n{}",
+        email_reply_ai::prefix_within(&task.description, room),
+        request.body
+    );
+    let revised = email_reply_ai::revise_reply(&context, &request.instruction)
+        .await
+        .map_err(|error| email_reply_ai_failure(task_id, &error))?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "body": revised })),
+    )
+        .into_response())
+}
+
+/// Writes a reply on a finished ticket as the operator says, and leaves it as
+/// a draft on its own card. Nothing is posted.
+pub(super) async fn write_jira_reply(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    Json(request): Json<WriteJiraReplyRequest>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let task_id = parse_task_id(&task_id)?;
+    let store = task_store(&state)?;
+    let context = ticket_reply_writer::context_for(store, task_id)
+        .map_err(|error| task_store_error(&error))?;
+    let body = email_reply_ai::write_ticket_reply(&context, &request.instruction)
+        .await
+        .map_err(|error| email_reply_ai_failure(task_id, &error))?;
+    store
+        .draft_jira_reply_by(None, task_id, &body, unix_timestamp())
+        .map_err(|error| task_store_error(&error))?;
+    state.control_room_notify.notify_waiters();
     Ok(StatusCode::NO_CONTENT.into_response())
 }

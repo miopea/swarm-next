@@ -1313,7 +1313,8 @@ struct AgentMcp {
 /// 95: every waiting draft in `swarm_list_outgoing_drafts`, and the three draft
 /// tools change another worker's (ADR 0348). A session holding the older wording
 /// tells the operator to dismiss a draft and ask again.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 95;
+/// 96: `swarm_draft_jira_reply` asks for a short, plain reply (ADR 0349).
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 96;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -10330,7 +10331,7 @@ fn comment_jira_task_tool() -> Tool {
 fn draft_jira_reply_tool() -> Tool {
     tool(
         "swarm_draft_jira_reply",
-        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. Write for the requester: what changed and what they can do now, plainly and short. A later draft replaces an earlier one, on another worker's ticket too when the operator asks you to change it: read it first with swarm_list_outgoing_drafts. IF THE FIX IS STILL TO COME, say so in the reply, and name the tasks that carry it in your Review handoff with \"Split into: <full task id>, <full task id>\": the ticket stays open until they are live, and Swarm then drafts the reply that says it is fixed. For a Jira-linked task assigned to you, including one already completed.",
+        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. KEEP IT SHORT: under 100 words, for someone who does not build software. Say what changed and what they can do now. No record, rule or task numbers, no account of how the systems work inside, and nothing about how it was tested; that belongs in your handoff. A later draft replaces an earlier one, on another worker's ticket too when the operator asks you to change it: read it first with swarm_list_outgoing_drafts. IF THE FIX IS STILL TO COME, say so in the reply, and name the tasks that carry it in your Review handoff with \"Split into: <full task id>, <full task id>\": the ticket stays open until they are live, and Swarm then drafts the reply that says it is fixed. For a Jira-linked task assigned to you, including one already completed.",
         &json!({
             "type": "object",
             "properties": {

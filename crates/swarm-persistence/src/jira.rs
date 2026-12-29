@@ -63,6 +63,8 @@ pub struct HeldJiraResolution {
     /// The requester's complaint was a ticket resolved with nothing posted on
     /// it, so the card has to say so before the operator confirms one.
     pub last_reply_at: Option<i64>,
+    /// That comment, so the card shows what the requester was told.
+    pub last_reply: Option<String>,
     /// The worker's handoff into review, so the operator can see what was done
     /// without opening the task.
     pub handoff: Option<String>,
@@ -1028,7 +1030,10 @@ impl TaskStore {
                     (SELECT activity.note FROM task_activity activity
                      WHERE activity.task_id = task.id AND activity.kind = 'state_changed'
                        AND activity.to_state = 'review' AND activity.note <> ''
-                     ORDER BY activity.sequence DESC LIMIT 1)
+                     ORDER BY activity.sequence DESC LIMIT 1),
+                    (SELECT comment.body FROM jira_comment_deliveries comment
+                     WHERE comment.task_id = task.id AND comment.state = 'delivered'
+                     ORDER BY comment.delivered_at DESC, comment.id DESC LIMIT 1)
              FROM jira_transition_deliveries delivery
              JOIN tasks task ON task.id = delivery.task_id
              JOIN jira_issue_links link ON link.task_id = task.id
@@ -1052,6 +1057,7 @@ impl TaskStore {
                     held_since: row.get(4)?,
                     last_reply_at: row.get(5)?,
                     handoff: row.get(6)?,
+                    last_reply: row.get(7)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()

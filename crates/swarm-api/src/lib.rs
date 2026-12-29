@@ -6309,6 +6309,14 @@ fn api_router(state: AppState) -> Router {
             post(jira_reply_routes::discard_jira_reply),
         )
         .route(
+            "/api/v1/integrations/jira/replies/{task_id}/revision",
+            post(jira_reply_routes::revise_jira_reply),
+        )
+        .route(
+            "/api/v1/integrations/jira/replies/{task_id}/write",
+            post(jira_reply_routes::write_jira_reply),
+        )
+        .route(
             "/api/v1/outgoing-drafts",
             get(outgoing_routes::outgoing_drafts),
         )

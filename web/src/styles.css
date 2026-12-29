@@ -2223,6 +2223,8 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 /* ADR 0177: the reply a worker drafted for a Jira ticket, edited in place. */
 .jira-reply-body { display: block; margin-top: 8px; }
 .jira-reply-body textarea { width: 100%; min-height: 96px; margin-top: 4px; padding: 9px 11px; border: 1px solid var(--edge); border-radius: var(--radius); color: var(--text); background: var(--soft); font-size: var(--size-sm); line-height: 1.5; resize: vertical; field-sizing: content; max-height: 60vh; }
+.jira-worker-report { margin-top: 10px; font-size: var(--size-xs); }
+.jira-worker-report summary { cursor: pointer; color: var(--muted); }
 .jira-open-work { margin-top: 10px; }
 .jira-open-work ul { display: grid; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
 .jira-open-work li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }

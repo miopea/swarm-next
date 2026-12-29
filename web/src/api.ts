@@ -115,6 +115,8 @@ export {
   leaveJiraTicketOpen,
   fetchJiraReplies,
   postJiraReply,
+  reviseJiraReply,
+  writeJiraReply,
   discardJiraReply,
   syncJiraBinding,
 } from "./api/jira";
