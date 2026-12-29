@@ -488,13 +488,15 @@ fn encode(content: &OutgoingContent) -> Result<String, TaskStoreError> {
 }
 
 impl TaskStore {
-    /// Records what a worker drafted, or replaces its own earlier draft while
-    /// nobody has pressed that one. Returns the draft's id.
+    /// Records what a worker drafted, or replaces a draft nobody has pressed
+    /// yet: its own, or another worker's when the operator asks this one
+    /// (ADR 0348). A switchboard draft is changed by its author only, because
+    /// what may go there is checked against who wrote it. Returns the id.
     ///
     /// # Errors
     /// `InvalidOutgoingDraft` with what is wrong; `TaskHasNoEmailThread` for a
     /// reply on a task with no email; `OutgoingDraftNotWaiting` when `replaces`
-    /// is not this worker's waiting draft; a persistence error.
+    /// is not a waiting draft this worker may change; a persistence error.
     pub fn draft_outgoing(
         &self,
         worker_id: WorkerId,
@@ -528,9 +530,12 @@ impl TaskStore {
         let id = if let Some(id) = replaces {
             let changed = transaction.execute(
                 "UPDATE outgoing_drafts
-                 SET kind = ?3, content = ?4, source_id = ?5, drafted_at = ?6,
+                 SET kind = ?3, content = ?4, source_id = ?5, drafted_by = ?2,
+                     -- Always later, so an open card shows the new words.
+                     drafted_at = MAX(?6, drafted_at + 1),
                      state = 'waiting', error = NULL, revision = revision + 1
-                 WHERE id = ?1 AND drafted_by = ?2 AND state IN ('waiting', 'refused')",
+                 WHERE id = ?1 AND state IN ('waiting', 'refused')
+                   AND (drafted_by = ?2 OR kind NOT LIKE 'switchboard%')",
                 params![
                     id,
                     worker_id.to_string(),

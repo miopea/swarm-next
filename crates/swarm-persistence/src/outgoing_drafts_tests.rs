@@ -128,8 +128,9 @@ fn a_restart_mid_send_leaves_it_unknown() {
     assert!(store.outgoing_drafts_awaiting().unwrap().is_empty());
 }
 
+/// ADR 0348: the operator asks whichever worker they are talking to.
 #[test]
-fn a_worker_changes_only_its_own_waiting_draft() {
+fn any_worker_changes_a_waiting_draft_and_nobody_one_being_sent() {
     let (store, worker) = hive();
     let other = store
         .create_worker(
@@ -144,13 +145,15 @@ fn a_worker_changes_only_its_own_waiting_draft() {
     let id = store
         .draft_outgoing(worker, comment("HELP-1"), None, 1_000)
         .unwrap();
-    assert!(matches!(
-        store.draft_outgoing(other, comment("HELP-2"), Some(&id), 1_001),
-        Err(TaskStoreError::OutgoingDraftNotWaiting)
-    ));
+    // In the same second, and still a later draft to an open card.
     store
-        .draft_outgoing(worker, comment("HELP-3"), Some(&id), 1_002)
+        .draft_outgoing(other, comment("HELP-3"), Some(&id), 1_000)
         .unwrap();
+    let card = store.outgoing_drafts_awaiting().unwrap().remove(0);
+    assert_eq!(
+        (card.worker_name.as_deref(), card.drafted_at),
+        (Some("Ledger"), 1_001)
+    );
     assert!(
         store
             .press_outgoing_draft(&id, 1, comment("HELP-1"))
@@ -161,6 +164,13 @@ fn a_worker_changes_only_its_own_waiting_draft() {
         store.outgoing_drafts_awaiting().unwrap()[0].content,
         comment("HELP-3")
     );
+    store
+        .press_outgoing_draft(&id, card.revision, card.content)
+        .unwrap();
+    assert!(matches!(
+        store.draft_outgoing(worker, comment("HELP-4"), Some(&id), 1_002),
+        Err(TaskStoreError::OutgoingDraftNotWaiting)
+    ));
 }
 
 #[test]
