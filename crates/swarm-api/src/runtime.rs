@@ -608,12 +608,26 @@ fn deployed_changes_already_upstream(checkout: &FilePath, deployed: &str) -> boo
 /// left `HEAD`'s history, and compared with each commit `HEAD` gained since.
 /// Both sides use `git patch-id --stable` over the same diff options, so a
 /// squash of exactly the deployed work matches. Fails closed: a failed command,
-/// an empty change, or a squash that also carried other work reads as not
-/// contained, and the reload is refused as before.
+/// or a squash that also carried other work, reads as not contained, and the
+/// reload is refused as before.
+///
+/// A deployment that changed nothing since it left `HEAD`'s history is the same
+/// code under another commit name, so `HEAD` holds all of it. A build that only
+/// joins the running commit to main is one: observed 2026-12-29, when Settings
+/// said this checkout had to catch up with a build identical to it.
 fn deployed_changes_squashed_upstream(checkout: &FilePath, deployed: &str) -> bool {
     let Some(base) = git_output(checkout, &["merge-base", "HEAD", deployed]) else {
         return false;
     };
+    let same_code = Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(["diff", "--quiet", &base, deployed, "--"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if same_code {
+        return true;
+    }
     let Some(combined) = patch_ids(checkout, &["diff", &base, deployed])
         .and_then(|listing| listing.split_whitespace().next().map(ToOwned::to_owned))
     else {

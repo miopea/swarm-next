@@ -14888,6 +14888,73 @@ mod tests {
         );
     }
 
+    /// A build that only joins the running commit to main holds main's exact
+    /// code under a commit main does not have.
+    ///
+    /// Observed on this Hive 2026-12-29: Settings said the checkout had to
+    /// catch up with a build whose code was identical to it.
+    #[test]
+    fn a_deployment_that_only_joins_history_counts_as_contained() {
+        let checkout = TempDir::new().unwrap();
+        let checkout_path = checkout.path();
+        std::fs::create_dir_all(checkout_path.join("crates")).unwrap();
+        std::fs::write(checkout_path.join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(checkout_path.join("crates/lib.rs"), "fn base() {}\n").unwrap();
+        // Hermetic for the reason the rebased case gives.
+        let git = |arguments: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(checkout_path)
+                .args(arguments)
+                .env("GIT_AUTHOR_NAME", "Swarm Test")
+                .env("GIT_AUTHOR_EMAIL", "swarm-test@example.com")
+                .env("GIT_COMMITTER_NAME", "Swarm Test")
+                .env("GIT_COMMITTER_EMAIL", "swarm-test@example.com")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {arguments:?} failed");
+        };
+        let commit = |message: &str| {
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "-m", message]);
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        commit("base");
+
+        // An earlier running build whose work main never took.
+        git(&["checkout", "--quiet", "-b", "running"]);
+        std::fs::write(checkout_path.join("crates/old.rs"), "fn old() {}\n").unwrap();
+        commit("an earlier build");
+        git(&["checkout", "--quiet", "main"]);
+        std::fs::write(checkout_path.join("crates/new.rs"), "fn new() {}\n").unwrap();
+        commit("main moves on");
+        git(&["checkout", "--quiet", "-b", "join"]);
+        git(&["merge", "--quiet", "-s", "ours", "-m", "join", "running"]);
+        let deployed = git_output(checkout_path, &["rev-parse", "HEAD"]).unwrap();
+
+        git(&["checkout", "--quiet", "main"]);
+        let same = development_source_status_for(checkout_path, Some(&deployed)).unwrap();
+        assert!(same.aligned, "the same code must not read as missing");
+        assert!(!same.reload_available, "and there is nothing to build");
+
+        std::fs::write(checkout_path.join("crates/later.rs"), "fn later() {}\n").unwrap();
+        commit("work after the reload");
+        let later = development_source_status_for(checkout_path, Some(&deployed)).unwrap();
+        assert!(later.aligned, "nor once main has moved on");
+        assert!(later.reload_available, "and dev must be able to catch up");
+
+        // A join that also changed something main lacks is still refused.
+        git(&["checkout", "--quiet", "join"]);
+        std::fs::write(checkout_path.join("crates/extra.rs"), "fn extra() {}\n").unwrap();
+        commit("work main does not have");
+        let extra = git_output(checkout_path, &["rev-parse", "HEAD"]).unwrap();
+        git(&["checkout", "--quiet", "main"]);
+        let missing = development_source_status_for(checkout_path, Some(&extra)).unwrap();
+        assert!(!missing.aligned, "missing work must still be refused");
+    }
+
     #[tokio::test]
     async fn development_reload_fails_closed_when_not_enabled() {
         let app = router(
