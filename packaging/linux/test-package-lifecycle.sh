@@ -2315,8 +2315,12 @@ printf 'rollback with a backup passed\n'
   [ "$(stat -c %a "$SWARM_CONFIG_ROOT/swarm.env")" = 600 ] || folder_fail "the configuration became readable beyond the operator"
   sed '/^SWARM_BACKUP_ROOT=/d' "$SWARM_CONFIG_ROOT/swarm.env" | cmp -s - "$HOME/config-before" || folder_fail "choosing a folder changed another setting"
   for unit in swarm-api swarm-database-backup swarm-release-apply swarm-host-reconcile; do
-    grep -qx "ReadWritePaths=-$chosen" "$SWARM_SYSTEMD_USER_ROOT/$unit.service" || folder_fail "$unit may not write to the folder"
+    grep -qx "ReadWritePaths=-$chosen" "$SWARM_SYSTEMD_USER_ROOT/$unit.service.d/backup-folder.conf" || folder_fail "$unit may not write to the folder"
   done
+
+  # An older release's script renders these templates when it completes a
+  # prepared migration, and refuses a placeholder it does not know.
+  if grep -l BACKUP_ROOT "$repo_root"/packaging/systemd-user/*.in; then folder_fail "a unit template needs a placeholder older releases refuse"; fi
 
   # A daily and a pre-update copy land there, private, and nothing lands in the
   # old folder.
@@ -2360,6 +2364,11 @@ printf 'rollback with a backup passed\n'
   case "$report" in *"could not take the replaced database; keeping it in $old"*) :;; *) folder_fail "the fallback was not said: $report";; esac
   ls "$old"/discarded-51.0.0-*.sqlite3 >/dev/null 2>&1 || folder_fail "the replaced database was not kept"
   [ ! -e "$chosen" ] || folder_fail "the rollback created the missing folder"
+
+  # Uninstalling leaves no unit permission behind, and leaves the backups.
+  "$package" uninstall >/dev/null
+  if find "$SWARM_SYSTEMD_USER_ROOT" -name backup-folder.conf | grep -q .; then folder_fail "uninstall left a drop-in behind"; fi
+  [ -f "$HOME/unmounted/pre-update-51.0.0.sqlite3" ] || folder_fail "uninstall removed a backup"
 )
 printf 'backup folder passed\n'
 printf 'package lifecycle smoke passed\n'

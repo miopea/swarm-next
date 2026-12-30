@@ -16,8 +16,9 @@ A second disk had 144 GB free, and the services could not write to it.
 ## Decision
 
 `swarm-package backup-folder DIRECTORY` chooses the folder. It creates it with
-mode 0700, saves `SWARM_BACKUP_ROOT` in `swarm.env`, renders the service units so
-they may write there, and restarts the API. Without the setting nothing changes.
+mode 0700, saves `SWARM_BACKUP_ROOT` in `swarm.env`, gives the services a systemd
+drop-in so they may write there, and restarts the API. Without the setting
+nothing changes.
 
 Every writer and reader uses it: the daily snapshot, the copies before an
 update, a restore, a rollback and a migrating reload, their retention, and the
@@ -38,6 +39,9 @@ Earlier backups are not moved. The command names where they are.
 
 ## Rejected
 
+- **A placeholder in the unit templates.** An installed release completes a
+  prepared migration with its own script, which refuses a placeholder it does
+  not know. Every older Hive taking that path would have been stranded.
 - **A symbolic link.** With the disk missing it points at nothing, `mkdir -p`
   fails in words that name neither the disk nor the backup, and the sandboxed
   services still may not write to its target.

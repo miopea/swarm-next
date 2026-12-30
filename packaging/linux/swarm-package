@@ -1294,7 +1294,6 @@ render_unit() {
     -e "s|@UNIT_ROOT@|$unit_root|g" \
     -e "s|@BIN_ROOT@|$bin_root|g" \
     -e "s|@WORKSPACE_ROOT@|$workspace_root|g" \
-    -e "s|@BACKUP_ROOT@|$backup_root|g" \
     -e "s|@DEV_CHECKOUT@|$unit_dev_checkout|g" \
     "$source_file" > "$destination.tmp"
   mv -f "$destination.tmp" "$destination"
@@ -1463,6 +1462,30 @@ activate_host_link() {
   publish_host_launcher
 }
 
+# The services that write backups, and so must be allowed to write to a folder
+# the operator chose (ADR 0351).
+backup_writing_units="swarm-api.service swarm-database-backup.service swarm-host-reconcile.service swarm-release-apply.service"
+
+# A DROP-IN, NOT A PLACEHOLDER IN THE UNIT TEMPLATES. A prepared migration is
+# completed by the installed release's script, which renders the new release's
+# templates and refuses any placeholder it does not know. A new one there would
+# strand every Hive that takes that path.
+#
+# The "-" lets a service start while the disk is not mounted. A backup then
+# fails and says so.
+allow_backup_folder() {
+  for backup_unit in $backup_writing_units; do
+    backup_dropin="$unit_root/$backup_unit.d/backup-folder.conf"
+    if [ "$backup_root" = "$default_backup_root" ]; then
+      rm -f "$backup_dropin"
+      rmdir "$unit_root/$backup_unit.d" 2>/dev/null || true
+    else
+      mkdir -p "$unit_root/$backup_unit.d"
+      printf '[Service]\nReadWritePaths=-%s\n' "$backup_root" > "$backup_dropin"
+    fi
+  done
+}
+
 install_units() {
   unit_release=$1
   for name in swarm-terminal-host.service swarm-api.service swarm-host-reconcile.service swarm-host-reconcile.path swarm-host-reconcile.timer swarm-development-reload.service swarm-development-reload.path swarm-release-apply.service swarm-release-apply.path swarm.target; do
@@ -1481,6 +1504,7 @@ install_units() {
     run_systemctl disable --now swarm-database-backup.timer >/dev/null 2>&1 || true
     rm -f "$unit_root/swarm-database-backup.service" "$unit_root/swarm-database-backup.timer"
   fi
+  allow_backup_folder
   run_systemctl daemon-reload
   if [ -f "$unit_release/systemd-user/swarm-database-backup.service.in" ]; then
     run_systemctl enable --now swarm-database-backup.timer
@@ -2902,6 +2926,8 @@ uninstall_product() {
     "$unit_root/swarm-release-apply.service" "$unit_root/swarm-release-apply.path" \
     "$unit_root/swarm-database-backup.service" "$unit_root/swarm-database-backup.timer" \
     "$unit_root/swarm.target"
+  backup_root=$default_backup_root
+  allow_backup_folder
   run_systemctl daemon-reload
   [ ! -L "$bin_root/swarmctl" ] || rm -f "$bin_root/swarmctl"
   [ ! -L "$bin_root/swarm-terminal-host" ] || rm -f "$bin_root/swarm-terminal-host"
