@@ -117,6 +117,10 @@ Awaiting Release.
    Awaiting Release clears it. The named worker may message Queen on that
    task, and Queen's messages to them about it are not held behind their own
    Active task. It grants nothing else.
+   *Built 2026-12-30:* until then the store refused her messages to them. They
+   are plain messages. `allow_command` (ADR 0203) still goes only to the task's
+   assignee, and a main worker standing in for a spare one (ADR 0252) is not
+   named, so her messages do not reach it on that task.
 6. **Swarm reminds that worker once per stay.** The message is from Swarm, a
    new sender, and never from Queen. A worker's auto mode takes Queen's
    message as her release instruction (ADR 0131), so a reminder in her name

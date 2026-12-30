@@ -49,6 +49,9 @@ const MERGE_NEEDS_HEAD: &str = "a merge allowed on a GO names one pull request b
 const MERGE_FLAGS: &str = "a merge allowed on a GO takes only --merge, --squash or --rebase, --match-head-commit, --repo and --delete-branch; --admin and --auto are never allowed";
 const DEPLOY_FLAGS: &str = "a deploy allowed on a GO names its workflow first and takes only --ref, --repo and -f or -F fields written key=value";
 
+/// A named releaser hears from Queen in plain messages only (ADR 0180).
+const NOT_THE_RELEASER: &str = "a GO with allow_command goes only to the task's assignee, and that worker is only named to release it; send it without allow_command, and it asks with a command card if its permission checks stop it";
+
 /// Reads the command Queen's GO names, or says why it cannot be allowed.
 ///
 /// # Errors
@@ -230,6 +233,21 @@ impl TaskStore {
             )
             .optional()?;
         let session = session.ok_or(TaskStoreError::QueenGoWorkerNotRunning)?;
+        let assignee: Option<String> = transaction
+            .query_row(
+                "SELECT assigned_worker_id FROM tasks WHERE id = ?1",
+                [task_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if assignee != Some(worker_id.to_string())
+            && crate::release_waits::is_named_releaser(&transaction, task_id, worker_id)?
+        {
+            return Err(TaskStoreError::GoCommandRefused {
+                why: NOT_THE_RELEASER,
+            });
+        }
         let body = format!("{body}\n\n{}", allowance_sentence(command));
         let message = Self::insert_queen_worker_message(
             &transaction,

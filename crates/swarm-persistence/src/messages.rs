@@ -391,7 +391,12 @@ impl TaskStore {
         let worker_id_text = worker_id.to_string();
         match purpose {
             WorkerMessagePurpose::AssignedTask => {
-                if assigned_worker.as_deref() != Some(worker_id_text.as_str()) {
+                // The worker she named to release it hears from her too, for
+                // that stay (ADR 0180). `handed_off_by_recipient` then lets
+                // the message past their own Active task.
+                if assigned_worker.as_deref() != Some(worker_id_text.as_str())
+                    && !crate::release_waits::is_named_releaser(tx, task_id, worker_id)?
+                {
                     return Err(TaskStoreError::QueenMessageRecipientNotAssigned);
                 }
                 // ⚠️ SAYING IT AFTERWARDS CHANGED NOTHING. The reply to every

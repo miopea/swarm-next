@@ -1437,7 +1437,7 @@ pub enum TaskStoreError {
     )]
     TaskMessageQueueFull,
     #[error(
-        "a task-scoped worker question must go to that task's current assignee; assign the work first, or explicitly request a managed Scout second opinion"
+        "a task-scoped worker question must go to that task's current assignee, or to the worker you named to release it while it is in Awaiting release; assign the work first, or explicitly request a managed Scout second opinion"
     )]
     QueenMessageRecipientNotAssigned,
     /// Queen's GO named a command Swarm cannot allow without a card
