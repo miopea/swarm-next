@@ -9,7 +9,66 @@ permissions:
   contents: read
 
 jobs:
+  # Tests run once. On a push to main this asks whether the pull request's run
+  # already passed exactly these files, and the check jobs are skipped if it
+  # did; any difference runs everything. Its log line, SKIP or RUN, names the
+  # run it relied on. A pull request always runs. The script is the fleet's one
+  # shared copy: never edit it here, an edited copy always answers RUN.
+  already-tested:
+    name: already tested?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.decide.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /package.json
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /web/package.json
+            /scripts/audit-web.sh
+            /scripts/ci-already-tested.mjs
+          sparse-checkout-cone-mode: false
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-already-tested.mjs decide --workflow ci.yml
+      # THE NPM AUDIT STILL RUNS WHEN THE REST IS SKIPPED. It answers for the
+      # day, not for the files, and the date it saves is what lets a pull
+      # request ride out a registry outage (scripts/audit-web.sh). A pull
+      # request reads only its own cache and main's, so if main stopped saving
+      # the date, a week later every outage would fail the required web check.
+      # These are steps and not a job because a skipped job on a pull request
+      # would stop its run from counting as a full pass.
+      - if: steps.decide.outputs.skip == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.16.0
+      - if: steps.decide.outputs.skip == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: steps.decide.outputs.skip == 'true'
+        uses: actions/cache@v4
+        with:
+          path: web/.audit-web-last-success
+          key: audit-web-last-success-${{ github.run_id }}
+          restore-keys: audit-web-last-success-
+      - if: steps.decide.outputs.skip == 'true'
+        name: Audit the npm dependencies
+        run: sh ../scripts/audit-web.sh
+        working-directory: web
+
   rust:
+    needs: already-tested
+    # Skipped only on a clear yes. If the question itself failed, the checks run.
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +96,8 @@ jobs:
       - run: cargo test --release -p swarm-terminal resize_updates_pty_and_canonical_dimensions
 
   web:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +131,8 @@ jobs:
       - run: pnpm build
 
   rust-audit:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -94,6 +157,8 @@ jobs:
       - run: cargo audit
 
   linux-package:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       # The lifecycle test drives the real swarm-package from a released tag,
@@ -141,6 +206,8 @@ jobs:
   # `rust:` to `rust-audit:`, which the local verification entrypoint's test
   # reads as the commands it must also run; it cannot run an ARM job.
   rust-arm64:
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -170,3 +237,17 @@ jobs:
         with:
           node-version: 24
       - run: cargo test --workspace --all-features
+
+  # The record a later run relies on: every check job passed on this commit.
+  tested:
+    needs: [rust, web, rust-audit, linux-package, rust-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - id: vouch
+        name: Vouch for this commit
+        run: node scripts/ci-already-tested.mjs vouch
+      - name: Tested ${{ github.sha }}
+        if: steps.vouch.outputs.ok == 'true'
+        run: echo "Every check job passed on ${{ github.sha }}."

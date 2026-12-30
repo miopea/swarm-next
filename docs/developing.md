@@ -37,6 +37,11 @@ GitHub runs all of these on every pull request, and its Rust tests add
 `--all-features`. Locally, run format, lint and only the tests your change
 reaches. Read the exit code; never grep the output.
 
+On `main` they are skipped when the pull request already passed exactly the same
+files. `scripts/ci-already-tested.mjs` decides that and logs SKIP or RUN. It is an
+unchanged copy of a script our repositories share: never edit it here, an edited
+copy always answers RUN.
+
 ```sh
 cargo fmt --all --check
 CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --all-features -- -D warnings

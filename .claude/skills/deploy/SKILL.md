@@ -62,7 +62,7 @@ So the order is **push, wait, check, THEN tag** (step 5):
 # The release commit: the head of the release branch, pushed. It is what you tag.
 HEAD_SHA=$(git rev-parse HEAD)
 checks() { gh api "repos/miopea/swarm-next/commits/$HEAD_SHA/check-runs" --jq "$1"; }
-until [ "$(checks '.total_count')" -gt 0 ] \
+until [ "$(checks '.total_count')" -ge 7 ] \
    && [ "$(checks '[.check_runs[] | select(.status != "completed")] | length')" = 0 ]; do
   sleep 20
 done
@@ -70,7 +70,12 @@ checks '.check_runs[] | "\(.name): \(.conclusion)"'
 ```
 
 All five must be there and say success: `rust`, `rust-arm64`, `web`,
-`rust-audit` and `linux-package`.
+`rust-audit` and `linux-package`. The other two are `already tested?`, which runs
+first, and `tested`, which runs last and only when all five passed. Wait for
+`tested`: without it main repeats every check.
+
+On main the five say `skipped` when the pull request already passed exactly the
+same files. The log of `already tested?` there starts with SKIP and names that run.
 
 **Do not tag while `rust` is failing.** A pending run is not a failure — wait
 for it, as the loop above does, or note plainly that you released without
