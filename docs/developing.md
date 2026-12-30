@@ -33,7 +33,9 @@ is classified as keep, redesign, merge, or remove before implementation.
 
 ## Checks
 
-These are the same checks CI runs. Read the exit code; never grep the output.
+GitHub runs all of these on every pull request, and its Rust tests add
+`--all-features`. Locally, run format, lint and only the tests your change
+reaches. Read the exit code; never grep the output.
 
 ```sh
 cargo fmt --all --check
