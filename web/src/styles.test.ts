@@ -1100,3 +1100,16 @@ describe("text sizes and colour names", () => {
     expect([...new Set(undefinedNames)]).toEqual([]);
   });
 });
+
+/**
+ * On a real Hive (2026-12-30) the state label kept its width and the name broke
+ * anywhere to make room: "Arc / hite / ctur / e", and beside "Buzzing · decision
+ * pending" no name at all and a list that scrolled sideways. The `worker-names`
+ * harness surface shows the pixels; this pins the rules.
+ */
+test("a worker's state drops under its name rather than cutting it", () => {
+  expect(stylesheet).toMatch(/\.worker-copy-heading \{[^}]*flex-wrap: wrap;/);
+  expect(stylesheet).toMatch(/\.worker-copy-heading > \.worker-attention-label \{[^}]*flex: 0 1 auto;[^}]*max-width: 100%;/);
+  expect(stylesheet).toMatch(/\.worker-name-line strong \{[^}]*overflow-wrap: break-word;/);
+  expect(stylesheet).toMatch(/\.worker-list \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
+});

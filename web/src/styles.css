@@ -516,7 +516,7 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .state-abandoned { --state: var(--muted); --state-ink: var(--muted); }
 .state-dot { background: var(--state); }
 
-.worker-list { display: grid; gap: 4px; }
+.worker-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .worker-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 30px; align-items: center; border-radius: var(--radius-sm); }
 .worker-row:has(.worker-button[aria-current="page"]) { background: color-mix(in srgb, var(--good-soft) 64%, transparent); box-shadow: inset 3px 0 var(--worker-state, var(--good)); }
 .worker-row .worker-button { grid-template-columns: 34px minmax(0, 1fr) 8px; }
@@ -527,13 +527,23 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .worker-button[aria-current="page"] .worker-avatar { outline: 2px solid var(--action); outline-offset: 1px; }
 .worker-avatar .bee-mascot { width: 38px; height: 38px; transform: translateY(4px); }
 .worker-copy { display: grid; min-width: 0; gap: 4px; }
-.worker-copy-heading { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 7px; }
+/* The state drops under the name when both do not fit: beside a label that
+   never gave way, the name was cut to "Arc / hite / ctur / e", or to nothing. */
+.worker-copy-heading { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; justify-content: space-between; gap: 2px 7px; }
+.worker-copy-heading > .worker-attention-label { flex: 0 1 auto; min-width: 0; max-width: 100%; border-radius: 9px; }
 .worker-copy strong, .worker-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .worker-copy strong { color: var(--text); font-size: var(--size-sm); }
 /* The model sits beside the name when both fit, and drops under it when they
    do not: a name cut to "Orch…" to make room for "(Fable 5.2)" says neither. */
-.worker-name-line { display: flex; flex-wrap: wrap; min-width: 0; align-items: baseline; column-gap: 4px; }
-.worker-name-line strong { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.worker-name-line { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; align-items: baseline; column-gap: 4px; }
+.worker-name-line strong { min-width: 0; overflow-wrap: break-word; white-space: normal; }
+/* The narrowest rail, less its scroll bar, leaves a name 64px: the row closes
+   up and the name is set smaller, so a long word is still not broken. */
+.worker-row { container-type: inline-size; }
+@container (max-width: 195px) {
+  .worker-row .worker-button { gap: 5px; padding: 8px 4px; }
+  .worker-name-line strong { font-size: var(--size-xs); }
+}
 .worker-model { flex: none; color: var(--warn-strong); font-size: var(--size-xs); font-weight: 700; white-space: nowrap; }
 .workspace-heading .worker-model { font-size: var(--size-sm); }
 .worker-button:disabled { opacity: 1; }
