@@ -15,7 +15,7 @@ test("says what the operator must do and whose task it is, and Done sends it bac
   const onOpenTask = vi.fn();
   render(<OperatorWaitItem wait={wait} onDone={onDone} onOpenTask={onOpenTask} />);
   expect(screen.getByRole("heading", { name: "Sign in to the Entra portal and approve M2" })).toBeInTheDocument();
-  expect(screen.getByText("RCG Networks · Waiting on you")).toBeInTheDocument();
+  expect(document.querySelector(".eyebrow")).toHaveTextContent("RCG Networks · Waiting on you");
   expect(screen.getByText("Task: SOA Phase E")).toBeInTheDocument();
   // The task is paused; its worker is not, so nothing may say it waits.
   expect(screen.getByText(/paused, not its worker/)).toBeInTheDocument();
@@ -24,6 +24,23 @@ test("says what the operator must do and whose task it is, and Done sends it bac
   expect(onDone).toHaveBeenCalledWith("task-phase-e");
   fireEvent.click(screen.getByRole("button", { name: "Open the task" }));
   expect(onOpenTask).toHaveBeenCalledWith("task-phase-e");
+});
+
+test("names who asked, says whose task it is when that differs, and goes to that worker", () => {
+  const onOpenWorker = vi.fn();
+  const asked = { ...wait, asked_by: { worker_id: "worker-queen", name: "Queen" } };
+  const { rerender } = render(<OperatorWaitItem wait={asked} onDone={vi.fn()} onOpenWorker={onOpenWorker} />);
+  expect(document.querySelector(".eyebrow")).toHaveTextContent("Queen · Waiting on you");
+  expect(screen.getByText("Task: SOA Phase E, held by RCG Networks")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Open Queen" }));
+  expect(onOpenWorker).toHaveBeenCalledWith("worker-queen");
+  // Opening a sleeping worker starts it, so the button says so.
+  rerender(<OperatorWaitItem wait={{ ...asked, worker_name: null }} onDone={vi.fn()} onOpenWorker={onOpenWorker} askerSleeps />);
+  expect(screen.getByRole("button", { name: "Wake Queen" })).toBeInTheDocument();
+  expect(screen.getByText("Task: SOA Phase E")).toBeInTheDocument();
+  // A worker that is gone has no terminal to go to.
+  rerender(<OperatorWaitItem wait={asked} onDone={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: /Queen/ })).not.toBeInTheDocument();
 });
 
 test("carries what the worker wrote beyond the wait's own lines, and nothing when it wrote none (ADR 0255)", () => {
@@ -133,7 +150,7 @@ test("a wait three Rechecks found unanswered says who is silent, for how long, a
     silence: { party: "App Review", rechecks: 3 },
   };
   render(<OperatorWaitItem wait={silent} onDone={onDone} onAnswer={onAnswer} now={(1_000_000 + 9 * 86_400) * 1000} />);
-  expect(screen.getByText("Field Notes · No answer from App Review")).toBeInTheDocument();
+  expect(document.querySelector(".eyebrow")).toHaveTextContent("Field Notes · No answer from App Review");
   expect(screen.getByRole("heading", { name: "No answer in 3 Rechecks over 9 days: the build approved" })).toBeInTheDocument();
   expect(screen.getByText(/the task waits for its next Recheck/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Done, I chased them" }));

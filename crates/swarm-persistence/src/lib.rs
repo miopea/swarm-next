@@ -197,7 +197,7 @@ pub use task_dispatches::{DispatchHold, HeldTaskDispatch};
 pub use task_outcomes::{
     CompletionEvidence, CompletionExemptionRecord, ReviewedSettlementPage, TaskEvidenceRecord,
 };
-pub use task_waits::{DeliveredWord, OperatorWait, QueenLate, ResumedWaits};
+pub use task_waits::{DeliveredWord, OperatorWait, QueenLate, ResumedWaits, WaitAsker};
 pub use ticket_work::TicketWorkDone;
 pub use untold_answers::OperatorAnswer;
 pub use wait_images::WaitImage;
