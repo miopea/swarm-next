@@ -40,6 +40,21 @@ macro_rules! not_put_to_sleep {
 }
 pub(crate) use not_put_to_sleep;
 
+/// Whether the operator put the worker `$worker` names to sleep, and it is
+/// asleep still. A sleep of Queen's is not one: she may end her own.
+macro_rules! asleep_by_operator {
+    ($worker:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM worker_sleeps sleep
+                 JOIN worker_profiles slept ON slept.id = sleep.worker_id AND slept.autostart = 0
+                 WHERE sleep.put_by = 'operator' AND sleep.worker_id = ",
+            $worker,
+            ")"
+        )
+    };
+}
+pub(crate) use asleep_by_operator;
+
 /// Who put a worker to sleep.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

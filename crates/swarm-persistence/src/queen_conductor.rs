@@ -1059,7 +1059,8 @@ fn queue_run(
 /// which nothing counted, so nothing noticed. A wake is queued once, at
 /// assignment, and never again; when one came back uncertain the work sat
 /// assigned to a sleeping worker indefinitely, invisible to every detector,
-/// because they all begin from a live session that does not exist.
+/// because they all begin from a live session that does not exist. One the
+/// operator put to sleep is the exception: its work waits for them (ADR 0352).
 /// What is worth waking Queen for.
 ///
 /// Drafts are in this set. A draft is by definition un-triaged — it is work
@@ -1134,7 +1135,10 @@ const ACTIONABLE_TASKS: &str = concat!("task.removed_at IS NULL
                          SELECT 1 FROM worker_sessions live
                          WHERE live.worker_id = task.assigned_worker_id
                            AND live.ended_at IS NULL
-                     ))
+                     )
+                     -- Work whose worker the operator put to sleep waits for
+                     -- the operator, and nothing here is Queen's (ADR 0352).
+                     AND NOT ", crate::worker_sleeps::asleep_by_operator!("task.assigned_worker_id"), ")
              )");
 
 pub(crate) fn actionable_count(
