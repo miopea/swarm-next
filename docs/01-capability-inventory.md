@@ -106,6 +106,8 @@ implemented in an isolated worktree with retry, restart, concurrency and rollbac
 tests. A separate scoped MCP endpoint and bounded progress/deployment projection
 are implemented in isolation. Console outbox delivery and production provisioning
 remain pending; no runtime integration is enabled yet.
+An app whose repository moved still reads the tickets it filed from a folder its
+binding lists in `former_workspaces` (ADR 0353).
 
 | Capability | Decision | Rationale and intended direction |
 |---|---|---|

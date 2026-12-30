@@ -155,26 +155,31 @@ impl TaskStore {
     /// retain their external key so a retry cannot recreate the work.
     ///
     /// # Errors
-    /// Returns `NotFound` for out-of-scope, unknown, removed or remapped tickets.
+    /// Returns `NotFound` for out-of-scope, unknown or removed tickets, and for
+    /// one filed from a folder the app's binding names neither now nor as a
+    /// former one.
     pub fn ops_ticket_task(
         &self,
         scope: &OpsIntegrationScope,
         app_id: &str,
         request_id: &str,
     ) -> Result<Task, TaskStoreError> {
-        let workspace = scope
-            .workspace_for(app_id)
-            .map_err(|_| TaskStoreError::NotFound)?;
-        let task_id: String = self
+        let (task_id, workspace): (String, String) = self
             .connection()?
             .query_row(
-                "SELECT task_id FROM ops_console_tickets
-             WHERE integration_id = ?1 AND app_id = ?2 AND request_id = ?3 AND workspace = ?4",
-                params![scope.integration_id, app_id, request_id, workspace],
-                |row| row.get(0),
+                "SELECT task_id, workspace FROM ops_console_tickets
+             WHERE integration_id = ?1 AND app_id = ?2 AND request_id = ?3",
+                params![scope.integration_id, app_id, request_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or(TaskStoreError::NotFound)?;
+        if !scope
+            .may_read_from(app_id, &workspace)
+            .map_err(|_| TaskStoreError::NotFound)?
+        {
+            return Err(TaskStoreError::NotFound);
+        }
         let task_id = task_id
             .parse()
             .map_err(|_| TaskStoreError::Sql(rusqlite::Error::InvalidQuery))?;
@@ -195,6 +200,7 @@ mod tests {
             bindings: vec![OpsAppBinding {
                 app_id: "app-one".into(),
                 workspace: "/work/one".into(),
+                former_workspaces: vec![],
             }],
         }
     }
@@ -331,6 +337,62 @@ mod tests {
             store.ops_ticket_task(&remapped, "app-one", "request-one"),
             Err(TaskStoreError::NotFound)
         ));
+    }
+
+    #[test]
+    fn a_moved_app_reads_the_tickets_it_filed_from_its_former_folder() {
+        let store = TaskStore::in_memory().unwrap();
+        let earlier = store
+            .submit_ops_ticket(&scope().authorize(input()).unwrap())
+            .unwrap();
+        let mut moved = scope();
+        moved.bindings[0].workspace = "/work/two".into();
+        moved.bindings[0].former_workspaces = vec!["/work/one".into()];
+        moved.bindings.push(OpsAppBinding {
+            app_id: "app-two".into(),
+            workspace: "/work/one".into(),
+            former_workspaces: vec![],
+        });
+        assert_eq!(
+            store
+                .ops_ticket_task(&moved, "app-one", "request-one")
+                .unwrap()
+                .id,
+            earlier.task_id
+        );
+
+        let mut later = input();
+        later.request_id = "request-two".into();
+        let later = store
+            .submit_ops_ticket(&moved.authorize(later).unwrap())
+            .unwrap();
+        assert_eq!(
+            store.get_task(later.task_id).unwrap().workspace,
+            "/work/two"
+        );
+
+        // The command names the folder, so an old ticket sent again after the
+        // move is refused rather than filed a second time.
+        assert!(matches!(
+            store.submit_ops_ticket(&moved.authorize(input()).unwrap()),
+            Err(TaskStoreError::OpsTicketConflict)
+        ));
+        assert_eq!(count(&store, "tasks"), 2);
+
+        let mut unlisted = moved.clone();
+        unlisted.bindings[0].former_workspaces = vec!["/work/three".into()];
+        let mut other = moved.clone();
+        other.integration_id = "another-console".into();
+        for (scope, app_id) in [
+            (&moved, "app-two"),
+            (&unlisted, "app-one"),
+            (&other, "app-one"),
+        ] {
+            assert!(matches!(
+                store.ops_ticket_task(scope, app_id, "request-one"),
+                Err(TaskStoreError::NotFound)
+            ));
+        }
     }
 
     #[test]

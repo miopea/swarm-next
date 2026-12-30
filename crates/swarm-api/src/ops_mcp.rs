@@ -507,6 +507,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ops_mcp_reads_earlier_tickets_once_the_binding_names_the_former_folder() {
+        let (state, directory) = setup();
+        let path = directory.path().join("ops.json");
+        let read = json!({"app_id":"app-one","request_id":"request-one"});
+        call(&state, "ops_submit_ticket", input()).await;
+        let mut moved = config(false);
+        moved["integrations"][0]["bindings"][0]["workspace"] = json!("/work/two");
+        std::fs::write(&path, moved.to_string()).unwrap();
+        let denied = call(&state, "ops_ticket_progress", read.clone()).await;
+        assert_eq!(denied["result"]["structuredContent"]["code"], "not_found");
+        moved["integrations"][0]["bindings"][0]["former_workspaces"] = json!(["/work/one"]);
+        std::fs::write(&path, moved.to_string()).unwrap();
+        let progress = call(&state, "ops_ticket_progress", read).await;
+        assert_eq!(
+            progress["result"]["structuredContent"]["progress"]["state"],
+            "draft"
+        );
+    }
+
+    #[tokio::test]
     async fn ops_mcp_refuses_caller_workspace_and_requires_a_valid_configured_host() {
         let (state, _directory) = setup();
         let mut mistaken_identity = input();

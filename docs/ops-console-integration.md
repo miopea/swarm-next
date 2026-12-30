@@ -34,6 +34,19 @@ file contains only the digest. Provision the file with owner-only permissions
 and replace it atomically, never by rewriting a live file in place. Verify every
 workspace against the intended repository before configuring it.
 
+When an app's repository moves to a new folder, set `workspace` to the new one
+and list the old one in `former_workspaces`, at most eight:
+
+```json
+{ "app_id": "...", "workspace": "<new path>", "former_workspaces": ["<old path>"] }
+```
+
+The app can then still read the tickets it filed from the old folder. Without
+that line they answer `not_found`. New tickets always go to `workspace`. A
+ticket filed before the move and submitted again after it is refused as
+`submission_conflict`, because the folder is part of the command; read its
+progress instead (ADR 0353).
+
 The file is read on every request. Disable or remove an entry to revoke it on
 the next request, or atomically replace its digest to rotate the credential.
 In-flight authenticated work may finish. Duplicate integration IDs, duplicate
