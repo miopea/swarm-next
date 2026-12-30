@@ -17,12 +17,27 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
-## Next release
+## 1.42.0
+
+You can keep database backups on another disk, and Queen's reviews can finish
+while work waits for a worker you put to sleep. The worker engine is the same
+build as in 1.41.0, and your database does not change. Install it with
+`swarm-package update`: the app moves and running workers keep running.
 
 ### New features
 - Database backups can be kept on another disk: `swarm-package backup-folder`
   and a folder. If that disk is missing or full, the backup fails where you can
   see it, and an update stops instead of going ahead without one
+
+### Fixes
+- Work waiting for a worker you put to sleep no longer wakes Queen or leaves
+  every one of her reviews incomplete. The work stays with that worker, and the
+  Queues page shows it as "Assigned worker is not running"
+- When Queen names a worker to release a task, her messages about it reach that
+  worker. They were refused
+- Several instructions Queen and the workers read said something different from
+  what Swarm does, such as which command cards are yours to answer. They now
+  match
 
 ## 1.41.0
 
