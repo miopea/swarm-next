@@ -778,6 +778,24 @@ pub(crate) fn name_releaser(
     Ok(())
 }
 
+/// Whether Queen named this worker to release this task, which is in Awaiting
+/// Release now. The name alone, as the delivery rule reads it: a main worker
+/// standing in for a spare one (ADR 0252) is not named.
+pub(crate) fn is_named_releaser(
+    connection: &rusqlite::Connection,
+    task_id: TaskId,
+    worker_id: WorkerId,
+) -> Result<bool, TaskStoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_releasers named
+         JOIN tasks task ON task.id = named.task_id
+         WHERE named.task_id = ?1 AND named.worker_id = ?2
+           AND task.state = 'awaiting_release' AND task.removed_at IS NULL)",
+        params![task_id.to_string(), worker_id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
 /// Whether this worker releases this task, which is in Awaiting Release now,
 /// in its assignee's place: Queen named it, or it is the main worker standing
 /// in for the spare worker who would (ADR 0252).
@@ -2760,6 +2778,22 @@ pub(crate) mod tests {
         assert_eq!(reminders, 1);
     }
 
+    fn queen_tells(
+        hive: &Hive,
+        task: TaskId,
+        worker: WorkerId,
+        now: i64,
+    ) -> Result<crate::TaskMessage, TaskStoreError> {
+        hive.store.send_queen_worker_message(
+            task,
+            worker,
+            swarm_domain::WorkerMessagePurpose::AssignedTask,
+            "The tag build is green.",
+            None,
+            now,
+        )
+    }
+
     #[test]
     fn queen_names_the_releaser_who_is_reminded_past_their_active_work_and_may_answer() {
         let hive = hive();
@@ -2832,6 +2866,78 @@ pub(crate) mod tests {
             .query_row("SELECT COUNT(*) FROM task_releasers", [], |row| row.get(0))
             .unwrap();
         assert_eq!(named, 0);
+    }
+
+    /// Queen's answer reaches the releaser she named past their own Active task
+    /// (ADR 0180), for that stay only and as a plain message.
+    #[test]
+    fn queen_answers_the_releaser_she_named_for_that_stay_in_plain_messages() {
+        let hive = hive();
+        let (releaser, releaser_session) = another_worker(&hive, "Lark", WORKSPACE);
+        let task = reviewed_task(&hive, "Ship the fix");
+        hive.store
+            .transition_task_parking(
+                task,
+                TaskState::AwaitingRelease,
+                "Lark releases this line",
+                crate::Parking {
+                    releaser: Some(releaser),
+                    ships_after: None,
+                },
+                &TaskActivityActor::system(),
+            )
+            .unwrap();
+        let own = hive
+            .store
+            .create_task("Lark's own work", WORKSPACE)
+            .unwrap();
+        hive.store
+            .transition_task(own.id, TaskState::Ready)
+            .unwrap();
+        hive.store.assign_task(own.id, releaser_session).unwrap();
+        hive.store
+            .transition_task(own.id, TaskState::Active)
+            .unwrap();
+        let now = MERGED + 3_600;
+
+        let answer = queen_tells(&hive, task, releaser, now)
+            .expect("Queen may answer the releaser she named");
+        assert!(answer.held_behind.is_none(), "{:?}", answer.held_behind);
+        assert!(
+            hive.store
+                .pending_task_message_dispatches()
+                .unwrap()
+                .iter()
+                .any(|dispatch| dispatch.message_id == answer.id),
+            "her answer is not held behind the releaser's own Active task"
+        );
+        let (bystander, _) = another_worker(&hive, "Wren", WORKSPACE);
+        assert!(matches!(
+            queen_tells(&hive, task, bystander, now),
+            Err(TaskStoreError::QueenMessageRecipientNotAssigned)
+        ));
+        // A name lets nobody but the task's own worker run a release command.
+        hive.store.set_queen_grants(true, now).unwrap();
+        let go = hive.store.send_queen_go(
+            task,
+            releaser,
+            "Go.",
+            "gh workflow run deploy.yml --ref main",
+            now,
+        );
+        assert!(
+            matches!(go, Err(TaskStoreError::GoCommandRefused { .. })),
+            "{go:?}"
+        );
+
+        hive.store.transition_task(task, TaskState::Active).unwrap();
+        assert!(
+            matches!(
+                queen_tells(&hive, task, releaser, now),
+                Err(TaskStoreError::QueenMessageRecipientNotAssigned)
+            ),
+            "she reaches the releaser for that stay only"
+        );
     }
 
     /// A spare worker's release goes to its repository's main worker, whom
