@@ -279,6 +279,7 @@ function typedWaits(): OperatorWait[] {
       task_id: "typed-wait-1",
       task_title: "Phase E: build the sync configuration",
       worker_name: "Network",
+      asked_by: { worker_id: "worker-network", name: "Network" },
       needs: "Sign in to the identity portal and approve the second step",
       // What the worker wrote beyond the wait's own lines (ADR 0255).
       details: "The sync agent is installed and its first step is approved.\nIn the identity portal, open Hybrid sync, choose the pending configuration, and press Approve. It asks for your second factor.",
@@ -293,9 +294,9 @@ function typedWaits(): OperatorWait[] {
       waiting_since: now - 4 * 3_600,
       asked_on: demoDecision.id,
     },
-    { task_id: "typed-wait-2", task_title: "Publish the privacy policy", worker_name: "Watch faces", needs: "Test the build on a second person's watch and say whether it binds", waiting_since: now - 3_600 },
+    { task_id: "typed-wait-2", task_title: "Publish the privacy policy", worker_name: "Watch faces", asked_by: { worker_id: "worker-queen", name: "Queen" }, needs: "Test the build on a second person's watch and say whether it binds", waiting_since: now - 3_600 },
     // Three Rechecks found no answer (ADR 0221).
-    { task_id: "typed-wait-3", task_title: "Ship the store build", worker_name: "Field Notes", needs: "the build approved for release", waiting_since: now - 9 * 86_400, silence: { party: "App Review", rechecks: 3 } },
+    { task_id: "typed-wait-3", task_title: "Ship the store build", worker_name: null, asked_by: { worker_id: "worker-field", name: "Field Notes" }, needs: "the build approved for release", waiting_since: now - 9 * 86_400, silence: { party: "App Review", rechecks: 3 } },
     // Queen's own work, past her limit (ADR 0249): nothing to press.
     { task_id: "typed-wait-4", task_title: "Afrikaans choir page spells sheet music the Dutch way", worker_name: "Orchard Web", needs: "Queen has left this review untouched past her limit, 2026-12-11 16:05 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.", waiting_since: now - 3 * 3_600, queen_late: { state: "review", due_at: now - 3_600 } },
     { task_id: "typed-wait-5", task_title: "Route the donate page ticket", worker_name: null, needs: "Queen has left this draft untouched past her limit, 2026-12-12 08:00 America/New_York (ADR 0249). Ask her at her prompt, or move it yourself.", waiting_since: now - 11 * 3_600, queen_late: { state: "draft", due_at: now - 3_600 } },
@@ -899,6 +900,8 @@ export const SURFACES: Surface[] = [
                 if (taskId === "typed-wait-2") throw new Error("Runtime request returned 503");
               }}
               onOpenTask={() => undefined}
+              onOpenWorker={() => undefined}
+              askerSleeps={wait.task_id === "typed-wait-3"}
             />
           )}
           attentionCards={<OperatorWaitCard waits={typedWaits()} onOpenTask={() => undefined} />}

@@ -1729,7 +1729,7 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
 .decision-bee svg { width: 100%; height: 100%; }
 /* The repository the decision is about, in the one line that identifies the
    card. It was previously findable only by reading the evidence prose. */
-.decision-repo { font-variant-numeric: tabular-nums; color: var(--text); }
+.decision-repo, .wait-asker { font-variant-numeric: tabular-nums; color: var(--text); }
 /* The ask, directly under the question rather than as the last row of a list
    below the folded argument, which is where it was being missed. */
 .decision-ask { margin: 0; font-size: var(--size-sm); color: var(--text); }

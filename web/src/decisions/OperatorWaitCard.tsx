@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { OperatorWait } from "../api";
+import BeeMascot from "../brand/BeeMascot";
 import AnswerImages from "./AnswerImages";
 import { MAX_ANSWER_IMAGES, toSentImages, type DraftImage, type SentImage } from "./answerImages";
 
@@ -25,6 +26,10 @@ type ItemProps = {
    */
   onAnswer?: (taskId: string, answer: string, images: SentImage[]) => Promise<void>;
   onOpenTask?: (taskId: string) => void;
+  /** Goes to the terminal of the worker that asked. */
+  onOpenWorker?: (workerId: string) => void;
+  /** Whether that worker sleeps, so opening its terminal wakes it. */
+  askerSleeps?: boolean;
   /** The clock silent waits are measured against; the test pins it. */
   now?: number;
 };
@@ -47,11 +52,15 @@ type ItemProps = {
  * ⚠️ THE TASK WAITS, NOT THE WORKER. A waiting task frees its worker's Active
  * slot, so the worker carries on with other work (operator, 2026-10-20).
  *
+ * ⚠️ IT NAMES WHO ASKED, WHO MAY NOT HOLD THE TASK. The holder's name was
+ * blank on an unassigned task, and wrong when Queen had asked. The operator
+ * goes to that worker from here (operator, 2026-12-30).
+ *
  * ⚠️ DONE IS NOT THE ONLY ANSWER (ADR 0196). Answering in their own words
  * sends the task back with what they said, and the record says they answered
  * rather than did it.
  */
-export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenTask, now = Date.now() }: ItemProps) {
+export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenTask, onOpenWorker, askerSleeps = false, now = Date.now() }: ItemProps) {
   const boxId = useId();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -83,13 +92,15 @@ export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenT
   }
 
   const silence = wait.silence;
+  const asker = wait.asked_by?.name ?? wait.worker_name;
   return (
     <>
       <header>
         <div className="decision-requester">
+          <span className="decision-bee"><BeeMascot expression="focused" /></span>
           <div>
             <p className="eyebrow">
-              {wait.worker_name ? `${wait.worker_name} · ` : ""}
+              {asker && <><span className="wait-asker">{asker}</span> · </>}
               {silence ? `No answer from ${silence.party}` : "Waiting on you"}
             </p>
             {/* Three Rechecks found no answer from someone off the board
@@ -106,7 +117,10 @@ export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenT
           ? "Chase them, then press Done; the task waits for its next Recheck. If you have their answer, answer for them and the task goes back to its worker now."
           : "The task is paused, not its worker, who carries on with other work. Done sends it back to its worker."}
       </p>
-      <p className="muted">Task: {wait.task_title}</p>
+      <p className="muted">
+        Task: {wait.task_title}
+        {wait.worker_name && wait.worker_name !== asker ? `, held by ${wait.worker_name}` : ""}
+      </p>
       <div className="operator-wait-actions">
         <button type="button" className="primary-button" disabled={busy || sending} onClick={() => onDone(wait.task_id)}>
           {silence ? "Done, I chased them" : "Done"}
@@ -121,6 +135,11 @@ export function OperatorWaitItem({ wait, busy = false, onDone, onAnswer, onOpenT
             onClick={() => setOpen((current) => !current)}
           >
             {silence ? "Answer for them" : "Answer instead"}
+          </button>
+        )}
+        {onOpenWorker && wait.asked_by && (
+          <button type="button" className="secondary-button" disabled={busy || sending} onClick={() => onOpenWorker(wait.asked_by!.worker_id)}>
+            {askerSleeps ? "Wake" : "Open"} {wait.asked_by.name}
           </button>
         )}
         {onOpenTask && (

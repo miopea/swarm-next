@@ -1056,6 +1056,17 @@ const OWN_WAIT_CLEARED: &str = concat!(
 const BLOCK_NOTE: &str =
     "(SELECT entry.note FROM task_activity entry WHERE entry.sequence = w.block_sequence)";
 
+/// The worker who asked for what a wait needs: whoever blocked the task, such
+/// as Queen on another worker's task. When Swarm or the operator blocked it, it
+/// is the worker that holds the task, or the one that filed it.
+const ASKED_BY: &str = "COALESCE(
+    CASE w.actor_kind WHEN 'worker' THEN w.actor_id END,
+    t.assigned_worker_id,
+    (SELECT created.actor_id FROM task_activity created
+     WHERE created.task_id = t.id AND created.kind = 'created'
+       AND created.actor_kind = 'worker'
+     ORDER BY created.sequence LIMIT 1))";
+
 /// The longest `details` an item carries, in characters.
 const MAX_WAIT_DETAILS_CHARS: usize = 2000;
 
@@ -1135,7 +1146,11 @@ const WAS_ASKED_ON: &str = concat!(
 pub struct OperatorWait {
     pub task_id: TaskId,
     pub task_title: String,
+    /// The worker that holds the task.
     pub worker_name: Option<String>,
+    /// The worker that asked, who may not hold the task (`ASKED_BY`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<WaitAsker>,
     pub needs: String,
     /// What else the worker wrote when it blocked: where, how, and why
     /// (ADR 0255). Empty when it wrote only the wait's own lines.
@@ -1167,6 +1182,13 @@ pub struct QueenLate {
     pub due_at: i64,
 }
 
+/// The worker a wait came from, so the operator can go to it.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct WaitAsker {
+    pub worker_id: String,
+    pub name: String,
+}
+
 /// Who a silent wait is on, and how many Rechecks found no answer.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct SilentRecheck {
@@ -1186,20 +1208,22 @@ impl TaskStore {
         let connection = self.connection()?;
         let mut statement = connection.prepare(&format!(
             "SELECT t.id, t.title, worker.name, w.needs, w.created_at, NULL, NULL, {BLOCK_NOTE},
-                    {ASKED_ON}
+                    {ASKED_ON}, asker.id, asker.name
              FROM tasks t
              JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
              LEFT JOIN worker_profiles worker ON worker.id = t.assigned_worker_id
+             LEFT JOIN worker_profiles asker ON asker.id = {ASKED_BY}
              WHERE t.state = 'blocked' AND t.removed_at IS NULL
                AND w.kind = 'operator_action' AND w.done_at IS NULL
              UNION ALL
              SELECT t.id, t.title, worker.name, w.needs, item.waiting_since, w.party, item.rechecks,
-                    {BLOCK_NOTE}, NULL
+                    {BLOCK_NOTE}, NULL, asker.id, asker.name
              FROM tasks t
              JOIN task_waits w ON w.task_id = t.id AND w.block_sequence = {BLOCK_ENTRY}
              JOIN silent_rechecks item
                ON item.task_id = w.task_id AND item.block_sequence = w.block_sequence
              LEFT JOIN worker_profiles worker ON worker.id = t.assigned_worker_id
+             LEFT JOIN worker_profiles asker ON asker.id = {ASKED_BY}
              WHERE t.state = 'blocked' AND t.removed_at IS NULL
                AND w.kind = 'outside' AND item.done_at IS NULL
              ORDER BY 5, 1 LIMIT 64"
@@ -1215,6 +1239,8 @@ impl TaskStore {
                 row.get::<_, Option<i64>>(6)?,
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?
+                    .zip(row.get::<_, Option<String>>(10)?),
             ))
         })?;
         let mut waits = Vec::new();
@@ -1229,12 +1255,14 @@ impl TaskStore {
                 rechecks,
                 note,
                 asked_on,
+                asked_by,
             ) = row?;
             waits.push(OperatorWait {
                 task_id: TaskId::from_str(&task_id)
                     .map_err(|_| TaskStoreError::IntegrityFailure("task id".into()))?,
                 task_title,
                 worker_name,
+                asked_by: asked_by.map(|(worker_id, name)| WaitAsker { worker_id, name }),
                 needs,
                 details: wait_details(note.as_deref().unwrap_or_default()),
                 asked_on,
@@ -1251,6 +1279,7 @@ impl TaskStore {
                 task_id: late.task_id,
                 task_title: late.title,
                 worker_name: late.worker_name,
+                asked_by: None,
                 details: String::new(),
                 asked_on: None,
                 waiting_since: late.untouched_since,
@@ -2673,6 +2702,67 @@ mod tests {
                 .is_none(),
             "and none is sent"
         );
+    }
+
+    /// The card named the worker holding the task, so it named nobody on an
+    /// unassigned one, and the wrong worker when Queen had asked.
+    #[test]
+    fn a_wait_names_who_asked_and_not_only_who_holds_the_task() {
+        let asked = |store: &TaskStore| {
+            store.operator_waits(0).unwrap()[0]
+                .asked_by
+                .as_ref()
+                .map(|asker| asker.name.clone())
+        };
+        let note = "Waiting on: operator\nNeeds: Sign in";
+        let (store, task) = active_task("SOA Phase E");
+        let filer = store
+            .create_worker("Filer", ProviderKind::ClaudeCode, "/other", false, 1)
+            .unwrap();
+
+        store
+            .transition_task_with_note_as(
+                task,
+                TaskState::Blocked,
+                note,
+                &TaskActivityActor::worker(filer.id),
+            )
+            .unwrap();
+        assert_eq!(asked(&store).as_deref(), Some("Filer"), "who blocked it");
+        assert_eq!(
+            store.operator_waits(0).unwrap()[0].worker_name.as_deref(),
+            Some("RCG Networks")
+        );
+
+        store.transition_task(task, TaskState::Ready).unwrap();
+        store
+            .transition_task_with_note(task, TaskState::Blocked, note)
+            .unwrap();
+        assert_eq!(
+            asked(&store).as_deref(),
+            Some("RCG Networks"),
+            "no worker blocked it, so its holder"
+        );
+
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE tasks SET assigned_worker_id = NULL WHERE id = ?1",
+                [task.to_string()],
+            )
+            .unwrap();
+        assert_eq!(asked(&store), None, "the operator filed it");
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE task_activity SET actor_kind = 'worker', actor_id = ?2
+                 WHERE task_id = ?1 AND kind = 'created'",
+                [task.to_string(), filer.id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(asked(&store).as_deref(), Some("Filer"), "who filed it");
     }
 
     /// Four tasks waited on the operator while Needs you was empty.

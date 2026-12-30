@@ -3123,7 +3123,10 @@ export function App() {
               focusRequest={decisionFocus?.request}
               additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + permissionPromptWorkers.length + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + outgoing.drafts.length + githubReviewsOwed.length}
               waits={operatorWaits}
-              renderWait={(wait) => <OperatorWaitItem wait={wait} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onAnswer={answerOperatorWait} onOpenTask={openTaskView} />}
+              renderWait={(wait) => {
+                const asker = workers.find((worker) => worker.id === wait.asked_by?.worker_id);
+                return <OperatorWaitItem wait={wait} busy={busy} onDone={(taskId) => void completeOperatorWait(taskId)} onAnswer={answerOperatorWait} onOpenTask={openTaskView} onOpenWorker={asker && openWorkerProfile} askerSleeps={!asker?.active_session_id} />;
+              }}
               attentionCards={<>
                 {databaseRecoveryRequired && <DatabaseRecoveryCard />}
                 <WorkerCannotRunCard workers={workers} onOpen={openWorker} />

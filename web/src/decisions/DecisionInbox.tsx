@@ -198,7 +198,7 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
   const matches = useCallback((item: InboxItem) => {
     if (item.kind === "wait") {
       const { wait } = item;
-      return [wait.task_title, wait.worker_name ?? "", wait.needs, wait.details ?? "", taskRepos.get(wait.task_id) ?? ""]
+      return [wait.task_title, wait.worker_name ?? "", wait.asked_by?.name ?? "", wait.needs, wait.details ?? "", taskRepos.get(wait.task_id) ?? ""]
         .some((text) => text.toLowerCase().includes(query));
     }
     const { decision } = item;

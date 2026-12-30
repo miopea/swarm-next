@@ -423,7 +423,13 @@ export type CoordinatorStatus = {
 export type OperatorWait = {
   task_id: string;
   task_title: string;
+  /** The worker that holds the task. */
   worker_name: string | null;
+  /**
+   * The worker that asked: whoever blocked the task, else its holder, else
+   * whoever filed it. Absent when the operator filed it, and for Queen's own.
+   */
+  asked_by?: { worker_id: string; name: string };
   needs: string;
   /**
    * What else the worker wrote when it blocked: where, how and why (ADR 0255).
