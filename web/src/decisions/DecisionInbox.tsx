@@ -537,6 +537,7 @@ export default function DecisionInbox({ decisions, tasks, workers, busy, focusDe
                       You can answer this in {requester}'s terminal, or here.
                     </p>
                   : null}
+                {decision.order ? <OrderWording order={decision.order} pending={decision.state === "pending"} /> : null}
                 {decision.suggested_action && recommendedAction === undefined && <div className="decision-ask"><span>{requester} {decision.state === "pending" ? "recommends" : "recommended"}</span><LongText text={humanize(decision.suggested_action)} label="the recommendation" foldAbove={300} /></div>}
                 {decision.suggested_action === "" && <div className="decision-ask"><span>{requester}'s view</span><p>No preference</p></div>}
                 {decision.risk && <dl className="decision-context">
@@ -766,6 +767,23 @@ const queenSectionLabels: Record<string, string> = {
   "blocked on your ruling": "Needs your ruling",
   "not delegable / out of scope this run": "Cannot proceed in this review",
 };
+
+/** Both wordings on the card's face: one press makes the second one binding. */
+function OrderWording({ order, pending }: { order: NonNullable<DecisionRequest["order"]>; pending: boolean }) {
+  const same = order.said?.trim() === order.saved;
+  return (
+    <div className="decision-order">
+      <dl>
+        {order.said && !same ? <div><dt>What you said</dt><dd>{order.said}</dd></div> : null}
+        <div className="decision-order-saved">
+          <dt>{same ? "What you said, saved word for word" : pending ? "What will be saved as the order" : "The order on this card"}</dt>
+          <dd>{order.saved}</dd>
+        </div>
+      </dl>
+      {pending ? <p>To change the wording, press Say something else. Nothing is recorded, and a new card comes with the new wording.</p> : null}
+    </div>
+  );
+}
 
 function DecisionReason({ reason }: { reason: string }) {
   const heading = /(DISPATCHABLE NOW|BLOCKED ON YOUR RULING|NOT DELEGABLE \/ OUT OF SCOPE THIS RUN)\s*\((\d+)\)/gi;

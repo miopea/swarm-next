@@ -50,6 +50,9 @@ impl FromStr for OperatorOrderId {
 /// said, not a policy document.
 pub const MAX_ORDER_CHARS: usize = 500;
 
+/// The most of the operator's own words an order card shows beside the order.
+pub const MAX_ORDER_SAID_CHARS: usize = 2_000;
+
 /// The most orders in force at once. Each one is read at the top of every
 /// Queen review, so the list stays short enough to read.
 pub const MAX_ORDERS_IN_FORCE: usize = 20;
@@ -103,6 +106,16 @@ pub enum OrderEnd {
     At { at: i64 },
     /// Until the operator lifts it.
     UntilLifted,
+}
+
+/// The two wordings an order card shows (ADR 0354).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OrderOnCard {
+    /// What the operator typed, when the agent passed it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// The order exactly as a press saves it.
+    pub saved: String,
 }
 
 /// How an order came to be recorded.
@@ -218,6 +231,8 @@ impl OperatorOrder {
 pub enum OrderError {
     Empty,
     TooLong,
+    /// The operator's own words, shown beside the order, are too long.
+    SaidTooLong,
     /// A control character, such as a line break. An order is pasted into
     /// Queen's terminal, so it is one line of plain text.
     ControlCharacter,
@@ -243,6 +258,9 @@ impl OrderError {
         match self {
             Self::Empty => "An order says what the operator ordered.".to_owned(),
             Self::TooLong => format!("An order is at most {MAX_ORDER_CHARS} characters."),
+            Self::SaidTooLong => format!(
+                "The operator's own words are at most {MAX_ORDER_SAID_CHARS} characters. Quote the part that gave the order."
+            ),
             Self::ControlCharacter => {
                 "An order is one line of plain text: no line breaks or control characters."
                     .to_owned()
@@ -290,6 +308,27 @@ pub fn order_words(raw: &str) -> Result<String, OrderError> {
         return Err(OrderError::TooLong);
     }
     Ok(words.to_owned())
+}
+
+/// What the operator said, as their order card shows it beside the wording to
+/// be saved (ADR 0354). It is only shown, never pasted into a terminal, so it
+/// keeps its line breaks.
+///
+/// # Errors
+/// Refuses empty words and more than [`MAX_ORDER_SAID_CHARS`] characters.
+pub fn order_said(raw: &str) -> Result<String, OrderError> {
+    let said: String = raw
+        .trim()
+        .chars()
+        .filter(|character| *character == '\n' || !character.is_control())
+        .collect();
+    if said.is_empty() {
+        return Err(OrderError::Empty);
+    }
+    if said.chars().count() > MAX_ORDER_SAID_CHARS {
+        return Err(OrderError::SaidTooLong);
+    }
+    Ok(said)
 }
 
 /// When an order asked for at `now` ends: `None` until it is lifted.

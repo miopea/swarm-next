@@ -655,6 +655,28 @@ export const SURFACES: Surface[] = [
     render: () => <iframe title="Phone decision clarification" src="/harness.html?surface=decision-clarification" style={{ display: "block", width: 390, height: 844, border: 0 }} />,
   },
   {
+    id: "order-card",
+    title: "A card that records an order",
+    why: "What the operator said and what a press saves, both on the card's face; the second card saves the words as they were said.",
+    render: () => {
+      const card = (id: string, order: NonNullable<DecisionRequest["order"]>): DecisionRequest => ({
+        ...demoDecision, id, kind: "approval", order, title: `Record an order: ${order.saved}`,
+        summary: "Record this order makes it binding until you lift it on the board. Queen then follows it and the board lists it.",
+        suggested_action: "Record this order", allowed_actions: ["Record this order"], questions: [],
+        risk: "An order binds Queen until it ends or you lift it. Lifting it is one press on the board, and nothing else changes when it is recorded.",
+      });
+      return (
+        <DecisionInbox
+          decisions={[
+            card("order-both", { said: "if I approve a release you can automatically approve teh undo, I dont need to approve that too", saved: "After I approve a production release, Queen may approve going back to what was live just before it, without asking me again. A new fix or a database restore is not covered." }),
+            card("order-same", { said: "Only main workers tonight", saved: "Only main workers tonight" }),
+          ]}
+          tasks={[]} workers={demoWorkers} busy={false} onResolve={async () => undefined}
+        />
+      );
+    },
+  },
+  {
     id: "needs-you",
     title: "Needs you",
     why: "an email draft, Jira replies, a Jira resolution and a GitHub review waiting for the operator, and an actionable request; waiting work is on the separate Queues fixture",

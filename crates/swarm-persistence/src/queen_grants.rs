@@ -346,7 +346,31 @@ impl TaskStore {
         if request.requested_command.is_none() {
             return Err(TaskStoreError::InvalidCommandDecision);
         }
-        crate::decisions::create_with_reasons(self, request, &encode_reasons(reasons))
+        crate::decisions::create_with_reasons(self, request, &encode_reasons(reasons), None)
+    }
+
+    /// Files the undo of the release that the card `release` asks to run
+    /// (ADR 0354). It is a command card like any other, and its grant runs
+    /// only once that release has.
+    ///
+    /// # Errors
+    /// As [`Self::create_command_request`], and `UndoCardRefused` when
+    /// `release` is not a release card this undo can name.
+    pub fn create_undo_request(
+        &self,
+        request: &crate::NewDecisionRequest<'_>,
+        reasons: &[OperatorReason],
+        release: DecisionRequestId,
+    ) -> Result<swarm_domain::DecisionRequest, TaskStoreError> {
+        if request.requested_command.is_none() {
+            return Err(TaskStoreError::InvalidCommandDecision);
+        }
+        crate::decisions::create_with_reasons(
+            self,
+            request,
+            &encode_reasons(reasons),
+            Some(release),
+        )
     }
 
     /// Queen grants a command card: the same grant the operator's Allow
@@ -435,6 +459,17 @@ impl TaskStore {
             return Err(TaskStoreError::QueenGrantRefused(refusal));
         }
         if let QueenHandOffBasis::OperatorRuling(ruling) = basis {
+            // ADR 0354. A ruling that keeps production with the operator is met
+            // by the release's own approval, which the undo cannot run without.
+            if crate::undo_cards::release_of(&transaction, id)?.is_some() {
+                return Err(TaskStoreError::QueenGrantRefused(
+                    "this is the undo of a release, and approving a release covers going back to \
+                     what was live just before it, so no ruling makes this card the operator's \
+                     (ADR 0354). Grant it once you have read that it does only that: Swarm lets it \
+                     run only after its release has run. If it does more, such as a new fix or a \
+                     database restore, hand it on with the basis that says so.",
+                ));
+            }
             require_operator_ruling(&transaction, ruling)?;
         }
         if basis == QueenHandOffBasis::Unsure {
@@ -585,7 +620,9 @@ mod tests {
 
     fn refusal(result: Result<swarm_domain::DecisionRequest, TaskStoreError>) -> String {
         match result {
-            Err(TaskStoreError::QueenGrantRefused(why)) => why.to_owned(),
+            Err(TaskStoreError::QueenGrantRefused(why) | TaskStoreError::UndoCardRefused(why)) => {
+                why.to_owned()
+            }
             other => panic!("expected a refusal, got {other:?}"),
         }
     }
@@ -1347,5 +1384,208 @@ mod tests {
                 pending.id
             ))
         );
+    }
+
+    const UNDO: &str = "scripts/undo.sh --to fedcba9876543210";
+
+    fn undo_card(worker: WorkerId, task: TaskId) -> NewDecisionRequest<'static> {
+        NewDecisionRequest {
+            title: "Standby: put the release back",
+            requested_command: Some(UNDO),
+            ..card(worker, task)
+        }
+    }
+
+    /// A production ruling the operator resolved, as Queen cites one.
+    fn resolved_ruling(hive: &Hive) -> DecisionRequestId {
+        let actions = ["Ask me".to_owned()];
+        let ruling = hive
+            .store
+            .create_decision_request(&NewDecisionRequest {
+                title: "Who answers production cards?",
+                allowed_actions: &actions,
+                suggested_action: "Ask me",
+                requested_command: None,
+                ..card(hive.worker, hive.task)
+            })
+            .unwrap();
+        hive.store
+            .resolve_decision_request(ruling.id, "Ask me", "", "inbox")
+            .unwrap();
+        ruling.id
+    }
+
+    fn undo_runs(hive: &Hive, worker: WorkerId) -> bool {
+        let live = hive.store.live_command_grant(worker, UNDO).unwrap();
+        live.is_some_and(|grant| hive.store.spend_command_grant(&grant.source).unwrap())
+    }
+
+    /// ADR 0354. The operator keeps the release; its undo is Queen's, and the
+    /// grant she gives early runs nothing until the release has run.
+    #[test]
+    fn the_undo_of_a_release_is_queens_and_runs_only_after_that_release() {
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+        let release = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        let ruling = resolved_ruling(&hive);
+        hive.store
+            .hand_command_to_operator(
+                hive.queen,
+                release.id,
+                QueenHandOffBasis::OperatorRuling(ruling),
+                "Production is yours.",
+                20,
+            )
+            .unwrap();
+        let undo = hive
+            .store
+            .create_undo_request(&undo_card(hive.worker, hive.task), &[], release.id)
+            .unwrap();
+        assert!(undo.awaiting_queen);
+        assert!(!in_needs_you(&hive.store, undo.id));
+        assert_eq!(
+            hive.store.undoes_release(undo.id).unwrap(),
+            Some(release.id)
+        );
+        assert_eq!(hive.store.undoes_release(release.id).unwrap(), None);
+
+        let why = refusal(hive.store.hand_command_to_operator(
+            hive.queen,
+            undo.id,
+            QueenHandOffBasis::OperatorRuling(ruling),
+            "Production is yours.",
+            30,
+        ));
+        assert!(why.contains("the undo of a release"), "{why}");
+        assert!(!in_needs_you(&hive.store, undo.id), "still Queen's");
+
+        hive.store
+            .grant_command_as_queen(hive.queen, undo.id, "It only swaps back.")
+            .unwrap();
+        assert!(!undo_runs(&hive, hive.worker), "not approved yet");
+        operator_allows(&hive, release.id);
+        assert!(!undo_runs(&hive, hive.worker), "approved, not run");
+        assert!(use_grant(&hive.store, hive.worker), "the release runs");
+        assert!(undo_runs(&hive, hive.worker), "now its undo may");
+        assert!(!undo_runs(&hive, hive.worker), "once");
+    }
+
+    /// A card that does more than go back is still the operator's: Queen hands
+    /// it on with the basis that says so.
+    #[test]
+    fn an_undo_that_does_more_still_goes_to_the_operator() {
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+        let release = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        let undo = hive
+            .store
+            .create_undo_request(&undo_card(hive.worker, hive.task), &[], release.id)
+            .unwrap();
+        hive.store
+            .hand_command_to_operator(
+                hive.queen,
+                undo.id,
+                QueenHandOffBasis::BeyondTheWork,
+                "It restores a database.",
+                20,
+            )
+            .unwrap();
+        assert!(in_needs_you(&hive.store, undo.id));
+    }
+
+    /// An undo names a release its own worker asked to run on the same task.
+    #[test]
+    fn an_undo_names_a_real_release_of_its_own_task() {
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+        let other_task = hive.store.create_task("Other work", "/workspace").unwrap();
+        let tie = |release: DecisionRequestId| {
+            hive.store
+                .create_undo_request(&undo_card(hive.worker, hive.task), &[], release)
+        };
+        let release = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        let elsewhere = hive
+            .store
+            .create_command_request(&card(hive.worker, other_task.id), &[])
+            .unwrap();
+        let refused = hive
+            .store
+            .create_command_request(&card(hive.worker, hive.task), &[])
+            .unwrap();
+        hive.store
+            .withdraw_decision_request(refused.id, hive.worker, "Not needed.")
+            .unwrap();
+
+        assert!(refusal(tie(DecisionRequestId::new())).contains("no command card"));
+        assert!(refusal(tie(resolved_ruling(&hive))).contains("no command card"));
+        assert!(refusal(tie(elsewhere.id)).contains("did not file on this task"));
+        assert!(refusal(tie(refused.id)).contains("not approved"));
+        let before = hive.store.queen_command_cards().unwrap().len();
+        let undo = tie(release.id).unwrap();
+        assert!(refusal(tie(undo.id)).contains("itself an undo"));
+        assert!(refusal(tie(release.id)).contains("already has an undo"));
+        assert_eq!(
+            hive.store.queen_command_cards().unwrap().len(),
+            before + 1,
+            "a refused undo files nothing"
+        );
+    }
+
+    /// Going back past a newer release would take that one down too.
+    #[test]
+    fn an_undo_stops_at_a_newer_release_until_that_one_is_undone() {
+        let hive = hive();
+        hive.store.set_queen_grants(true, 10).unwrap();
+        let run_at = |id: DecisionRequestId, at: i64| {
+            hive.store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE decision_command_grants SET consumed_at = ?2 WHERE decision_id = ?1",
+                    rusqlite::params![id.to_string(), at],
+                )
+                .unwrap();
+        };
+        hive.store
+            .connection()
+            .unwrap()
+            .execute("UPDATE worker_profiles SET repository = 'acme/petal'", [])
+            .unwrap();
+        let ship = |at: i64| {
+            let release = hive
+                .store
+                .create_command_request(&card(hive.worker, hive.task), &[])
+                .unwrap();
+            let undo = hive
+                .store
+                .create_undo_request(&undo_card(hive.worker, hive.task), &[], release.id)
+                .unwrap();
+            for id in [release.id, undo.id] {
+                hive.store
+                    .grant_command_as_queen(hive.queen, id, "Reviewed.")
+                    .unwrap();
+            }
+            run_at(release.id, at);
+            undo.id
+        };
+        let first = ship(100);
+        let second = ship(200);
+        let spend = |id| {
+            hive.store
+                .spend_command_grant(&crate::CommandGrantSource::Card(id))
+                .unwrap()
+        };
+        assert!(!spend(first), "the second release is live");
+        assert!(spend(second));
+        assert!(spend(first), "the second was undone, so the first is live");
     }
 }

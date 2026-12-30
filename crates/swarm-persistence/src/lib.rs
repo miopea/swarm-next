@@ -85,6 +85,7 @@ mod queen_ticket_updates;
 mod queen_undos;
 mod ready_order;
 mod unanswered_prompts;
+mod undo_cards;
 mod worker_word;
 pub use permission_prompts::{PermissionPrompt, SeenPrompt, StoppedWorker};
 pub use prompt_passes::PromptPass;
@@ -295,7 +296,7 @@ pub use message_delivery::{
     UnconfirmedWriteSettlement,
 };
 pub use native_operator_interviews::{NativeInterviewStoreError, StoredNativeInterview};
-pub use operator_orders::OperatorOrders;
+pub use operator_orders::{OperatorOrders, OrderWording};
 pub use operator_statements::{OperatorStatementError, VerifiedOperatorStatement};
 pub use operator_submissions::{AuthoredOperatorSubmission, OperatorSubmissionIndexEntry};
 pub use review_answers::ReturnedReviewRequest;
@@ -789,7 +790,9 @@ const SWITCHBOARD_THREADS_SCHEMA_MARKER: i64 = 285;
 const SWITCHBOARD_DRAFTS_SCHEMA_MARKER: i64 = 286;
 /// Which task here each task sent to a switchboard agent was for (ADR 0342).
 const SWITCHBOARD_SENT_SCHEMA_MARKER: i64 = 287;
-const CURRENT_SCHEMA_VERSION: i64 = SWITCHBOARD_SENT_SCHEMA_MARKER;
+/// Which release card an undo card undoes (ADR 0354).
+const UNDO_CARDS_SCHEMA_MARKER: i64 = 288;
+const CURRENT_SCHEMA_VERSION: i64 = UNDO_CARDS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -1081,6 +1084,9 @@ pub enum TaskStoreError {
     /// (ADR 0158). The text names what would make it hers.
     #[error("{0}")]
     QueenGrantRefused(&'static str),
+    /// The card an undo names is not a release it can undo (ADR 0354).
+    #[error("{0}")]
+    UndoCardRefused(&'static str),
     #[error("this Hive already has the maximum number of pending task briefings")]
     TaskDispatchQueueFull,
     #[error("this Hive already tracks the maximum of 16 presence devices")]
@@ -6149,6 +6155,9 @@ fn migrate_operators_choice_schema_steps(
     }
     if schema_version < SWITCHBOARD_SENT_SCHEMA_MARKER {
         switchboard_threads::migrate_switchboard_sent(transaction, SWITCHBOARD_SENT_SCHEMA_MARKER)?;
+    }
+    if schema_version < UNDO_CARDS_SCHEMA_MARKER {
+        undo_cards::migrate_undo_cards(transaction, UNDO_CARDS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13425,6 +13434,15 @@ mod tests {
             undo_sql: "DROP TABLE switchboard_sent_tasks;",
             probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'switchboard_sent_tasks'",
+        },
+        // Which release card an undo card undoes (ADR 0354).
+        SchemaStep {
+            table: "undo_cards",
+            artifact: "undo_cards",
+            undo_sql: "DROP TABLE undo_cards;
+                ALTER TABLE operator_order_cards DROP COLUMN said;",
+            probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
+                AND name = 'undo_cards'",
         },
     ];
 

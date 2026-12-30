@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-11
+- Amended by: ADR 0354. A ruling is no basis for handing on the undo of a release.
 - Decided by: the operator, 2026-12-11 (UTC), after seeing that the board had
   stopped moving. Asked what Queen should grant herself, they chose "Writes
   and staging deploys": guarded production data writes and staging deploys

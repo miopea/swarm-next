@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-11
+- Amended by: ADR 0354. An order card shows what the operator said beside the
+  wording it saves.
 - Decided by: the operator, in the Queen scope interview of 2026-12-11
   (`docs/specs/queen-scope.md`, "The operator's orders"). This ADR builds the
   first of that spec's parts.

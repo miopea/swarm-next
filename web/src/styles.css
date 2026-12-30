@@ -3684,6 +3684,11 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
    Set apart and monospaced because it is the thing being authorised, not
    context around it. Wrapped rather than scrolled: a command that runs off the
    edge is one an operator approves without having read the end of it. */
+.decision-order, .decision-order dl { display: grid; gap: 10px; margin: 0; }
+.decision-order dt { color: var(--muted); font-size: var(--size-xs); font-weight: 700; }
+.decision-order dd { margin: 2px 0 0; color: var(--text); font-size: var(--size-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.decision-order-saved { padding: 10px 12px; border: 1px solid var(--action-strong); border-radius: var(--radius); background: var(--soft); }
+.decision-order p { margin: 0; color: var(--muted); font-size: var(--size-xs); line-height: 1.45; }
 .decision-command {
   display: grid;
   gap: 6px;
