@@ -49,6 +49,9 @@ ProtectSystem=strict
 # ProtectSystem=strict still protects the system tree. Home is what both
 # services exist to work in, and they must agree about it.
 ReadWritePaths=@STATE_ROOT@
+# The backup folder may be on another disk. The "-" lets the service start while
+# that disk is not mounted; a backup then fails and says so (ADR 0351).
+ReadWritePaths=-@BACKUP_ROOT@
 ReadWritePaths=@WORKSPACE_ROOT@
 # The operator rotates their token in Settings, which rewrites this file so the
 # new value is also what systemd loads on the next start.

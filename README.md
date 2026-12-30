@@ -85,7 +85,8 @@ Swarm keeps its state in SQLite, and releases carry schema migrations. You do
 not need to copy the database yourself. Every update and protocol migration
 first keeps a verified copy of it in `~/.local/state/swarm/backups`
 (`pre-update-<version>.sqlite3`), and so does a rebuild from a checkout that
-migrates it. The newest three of each are kept.
+migrates it. The newest three of each are kept. To keep them on another disk,
+see [docs/install.md](docs/install.md#keeping-backups-on-another-disk).
 
 `swarm-package rollback` returns to the previous release. If the update
 migrated the database, the previous release cannot read it, and you roll back

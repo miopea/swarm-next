@@ -12,5 +12,8 @@ ProtectHome=read-only
 ReadWritePaths=@INSTALL_ROOT@
 ReadWritePaths=@UNIT_ROOT@
 ReadWritePaths=@STATE_ROOT@
+# The backup folder may be on another disk. The "-" lets the service start while
+# that disk is not mounted; a backup then fails and says so (ADR 0351).
+ReadWritePaths=-@BACKUP_ROOT@
 ReadWritePaths=@CONFIG_ROOT@
 ReadWritePaths=@BIN_ROOT@

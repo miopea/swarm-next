@@ -2277,4 +2277,89 @@ printf 'rollback keeps writes passed\n'
   [ -f "$HOME/unit-state/swarm-api.service" ] || backup_fail "the API is not running after the rollback"
 )
 printf 'rollback with a backup passed\n'
+
+# --- BACKUPS GO TO THE FOLDER THE OPERATOR CHOSE (ADR 0351) ---
+(
+  folder_fail() { printf 'backup folder: %s\n' "$1" >&2; exit 1; }
+  export HOME="$test_root/backup-folder"
+  export SWARM_INSTALL_ROOT="$HOME/.local/lib/swarm"
+  export SWARM_CONFIG_ROOT="$HOME/.config/swarm"
+  export SWARM_STATE_ROOT="$HOME/.local/state/swarm"
+  export SWARM_SYSTEMD_USER_ROOT="$HOME/.config/systemd/user"
+  export SWARM_BIN_ROOT="$HOME/.local/bin"
+  export SWARM_WORKSPACE_ROOT="$HOME/workspaces"
+  mkdir -p "$HOME"
+  live="$SWARM_STATE_ROOT/swarm.sqlite3"
+  old="$SWARM_STATE_ROOT/backups"
+  disk="$test_root/other-disk"
+  chosen="$disk/swarm-backups"
+  today="daily-$(date -u +%Y%m%d).sqlite3"
+  mkdir -p "$disk"
+  make_bundle 50.0.0
+  make_bundle 51.0.0
+  make_bundle 52.0.0
+  "$package" install "$test_root/bundle-50.0.0" >/dev/null
+  printf 'live-one\n' > "$live"
+  mkdir -p "$old"
+  printf 'earlier\n' > "$old/daily-20000101.sqlite3"
+
+  for bad in relative/path / /data "$disk/../elsewhere" "$disk/with space"; do
+    if "$package" backup-folder "$bad" >/dev/null 2>&1; then folder_fail "accepted $bad"; fi
+  done
+  if grep -q SWARM_BACKUP_ROOT "$SWARM_CONFIG_ROOT/swarm.env"; then folder_fail "a refused folder was saved"; fi
+
+  sed '/^SWARM_BACKUP_ROOT=/d' "$SWARM_CONFIG_ROOT/swarm.env" > "$HOME/config-before"
+  report=$("$package" backup-folder "$chosen")
+  case "$report" in *"Earlier backups are still in $old"*) :;; *) folder_fail "the earlier backups were not mentioned: $report";; esac
+  [ "$(stat -c %a "$chosen")" = 700 ] || folder_fail "the folder is readable beyond the operator"
+  [ "$(stat -c %a "$SWARM_CONFIG_ROOT/swarm.env")" = 600 ] || folder_fail "the configuration became readable beyond the operator"
+  sed '/^SWARM_BACKUP_ROOT=/d' "$SWARM_CONFIG_ROOT/swarm.env" | cmp -s - "$HOME/config-before" || folder_fail "choosing a folder changed another setting"
+  for unit in swarm-api swarm-database-backup swarm-release-apply swarm-host-reconcile; do
+    grep -qx "ReadWritePaths=-$chosen" "$SWARM_SYSTEMD_USER_ROOT/$unit.service" || folder_fail "$unit may not write to the folder"
+  done
+
+  # A daily and a pre-update copy land there, private, and nothing lands in the
+  # old folder.
+  "$package" backup-daily >/dev/null
+  [ "$(cat "$chosen/$today")" = live-one ] || folder_fail "the daily snapshot is not in the chosen folder"
+  "$package" update "$test_root/bundle-51.0.0" >/dev/null
+  [ "$(cat "$chosen/pre-update-51.0.0.sqlite3")" = live-one ] || folder_fail "the pre-update copy is not in the chosen folder"
+  [ "$(stat -c %a "$chosen/pre-update-51.0.0.sqlite3")" = 600 ] || folder_fail "the copy is readable beyond the operator"
+  [ "$(ls -A "$old")" = daily-20000101.sqlite3 ] || folder_fail "a backup was still written to the old folder"
+
+  # Restore takes a file from the chosen folder and keeps its own copy there.
+  printf 'live-two\n' > "$live"
+  "$package" restore "$chosen/pre-update-51.0.0.sqlite3" >/dev/null
+  [ "$(cat "$live")" = live-one ] || folder_fail "restore did not take the backup from the chosen folder"
+  [ "$(cat "$chosen"/pre-restore-*.sqlite3)" = live-two ] || folder_fail "the replaced database was not kept in the chosen folder"
+
+  # THE DISK IS FULL: named as full, and nothing is installed.
+  mkdir -p "$HOME/full"
+  printf '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\nx 1 1 0 100%% /x\\n"\n' > "$HOME/full/df"
+  chmod +x "$HOME/full/df"
+  if report=$(PATH="$HOME/full:$PATH" "$package" update "$test_root/bundle-52.0.0" 2>&1); then folder_fail "an update went ahead with no room for its backup"; fi
+  case "$report" in *"0 KB free"*) :;; *) folder_fail "a full disk was not named: $report";; esac
+  [ "$(cat "$SWARM_INSTALL_ROOT/current/VERSION")" = 51.0.0 ] || folder_fail "a refused update moved the release"
+
+  # THE DISK IS NOT MOUNTED: the folder is missing. The daily snapshot reports
+  # it, an update stops, and the folder is not created on the wrong disk.
+  mv "$chosen" "$HOME/unmounted"
+  if "$package" backup-daily >/dev/null 2>&1; then folder_fail "a daily snapshot with no folder reported success"; fi
+  grep -q '^state=failed$' "$SWARM_STATE_ROOT/daily-backup.status" || folder_fail "the failed snapshot was not recorded"
+  grep -q '^step=daily-backup$' "$SWARM_STATE_ROOT/daily-backup.status" || folder_fail "the failed snapshot is not reported as one"
+  grep -q 'is missing' "$SWARM_STATE_ROOT/daily-backup.status" || folder_fail "the reason was not recorded"
+  if report=$("$package" update "$test_root/bundle-52.0.0" 2>&1); then folder_fail "an update went ahead without its backup"; fi
+  case "$report" in *"$chosen is missing"*) :;; *) folder_fail "the update did not say why it stopped: $report";; esac
+  [ "$(cat "$SWARM_INSTALL_ROOT/current/VERSION")" = 51.0.0 ] || folder_fail "a refused update moved the release"
+  [ ! -e "$chosen" ] || folder_fail "the missing folder was created"
+  [ "$(ls -A "$old")" = daily-20000101.sqlite3 ] || folder_fail "a backup went to the old folder without a word"
+
+  # A rollback still works then: the database it replaces is kept beside the
+  # live one, and that is said.
+  report=$("$package" rollback "$HOME/unmounted/pre-update-51.0.0.sqlite3" 2>&1) || folder_fail "a rollback failed because the folder is missing: $report"
+  case "$report" in *"could not take the replaced database; keeping it in $old"*) :;; *) folder_fail "the fallback was not said: $report";; esac
+  ls "$old"/discarded-51.0.0-*.sqlite3 >/dev/null 2>&1 || folder_fail "the replaced database was not kept"
+  [ ! -e "$chosen" ] || folder_fail "the rollback created the missing folder"
+)
+printf 'backup folder passed\n'
 printf 'package lifecycle smoke passed\n'

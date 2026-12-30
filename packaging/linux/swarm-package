@@ -48,6 +48,12 @@ health_alive_attempts=${SWARM_HEALTH_ALIVE_ATTEMPTS:-${SWARM_HEALTH_ATTEMPTS:-24
 workspace_root=${SWARM_WORKSPACE_ROOT:-}
 [ -n "$workspace_root" ] || workspace_root=$(sed -n 's/^SWARM_WORKSPACE_ROOTS=//p' "$config_root/swarm.env" 2>/dev/null || true)
 [ -n "$workspace_root" ] || workspace_root="$home_dir/swarm-workspaces"
+# Where database backups are kept (ADR 0351). An operator may choose a folder on
+# another disk; the live database stays where it is.
+default_backup_root="$state_root/backups"
+backup_root=${SWARM_BACKUP_ROOT:-}
+[ -n "$backup_root" ] || backup_root=$(sed -n 's/^SWARM_BACKUP_ROOT=//p' "$config_root/swarm.env" 2>/dev/null || true)
+[ -n "$backup_root" ] || backup_root=$default_backup_root
 drain_release=
 rollback_release=
 rollback_host_release=
@@ -621,7 +627,7 @@ on_exit() {
     else
       fail_detail="Update failed and automatic package rollback could not be verified. Inspect service state and retained backups before retrying."
       fail_next="Review package diagnostics and retained backups; do not assume the previous release is healthy."
-      printf 'PACKAGE ROLLBACK INCOMPLETE. Recovery was not verified; retained backups are in %s. Inspect service state before retrying.\n' "$state_root/backups" >&2
+      printf 'PACKAGE ROLLBACK INCOMPLETE. Recovery was not verified; retained backups are in %s. Inspect service state before retrying.\n' "$backup_root" >&2
     fi
   fi
   if [ -n "$drain_release" ]; then
@@ -644,8 +650,35 @@ on_exit() {
   exit "$result"
 }
 
+# Makes sure a backup can be written, or stops the action that needs one.
+#
+# A CHOSEN FOLDER IS NEVER CREATED HERE (ADR 0351). A disk that is not mounted
+# shows up as a missing folder. Creating it would put the backups on the disk
+# the operator moved them away from, with nothing said.
+#
+# The write is tried, not asked about: a sandboxed service sees a folder it may
+# not write to as an ordinary one until it writes.
+require_backup_root() {
+  if [ "$backup_root" = "$default_backup_root" ]; then
+    mkdir -p "$backup_root" || die "the backup folder $backup_root could not be created; no backup was taken"
+  else
+    [ -d "$backup_root" ] || die "the backup folder $backup_root is missing; no backup was taken. Check that its disk is mounted"
+  fi
+  (umask 077; : > "$backup_root/.write-check") 2>/dev/null \
+    || die "the backup folder $backup_root cannot be written to; no backup was taken. Check that its disk is mounted"
+  rm -f "$backup_root/.write-check"
+  chmod 0700 "$backup_root"
+  # Asked first so a full disk is named as one. Found halfway through, it reads
+  # as a download that failed.
+  backup_needs=$(du -k "$state_root/swarm.sqlite3" 2>/dev/null | cut -f1)
+  backup_free=$(df -Pk "$backup_root" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  case "$backup_needs$backup_free" in *[!0-9]*) return 0;; esac
+  [ -n "$backup_needs" ] && [ -n "$backup_free" ] || return 0
+  [ "$backup_free" -gt "$backup_needs" ] \
+    || die "the disk that holds the backup folder $backup_root has $backup_free KB free and a backup needs $backup_needs KB; no backup was taken"
+}
+
 prune_update_backups() {
-  backup_root="$state_root/backups"
   [ -d "$backup_root" ] || return 0
   # The active operation's recovery copy is mandatory even if the wall clock
   # moved backwards or older files carry future mtimes. Keep two others.
@@ -677,9 +710,8 @@ create_update_backup() {
   update_schema_restored=$(release_schema_version "$current_release" || printf '')
   update_schema_attempted=
   [ -z "$fallback_verifier" ] || update_schema_attempted=$(release_schema_version "$fallback_verifier" || printf '')
-  mkdir -p "$state_root/backups"
-  chmod 0700 "$state_root/backups"
-  update_incoming="$state_root/.update-backup-$$.sqlite3"
+  require_backup_root
+  update_incoming="$backup_root/.update-backup-$$.sqlite3"
   update_auth="$state_root/.update-auth-$$"
   token=$(sed -n 's/^SWARM_OPERATOR_TOKEN=//p' "$config_root/swarm.env")
   umask 077
@@ -766,7 +798,7 @@ The install stopped before changing anything. Copy the database aside yourself a
     cp $state_root/swarm.sqlite3 $home_dir/swarm-database-backup.sqlite3"
   fi
   rm -f "$update_incoming-wal" "$update_incoming-shm"
-  update_rollback="$state_root/backups/pre-update-$version.sqlite3"
+  update_rollback="$backup_root/pre-update-$version.sqlite3"
   chmod 0600 "$update_incoming"
   mv -f "$update_incoming" "$update_rollback"
   update_incoming=
@@ -799,7 +831,7 @@ restore_update_database() {
       # directory rather than pick a file: which backup is the right one is the
       # operator's call, and guessing it for them is how data goes missing.
       printf 'swarm-package: THE ROLLBACK IS INCOMPLETE. The database migrated from schema %s to %s during this update and no pre-update backup exists, so the restored release cannot read it. Restore a backup from %s before starting Swarm:\n\n    swarm-package restore <backup>\n\n' \
-        "$update_schema_before" "$schema_now" "$state_root/backups" >&2
+        "$update_schema_before" "$schema_now" "$backup_root" >&2
       return 1
     else
       printf 'swarm-package: no pre-update database backup was taken; the database is unchanged and was left as it is\n' >&2
@@ -882,12 +914,32 @@ live_database_verifies() {
 #
 # BOUNDED AT THREE, newest kept. Each holds writes nothing else has, so they
 # are never pruned with the pre-update copies, only among themselves.
+#
+# THE ONE COPY THAT FALLS BACK (ADR 0351). This runs with the API stopped, so
+# refusing because a chosen folder's disk is gone or full would leave the Hive
+# down. The copy goes beside the database instead, and says so.
 keep_discarded_database() {
   discarded_database=
   [ -f "$1" ] || return 0
-  mkdir -p "$state_root/backups" || return 1
-  chmod 0700 "$state_root/backups" || return 1
-  discarded_database="$state_root/backups/discarded-$version-$(date -u +%Y%m%dT%H%M%SZ)-$$.sqlite3"
+  if [ "$backup_root" != "$default_backup_root" ]; then
+    if [ -d "$backup_root" ] && keep_discarded_in "$backup_root" "$1" 2>/dev/null; then
+      return 0
+    fi
+    [ -z "$discarded_database" ] || rm -f "$discarded_database" "$discarded_database-wal" "$discarded_database-shm"
+    printf 'swarm-package: the backup folder %s could not take the replaced database; keeping it in %s\n' \
+      "$backup_root" "$default_backup_root" >&2
+    mkdir -p "$default_backup_root" || return 1
+  fi
+  keep_discarded_in "$default_backup_root" "$1"
+}
+
+keep_discarded_in() {
+  discarded_root=$1
+  shift
+  discarded_database=
+  mkdir -p "$discarded_root" || return 1
+  chmod 0700 "$discarded_root" || return 1
+  discarded_database="$discarded_root/discarded-$version-$(date -u +%Y%m%dT%H%M%SZ)-$$.sqlite3"
   for discarded_part in "" -wal -shm; do
     [ -f "$1$discarded_part" ] || continue
     ln "$1$discarded_part" "$discarded_database$discarded_part" 2>/dev/null \
@@ -895,11 +947,11 @@ keep_discarded_database() {
     chmod 0600 "$discarded_database$discarded_part" || return 1
   done
   discarded_count=0
-  for candidate in $(find "$state_root/backups" -maxdepth 1 -type f -name 'discarded-*.sqlite3' -printf '%T@ %p\n' | sort -nr | sed 's/^[^ ]* //'); do
+  for candidate in $(find "$discarded_root" -maxdepth 1 -type f -name 'discarded-*.sqlite3' -printf '%T@ %p\n' | sort -nr | sed 's/^[^ ]* //'); do
     discarded_count=$((discarded_count + 1))
     [ "$discarded_count" -le 3 ] && continue
     case "$candidate" in
-      "$state_root"/backups/discarded-*.sqlite3) rm -f -- "$candidate" "$candidate-wal" "$candidate-shm";;
+      "$discarded_root"/discarded-*.sqlite3) rm -f -- "$candidate" "$candidate-wal" "$candidate-shm";;
       *) return 1;;
     esac
   done
@@ -985,8 +1037,6 @@ daily_database_backup() {
   current=$(release_from_link "$install_root/current")
   [ -n "$current" ] || die "no current release is installed"
   umask 077
-  mkdir -p "$state_root/backups"
-  chmod 0700 "$state_root/backups"
   # A process-owned, nonblocking lock prevents timer/manual duplicate work.
   exec 9>"$state_root/.daily-backup.lock"
   flock -n 9 || return 0
@@ -994,11 +1044,12 @@ daily_database_backup() {
   fail_step=daily-backup
   trap 'exit 143' TERM
   trap 'exit 130' INT
+  require_backup_root
   daily_day=$(date -u +%Y%m%d)
-  daily_saved="$state_root/backups/daily-$daily_day.sqlite3"
+  daily_saved="$backup_root/daily-$daily_day.sqlite3"
   if [ -f "$daily_saved" ]; then record_daily_backup_ready; return 0; fi
   # Fixed, lock-owned staging bounds remnants even after an uncatchable kill.
-  daily_incoming="$state_root/.daily-incoming.sqlite3"
+  daily_incoming="$backup_root/.daily-incoming.sqlite3"
   daily_auth="$state_root/.daily-auth"
   [ ! -L "$daily_incoming" ] && [ ! -L "$daily_auth" ] || die "daily backup staging must not be a symbolic link"
   rm -f "$daily_incoming" "$daily_incoming-wal" "$daily_incoming-shm" "$daily_auth"
@@ -1027,11 +1078,11 @@ daily_database_backup() {
   mv "$daily_incoming" "$daily_saved"
   daily_incoming=
   count=1
-  for candidate in $(find "$state_root/backups" -maxdepth 1 -type f -name 'daily-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].sqlite3' -printf '%T@ %p\n' | sort -nr | sed 's/^[^ ]* //'); do
+  for candidate in $(find "$backup_root" -maxdepth 1 -type f -name 'daily-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].sqlite3' -printf '%T@ %p\n' | sort -nr | sed 's/^[^ ]* //'); do
     [ "$candidate" != "$daily_saved" ] || continue
     count=$((count + 1))
     [ "$count" -le 7 ] && continue
-    case "$candidate" in "$state_root"/backups/daily-*.sqlite3) rm -f -- "$candidate";; *) die "daily backup cleanup path escapes managed state";; esac
+    case "$candidate" in "$backup_root"/daily-*.sqlite3) rm -f -- "$candidate";; *) die "daily backup cleanup path escapes managed state";; esac
   done
   record_daily_backup_ready
   printf 'Daily Hive database backup verified: %s\n' "$daily_saved"
@@ -1039,7 +1090,7 @@ daily_database_backup() {
 
 restore_database() {
   backup=$bundle
-  case "$backup" in "$home_dir"/*) :;; *) die "restore input must remain below HOME";; esac
+  case "$backup" in "$home_dir"/*|"$backup_root"/*) :;; *) die "restore input must remain below HOME or in the backup folder";; esac
   case "$backup" in *[!A-Za-z0-9_./-]*) die "restore input contains unsupported characters";; esac
   [ -f "$backup" ] || die "restore database is missing"
   current=$(release_from_link "$install_root/current")
@@ -1059,7 +1110,8 @@ restore_database() {
     restore_database_offline
     return
   fi
-  restore_candidate=$(mktemp "$state_root/.restore-candidate-XXXXXX.sqlite3")
+  require_backup_root
+  restore_candidate=$(mktemp "$backup_root/.restore-candidate-XXXXXX.sqlite3")
   restore_auth="$state_root/.restore-auth-$$"
   token=$(sed -n 's/^SWARM_OPERATOR_TOKEN=//p' "$config_root/swarm.env")
   umask 077
@@ -1072,9 +1124,7 @@ restore_database() {
   "$current/bin/swarmctl" verify-database "$restore_candidate" >/dev/null || die "pre-restore rollback backup failed verification"
   # Arm rollback only after a complete, verified snapshot exists. A partial
   # download or failed check must never be copied over the live database by EXIT.
-  mkdir -p "$state_root/backups"
-  chmod 0700 "$state_root/backups"
-  restore_saved="$state_root/backups/pre-restore-$(date -u +%Y%m%dT%H%M%S)-$$.sqlite3"
+  restore_saved="$backup_root/pre-restore-$(date -u +%Y%m%dT%H%M%S)-$$.sqlite3"
   mv "$restore_candidate" "$restore_saved"
   restore_candidate=
   stop_restore_api || die "API stop could not be confirmed; database was not replaced. Recovery copy retained at $restore_saved"
@@ -1087,11 +1137,11 @@ restore_database() {
   wait_for_health || die "restored API failed health verification; attempting previous database recovery"
   restore_rollback=
   count=1
-  for candidate in $(find "$state_root/backups" -maxdepth 1 -type f -name 'pre-restore-*.sqlite3' -printf '%T@ %p\n' | sort -nr | sed 's/^[^ ]* //'); do
+  for candidate in $(find "$backup_root" -maxdepth 1 -type f -name 'pre-restore-*.sqlite3' -printf '%T@ %p\n' | sort -nr | sed 's/^[^ ]* //'); do
     [ "$candidate" != "$restore_saved" ] || continue
     count=$((count + 1))
     [ "$count" -le 3 ] && continue
-    case "$candidate" in "$state_root"/backups/pre-restore-*.sqlite3) rm -f -- "$candidate";; *) die "restore backup cleanup path escapes managed state";; esac
+    case "$candidate" in "$backup_root"/pre-restore-*.sqlite3) rm -f -- "$candidate";; *) die "restore backup cleanup path escapes managed state";; esac
   done
   printf 'Hive database restored and verified; terminal host and repositories were preserved. Previous database retained at %s\n' "$restore_saved"
 }
@@ -1099,15 +1149,14 @@ restore_database() {
 restore_database_offline() {
   # Explicit recovery from an unreadable Hive, not a fallback from failed curl.
   # Never try to verify/migrate or automatically reinstall damaged evidence.
-  mkdir -p "$state_root/backups"
-  chmod 0700 "$state_root/backups"
-  quarantine_count=$(find "$state_root/backups" -maxdepth 1 -type d -name 'offline-restore-*' | wc -l)
+  require_backup_root
+  quarantine_count=$(find "$backup_root" -maxdepth 1 -type d -name 'offline-restore-*' | wc -l)
   [ "$quarantine_count" -lt 3 ] || die "three offline recovery archives are retained; inspect and move an archive before another restore"
   for original in "$database" "$database-wal" "$database-shm"; do
     [ ! -L "$original" ] || die "offline database files must not be symbolic links"
     [ ! -e "$original" ] || [ -f "$original" ] || die "offline database paths must be regular files"
   done
-  restore_quarantine=$(mktemp -d "$state_root/backups/offline-restore-XXXXXXXX")
+  restore_quarantine=$(mktemp -d "$backup_root/offline-restore-XXXXXXXX")
   if ! stop_restore_api; then
     rmdir "$restore_quarantine"
     die "API stop could not be confirmed; offline database was not replaced"
@@ -1133,6 +1182,12 @@ restore_database_offline() {
 }
 trap on_exit EXIT
 
+validate_backup_root() {
+  case "$1" in *[!A-Za-z0-9_./-]*) die "the backup folder contains unsupported characters";; esac
+  case "$1/" in *//*|*/./*|*/../*) die "the backup folder must be a plain absolute path";; esac
+  case "$1" in /*/*) :;; *) die "the backup folder must be an absolute path to a folder of its own, such as /data/swarm-backups";; esac
+}
+
 validate_roots() {
   for managed_root in "$install_root" "$config_root" "$state_root" "$unit_root" "$bin_root"; do
     case "$managed_root" in "$home_dir"/*) :;; *) die "managed paths must remain below HOME";; esac
@@ -1141,6 +1196,7 @@ validate_roots() {
   case "$install_root" in */swarm) :;; *) die "install root must end in /swarm";; esac
   case "$config_root" in */swarm) :;; *) die "config root must end in /swarm";; esac
   case "$state_root" in */swarm) :;; *) die "state root must end in /swarm";; esac
+  validate_backup_root "$backup_root"
   case "$workspace_root" in /*) :;; *) die "workspace root must be absolute";; esac
   case "$workspace_root" in *[!A-Za-z0-9_./-]*) die "workspace root contains unsupported characters";; esac
   case "$health_attempts" in *[!0-9]*|"") die "health attempts must be an integer";; esac
@@ -1238,6 +1294,7 @@ render_unit() {
     -e "s|@UNIT_ROOT@|$unit_root|g" \
     -e "s|@BIN_ROOT@|$bin_root|g" \
     -e "s|@WORKSPACE_ROOT@|$workspace_root|g" \
+    -e "s|@BACKUP_ROOT@|$backup_root|g" \
     -e "s|@DEV_CHECKOUT@|$unit_dev_checkout|g" \
     "$source_file" > "$destination.tmp"
   mv -f "$destination.tmp" "$destination"
@@ -1427,6 +1484,36 @@ install_units() {
   run_systemctl daemon-reload
   if [ -f "$unit_release/systemd-user/swarm-database-backup.service.in" ]; then
     run_systemctl enable --now swarm-database-backup.timer
+  fi
+}
+
+# Chooses where backups are kept (ADR 0351). The folder is created here and
+# nowhere else. Copies already taken stay where they are, and that is said:
+# retention and the rollback advice only look in the chosen folder.
+choose_backup_folder() {
+  chosen_backup_root=$bundle
+  validate_backup_root "$chosen_backup_root"
+  current=$(release_from_link "$install_root/current")
+  [ -n "$current" ] || die "no current release is installed"
+  [ -f "$config_root/swarm.env" ] || die "configuration file is missing"
+  previous_backup_root=$backup_root
+  umask 077
+  mkdir -p "$chosen_backup_root" || die "the backup folder $chosen_backup_root could not be created; nothing was changed"
+  backup_root=$chosen_backup_root
+  require_backup_root
+  {
+    sed '/^SWARM_BACKUP_ROOT=/d' "$config_root/swarm.env"
+    printf 'SWARM_BACKUP_ROOT=%s\n' "$backup_root"
+  } > "$config_root/swarm.env.tmp"
+  mv -f "$config_root/swarm.env.tmp" "$config_root/swarm.env"
+  # The services may write only where their units say.
+  install_units "$current"
+  run_systemctl restart swarm-api.service
+  wait_for_health || die "the API did not recover after choosing the backup folder"
+  printf 'Database backups are now kept in %s\n' "$backup_root"
+  if [ "$previous_backup_root" != "$backup_root" ] && [ -d "$previous_backup_root" ] \
+    && [ -n "$(ls -A "$previous_backup_root")" ]; then
+    printf 'Earlier backups are still in %s. Move them yourself if you want them kept together.\n' "$previous_backup_root"
   fi
 }
 
@@ -2135,15 +2222,15 @@ rollback() {
   fi
   live_schema=$(database_schema_version "$state_root/swarm.sqlite3" || printf '')
   if [ -n "$target_schema" ] && [ -n "$live_schema" ] && [ "$live_schema" -gt "$target_schema" ]; then
-    newest_backup=$(ls -1t "$state_root/backups"/pre-update-*.sqlite3 2>/dev/null | head -1)
+    newest_backup=$(ls -1t "$backup_root"/pre-update-*.sqlite3 2>/dev/null | head -1)
     if [ -n "$newest_backup" ]; then
       die "the database is at schema $live_schema and $(basename "$previous") reads $target_schema, so rolling back now would leave a Hive that cannot start. Roll back with the newest pre-update backup, which puts it in place while the API is stopped:
 
     swarm-package rollback $newest_backup
 
-The database it replaces is kept in $state_root/backups."
+The database it replaces is kept in $backup_root."
     fi
-    die "the database is at schema $live_schema and $(basename "$previous") reads $target_schema, so rolling back now would leave a Hive that cannot start. No pre-update backup is retained in $state_root/backups; name a backup $(basename "$previous") can read with 'swarm-package rollback <backup>'."
+    die "the database is at schema $live_schema and $(basename "$previous") reads $target_schema, so rolling back now would leave a Hive that cannot start. No pre-update backup is retained in $backup_root; name a backup $(basename "$previous") can read with 'swarm-package rollback <backup>'."
   fi
   rollback_release=$current
   activate_link "$previous"
@@ -2173,7 +2260,7 @@ The database it replaces is kept in $state_root/backups."
 # database and the current release back.
 rollback_with_backup() {
   rollback_backup=$1
-  case "$rollback_backup" in "$home_dir"/*) :;; *) die "rollback backup must remain below HOME";; esac
+  case "$rollback_backup" in "$home_dir"/*|"$backup_root"/*) :;; *) die "rollback backup must remain below HOME or in the backup folder";; esac
   case "$rollback_backup" in *[!A-Za-z0-9_./-]*) die "rollback backup contains unsupported characters";; esac
   [ -f "$rollback_backup" ] || die "rollback backup is missing"
   database="$state_root/swarm.sqlite3"
@@ -2824,7 +2911,7 @@ uninstall_product() {
 
 validate_roots
 case "$action" in
-  install|update|rollback|reconcile-host|reconcile-host-if-idle|reconcile-host-requested|prepare-protocol|migrate-protocol|migrate-protocol-if-idle|complete-protocol-migration|complete-protocol-migration-if-idle|enable-development|disable-development|uninstall|restore|restore-offline)
+  install|update|rollback|reconcile-host|reconcile-host-if-idle|reconcile-host-requested|prepare-protocol|migrate-protocol|migrate-protocol-if-idle|complete-protocol-migration|complete-protocol-migration-if-idle|enable-development|disable-development|backup-folder|uninstall|restore|restore-offline)
     lock_package_lifecycle;;
 esac
 case "$action" in
@@ -2846,5 +2933,6 @@ case "$action" in
   restore) restore_database;;
   restore-offline) restore_database offline;;
   backup-daily) daily_database_backup;;
-  *) die "usage: swarm-package <install|update|migrate-protocol> RELEASE_DIR | apply-release | enable-development CHECKOUT | disable-development | reload-development | backup-daily | restore DATABASE | restore-offline DATABASE | rollback [BACKUP] | reconcile-host | reconcile-host-if-idle | reconcile-host-requested | uninstall";;
+  backup-folder) choose_backup_folder;;
+  *) die "usage: swarm-package <install|update|migrate-protocol> RELEASE_DIR | apply-release | enable-development CHECKOUT | disable-development | reload-development | backup-daily | backup-folder DIRECTORY | restore DATABASE | restore-offline DATABASE | rollback [BACKUP] | reconcile-host | reconcile-host-if-idle | reconcile-host-requested | uninstall";;
 esac

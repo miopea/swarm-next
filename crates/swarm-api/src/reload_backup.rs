@@ -9,6 +9,31 @@ use swarm_persistence::TaskStore;
 /// inventing a second place to look on the day someone needs one.
 const BACKUP_DIRECTORY: &str = "backups";
 
+/// Where this Hive keeps its backups (ADR 0351).
+pub(crate) enum BackupFolder {
+    /// Beside the database, created when first needed.
+    Beside(PathBuf),
+    /// The folder the operator chose. Never created here: missing means its
+    /// disk is not mounted, and creating it would put the copy on the disk the
+    /// operator moved backups away from.
+    Chosen(PathBuf),
+}
+
+impl BackupFolder {
+    pub(crate) fn new(database_directory: &Path, chosen: Option<&Path>) -> Self {
+        chosen.map_or_else(
+            || Self::Beside(database_directory.join(BACKUP_DIRECTORY)),
+            |folder| Self::Chosen(folder.to_owned()),
+        )
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Beside(path) | Self::Chosen(path) => path,
+        }
+    }
+}
+
 /// How many pre-migration reload copies are kept, newest first.
 ///
 /// The installer keeps three pre-update copies, and this matches it. Nothing
@@ -118,7 +143,7 @@ fn would_migrate(checkout: &Path, live: i64) -> bool {
 /// matters.
 pub(crate) fn back_up_before_migrating_reload(
     store: &TaskStore,
-    database_directory: &Path,
+    folder: &BackupFolder,
     checkout: &Path,
     revision: &str,
     timestamp: &str,
@@ -126,10 +151,16 @@ pub(crate) fn back_up_before_migrating_reload(
     let live = store
         .schema_version()
         .map_err(|error| BackupError::Unreadable(error.to_string()))?;
-    let backups = database_directory.join(BACKUP_DIRECTORY);
+    let backups = folder.path();
     if !would_migrate(checkout, live) {
-        prune_reload_backups(&backups, None);
+        prune_reload_backups(backups, None);
         return Ok(None);
+    }
+    if matches!(folder, BackupFolder::Chosen(_)) && !backups.is_dir() {
+        return Err(BackupError::NotWritten(format!(
+            "the backup folder {} is missing. Check that its disk is mounted",
+            backups.display()
+        )));
     }
     // Named for what it is FROM, because that is what someone restoring needs:
     // the version it holds, and the build that was about to change it.
@@ -144,7 +175,7 @@ pub(crate) fn back_up_before_migrating_reload(
         .map_err(|error| BackupError::NotWritten(error.to_string()))?;
     swarm_persistence::verify_backup_at(&destination, live)
         .map_err(|error| BackupError::Unverifiable(error.to_string()))?;
-    prune_reload_backups(&backups, Some(&destination));
+    prune_reload_backups(backups, Some(&destination));
     Ok(Some(destination))
 }
 
@@ -265,7 +296,7 @@ mod tests {
 
         let backup = back_up_before_migrating_reload(
             &store,
-            home.path(),
+            &BackupFolder::new(home.path(), None),
             checkout.path(),
             "89d04f485bd7",
             "20260825T193000Z",
@@ -335,7 +366,7 @@ mod tests {
 
         let written = back_up_before_migrating_reload(
             &store,
-            home.path(),
+            &BackupFolder::new(home.path(), None),
             checkout.path(),
             "89d04f485bd7",
             "20261018T200000Z",
@@ -376,9 +407,15 @@ mod tests {
             checkout_declaring(&format!("const CURRENT_SCHEMA_VERSION: i64 = {live};\n"));
 
         assert!(
-            back_up_before_migrating_reload(&store, home.path(), checkout.path(), "r", "t")
-                .unwrap()
-                .is_none()
+            back_up_before_migrating_reload(
+                &store,
+                &BackupFolder::new(home.path(), None),
+                checkout.path(),
+                "r",
+                "t"
+            )
+            .unwrap()
+            .is_none()
         );
 
         let survivors: Vec<bool> = copies.iter().map(|copy| copy.exists()).collect();
@@ -394,7 +431,7 @@ mod tests {
 
         let taken = back_up_before_migrating_reload(
             &store,
-            home.path(),
+            &BackupFolder::new(home.path(), None),
             checkout.path(),
             "89d04f485bd7",
             "20260825T193000Z",
@@ -417,7 +454,7 @@ mod tests {
         assert!(
             back_up_before_migrating_reload(
                 &store,
-                home.path(),
+                &BackupFolder::new(home.path(), None),
                 unreadable.path(),
                 "89d04f485bd7",
                 "20260825T193000Z",
@@ -442,7 +479,7 @@ mod tests {
 
         let refusal = back_up_before_migrating_reload(
             &store,
-            home.path(),
+            &BackupFolder::new(home.path(), None),
             checkout.path(),
             "89d04f485bd7",
             "20260825T193000Z",
@@ -454,6 +491,37 @@ mod tests {
         // message this exists to avoid.
         assert!(message.contains("schema migration"), "{message}");
         assert!(message.contains("could not be written"), "{message}");
+    }
+
+    /// A folder the operator chose takes the copy, and one that is missing
+    /// refuses the reload: that is what an unmounted disk looks like, and
+    /// creating it would hide that.
+    #[test]
+    fn a_chosen_folder_takes_the_copy_and_a_missing_one_refuses() {
+        let (home, store, live) = live_store();
+        let disk = tempfile::tempdir().unwrap();
+        let checkout = checkout_declaring(&format!(
+            "const CURRENT_SCHEMA_VERSION: i64 = {};\n",
+            live + 1
+        ));
+        let back_up = |chosen: &Path| {
+            back_up_before_migrating_reload(
+                &store,
+                &BackupFolder::new(home.path(), Some(chosen)),
+                checkout.path(),
+                "89d04f485bd7",
+                "20261230T030000Z",
+            )
+        };
+
+        let written = back_up(disk.path()).unwrap().expect("a copy is taken");
+        assert_eq!(written.parent(), Some(disk.path()));
+        assert!(!home.path().join(BACKUP_DIRECTORY).exists());
+
+        let unmounted = disk.path().join("not-mounted");
+        let refusal = back_up(&unmounted).expect_err("a missing folder must refuse");
+        assert!(refusal.to_string().contains("is missing"), "{refusal}");
+        assert!(!unmounted.exists(), "and it must not be created");
     }
 
     /// Writing bytes is not the same as having a backup.

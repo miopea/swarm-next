@@ -590,7 +590,10 @@ fn back_up_before_reload(
     };
     reload_backup::back_up_before_migrating_reload(
         task_store(state)?,
-        directory.as_ref(),
+        &reload_backup::BackupFolder::new(
+            directory.as_ref(),
+            state.backup_folder.as_deref().map(PathBuf::as_path),
+        ),
         checkout.as_ref(),
         source_revision,
         &backup_timestamp(),
