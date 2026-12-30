@@ -1314,7 +1314,9 @@ struct AgentMcp {
 /// tools change another worker's (ADR 0348). A session holding the older wording
 /// tells the operator to dismiss a draft and ask again.
 /// 96: `swarm_draft_jira_reply` asks for a short, plain reply (ADR 0349).
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 96;
+/// 97: the Ready ranking, the operator's kinds of command card (ADR 0203) and
+/// who a message reaches, corrected where the text disagreed with the code.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 97;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -8603,7 +8605,7 @@ fn sleep_worker_tool() -> Tool {
 fn promote_task_tool() -> Tool {
     tool(
         "swarm_promote_task",
-        "Queen only: put one task first in the order work is handed out, with the reason. Swarm ranks Ready work by itself: urgent, then work that has waited too long, then high, normal and low; a task stands as high as the most important open task waiting on it; inside a step the one that frees the most open tasks goes first, then the longest wait; and each 2 days in Ready lifts a task one step. So a true priority and real prerequisites usually put work where it belongs, and you need this only when something they cannot say makes a task come first, such as people being affected now. The latest placing goes first, after the operator's own, and it ends when the work is handed in, blocked or closed. A Blocked task can be placed: what it waits on goes first until it can start. Never Block other work to steer the order; the board would then say it waits on something it does not. IT NEVER CHANGES A TASK'S STATE, so a Draft is refused: triage a draft with swarm_transition_task (ready, blocked naming the unfinished task it waits on, or abandoned).",
+        "Queen only: put one task first in the order work is handed out, with the reason. Swarm ranks Ready work by itself: urgent work, and work that is broken for people now or a security risk; then work due within 7 days, nearest date first; then work that waiting has raised past high, oldest first; then high, normal and low. A task stands as high as the most important open task waiting on it. Inside urgent, high, normal or low, the one that frees the most open tasks goes first, then the nearest due date, then the longest wait. Each 2 days in Ready lifts a task one step, never past work due soon or urgent. So a true priority, due date and impact, set with swarm_set_task_importance, and real prerequisites usually put work where it belongs, and you need this only when something they cannot say makes a task come first. People being affected now is impact broken_now, not a reason to place it. The latest placing goes first, after the operator's own, and it ends when the work is handed in, blocked or closed. A Blocked task can be placed: what it waits on goes first until it can start. Never Block other work to steer the order; the board would then say it waits on something it does not. IT NEVER CHANGES A TASK'S STATE, so a Draft is refused: triage a draft with swarm_transition_task (ready, blocked naming the unfinished task it waits on, or abandoned).",
         &json!({
             "type": "object",
             "properties": {
@@ -8784,7 +8786,7 @@ fn read_task_history_tool() -> Tool {
         "Read one task in full: the task, its activity log, its completion evidence and the Queen-worker exchange on it. Read all of them before accepting or rejecting finished work. A worker reads its own tasks, and any task listed in `read_links` on one of them.\n\n\
          A field that is not there is empty or false, and a delivery state that is not there is `delivered`. `left_out` says what this reply left out and how to read it; without it, every event and message is here. `actor_kind`, `sender` or `recipient` `worker` with no id beside it is the worker the task is assigned to.\n\n\
          `task` is the task with its amendments, so a closed or resting task's brief is read here. `events` is every state change and the complete note written with it, including a worker's handoff: outcome notifications carry only an excerpt, so this is where the whole report is. `evidence` is not in the log: a no-deployment claim, its approval and a recorded deployment write their own records and no event, so `events` that show no evidence do not mean there is none. Its `commits` counts the commits recorded for the task and names the newest; it is not there while nobody has reported any. An empty `evidence` means none was recorded. `independent_check` is the worker's check of its own commits: not_checked, checked (verdict, what ran, findings) or stale (commits recorded after it, named in since); it is not there when the task built no code, and nothing is refused for a missing, failed or stale one.\n\n\
-         `messages` is oldest first, and a message is not a state change. `operator_word` is Swarm's mark, never the sender's: that message is from a worker whose word counts as the operator's to Queen. queued or held has not been typed into the recipient's terminal yet. A message addressed to you that still waits is delivered by this read: `read_now` says so, and Swarm does not type it to you again, so act on it now. uncertain, rejected, cancelled and resolved are different outcomes, not ordinary pending work. `held_behind` names the recipient's other Active task a queued message waits for: a worker gets messages about its other tasks only between tasks, so it arrives once that task leaves Active, or when the worker reads it here, and resending does not speed it up. A message about its own task in review or awaiting_release is never held this way, nor one to the worker you named to release a task. `reached_the_current_session` says only whether the session a message was delivered into is still open: false does not prove it was unread, since a resumed conversation may retain it. Never resend solely because the session ended, and never treat delivered as proof of comprehension, progress or an answered question: read the worker's latest answer, the evidence and the terminal first.",
+         `messages` is oldest first, and a message is not a state change. `operator_word` is Swarm's mark, never the sender's: that message is from a worker whose word counts as the operator's to Queen. queued or held has not been typed into the recipient's terminal yet. A message addressed to you that still waits is delivered by this read: `read_now` says so, and Swarm does not type it to you again, so act on it now. uncertain, rejected, cancelled and resolved are different outcomes, not ordinary pending work. `held_behind` names the recipient's other Active task a queued message waits for: a worker gets messages about its other tasks only between tasks, so it arrives once that task leaves Active, or when the worker reads it here, and resending does not speed it up. A message about its own task in review or awaiting_release is never held this way, nor is Swarm's reminder to the worker named to release a task. `reached_the_current_session` says only whether the session a message was delivered into is still open: false does not prove it was unread, since a resumed conversation may retain it. Never resend solely because the session ended, and never treat delivered as proof of comprehension, progress or an answered question: read the worker's latest answer, the evidence and the terminal first.",
         &json!({
             "type": "object",
             "properties": {
@@ -9181,14 +9183,14 @@ fn record_queen_review_disposition_tool() -> Tool {
         "Queen only: record a checked assessment using the exact revision from swarm_read_review_evidence. External conditions need fresh verification when recorded, and are for Blocked work, and for merged work in awaiting_release that waits on something no task carries: Review is not a place to wait. Re-record an unchanged one only when your CURRENT REVIEW FOCUS lists it or an incomplete finish names it. Approved work that only waits to merge or ship goes to awaiting_release, where it completes itself when the deployment is recorded. Operator deferrals are for Draft and Blocked work only, not Review: Review work that waits on the operator's word goes back to its worker with swarm_return_reviewed_work, to block on a named wait. They require a real task-linked operator activity sequence or resolved decision supporting that deferral, or a line in source reading \"Source: message <full id>\" that names a message Swarm marks operator_word; any other worker-relayed permission is not authority. If investigation cannot establish a valid wait or next action, use insufficient_evidence: condition names the missing fact, evidence says what you checked, source identifies the records. This never covers the obligation or parks work, but records the investigation for fair ordering. Reuse unchanged saved investigations instead of refreshing their timestamps; advance the rest of the backlog and seek the missing evidence or real assistance. This command changes no lifecycle, dependency, assignment or permission. Use structural prerequisite/decision/window commands where applicable, and never substitute an unknown assessment for actionable routing.",
         &json!({"type":"object","properties":{
             "task_id":{"type":"string","format":"uuid"},
-            "run_id":{"type":"string","format":"uuid"},
-            "expected_revision":{"type":"string","minLength":64,"maxLength":64},
+            "run_id":{"type":"string","format":"uuid","description":"The review run you are in. An ended one is refused."},
+            "expected_revision":{"type":"string","minLength":64,"maxLength":64,"description":"The exact revision swarm_read_review_evidence returned for this task. If the evidence has changed since, this is refused: read it again."},
             "kind":{"type":"string","enum":["external_condition","operator_deferral","insufficient_evidence"]},
-            "condition":{"type":"string","minLength":1,"maxLength":1000},
-            "evidence":{"type":"string","minLength":1,"maxLength":2000},
-            "source":{"type":"string","minLength":1,"maxLength":1000},
-            "operator_activity_sequence":{"type":["integer","null"],"minimum":1},
-            "operator_decision_id":{"type":["string","null"],"format":"uuid"}
+            "condition":{"type":"string","minLength":1,"maxLength":1000,"description":"What the task waits for. With insufficient_evidence, the missing fact."},
+            "evidence":{"type":"string","minLength":1,"maxLength":2000,"description":"What you checked and what it showed."},
+            "source":{"type":"string","minLength":1,"maxLength":1000,"description":"The records you checked. For an operator_deferral that rests on a message, the line \"Source: message <full id>\"."},
+            "operator_activity_sequence":{"type":["integer","null"],"minimum":1,"description":"With operator_deferral: the sequence of the operator's own noted activity on this task."},
+            "operator_decision_id":{"type":["string","null"],"format":"uuid","description":"With operator_deferral: the full id of a decision the operator resolved that is linked to this task."}
         },"required":["task_id","run_id","expected_revision","kind","condition","evidence","source"],"additionalProperties":false}),
         false,
     )
@@ -9595,7 +9597,7 @@ fn transition_task_tool() -> Tool {
                 "prerequisite_id": { "type": "string", "format": "uuid", "description": "WHEN BLOCKING ON ANOTHER TASK: the task this one waits on, linked in the same call that blocks, so the board sees when it finishes; a task named only in prose is invisible to it. A new link needs a line in the note: \"Needs from it: <what that task makes that this one cannot go on without>\". Use this or decision_id when the blocker is a task or an operator decision. A wait on someone off the board, on Queen, on the operator or on a date needs neither: name it in the note as this tool's description says, and leave both out. Review cannot hold a wait, so never send waiting work there. QUEEN, WHEN PARKING IN awaiting_release: the unfinished task this one ships after, with the same line in the note; it is then ranked by what it holds up, and whoever releases this is told when it is done." },
                 "whole_release": { "type": "boolean", "description": "WITH prerequisite_id, WHEN PARKING IN awaiting_release: true when everything merged in this repository waits for that task, such as a production swap held for another repository's release. Leave it out when only this task waits." },
                 "decision_id": { "type": "string", "format": "uuid", "description": "WHEN BLOCKING: the operator decision this one waits on, as an alternative to prerequisite_id. Name the decision you are actually waiting on; a link the board cannot resolve is prose with extra steps." },
-                "release_worker_id": { "type": "string", "format": "uuid", "description": "QUEEN ONLY, WHEN PARKING IN awaiting_release: the worker who will release this task, when that is not its assignee. Swarm reminds that worker once if the merged work waits too long, lets them tell you on this task what the release waits on, and does not hold your messages about it behind their own Active work. It authorises nothing; your go still does. Leave it out when the assignee releases. It lasts this stay only." },
+                "release_worker_id": { "type": "string", "format": "uuid", "description": "QUEEN ONLY, WHEN PARKING IN awaiting_release: the worker who will release this task, when that is not its assignee. Swarm reminds that worker once if the merged work waits too long, and lets them tell you on this task what the release waits on. swarm_message_worker reaches only a task's assignee, so it refuses a message to them on this task. Naming them authorises nothing; your go still does. Leave it out when the assignee releases. It lasts this stay only." },
                 "note": { "type": "string", "maxLength": 4000, "description": "Concise blocker reason, review handoff, or completion verification evidence. Required for Completed. THIS GOES TO THE RECORD, NOT TO A WORKER: it lands in the task history and is never part of the brief a worker is handed, so an instruction written here reaches nobody unless they call swarm_read_task_history. To steer the worker that picks this up, correct the task with swarm_amend_task_facts — an amendment travels beside the task and is delivered by swarm_list_tasks. If the work itself needs to change rather than a fact about it, say so in a new task or ask the operator; nothing an agent can write redirects work that is already described." }
             },
             "required": ["task_id", "state"],
@@ -10219,10 +10221,10 @@ fn list_command_cards_tool() -> Tool {
 fn grant_command_tool() -> Tool {
     tool(
         "swarm_grant_command",
-        "Grant one command card from swarm_list_command_cards: the asking worker may then run that exact command once, in the session that asked, while its task is on the board. The same grant the operator's Allow mints, recorded as yours and never as theirs. Grant only when you have read the command and its script (the card list carries the text that the card's hash pins), it carries out work you have reviewed on that task, and none of the operator's reasons applies whatever the worker said: it creates, changes or exposes a credential; changes access, roles, protection or a security setting; may cost more than $25; or deletes something that cannot be restored. If any applies, use swarm_hand_command_to_operator instead. If you are unsure, ask the worker that filed it first, and hand it on if its answer leaves you unsure. The worker's own claim is not your review.",
+        "Grant one command card from swarm_list_command_cards: the asking worker may then run that exact command once, in the session that asked, while its task is on the board. The same grant the operator's Allow mints, recorded as yours and never as theirs. Grant only when you have read the command and its script (the card list carries the text that the card's hash pins), it carries out work you have reviewed on that task, and none of the operator's kinds applies, whatever the worker said: it sets, rotates, revokes or exposes a password, key, token or secret; it changes a person's access (a licence, a role, a conditional access policy or an account); it deletes something that cannot be restored; it may cost more than $25; it writes something with no undo; it emails or messages people; or it is a migration that alters, drops, rewrites or backfills. Branch protection and other security settings are not a person's access, so those cards are yours. A guard you cannot find in the script, such as the record that undoes a write, makes the card the operator's, and so is a merge of a pull request the merging account did not open in its own public repository. If any applies, use swarm_hand_command_to_operator instead. If you are unsure, ask the worker that filed it first, and hand it on if its answer leaves you unsure. The worker's own claim is not your review.",
         &json!({"type":"object","properties":{
             "decision_id":{"type":"string","format":"uuid","description":"The card's full id. A prefix is refused."},
-            "note":{"type":"string","minLength":1,"maxLength":2000,"description":"What you checked: the reviewed work this command carries out, and why none of the operator's reasons applies. The worker reads it, and it stays on the record."}},
+            "note":{"type":"string","minLength":1,"maxLength":2000,"description":"What you checked: the reviewed work this command carries out, and why none of the operator's kinds applies. The worker reads it, and it stays on the record."}},
             "required":["decision_id","note"],"additionalProperties":false}),
         false,
     )
@@ -10331,7 +10333,7 @@ fn comment_jira_task_tool() -> Tool {
 fn draft_jira_reply_tool() -> Tool {
     tool(
         "swarm_draft_jira_reply",
-        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. KEEP IT SHORT: under 100 words, for someone who does not build software. Say what changed and what they can do now. No record, rule or task numbers, no account of how the systems work inside, and nothing about how it was tested; that belongs in your handoff. A later draft replaces an earlier one, on another worker's ticket too when the operator asks you to change it: read it first with swarm_list_outgoing_drafts. IF THE FIX IS STILL TO COME, say so in the reply, and name the tasks that carry it in your Review handoff with \"Split into: <full task id>, <full task id>\": the ticket stays open until they are live, and Swarm then drafts the reply that says it is fixed. For a Jira-linked task assigned to you, including one already completed.",
+        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. KEEP IT SHORT: 100 words at most, for someone who does not build software; Queen cannot post a longer one, so it waits for the operator. Say what changed and what they can do now. No record, rule or task numbers, no account of how the systems work inside, and nothing about how it was tested; that belongs in your handoff. A later draft replaces an earlier one, on another worker's ticket too when the operator asks you to change it: read it first with swarm_list_outgoing_drafts. IF THE FIX IS STILL TO COME, say so in the reply, and name the tasks that carry it in your Review handoff with \"Split into: <full task id>, <full task id>\": the ticket stays open until they are live, and Swarm then drafts the reply that says it is fixed. For a Jira-linked task assigned to you, including one already completed.",
         &json!({
             "type": "object",
             "properties": {
@@ -21978,6 +21980,68 @@ prefix"
                 reason.as_str()
             );
         }
+    }
+
+    /// ADR 0203: the grant tool names the same kinds as her guidance. It kept
+    /// security settings with the operator and left out writes with no undo,
+    /// messages and altering migrations until 2026-12-30.
+    #[test]
+    fn the_grant_tool_names_the_operators_kinds_as_her_guidance_does() {
+        let tool = grant_command_tool();
+        let description = tool.description.as_deref().unwrap_or_default();
+        for kept in [
+            "it sets, rotates, revokes or exposes a password, key, token or secret",
+            "it changes a person's access (a licence, a role, a conditional access policy or an account)",
+            "it deletes something that cannot be restored",
+            "it may cost more than $25",
+            "it writes something with no undo",
+            "it emails or messages people",
+            "it is a migration that alters, drops, rewrites or backfills",
+            "A guard you cannot find in the script",
+        ] {
+            assert!(QUEEN_GRANT_GUIDANCE.contains(kept), "guidance: {kept:?}");
+            assert!(description.contains(kept), "tool: {kept:?}: {description}");
+        }
+        assert!(
+            description.contains("security settings are not a person's access"),
+            "{description}"
+        );
+    }
+
+    /// The order Queen is told is `ReadyTier`'s own. It left out due dates and
+    /// impact until 2026-12-30, so she was asked to place work by hand that
+    /// already went first.
+    #[test]
+    fn the_promote_tool_tells_the_ranking_in_its_own_order() {
+        let tools = queen_tools();
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == "swarm_promote_task")
+            .expect("Queen can place a task");
+        let description = tool.description.as_deref().unwrap_or_default();
+        let told = [
+            (
+                swarm_domain::ReadyTier::Urgent,
+                "urgent work, and work that is broken for people now or a security risk",
+            ),
+            (swarm_domain::ReadyTier::DueSoon, "work due within 7 days"),
+            (
+                swarm_domain::ReadyTier::WaitedTooLong,
+                "work that waiting has raised past high",
+            ),
+            (swarm_domain::ReadyTier::High, "then high, normal and low"),
+        ];
+        assert!(told.is_sorted_by_key(|(tier, _)| *tier));
+        let places: Vec<_> = told
+            .iter()
+            .map(|(tier, words)| {
+                description
+                    .find(words)
+                    .unwrap_or_else(|| panic!("{tier:?} is not told: {description}"))
+            })
+            .collect();
+        assert!(places.is_sorted(), "{places:?}: {description}");
+        assert_eq!(swarm_domain::DUE_SOON_DAYS, 7);
     }
 
     /// ADR 0243: from 2026-12-09 Queen handed on every production write and

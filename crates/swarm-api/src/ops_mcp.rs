@@ -303,22 +303,27 @@ impl ServerHandler for OpsMcp {
         Ok(ListToolsResult::with_all_items(vec![
             tool(
                 "ops_submit_ticket",
-                "Submit a reviewed request once. Identical retries return the original task; changed retries conflict.",
+                "File one reviewed request as a draft task in the repository bound to app_id. It assigns and wakes nobody. integration_id, app_id and request_id identify a request: sending it again unchanged returns the original task with replayed true, and with any field changed is refused as submission_conflict. A refusal carries code and retryable: invalid_command and submission_conflict are final, and unavailable can be retried with the same fields.",
                 &json!({
                     "type":"object","additionalProperties":false,
                     "required":["integration_id","app_id","request_id","conversation_id","title","description","priority"],
-                    "properties":{"integration_id":{"type":"string","maxLength":128},"app_id":{"type":"string","maxLength":128},"request_id":{"type":"string","maxLength":128},
-                        "conversation_id":{"type":"string","maxLength":128},"title":{"type":"string","maxLength":240},
-                        "description":{"type":"string","maxLength":64000},"priority":{"type":"string","enum":["low","normal","high","urgent"]}}
+                    "properties":{"integration_id":{"type":"string","maxLength":128,"description":"This integration's own id. One that does not match the credential is refused."},
+                        "app_id":{"type":"string","maxLength":128,"description":"The application the request is about, one this integration is bound to."},
+                        "request_id":{"type":"string","maxLength":128,"description":"Your stable id for this request. Reuse it only to retry the same request. ASCII letters, digits and . _ : - only."},
+                        "conversation_id":{"type":"string","maxLength":128,"description":"The conversation the request came from. Same characters as request_id."},
+                        "title":{"type":"string","maxLength":240,"description":"1 to 240 UTF-8 bytes on one line."},
+                        "description":{"type":"string","maxLength":64000,"description":"The reviewed scope, 1 to 64000 UTF-8 bytes."},"priority":{"type":"string","enum":["low","normal","high","urgent"]}}
                 }),
                 false,
             ),
             tool(
                 "ops_ticket_progress",
-                "Read bounded progress for this integration's request. Closure does not prove deployment.",
+                "Read the progress of one request this integration submitted: the task's state, up to 50 activity events and up to 50 recorded deployments, each with truncated saying whether some were left out. A closed task does not prove deployment: read deployment_recorded and deployments for that. An unknown, removed or out-of-scope request is refused as not_found.",
                 &json!({
                     "type":"object","additionalProperties":false,"required":["integration_id","app_id","request_id"],
-                    "properties":{"integration_id":{"type":"string","maxLength":128},"app_id":{"type":"string","maxLength":128},"request_id":{"type":"string","maxLength":128}}
+                    "properties":{"integration_id":{"type":"string","maxLength":128,"description":"This integration's own id. One that does not match the credential is refused."},
+                        "app_id":{"type":"string","maxLength":128,"description":"The app_id the request was submitted with."},
+                        "request_id":{"type":"string","maxLength":128,"description":"The request_id it was submitted with."}}
                 }),
                 true,
             ),
