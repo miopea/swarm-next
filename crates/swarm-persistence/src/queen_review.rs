@@ -4050,6 +4050,73 @@ pub(crate) mod tests {
         ));
     }
 
+    /// Ready work of a worker with no session, which `asleep` may have put to
+    /// sleep, and a review run started over it.
+    fn ready_for_a_stopped_worker(
+        store: &TaskStore,
+        asleep: Option<crate::SleepBy>,
+    ) -> (TaskId, swarm_domain::WorkerId, String) {
+        let worker = store
+            .create_worker(
+                "Petal",
+                swarm_domain::ProviderKind::ClaudeCode,
+                "/workspace/demo",
+                false,
+                1,
+            )
+            .unwrap();
+        let task = unowned_ready(store, "Wait for its worker");
+        store.assign_task_to_worker(task, worker.id).unwrap();
+        if let Some(by) = asleep {
+            store
+                .put_worker_to_sleep(worker.id, by, Some("Fixture sleep"), 1)
+                .unwrap();
+        }
+        (task, worker.id, start_review(store, 100))
+    }
+
+    /// Measured 2026-12-30: six Ready tasks of workers the operator had put to
+    /// sleep left every run incomplete, and a hold on them was refused (ADR
+    /// 0352).
+    #[test]
+    fn work_of_a_worker_the_operator_put_to_sleep_holds_no_run_open() {
+        let store = TaskStore::in_memory().unwrap();
+        let (task, worker, run_id) =
+            ready_for_a_stopped_worker(&store, Some(crate::SleepBy::Operator));
+        assert_eq!(
+            store.get_task(task).unwrap().next_move_owner,
+            NextMoveOwner::Worker,
+            "the premise: no hold can cover it"
+        );
+        assert_eq!(
+            store
+                .finish_queen_automation_run(&run_id, QueenAutomationOutcome::Completed, 101)
+                .unwrap(),
+            crate::QueenAutomationFinish::Closed(QueenAutomationOutcome::Completed)
+        );
+
+        // The sleep ends and no session starts: somebody must notice again.
+        store.end_worker_sleep(worker).unwrap();
+        assert_eq!(uncovered(&store, &run_id), vec![task]);
+    }
+
+    /// Work whose worker merely stopped has nobody else to notice it, and a
+    /// sleep of Queen's own is hers to end (ADR 0352).
+    #[test]
+    fn work_of_a_stopped_worker_or_one_queen_put_to_sleep_still_counts() {
+        for asleep in [None, Some(crate::SleepBy::Queen)] {
+            let store = TaskStore::in_memory().unwrap();
+            let (task, _, run_id) = ready_for_a_stopped_worker(&store, asleep);
+            assert_eq!(uncovered(&store, &run_id), vec![task], "{asleep:?}");
+            assert_eq!(
+                store
+                    .finish_queen_automation_run(&run_id, QueenAutomationOutcome::Completed, 101)
+                    .unwrap(),
+                crate::QueenAutomationFinish::Closed(QueenAutomationOutcome::Incomplete)
+            );
+        }
+    }
+
     /// A release past its limit is Queen's (ADR 0246), and when it waits on
     /// something she cannot do, her hold covers it in the run. Nothing else
     /// would: the head stays hers until it is released.
