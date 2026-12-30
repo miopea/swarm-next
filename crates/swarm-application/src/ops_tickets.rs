@@ -82,6 +82,7 @@ mod tests {
             bindings: vec![OpsAppBinding {
                 app_id: "app-one".into(),
                 workspace: "/work/one".into(),
+                former_workspaces: vec![],
             }],
         };
         let input = OpsTicketInput {

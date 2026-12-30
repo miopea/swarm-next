@@ -13,7 +13,14 @@ pub struct OpsIntegrationScope {
 pub struct OpsAppBinding {
     pub app_id: String,
     pub workspace: String,
+    /// Folders the app was bound to before a move. They let it read the tickets
+    /// it filed from there, and never decide where a new ticket goes (ADR 0353).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_workspaces: Vec<String>,
 }
+
+/// An app moves rarely, so a longer list is a mistake rather than a history.
+const MAX_FORMER_WORKSPACES: usize = 8;
 
 /// No caller-selected workspace or worker identity is accepted.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -81,12 +88,37 @@ fn valid_identity(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 
+fn valid_workspace(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
+}
+
 impl OpsIntegrationScope {
     /// Resolves only an explicit binding; never guesses a repository from an app name.
     ///
     /// # Errors
     /// Refuses malformed scopes and apps outside the integration's mapping.
     pub fn workspace_for(&self, app_id: &str) -> Result<&str, OpsTicketValidationError> {
+        self.binding_for(app_id)
+            .map(|binding| binding.workspace.trim())
+    }
+
+    /// Whether a ticket this app filed from `workspace` is still its to read:
+    /// the folder it is bound to now, or one its binding names as a former one.
+    ///
+    /// # Errors
+    /// Refuses malformed scopes and apps outside the integration's mapping.
+    pub fn may_read_from(
+        &self,
+        app_id: &str,
+        workspace: &str,
+    ) -> Result<bool, OpsTicketValidationError> {
+        let binding = self.binding_for(app_id)?;
+        Ok(std::iter::once(&binding.workspace)
+            .chain(&binding.former_workspaces)
+            .any(|bound| bound.trim() == workspace))
+    }
+
+    fn binding_for(&self, app_id: &str) -> Result<&OpsAppBinding, OpsTicketValidationError> {
         if !valid_identity(&self.integration_id)
             || self.bindings.is_empty()
             || self.bindings.len() > 32
@@ -97,9 +129,9 @@ impl OpsIntegrationScope {
         for binding in &self.bindings {
             if !valid_identity(&binding.app_id)
                 || !seen.insert(&binding.app_id)
-                || binding.workspace.trim().is_empty()
-                || binding.workspace.len() > 4096
-                || binding.workspace.chars().any(char::is_control)
+                || !valid_workspace(&binding.workspace)
+                || binding.former_workspaces.len() > MAX_FORMER_WORKSPACES
+                || !binding.former_workspaces.iter().all(|w| valid_workspace(w))
             {
                 return Err(OpsTicketValidationError::InvalidScope);
             }
@@ -107,7 +139,6 @@ impl OpsIntegrationScope {
         self.bindings
             .iter()
             .find(|binding| binding.app_id == app_id)
-            .map(|binding| binding.workspace.trim())
             .ok_or(OpsTicketValidationError::AppNotAllowed)
     }
 
@@ -157,6 +188,7 @@ mod tests {
             bindings: vec![OpsAppBinding {
                 app_id: "app-one".into(),
                 workspace: "/work/approved".into(),
+                former_workspaces: vec![],
             }],
         }
     }
@@ -202,6 +234,29 @@ mod tests {
             grant.authorize(input()),
             Err(OpsTicketValidationError::InvalidScope)
         );
+    }
+    #[test]
+    fn a_former_folder_is_read_from_and_never_filed_to() {
+        let mut moved = scope();
+        moved.bindings[0].former_workspaces = vec!["/work/before".into()];
+        assert_eq!(moved.may_read_from("app-one", "/work/before"), Ok(true));
+        assert_eq!(moved.may_read_from("app-one", "/work/approved"), Ok(true));
+        assert_eq!(moved.may_read_from("app-one", "/work/unlisted"), Ok(false));
+        assert_eq!(
+            moved.may_read_from("app-two", "/work/before"),
+            Err(OpsTicketValidationError::AppNotAllowed)
+        );
+        assert_eq!(
+            moved.authorize(input()).unwrap().workspace(),
+            "/work/approved"
+        );
+        for malformed in [vec![" ".to_owned()], vec!["/work/before".to_owned(); 9]] {
+            moved.bindings[0].former_workspaces = malformed;
+            assert_eq!(
+                moved.workspace_for("app-one"),
+                Err(OpsTicketValidationError::InvalidScope)
+            );
+        }
     }
     #[test]
     fn bounded_identity_and_text_fail_closed() {
