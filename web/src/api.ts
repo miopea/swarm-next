@@ -1389,6 +1389,8 @@ export type DecisionRequest = {
    * (ADR 0130). A worker cannot set it, so the card can say who asked.
    */
   command_refusal?: { reason: string; follows_decision_id: string } | null;
+  /** On a card that records an order: what the operator said, and the wording a press saves (ADR 0354). */
+  order?: { said?: string | null; saved: string } | null;
   /** Non-empty makes this an interview: answered by answering, not by a button. */
   questions?: DecisionQuestion[];
   deadline: number | null;

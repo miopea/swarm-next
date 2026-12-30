@@ -1,3 +1,4 @@
+use crate::undo_cards::UNDO_MAY_RUN;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     str::FromStr,
@@ -649,7 +650,7 @@ impl TaskStore {
         &self,
         request: &NewDecisionRequest<'_>,
     ) -> Result<DecisionRequest, TaskStoreError> {
-        create_with_reasons_option(self, request, None)
+        create_with_reasons_option(self, request, None, None)
     }
 
     /// Puts Swarm's grant button up for a command Claude's auto mode refused,
@@ -1513,6 +1514,7 @@ impl TaskStore {
                     "SELECT g.decision_id, g.script_path, g.script_sha256
                      FROM decision_command_grants g
                      WHERE g.worker_id = ?1 AND g.command = ?2 AND {LIVE_GRANT}
+                       AND {UNDO_MAY_RUN}
                        AND (?3 = 0 OR NOT EXISTS (
                            SELECT 1 FROM decision_requests d
                            WHERE d.id = g.decision_id AND d.granted_by_queen IS NOT NULL))
@@ -1568,7 +1570,7 @@ impl TaskStore {
             CommandGrantSource::Card(decision_id) => connection.execute(
                 &format!(
                     "UPDATE decision_command_grants AS g SET consumed_at = unixepoch()
-                     WHERE g.decision_id = ?1 AND {LIVE_GRANT}"
+                     WHERE g.decision_id = ?1 AND {LIVE_GRANT} AND {UNDO_MAY_RUN}"
                 ),
                 [decision_id.to_string()],
             )?,
@@ -2029,14 +2031,16 @@ pub(crate) fn create_with_reasons(
     store: &TaskStore,
     request: &NewDecisionRequest<'_>,
     reasons: &str,
+    undo_of: Option<DecisionRequestId>,
 ) -> Result<DecisionRequest, TaskStoreError> {
-    create_with_reasons_option(store, request, Some(reasons))
+    create_with_reasons_option(store, request, Some(reasons), undo_of)
 }
 
 fn create_with_reasons_option(
     store: &TaskStore,
     request: &NewDecisionRequest<'_>,
     reasons: Option<&str>,
+    undo_of: Option<DecisionRequestId>,
 ) -> Result<DecisionRequest, TaskStoreError> {
     validate_new_request(request)?;
     let id = DecisionRequestId::new();
@@ -2051,6 +2055,9 @@ fn create_with_reasons_option(
         }
     }
     insert_decision_request(&transaction, request, id, reasons)?;
+    if let Some(release) = undo_of {
+        crate::undo_cards::tie(&transaction, id, release)?;
+    }
     transaction.commit()?;
     drop(connection);
     store.get_decision_request(id)
@@ -2916,7 +2923,11 @@ pub(crate) const DECISION_COLUMNS: &str = concat!(
                      -- QUEEN'S CARDS (ADR 0158), appended for the same reason.
                      d.operator_reasons, d.granted_by_queen, d.queen_handoff_reason,
                      d.state = 'pending' AND ",
-    crate::queen_grants::queen_card!("d")
+    crate::queen_grants::queen_card!("d"),
+    ",
+                     -- What an order card saves, beside what the operator said.
+                     (SELECT words FROM operator_order_cards WHERE decision_id = d.id),
+                     (SELECT said FROM operator_order_cards WHERE decision_id = d.id)"
 );
 
 /// The approval a refused command follows: the latest action the operator
@@ -2985,6 +2996,17 @@ fn command_refusal_from_row(
             })
         })
         .transpose()
+}
+
+/// The two wordings on a card that records an order (ADR 0354).
+fn order_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<swarm_domain::OrderOnCard>> {
+    let Some(saved) = row.get::<_, Option<String>>(46)? else {
+        return Ok(None);
+    };
+    Ok(Some(swarm_domain::OrderOnCard {
+        saved,
+        said: row.get(47)?,
+    }))
 }
 
 fn decision_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DecisionRequest> {
@@ -3090,6 +3112,7 @@ fn decision_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DecisionReques
             .transpose()?,
         queen_handoff_reason: row.get(44)?,
         awaiting_queen: row.get::<_, Option<bool>>(45)?.unwrap_or(false),
+        order: order_from_row(row)?,
         // Worked out after the read, over every row at once: see `read_decisions`.
         discharge: None,
     })

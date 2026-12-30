@@ -80,6 +80,21 @@ test("interview choices and notes survive Activity but never a changed question"
 
 const queued = { ...resolved, id: "decision-3", title: "Queued release", delivery_state: "queued" } as DecisionRequest;
 
+test("an order card shows what was said beside the wording a press saves, unopened", () => {
+  const order = { said: "you can approve teh undo", saved: "Queen may approve the undo of a release I approved." };
+  const card = { ...pending, title: "Record an order", suggested_action: "Record this order", allowed_actions: ["Record this order"], order };
+  const props = { tasks: [], workers: [], busy: false, onResolve: vi.fn() };
+  const view = render(<DecisionInbox {...props} decisions={[card]} />);
+  expect(screen.getByText(order.said).closest("details")).toBeNull();
+  expect(screen.getByText("What you said")).toBeInTheDocument();
+  expect(screen.getByText("What will be saved as the order").parentElement).toHaveTextContent(order.saved);
+  view.rerender(<DecisionInbox {...props} decisions={[{ ...card, order: { said: order.saved, saved: order.saved } }]} />);
+  expect(screen.getByText("What you said, saved word for word")).toBeInTheDocument();
+  view.rerender(<DecisionInbox {...props} decisions={[{ ...card, order: { saved: order.saved } }]} />);
+  expect(screen.queryByText(/What you said/)).not.toBeInTheDocument();
+  expect(screen.getByText("What will be saved as the order")).toBeInTheDocument();
+});
+
 test("withdrawn requests leave attention and history never presents them as approval", () => {
   const request: DecisionRequest = { ...pending, state: "withdrawn", withdrawal_reason: "The defect was repaired." };
   render(<DecisionInbox decisions={[request]} workers={[]} tasks={[]} busy={false} onResolve={vi.fn()} />);

@@ -12702,6 +12702,9 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
             "queen_grant_refused",
             error.to_string(),
         ),
+        TaskStoreError::UndoCardRefused(_) => {
+            ApiError::new(StatusCode::CONFLICT, "undo_card_refused", error.to_string())
+        }
         // Its own code: the request was well formed, and the remedy is a
         // different task, not a corrected call (ADR 0148).
         TaskStoreError::CommandRequestTaskClosed => ApiError::new(
@@ -12840,6 +12843,7 @@ fn task_store_error(error: &TaskStoreError) -> ApiError {
                 ),
                 swarm_domain::OrderError::Empty
                 | swarm_domain::OrderError::TooLong
+                | swarm_domain::OrderError::SaidTooLong
                 | swarm_domain::OrderError::ControlCharacter
                 | swarm_domain::OrderError::EndPassed
                 | swarm_domain::OrderError::EndTooFar

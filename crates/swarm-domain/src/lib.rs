@@ -813,6 +813,10 @@ pub struct DecisionRequest {
     /// in Needs you.
     #[serde(default)]
     pub awaiting_queen: bool,
+    /// Present on a card that records an order (ADR 0354): the wording a press
+    /// saves, beside what the operator said. Only Swarm writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<OrderOnCard>,
     /// Present when Swarm filed this request itself, because the worker's
     /// Claude reported that auto mode refused `requested_command` after the
     /// operator approved something on the task (ADR 0130). The worker wrote

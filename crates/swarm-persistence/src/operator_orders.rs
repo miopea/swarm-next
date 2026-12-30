@@ -20,7 +20,7 @@ use swarm_domain::{
     ControlRoomEventKind, DecisionRequest, DecisionRequestId, DecisionRequestKind, DecisionUrgency,
     MAX_ORDERS_IN_FORCE, MAX_PENDING_ORDER_CARDS, OperatorOrder, OperatorOrderId, OrderEnd,
     OrderError, OrderKind, OrderSource, RECORD_ORDER_ACTION, TaskId, WorkerId, order_end,
-    order_end_at_press, order_words,
+    order_end_at_press, order_said, order_words,
 };
 
 use crate::decisions::NewDecisionRequest;
@@ -255,6 +255,19 @@ fn shortened(words: &str, chars: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// The operator's own words and the wording to be saved, told apart (ADR 0354).
+fn shown_wording(said: Option<&str>, saved: &str) -> String {
+    match said {
+        Some(said) if said == saved => {
+            format!("What you said, saved word for word as the order:\n\n\"{saved}\"")
+        }
+        Some(said) => format!(
+            "What you said:\n\n\"{said}\"\n\nWhat will be saved as the order:\n\n\"{saved}\""
+        ),
+        None => format!("What will be saved as the order:\n\n\"{saved}\""),
+    }
+}
+
 /// A pressed card's order, recorded in the operator's resolving transaction.
 ///
 /// ⚠️ IT FIRES ONLY ON THE OPERATOR'S OWN PRESS of the exact button Swarm
@@ -309,6 +322,22 @@ pub(crate) fn record_when_pressed(
             lifted_at: None,
         },
     )
+}
+
+/// What an order card shows: the operator's own words beside the wording it
+/// saves (ADR 0354).
+#[derive(Clone, Copy, Debug)]
+pub struct OrderWording<'a> {
+    /// What the operator typed, when the agent passed it on.
+    pub said: Option<&'a str>,
+    /// The order as it is saved.
+    pub saved: &'a str,
+}
+
+impl<'a> From<&'a str> for OrderWording<'a> {
+    fn from(saved: &'a str) -> Self {
+        Self { said: None, saved }
+    }
 }
 
 impl TaskStore {
@@ -432,16 +461,20 @@ impl TaskStore {
     /// Refuses the words or end as the board does, a fourth waiting card from
     /// the same agent, and a twenty-first order in force. Returns decision
     /// validation, capacity and persistence errors.
-    pub fn file_operator_order_card(
+    pub fn file_operator_order_card<'a>(
         &self,
         requester: WorkerId,
         task_id: Option<TaskId>,
-        words: &str,
+        wording: impl Into<OrderWording<'a>>,
         end: OrderEnd,
         kind: Option<OrderKind>,
         now: i64,
     ) -> Result<DecisionRequest, TaskStoreError> {
-        let words = order_words(words).map_err(refused)?;
+        let OrderWording { said, saved } = wording.into();
+        let words = order_words(saved).map_err(refused)?;
+        let said = said
+            .map(|said| order_said(said).map_err(refused))
+            .transpose()?;
         let id = {
             let mut connection = self.connection()?;
             let transaction = connection.transaction()?;
@@ -469,11 +502,12 @@ impl TaskStore {
                 shortened(&until, 120)
             );
             let effect = kind.map_or_else(String::new, |kind| format!("\n\n{}", kind.effect()));
+            let wording = shown_wording(said.as_deref(), &words);
             let reason = format!(
-                "The order, as the agent quoted you:\n\n\"{words}\"\n\nIt ends: {until}.{effect}\n\nPressing Record this order records exactly these words. To record different words, dismiss this card and record the order on the board instead."
+                "{wording}\n\nIt ends: {until}.{effect}\n\nPressing Record this order saves exactly that wording. To change it, answer with what to change: nothing is recorded, and the agent files a new card with the new wording."
             );
             let risk = "An order binds Queen until it ends or you lift it. Lifting it is one press on the board, and nothing else changes when it is recorded.";
-            let evidence = "Swarm wrote this card. The words are the filing agent's quote of what you said at its prompt; an order given at a prompt binds only once you press here.";
+            let evidence = "Swarm wrote this card around what the agent that filed it passed on. An order given at a prompt binds only once you press here.";
             let actions = [RECORD_ORDER_ACTION.to_owned()];
             let request = NewDecisionRequest {
                 requesting_worker_id: requester,
@@ -497,8 +531,8 @@ impl TaskStore {
             let (end_kind, end_at) = end_parts(end);
             transaction.execute(
                 "INSERT INTO operator_order_cards
-                     (decision_id, requested_by, words, end_kind, end_at, filed_at, kind)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (decision_id, requested_by, words, end_kind, end_at, filed_at, kind, said)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id.to_string(),
                     requester.to_string(),
@@ -506,7 +540,8 @@ impl TaskStore {
                     end_kind,
                     end_at,
                     now,
-                    kind.map(OrderKind::as_str)
+                    kind.map(OrderKind::as_str),
+                    said
                 ],
             )?;
             transaction.commit()?;
@@ -814,7 +849,7 @@ mod tests {
                 .file_operator_order_card(
                     builder,
                     None,
-                    &format!("Order {index}"),
+                    format!("Order {index}").as_str(),
                     OrderEnd::UntilLifted,
                     None,
                     now(),
@@ -961,5 +996,56 @@ mod tests {
 
         store.lift_operator_order(order.id, now).unwrap();
         file(&claims, &[]).expect("lifted on the board, nothing is in force");
+    }
+
+    /// ADR 0354. "Show me what i said and what you are saving as the order."
+    #[test]
+    fn an_order_card_shows_what_was_said_beside_what_is_saved() {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = worker(&store);
+        let file = |said, saved| {
+            store.file_operator_order_card(
+                worker,
+                None,
+                crate::OrderWording { said, saved },
+                OrderEnd::UntilLifted,
+                None,
+                now(),
+            )
+        };
+        let said = "if I approve a release,\nyou can approve teh undo";
+        let saved = "After I approve a release, Queen may approve its undo.";
+        let card = file(Some(said), saved).unwrap();
+        assert!(
+            card.reason.contains(&format!(
+                "What you said:\n\n\"{said}\"\n\nWhat will be saved as the order:\n\n\"{saved}\""
+            )),
+            "{}",
+            card.reason
+        );
+        store
+            .resolve_decision_request(card.id, RECORD_ORDER_ACTION, "", "inbox")
+            .unwrap();
+        let in_force = store
+            .operator_orders_in_force(now() + 366 * 24 * 3600)
+            .unwrap();
+        assert_eq!(in_force[0].words, saved, "the clear wording is what binds");
+
+        assert_eq!(
+            card.order,
+            Some(swarm_domain::OrderOnCard {
+                said: Some(said.to_owned()),
+                saved: saved.to_owned(),
+            }),
+            "the card's face shows both"
+        );
+        let same = file(Some(saved), saved).unwrap();
+        assert!(same.reason.contains("saved word for word as the order"));
+        let older = file(None, saved).unwrap();
+        assert!(!older.reason.contains("What you said"), "{}", older.reason);
+        assert_eq!(
+            refusal(file(Some(&"x".repeat(2_001)), saved)),
+            OrderError::SaidTooLong
+        );
     }
 }

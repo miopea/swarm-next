@@ -1317,7 +1317,10 @@ struct AgentMcp {
 /// 97: the Ready ranking, the operator's kinds of command card (ADR 0203) and
 /// who a message reaches, corrected where the text disagreed with the code.
 /// 98: Queen's messages reach the worker she named to release a task (ADR 0180).
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 98;
+/// 99: `swarm_request_decision` takes `undo_of`, and `swarm_file_order_card`
+/// takes `said` (ADR 0354). A session holding the older schema files an undo as
+/// an ordinary card, and an order card that shows only the wording to save.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 99;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1337,7 +1340,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 98;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "b36967188fcc02bc4cf4cc18c71387251720f8a2e09eb2b57a7d22d1c651bd88";
+    "5d7169707a4348078300040d9b0aee0e26767dec706fabdb5e651047482f5eb3";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1520,7 +1523,7 @@ pub(super) const WORKER_TASK_READS_GUIDANCE: &str = "READING PRODUCTION FOR YOUR
 /// Queen's half of "Queen grants command cards" (ADR 0158), given only while
 /// the operator has it on. Also put in each review's prompt, because a running
 /// Queen keeps the brief she connected with.
-pub(super) const QUEEN_GRANT_GUIDANCE: &str = "GRANTING COMMAND CARDS. This Hive's operator has turned on \"Queen grants command cards\". A worker's command card is yours when the worker said none of the operator's reasons applies; swarm_list_command_cards lists them in full, and a review wakes you while one waits. For each, read the exact command, its script, and the task it belongs to. You answer it: grant it with swarm_grant_command when it carries out work you have reviewed on that task and does no more than that work needs, and your note says what you checked. That covers production work too: a staging deploy; a production release or slot swap with no migration; an additive migration that only creates tables, columns or indexes; a production data write that is bounded (named records or keys, or a count its script checks) and saves each value it overwrites and each row it adds so it can be put back; an app's own scopes or container access; a delete that saves an undo; a restart or settings change on a production server or device that runs in the window its task names and can be put back; and a read-only check off production that signs in only by minting a session through an application's sanctioned agent-session grant for a test fixture that grant allow-lists, which is not a credentials step. Hand it to the operator with swarm_hand_command_to_operator, with its basis and your reason in one line, when any of the operator's kinds applies, whatever the worker said: it sets, rotates, revokes or exposes a password, key, token or secret; it changes a person's access (a licence, a role, a conditional access policy or an account); it deletes something that cannot be restored; it may cost more than $25; it writes something with no undo; it emails or messages people; it is a migration that alters, drops, rewrites or backfills; auto mode refused your grant; or you are still unsure after the worker that filed it has answered your question on the card's task. A rule only you carry, in your prompt, a scheduled sweep or your memory, keeps no card from you: a card is the operator's when one of these kinds applies or a resolved operator decision you cite says so, and otherwise it is yours to grant. A guard you cannot find in the script, such as the record that undoes a write, makes the card the operator's. The worker's claim is not your review. A card you leave waiting holds that worker's task. One card is always the operator's: a merge of a pull request that the account making it did not open, in that account's own public repository. Your grant does not let it run, so hand it on.";
+pub(super) const QUEEN_GRANT_GUIDANCE: &str = "GRANTING COMMAND CARDS. This Hive's operator has turned on \"Queen grants command cards\". A worker's command card is yours when the worker said none of the operator's reasons applies; swarm_list_command_cards lists them in full, and a review wakes you while one waits. For each, read the exact command, its script, and the task it belongs to. You answer it: grant it with swarm_grant_command when it carries out work you have reviewed on that task and does no more than that work needs, and your note says what you checked. That covers production work too: a staging deploy; a production release or slot swap with no migration; an additive migration that only creates tables, columns or indexes; a production data write that is bounded (named records or keys, or a count its script checks) and saves each value it overwrites and each row it adds so it can be put back; an app's own scopes or container access; a delete that saves an undo; a restart or settings change on a production server or device that runs in the window its task names and can be put back; and a read-only check off production that signs in only by minting a session through an application's sanctioned agent-session grant for a test fixture that grant allow-lists, which is not a credentials step. Hand it to the operator with swarm_hand_command_to_operator, with its basis and your reason in one line, when any of the operator's kinds applies, whatever the worker said: it sets, rotates, revokes or exposes a password, key, token or secret; it changes a person's access (a licence, a role, a conditional access policy or an account); it deletes something that cannot be restored; it may cost more than $25; it writes something with no undo; it emails or messages people; it is a migration that alters, drops, rewrites or backfills; auto mode refused your grant; or you are still unsure after the worker that filed it has answered your question on the card's task. A rule only you carry, in your prompt, a scheduled sweep or your memory, keeps no card from you: a card is the operator's when one of these kinds applies or a resolved operator decision you cite says so, and otherwise it is yours to grant. A guard you cannot find in the script, such as the record that undoes a write, makes the card the operator's. The worker's claim is not your review. A card you leave waiting holds that worker's task. One card is always the operator's: a merge of a pull request that the account making it did not open, in that account's own public repository. Your grant does not let it run, so hand it on. THE UNDO OF A RELEASE: a card with undo_of is the way back from the release whose card it names. Approving a release covers going back to what was live just before it, so this card is yours even when the release is the operator's, and an order or ruling that keeps production with them does not make it theirs. Read that it only goes back to what was live just before; a new fix or a database restore is no undo, so hand that on with the basis that says so. Grant it as soon as you have read it, before the release is approved if need be: Swarm lets it run only after that release has run, and not once a newer release of that repository has. When an undo card has no undo_of, ask its worker to withdraw it and file it again naming the release, before you think of handing it on.";
 
 /// A worker's half of "Queen grants command cards" (ADR 0158), given only
 /// while the operator has it on. The reasons themselves, and what is none of
@@ -2580,11 +2583,18 @@ impl AgentMcp {
                         .transpose()?;
                     let operator_reasons =
                         operator_reasons(input.operator_only, input.command.is_some())?;
+                    let undo_of = input
+                        .undo_of
+                        .as_deref()
+                        .map(DecisionRequestId::from_str)
+                        .transpose()
+                        .map_err(|_| ApplicationError::MalformedIdentifier("undo_of"))?;
                     self.tasks
                         .create_decision(
                             self.principal,
                             &DecisionRequestInput {
                                 operator_reasons,
+                                undo_of,
                                 task_id,
                                 kind: input.kind,
                                 urgency: input.urgency,
@@ -5458,6 +5468,14 @@ impl AgentMcp {
                 if let Some(script) = self.tasks.command_card_script(card.id)? {
                     listed["requested_script"] = crate::decisions::script_json(&script);
                 }
+                if let Some(release) = self
+                    .tasks
+                    .store()
+                    .undoes_release(card.id)
+                    .map_err(ApplicationError::Store)?
+                {
+                    listed["undo_of"] = json!(release);
+                }
                 Ok(listed)
             })
             .collect::<Result<Vec<_>, ApplicationError>>()?;
@@ -6856,7 +6874,10 @@ a task, hold them on its card with swarm_hold_release_for_card.",
         let card = self.tasks.store().file_operator_order_card(
             self.principal.worker_id,
             task_id,
-            &input.order,
+            swarm_persistence::OrderWording {
+                said: input.said.as_deref(),
+                saved: &input.order,
+            },
             end,
             input.kind,
             crate::unix_timestamp(),
@@ -6866,8 +6887,9 @@ a task, hold them on its card with swarm_hold_release_for_card.",
             "task_id": task_id,
             "filed": "A card in the operator's Needs you, worded by Swarm, with one button: Record \
                       this order. Nothing is recorded yet and the order binds nothing until the \
-                      operator presses it. If they dismiss it instead, it was not their order as \
-                      quoted: do not file it again in other words.",
+                      operator presses it. It shows what they said and the wording it \
+                      saves. If they answer with a change instead, file a new card with the new \
+                      wording. If they dismiss it, it was not their order: do not file it again.",
         }))
     }
 
@@ -8160,6 +8182,10 @@ fn order_end_argument(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileOrderCardInput {
+    /// The operator's own words, shown beside the order (ADR 0354). Defaulted,
+    /// so a session holding the older schema can still file.
+    #[serde(default)]
+    said: Option<String>,
     order: String,
     ends: Option<String>,
     ends_at: Option<String>,
@@ -8314,6 +8340,9 @@ struct RequestDecisionInput {
     /// with the list rather than as a deserialization failure.
     #[serde(default)]
     operator_only: Option<Vec<String>>,
+    /// The release card whose way back `command` is (ADR 0354).
+    #[serde(default)]
+    undo_of: Option<String>,
     kind: DecisionRequestKind,
     #[serde(default)]
     urgency: DecisionUrgency,
@@ -8513,7 +8542,8 @@ fn request_decision_tool() -> Tool {
                 "deadline": { "type": ["integer", "null"] },
                 "command": { "type": ["string", "null"], "maxLength": 4000, "description": "The one shell command you need the operator to allow, verbatim and complete. Send it whenever a permission check or the auto-mode classifier denied a command you need. Swarm offers the operator its own grant button for it; pressing that button lets you run exactly this text once, straight away in this session, while the task is on the board. With a command, give task_id and leave allowed_actions, operator_actions and questions empty and suggested_action an empty string: a button you write could never grant it, so one is refused. Send the command you will actually run, not a pattern or a shortened version: the operator reads this exact text, and any other text is not covered. Omit this for an ordinary approval that authorises no execution." },
                 "script": { "type": ["string", "null"], "maxLength": 4096, "description": "When command runs a local script or program file (./deploy.sh, /srv/app/release), its absolute path. Swarm hashes the file now and shows the hash to the operator; the grant then lets the command run only while the file is unchanged. Omit it when the command runs no local file, such as gh pr merge 689." },
-                "operator_only": { "type": ["array", "null"], "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "enum": ["credentials", "permissions", "spend_over_25_usd", "irreversible_delete"] }, "description": "With command only: which of the operator's reasons apply to it. credentials: it creates, sets, rotates, revokes or exposes a password, key, token or secret; authenticating through 1Password without printing one is not credentials, and nor is minting an allow-listed test fixture's session through a sanctioned agent-session grant for a read-only check off production. permissions: it changes a person's access, such as a licence, a role, a conditional access policy or an account; an app's own scope or container access is not permissions. spend_over_25_usd: it may cost more than $25. irreversible_delete: it deletes or overwrites something that cannot be put back; a delete or write whose script saves what it removes or overwrites, so it can be put back, is not irreversible_delete. Name every one that applies, and send [] only when none does: then, while the operator lets Queen grant command cards, Queen reviews the work and answers the card. While the operator lets Queen grant command cards, a command without it is refused; otherwise, left out, the card is the operator's. Saying [] for a command one of these covers sends the operator's decision to Queen." }
+                "operator_only": { "type": ["array", "null"], "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "enum": ["credentials", "permissions", "spend_over_25_usd", "irreversible_delete"] }, "description": "With command only: which of the operator's reasons apply to it. credentials: it creates, sets, rotates, revokes or exposes a password, key, token or secret; authenticating through 1Password without printing one is not credentials, and nor is minting an allow-listed test fixture's session through a sanctioned agent-session grant for a read-only check off production. permissions: it changes a person's access, such as a licence, a role, a conditional access policy or an account; an app's own scope or container access is not permissions. spend_over_25_usd: it may cost more than $25. irreversible_delete: it deletes or overwrites something that cannot be put back; a delete or write whose script saves what it removes or overwrites, so it can be put back, is not irreversible_delete. Name every one that applies, and send [] only when none does: then, while the operator lets Queen grant command cards, Queen reviews the work and answers the card. While the operator lets Queen grant command cards, a command without it is refused; otherwise, left out, the card is the operator's. Saying [] for a command one of these covers sends the operator's decision to Queen." },
+                "undo_of": { "type": ["string", "null"], "format": "uuid", "description": "With command and operator_only only: this command is the undo of a release, and this is the full id of the command card that asks to run that release, which you filed on this same task. File the release's card first. Approving a release covers its undo, so Queen answers this card and the operator is not asked again. She may grant it before the release is approved: it runs only after that release has run, and not once a newer release of the repository has. An undo only goes back to what was live just before; a new fix or a database restore is not one, so ask for it as an ordinary card." }
             },
             "required": ["kind", "title", "summary", "reason", "suggested_action"],
             "additionalProperties": false
@@ -9842,13 +9872,17 @@ fn post_notice_tool() -> Tool {
 fn file_order_card_tool() -> Tool {
     tool(
         "swarm_file_order_card",
-        "When the operator gives an order at your prompt (a standing rule for the Hive, such as \"only main workers tonight\" or \"no releases until I say\"), file the card that records it. Swarm writes the card and its one button, Record this order; the operator's press records it, and from then on it binds Queen and is listed on the board until it ends or the operator lifts it. Until that press it binds nothing, so do not act as though it were recorded. Quote the operator's order as they gave it, one line. Not for an instruction about your own task, which you simply follow, and not for a question to the operator: that is swarm_request_decision. You may have three order cards waiting at once. When the order is that no spare worker run, give kind no_spare_workers: Swarm itself then refuses every wake of a spare worker while it is in force.",
+        "When the operator gives an order at your prompt (a standing rule for the Hive, such as \"only main workers tonight\" or \"no releases until I say\"), file the card that records it. Swarm writes the card and its one button, Record this order; the operator's press records it, and from then on it binds Queen and is listed on the board until it ends or the operator lifts it. Until that press it binds nothing, so do not act as though it were recorded. Give the operator's own words in said, and in order the clear one-line wording to save. The card shows both, so they see what they said beside what will bind. Clear up the wording and add nothing they did not say; when you do add a limit, tell them so. If they answer the card with a change instead of pressing it, nothing is recorded: file a new card with the new wording. Not for an instruction about your own task, which you simply follow, and not for a question to the operator: that is swarm_request_decision. You may have three order cards waiting at once. When the order is that no spare worker run, give kind no_spare_workers: Swarm itself then refuses every wake of a spare worker while it is in force.",
         &json!({
             "type": "object",
             "properties": {
+                "said": {
+                    "type": "string",
+                    "description": "What the operator typed, word for word, at most 2,000 characters. Always give it. The card shows it above the order."
+                },
                 "order": {
                     "type": "string",
-                    "description": "The order in the operator's words, one line of plain text, at most 500 characters."
+                    "description": "The order as it will be saved and read by Queen: clear, one line of plain text, at most 500 characters. The operator's own words when they are already clear."
                 },
                 "ends": {
                     "type": "string",
@@ -10213,7 +10247,7 @@ fn withdraw_decision_tool() -> Tool {
 fn list_command_cards_tool() -> Tool {
     tool(
         "swarm_list_command_cards",
-        "The command cards that are yours to grant or hand to the operator, oldest first, each in full: the exact command, the script it runs with its hash and the text Swarm kept when the card was filed (or why none was kept, such as a line that looks like a secret), the task, the asking worker, and its reason, risk and evidence. A card is here only while the operator's \"Queen grants command cards\" setting is on and its worker said none of the operator's reasons applies (credentials, permissions, spend over $25, an irreversible delete). Every other card is the operator's, and you cannot grant it.",
+        "The command cards that are yours to grant or hand to the operator, oldest first, each in full: the exact command, the script it runs with its hash and the text Swarm kept when the card was filed (or why none was kept, such as a line that looks like a secret), the task, the asking worker, and its reason, risk and evidence. A card is here only while the operator's \"Queen grants command cards\" setting is on and its worker said none of the operator's reasons applies (credentials, permissions, spend over $25, an irreversible delete). A card with undo_of is the undo of the release whose card it names. Every other card is the operator's, and you cannot grant it.",
         &json!({"type":"object","properties":{},"additionalProperties":false}),
         true,
     )
@@ -10238,7 +10272,7 @@ fn hand_command_to_operator_tool() -> Tool {
         &json!({"type":"object","properties":{
             "decision_id":{"type":"string","format":"uuid","description":"The card's full id. A prefix is refused."},
             "basis":{"type":"string","enum":swarm_domain::QueenHandOffBasis::NAMES,"description":"Why it is the operator's: one of their four reasons (credentials, permissions, spend_over_25_usd, irreversible_delete); no_undo, a write with no undo; messages_people; altering_migration, one that alters, drops, rewrites or backfills; beyond_the_work, more than the reviewed work needs; operators_merge; auto_mode_refused, auto mode refused your grant; unsure, which is refused until the worker that filed it has answered you on the card's task; or operator_ruling with source_decision_id. The operator reads it on the card."},
-            "source_decision_id":{"type":"string","format":"uuid","description":"With basis operator_ruling only: the full id of the resolved operator decision that keeps this kind of card with them."},
+            "source_decision_id":{"type":"string","format":"uuid","description":"With basis operator_ruling only: the full id of the resolved operator decision that keeps this kind of card with them. Refused on a card with undo_of: approving the release covered its undo."},
             "reason":{"type":"string","minLength":1,"maxLength":2000,"description":"Why the operator should decide this one. They read it on the card, after the basis."}},
             "required":["decision_id","basis","reason"],"additionalProperties":false}),
         false,
@@ -14275,6 +14309,100 @@ prefix"
         assert_eq!(granted["result"]["isError"], false, "{granted}");
     }
 
+    /// ADR 0354, through the tools: a worker names the release its undo goes
+    /// back from, Queen sees that on the card, and no ruling hands it on.
+    #[tokio::test]
+    async fn an_undo_card_names_its_release_and_stays_with_queen() {
+        let (bridge, store, queen_id, worker_id, _directory) = setup();
+        let session = swarm_domain::WorkerSessionId::new();
+        store.bind_worker_session(worker_id, session).unwrap();
+        store.set_queen_grants(true, 10).unwrap();
+        let task = store
+            .create_task("Release the reviewed work", "/workspace/petal")
+            .unwrap();
+        store.transition_task(task.id, TaskState::Ready).unwrap();
+        store.assign_task(task.id, session).unwrap();
+        store.transition_task(task.id, TaskState::Active).unwrap();
+        let queen = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let worker = bearer_from_path(&bridge.ensure_worker_config(worker_id).unwrap());
+        let ask = |command: Option<&str>, undo_of: Value| {
+            let mut card = json!({
+                "task_id": task.id.to_string(),
+                "keep_working": true,
+                "kind": "approval",
+                "title": "Release, or its undo",
+                "summary": "One release and its way back.",
+                "reason": "Reviewed.",
+                "suggested_action": "",
+                "undo_of": undo_of,
+            });
+            if let Some(command) = command {
+                card["command"] = json!(command);
+                card["operator_only"] = json!([]);
+            } else {
+                card["allowed_actions"] = json!(["Yes"]);
+            }
+            call_review_test_tool(bridge.clone(), &worker, "swarm_request_decision", card)
+        };
+        let release = ask(Some("scripts/release.sh"), Value::Null).await;
+        let release = release["result"]["structuredContent"]["id"].clone();
+        assert!(release.is_string(), "{release}");
+
+        let bare = ask(None, release.clone()).await;
+        assert!(
+            bare.to_string().contains("undo_of belongs with command"),
+            "{bare}"
+        );
+        let stranger = ask(
+            Some("scripts/undo.sh"),
+            json!(DecisionRequestId::new().to_string()),
+        )
+        .await;
+        assert!(
+            stranger.to_string().contains("no command card"),
+            "{stranger}"
+        );
+
+        let undo = ask(Some("scripts/undo.sh"), release.clone()).await;
+        let undo = undo["result"]["structuredContent"]["id"].clone();
+        let listed = call_review_test_tool(
+            bridge.clone(),
+            &queen,
+            "swarm_list_command_cards",
+            json!({}),
+        )
+        .await;
+        let cards = listed["result"]["structuredContent"]["cards"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let undo_of = |id: &Value| {
+            cards
+                .iter()
+                .find(|card| card["id"] == *id)
+                .map(|card| card["undo_of"].clone())
+        };
+        assert_eq!(undo_of(&undo), Some(release.clone()), "{listed}");
+        assert_eq!(undo_of(&release), Some(Value::Null), "{listed}");
+
+        let handed = call_review_test_tool(
+            bridge.clone(),
+            &queen,
+            "swarm_hand_command_to_operator",
+            json!({
+                "decision_id": undo,
+                "basis": "operator_ruling",
+                "source_decision_id": release,
+                "reason": "Production is yours.",
+            }),
+        )
+        .await;
+        assert!(
+            handed.to_string().contains("the undo of a release"),
+            "{handed}"
+        );
+    }
+
     /// ADR 0158 over the real tools. A worker that says none of the
     /// operator's reasons applies sends its card to Queen once the operator
     /// lets her grant; her grant lets the command run once, is recorded as
@@ -17445,7 +17573,7 @@ prefix"
 
         let filed = call(
             worker.clone(),
-            json!({ "order": "Only main workers until I say", "ends": "until_lifted" }),
+            json!({ "said": "only main wokers until i say", "order": "Only main workers until I say", "ends": "until_lifted" }),
         )
         .await;
         assert_ne!(filed["result"]["isError"], true, "{filed}");

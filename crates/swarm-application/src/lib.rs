@@ -5442,9 +5442,19 @@ impl TaskService {
         // ADR 0158. Saying which of the operator's reasons apply is what a
         // command card carries; any other request that says it is refused
         // rather than silently ignored.
-        let decision = match &input.operator_reasons {
-            Some(reasons) => self.store.create_command_request(&request, reasons)?,
-            None => self.store.create_decision_request(&request)?,
+        let decision = match (&input.operator_reasons, input.undo_of) {
+            (Some(reasons), Some(release)) => {
+                self.store.create_undo_request(&request, reasons, release)?
+            }
+            (Some(reasons), None) => self.store.create_command_request(&request, reasons)?,
+            (None, None) => self.store.create_decision_request(&request)?,
+            (None, Some(_)) => {
+                return Err(ApplicationError::Refused(
+                    "undo_of belongs with command and operator_only: it names the release card \
+                     whose undo this command is. Leave it out of any other request."
+                        .into(),
+                ));
+            }
         };
         // ADR 0119 Decision 5. A worker that asks about its own Active task is
         // waiting on the answer, and Active work that is waiting holds its
@@ -5961,6 +5971,9 @@ pub struct DecisionRequestInput {
     /// while the operator lets her grant; `None` says nothing, and the card
     /// stays the operator's. Only a command card may carry it.
     pub operator_reasons: Option<Vec<swarm_domain::OperatorReason>>,
+    /// The release card whose way back this command is (ADR 0354). Only a
+    /// command card that says which of the operator's reasons apply carries it.
+    pub undo_of: Option<DecisionRequestId>,
     /// A worker asking about its own Active task blocks that task on the
     /// answer unless this is set (ADR 0119). Ignored for Queen and for work
     /// that is not Active.
@@ -9896,6 +9909,7 @@ mod tests {
             requested_command: None,
             requested_script: None,
             operator_reasons: None,
+            undo_of: None,
             keep_working: false,
         }
     }
@@ -10596,6 +10610,7 @@ mod tests {
                     requested_command: None,
                     requested_script: None,
                     operator_reasons: None,
+                    undo_of: None,
                     keep_working: false,
                 },
             ),
