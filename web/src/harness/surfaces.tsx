@@ -43,7 +43,7 @@ import MemberSyncSettingsFixture from "./MemberSyncSettingsFixture";
 import ApiaryWatchFixture from "./ApiaryWatchFixture";
 import HandoffRecoveryFixture from "./HandoffRecoveryFixture";
 
-import type { BlockedEscalation, Connection, DecisionRequest, HeldBriefing, HiveIdentity, OperatorWait, Task, UnansweredEmailTask, WaitMover } from "../api";
+import type { BlockedEscalation, Connection, DecisionRequest, HeldBriefing, HiveIdentity, OperatorWait, Task, UnansweredEmailTask, WaitMover, Worker } from "../api";
 import { App } from "../App";
 import { SURFACE_STORAGE_KEY } from "../navigation/startSurface";
 import QueuesView from "../queues/QueuesView";
@@ -106,6 +106,18 @@ const waitingEmail: UnansweredEmailTask = {
   thread_count: 3,
   delivery_failure: null,
 };
+
+/** The rows that lost their names on a real Hive (2026-12-30), and the longest state beside a long name. */
+const workerNameRows: Worker[] = ([
+  ["Queen", { attention_state: "with_operator", last_output_at: now - 60 }],
+  ["Architecture", { attention_state: "resting", last_output_at: now - 1_260 }],
+  ["Platform", { attention_state: "awaiting_operator", held_for_answer_since: now - 240, provider_activity: "active" }],
+  ["RCG Development Installer", { attention_state: "awaiting_operator", held_for_answer_since: now - 240, provider_activity: "active" }],
+  ["Orchestrator", { attention_state: "buzzing", reply_model: "claude-fable-5-2" }],
+  ["Scout", { attention_state: "sleeping", running: false }],
+] satisfies [string, Partial<Worker>][]).map(([name, patch], index) => ({
+  ...demoWorkers[0], running: true, turn_failure: undefined, permission_prompt: undefined, ...patch, id: `worker-name-${index}`, name,
+}));
 
 const briefings: HeldBriefing[] = [
   ["Watch face generator: procedural texture engines", "BFG Watchfaces", 2_460],
@@ -561,6 +573,26 @@ export const SURFACES: Surface[] = [
           taskStateLabel={(task) => task.state}
           onOpenQueue={() => {}}
         />
+      </div>
+    ),
+  },
+  {
+    id: "worker-names",
+    title: "Worker names beside every length of state",
+    why: "Each rail width, less the 15px a desktop scroll bar takes: a name is never cut or broken inside a word, and the list never scrolls sideways.",
+    render: () => (
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
+        {[220, 286, 400].map((width) => (
+          <aside key={width} className="control-rail" style={{ width, height: "auto" }}>
+            <div className="rail-context">
+              <div className="worker-list" style={{ marginRight: 15 }}>
+                {workerNameRows.map((worker) => (
+                  <WorkerRosterItem key={worker.id} worker={worker} selected={worker.name === "Queen"} detail="Scope and build video as a shared service" workSummary="1 active · 3 review · 14 waiting" busy={false} onOpen={() => {}} onStart={() => {}} onStop={() => {}} />
+                ))}
+              </div>
+            </div>
+          </aside>
+        ))}
       </div>
     ),
   },
