@@ -675,6 +675,8 @@ pub struct AppState {
     /// Where this Hive's database lives, so a reload that carries a migration
     /// can put its backup beside the operator's own.
     database_directory: Option<Arc<PathBuf>>,
+    /// The folder the operator chose for backups, when they chose one (ADR 0351).
+    backup_folder: Option<Arc<PathBuf>>,
     legacy_database_path: Option<Arc<PathBuf>>,
     workspace_roots: Arc<Vec<PathBuf>>,
     maintenance_request_path: Option<Arc<PathBuf>>,
@@ -841,6 +843,7 @@ impl AppState {
             email_attachment_store: None,
             decision_image_store: None,
             database_directory: None,
+            backup_folder: None,
             legacy_database_path: None,
             workspace_roots: Arc::new(Vec::new()),
             maintenance_request_path: None,
@@ -1137,6 +1140,14 @@ impl AppState {
     #[must_use]
     pub fn with_database_directory(mut self, path: PathBuf) -> Self {
         self.database_directory = Some(Arc::new(path));
+        self
+    }
+
+    /// Configures the folder the operator chose for backups. Without one they
+    /// are kept beside the database.
+    #[must_use]
+    pub fn with_backup_folder(mut self, folder: Option<PathBuf>) -> Self {
+        self.backup_folder = folder.map(Arc::new);
         self
     }
 

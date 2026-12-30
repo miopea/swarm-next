@@ -405,6 +405,25 @@ interface at all, which is correct — there is nothing local for it to build.
 `disable-development` returns you to installed releases. This is a developer
 convenience and not how Swarm is meant to be run.
 
+## Keeping backups on another disk
+
+Backups are kept in `~/.local/state/swarm/backups`: seven daily snapshots and
+the newest few taken before an update, a restore or a rollback. Each is as large
+as the database. To keep them somewhere else:
+
+```
+sh ~/.local/lib/swarm/current/swarm-package backup-folder /data/swarm-backups
+```
+
+This creates the folder for your account only, saves it as `SWARM_BACKUP_ROOT`
+in `~/.config/swarm/swarm.env`, and restarts the app. Workers keep running, and
+the live database stays where it is. Move the earlier backups yourself if you
+want them kept together.
+
+If that disk is not mounted or is full, the daily snapshot fails and Swarm shows
+it, and an update stops before it changes anything. The folder is never created
+again by itself, so a missing disk cannot go unnoticed.
+
 ## If an update goes wrong
 
 ```

@@ -242,6 +242,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .parent()
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
         )
+        .with_backup_folder(backup_folder_from_env())
         .with_email_attachment_store(email_attachment_root_from_database(&database_path))
         .with_decision_image_store(decision_image_root_from_database(&database_path))
         .with_legacy_database_path(legacy_database_path_from_env())
@@ -926,6 +927,13 @@ fn terminal_history_dir_from_env(database_path: &Path) -> PathBuf {
         },
         PathBuf::from,
     )
+}
+
+/// The folder the operator chose for backups, when they chose one (ADR 0351).
+fn backup_folder_from_env() -> Option<PathBuf> {
+    env::var_os("SWARM_BACKUP_ROOT")
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
 }
 
 fn database_path_from_env() -> PathBuf {
