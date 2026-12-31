@@ -74,6 +74,21 @@ test("the open editor reads top to bottom, with one set of bees", () => {
   view.unmount();
 });
 
+test("a worker asked for from the menu opens its own form, once", () => {
+  const onEditWorkerOpened = vi.fn();
+  const props = { workspaces: [], busy: false, providers: { claude_code: true, codex: true }, workers: [budget, studio],
+    onCreate: vi.fn(), onUpdate: vi.fn(), onChooseMark: vi.fn(), onRemove: vi.fn(), onDraftDescription: vi.fn(), onReorder: vi.fn(), onEditWorkerOpened };
+  const view = render(<WorkerSettings {...props} editWorkerId="studio" />);
+  expect(screen.getByRole("form", { name: "Edit Poppy" })).toBeInTheDocument();
+  expect(screen.queryByRole("form", { name: "Edit Daisy" })).not.toBeInTheDocument();
+  expect(onEditWorkerOpened).toHaveBeenCalledTimes(1);
+
+  // Once it is open the request is spent, so closing it leaves it closed.
+  view.rerender(<WorkerSettings {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("form", { name: "Edit Poppy" })).not.toBeInTheDocument();
+});
+
 test.each(["cancel", "discard", "retry"])("returns focus to the edited worker after %s", async (action) => {
   const onUpdate = vi.fn().mockRejectedValueOnce(new Error("Save failed; retry is available")).mockResolvedValue(undefined);
   render(<WorkerSettings workers={[budget, studio]} workspaces={[]} busy={false}

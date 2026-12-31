@@ -57,6 +57,9 @@ type Props = {
   section: SettingsSection;
   /** What the operator typed into the settings filter, if anything. */
   query?: string;
+  /** A worker whose form should open, once. */
+  editWorkerId?: string;
+  onEditWorkerOpened?: () => void;
   busy: boolean;
   workerEngineProgress?: string;
   colorTheme: ColorTheme;
@@ -116,7 +119,7 @@ type Props = {
 };
 
 export default function SettingsWorkspace({ section, query = "", busy, workerEngineProgress, colorTheme, feedbackRevision, health, hiveIdentity, liveFeedState, operatorToken, publicAddress, onPublicAddressChange, presence, startSurface, onStartSurfaceChange, onLock, providers, providerCapabilitiesUnavailable = false, lockDetectionState, notificationSettings, queenPolicy, pendingQueenDecisionCount = 0, notificationState, recentEvents, sessions, workers, workspaces, onThemeChange, onPresenceChange, onEnableLockDetection, onNotificationPolicyChange, onQueenPolicyChange, onOpenQueenDecisions, onOpenTasks, onEnableNotifications, onDisableNotifications, onTestNotification, onCreateWorker, onUpdateWorker,
-  onChooseWorkerMark, onRemoveWorker, onReorderWorkers, onRestartProviders, onRestartForSettings, onUpdateWorkerEngine, onForceWorkerReload, onReloadDevelopment, onPrepareDevelopment, onHiveIdentityChange, onOpenApiary, onOpenSection, sharedMachineResources, dogfoodCollection }: Props) {
+  onChooseWorkerMark, onRemoveWorker, onReorderWorkers, onRestartProviders, onRestartForSettings, onUpdateWorkerEngine, onForceWorkerReload, onReloadDevelopment, onPrepareDevelopment, onHiveIdentityChange, onOpenApiary, onOpenSection, editWorkerId, onEditWorkerOpened, sharedMachineResources, dogfoodCollection }: Props) {
   const mobile = deviceClass() === "mobile";
   const [terminalHostStatus, setTerminalHostStatus] = useState<TerminalHostStatus>();
   const [terminalHostLoaded, setTerminalHostLoaded] = useState(false);
@@ -304,7 +307,7 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
           something could be hidden without unmounting silently becomes the
           grid item, and a span declared inside it is addressed to nobody. */}
       <div className="settings-crew-slot" hidden={!shows("settings-crew")}>
-    <WorkerSettings operatorToken={operatorToken} workers={workers} workspaces={workspaces} busy={busy} providers={providers} providerCapabilitiesUnavailable={providerCapabilitiesUnavailable} onCreate={onCreateWorker} onUpdate={onUpdateWorker} onChooseMark={onChooseWorkerMark} onRemove={onRemoveWorker} onDraftDescription={async (workerId) => (await draftWorkerDescription(operatorToken, workerId)).description} onImproveDescription={async (workerId) => (await improveWorkerDescription(operatorToken, workerId)).description} onReorder={onReorderWorkers} />
+    <WorkerSettings editWorkerId={rosterShown ? editWorkerId : undefined} onEditWorkerOpened={onEditWorkerOpened} operatorToken={operatorToken} workers={workers} workspaces={workspaces} busy={busy} providers={providers} providerCapabilitiesUnavailable={providerCapabilitiesUnavailable} onCreate={onCreateWorker} onUpdate={onUpdateWorker} onChooseMark={onChooseWorkerMark} onRemove={onRemoveWorker} onDraftDescription={async (workerId) => (await draftWorkerDescription(operatorToken, workerId)).description} onImproveDescription={async (workerId) => (await improveWorkerDescription(operatorToken, workerId)).description} onReorder={onReorderWorkers} />
       </div>
       {shows("settings-terminal-history") && operatorToken && <TerminalHistorySettings operatorToken={operatorToken} />}
       {shows("settings-presence") && (

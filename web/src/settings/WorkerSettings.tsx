@@ -25,9 +25,12 @@ type Props = {
   onDraftDescription: (workerId: string) => Promise<string>;
   onImproveDescription?: (workerId: string) => Promise<string>;
   onReorder: (workerIds: string[]) => Promise<void>;
+  /** Opens this worker's form, once, then says so. */
+  editWorkerId?: string;
+  onEditWorkerOpened?: () => void;
 };
 
-export default function WorkerSettings({ workers, workspaces: initialWorkspaces, operatorToken, busy, providers, providerCapabilitiesUnavailable = false, onCreate, onUpdate, onChooseMark, onRemove, onDraftDescription, onImproveDescription, onReorder }: Props) {
+export default function WorkerSettings({ workers, workspaces: initialWorkspaces, operatorToken, busy, providers, providerCapabilitiesUnavailable = false, onCreate, onUpdate, onChooseMark, onRemove, onDraftDescription, onImproveDescription, onReorder, editWorkerId, onEditWorkerOpened }: Props) {
   const [workspaces, setWorkspaces] = useState(initialWorkspaces);
   useEffect(() => setWorkspaces(initialWorkspaces), [initialWorkspaces]);
   // THESE TWO FILTERS MUST AGREE WITH THE SERVER, which excludes a worker from
@@ -133,6 +136,8 @@ export default function WorkerSettings({ workers, workspaces: initialWorkspaces,
         {matchingManaged.map((managedWorker) => (
           <WorkerPreferenceRow
             key={managedWorker.id}
+            open={managedWorker.id === editWorkerId}
+            onOpened={onEditWorkerOpened}
             worker={managedWorker}
             workspaces={workspaces}
             busy={busy}
@@ -162,6 +167,8 @@ export default function WorkerSettings({ workers, workspaces: initialWorkspaces,
           return (
           <WorkerPreferenceRow
             key={worker.id}
+            open={worker.id === editWorkerId}
+            onOpened={onEditWorkerOpened}
             worker={worker}
             workspaces={workspaces}
             busy={busy}
@@ -270,6 +277,9 @@ export default function WorkerSettings({ workers, workspaces: initialWorkspaces,
 }
 
 type WorkerPreferenceRowProps = {
+  /** Asked for from the header's menu: open the form and bring it into view. */
+  open: boolean;
+  onOpened?: () => void;
   worker: Worker;
   workspaces: WorkspaceChoice[];
   busy: boolean;
@@ -338,8 +348,16 @@ export function WorkerCapabilities({ worker }: { worker: Worker }) {
   );
 }
 
-function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, orderingDisabled, dragging, dropTarget, onMove, onUpdate, onChooseMark, onRemove, onDraftDescription, onImproveDescription, providers, providerCapabilitiesUnavailable, onDragStart, onDragEnd, onDragTarget, onDragLeave, onDrop }: WorkerPreferenceRowProps) {
+function WorkerPreferenceRow({ open, onOpened, worker, workspaces, busy, first, last, managed, orderingDisabled, dragging, dropTarget, onMove, onUpdate, onChooseMark, onRemove, onDraftDescription, onImproveDescription, providers, providerCapabilitiesUnavailable, onDragStart, onDragEnd, onDragTarget, onDragLeave, onDrop }: WorkerPreferenceRowProps) {
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    setEditing(true);
+    const row = document.getElementById(workerRowId(worker.id));
+    row?.scrollIntoView?.({ block: "start" });
+    row?.focus({ preventScroll: true });
+    onOpened?.();
+  }, [open, onOpened, worker.id]);
   const editButton = useRef<HTMLButtonElement>(null);
   const returnToEdit = useRef(false);
   useEffect(() => {

@@ -1,6 +1,29 @@
 /** A line that is only a label or a heading: "Steps:", "REPORT." */
 const HEADING = /^(?:[\w ]{1,24}:|[A-Z ]{2,24}\.?)$/;
 
+const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{40}";
+const REFERENCE = `(?:${ID}|https?://[^\\s),]+)`;
+/** "(decision 01a2…)", "(https://…, head 3b0d…)", "(decision 01a2c9e8, resolved)". */
+const ASIDE = new RegExp(`\\s*\\([^()]*(?:${REFERENCE}|\\b(?:decision|message|card|task) [0-9a-f]{8}\\b)[^()]*\\)`, "gi");
+const HEAD = new RegExp(`,?\\s*\\bhead (?:${ID})`, "gi");
+const BARE_ID = new RegExp(`\\s*\\b(?:${ID})\\b`, "gi");
+
+/**
+ * The same sentence without the numbers and links a worker cites for Swarm.
+ * The header has two lines, and one decision number took most of one. The
+ * whole note is still on its task, and in the line's own hover.
+ */
+function withoutReferences(line: string): string {
+  const plain = line
+    .replace(ASIDE, "")
+    .replace(HEAD, "")
+    .replace(BARE_ID, "")
+    .replace(/https?:\/\/([^\s/),]+)[^\s),]*/g, "$1")
+    .trim();
+  // A note that was only a reference still says that much.
+  return plain || line;
+}
+
 /**
  * What a worker's note says, in one line for the header.
  *
@@ -17,9 +40,9 @@ export function latestLine(note: string): string {
   if (who && lines[0].toLowerCase().startsWith("waiting on:")) {
     const needs = said("needs");
     const name = who.toLowerCase() === "operator" ? "you" : who;
-    return needs ? `Waiting on ${name}: ${needs}` : `Waiting on ${name}`;
+    return withoutReferences(needs ? `Waiting on ${name}: ${needs}` : `Waiting on ${name}`);
   }
-  return lines.find((line) => !HEADING.test(line)) ?? lines[0] ?? "";
+  return withoutReferences(lines.find((line) => !HEADING.test(line)) ?? lines[0] ?? "");
 }
 
 /** "just now", "6 min", "3 h", "2 d". */

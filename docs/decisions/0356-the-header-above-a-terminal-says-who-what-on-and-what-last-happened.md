@@ -28,7 +28,8 @@ last done, which was readable only on its task.
      being worked on.
    - **Latest:** the last update the worker wrote and its age, then how many
      tasks finished today, wait, and are not live yet. A count of none is left
-     out.
+     out. The ids, commit numbers and links a worker cites are left out of the
+     line; its hover and the task keep the whole note.
 2. **A question takes Latest over** until it is answered, with Answer. So does
    another device holding the worker, with Work here.
 3. **What is normal is not said.** A lost connection, Night Watch and an
@@ -36,6 +37,13 @@ last done, which was readable only on its task.
 4. **Rarely used tools are in one menu:** Redraw terminal, Session details,
    Refresh everything, Tell every worker, Report a problem, and the theme. Find
    keeps its button.
+   *Amended 2026-12-31, by the operator after using it: "now that we have a
+   hamburger menu more [can] go there, including settings. any other tools that
+   are useful with a menu so we don't have to drill down in the same way."* The
+   menu has three groups. The worker's: its tasks, its settings (its own form,
+   already open), a shell, redraw, session details, and sleep. Swarm's: a new
+   task, what's new and Lock join the ones above. Settings: every page. Nothing
+   in it opens a further menu.
 5. **The header is 124 px whatever it says.** The terminal takes what is left,
    so a header that grew would resize every worker's screen. The strip below is
    gone; what passes, such as a picture uploading, lies over the terminal. What
