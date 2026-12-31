@@ -1047,8 +1047,13 @@ fn read_transcript_tail(
     }
     let start = length.saturating_sub(TAIL);
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut tail = String::new();
-    file.take(read_limit).read_to_string(&mut tail).ok()?;
+    // Lossy, because the tail can start inside a character: an em dash is three
+    // bytes. Strict decoding refused the whole file over that partial first
+    // line, which is skipped below anyway, and a sleeping worker's file never
+    // moves on, so its notice stayed however often it was retried.
+    let mut bytes = Vec::new();
+    file.take(read_limit).read_to_end(&mut bytes).ok()?;
+    let tail = String::from_utf8_lossy(&bytes);
     // The last well-formed timestamp wins. A partial first line from seeking
     // mid-file is simply skipped rather than guessed at.
     let mut last_entry: Option<String> = None;
@@ -3756,6 +3761,23 @@ mod tests {
             ),
             ConversationFreshness::Stale { .. }
         ));
+    }
+
+    #[test]
+    fn a_tail_that_starts_inside_a_character_is_still_read() {
+        const TAIL: usize = 256 * 1024;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("long.jsonl");
+        let last = "\n{\"type\":\"assistant\",\"timestamp\":\"2026-09-02T09:00:00.000Z\"}\n";
+        // The dash's last two bytes and everything after it are the tail.
+        let filler = "x".repeat(TAIL - 2 - last.len());
+        std::fs::write(&path, format!("before \u{2014}{filler}{last}")).unwrap();
+        let written = std::fs::read(&path).unwrap();
+        assert!(std::str::from_utf8(&written[written.len() - TAIL..]).is_err());
+
+        let mut budget = ConversationScanBudget::new();
+        let tail = read_transcript_tail(&path, &mut budget).expect("the tail is readable");
+        assert_eq!(tail.last_entry, "2026-09-02T09:00:00.000Z");
     }
 
     #[test]
