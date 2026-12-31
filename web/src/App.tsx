@@ -2510,7 +2510,9 @@ export function App() {
               {/* On Queues or Apiary, that screen's entry in the Settings list is
                   the current page; Settings is only the group it sits in, so a
                   screen reader hears one current page, not two. */}
-              <button className={inSettings ? "selected" : ""} aria-current={surface === "settings" ? "page" : inSettings ? "true" : undefined} onClick={() => openSettings()}>
+              {/* A desktop opens Settings from the header's menu, so there this
+                  shows only while the operator is in it, above its list. */}
+              <button className={`rail-settings-entry${inSettings ? " selected" : ""}`} aria-current={surface === "settings" ? "page" : inSettings ? "true" : undefined} onClick={() => openSettings()}>
                 <span><SettingsIcon /> Settings</span>
               </button>
               <button type="button" className="mobile-runtime-toggle" aria-expanded={showMobileRuntime} aria-controls="runtime-system-status" onClick={() => setShowMobileRuntime((open) => !open)}>
@@ -2926,36 +2928,46 @@ export function App() {
                 {navTucked && attentionCount > 0 ? <small className="nav-menu-waiting" aria-hidden="true">{attentionCount}</small> : null}
               </button>
             )}
-            <HeaderMenu groups={[
+            <HeaderMenu entries={[
               ...(operatorToken && surface === "workers" && activeSession ? [{ label: activeWorker?.name ?? "This terminal", items: [
                 ...(activeWorker ? [
-                  { label: "Its tasks", detail: "Every open task it holds, on the board", run: () => openWorkerQueue(activeWorker.id) },
-                  { label: "Its settings", detail: activeWorker.role === "queen" ? "What Queen may do" : "Model, access, tools and description", run: () => openWorkerSettings(activeWorker) },
-                  { label: "Open a shell here", detail: "A plain terminal in its workspace", run: () => void openShellForWorker(activeWorker) },
+                  { label: "Tasks", detail: "Every open task it holds, on the board", run: () => openWorkerQueue(activeWorker.id) },
+                  { label: "Worker settings", detail: activeWorker.role === "queen" ? "What Queen may do" : "Model, access, tools and description", run: () => openWorkerSettings(activeWorker) },
+                  { label: "Open a shell", detail: "A plain terminal in its workspace", run: () => void openShellForWorker(activeWorker) },
+                  null,
                 ] : []),
                 { label: "Redraw terminal", detail: "Rebuild this terminal's view, for when it looks wrong", run: reloadTerminalView },
                 { label: "Session details", run: () => setSessionDetailsRequest((current) => current + 1) },
                 ...(activeWorker?.running && activeWorker.role !== "queen" ? [
-                  { label: "Put worker to sleep", danger: true, disabled: busy, run: () => void stopSession(activeSession.session_id) },
+                  null,
+                  { label: "Put to sleep", danger: true, disabled: busy, run: () => void stopSession(activeSession.session_id) },
                 ] : []),
               ] }] : []),
-              { label: "Swarm", items: [
-                ...(operatorToken ? [
-                  { label: "New task", run: () => { setTaskComposeRequest((current) => current + 1); setSurface("tasks"); } },
-                  { label: "Tell every worker", detail: "Say one thing to every running worker", run: () => setShowBroadcast(true) },
-                  presence?.manual_mode === "night_watch"
-                    ? { label: "End Night Watch", detail: "Back to Automatic", run: () => void changePresenceMode(null) }
-                    : { label: "Start Night Watch", detail: "Stays on, on every device, until you end it here or in Settings", run: () => void changePresenceMode("night_watch") },
-                  { label: "Refresh everything", detail: "Refresh data and rebuild the visible terminal", disabled: busy, run: () => void refreshControlRoom(true) },
+              ...(operatorToken ? [
+                { label: "Settings", items: [
+                  ...visibleSettingsSections(developmentMode).map(([id, label]) => (
+                    { label, run: () => { setSettingsQuery(""); openSettings(id); } }
+                  )),
+                  null,
+                  // Screens of their own, kept with Settings as they are in its list.
+                  { label: "Queues", run: () => { setSettingsQuery(""); showSurface("queues"); } },
+                  ...(federated ? [{ label: "Apiary", run: () => { setSettingsQuery(""); showSurface("apiary"); } }] : []),
+                ] },
+                { label: "Help", items: [
                   { label: "What's new", detail: "What each release brought", run: () => void openReleaseNotes() },
+                  { label: "Refresh everything", detail: "Refresh data and rebuild the visible terminal", disabled: busy, run: () => void refreshControlRoom(true) },
                   { label: "Report a problem", run: () => setShowFeedback(true) },
-                ] : []),
-                { label: colorTheme === "light" ? "Dark theme" : "Light theme", run: () => changeColorTheme(colorTheme === "light" ? "dark" : "light") },
-                ...(operatorToken ? [{ label: "Lock Swarm", detail: "Require the operator token again", run: () => void logout() }] : []),
-              ] },
-              ...(operatorToken ? [{ label: "Settings", items: visibleSettingsSections(developmentMode).map(([id, label]) => (
-                { label, run: () => { setSettingsQuery(""); openSettings(id); } }
-              )) }] : []),
+                ] },
+                null,
+                { label: "New task", run: () => { setTaskComposeRequest((current) => current + 1); setSurface("tasks"); } },
+                { label: "Tell every worker", detail: "Say one thing to every running worker", run: () => setShowBroadcast(true) },
+                null,
+                presence?.manual_mode === "night_watch"
+                  ? { label: "End Night Watch", detail: "Back to Automatic", run: () => void changePresenceMode(null) }
+                  : { label: "Start Night Watch", detail: "Stays on, on every device, until you end it here or in Settings", run: () => void changePresenceMode("night_watch") },
+              ] : []),
+              { label: colorTheme === "light" ? "Dark theme" : "Light theme", run: () => changeColorTheme(colorTheme === "light" ? "dark" : "light") },
+              ...(operatorToken ? [{ label: "Lock Swarm", detail: "Require the operator token again", run: () => void logout() }] : []),
             ]} />
           </div>
         </header>

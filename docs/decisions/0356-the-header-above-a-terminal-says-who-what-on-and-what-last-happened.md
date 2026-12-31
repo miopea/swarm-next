@@ -42,8 +42,15 @@ last done, which was readable only on its task.
    are useful with a menu so we don't have to drill down in the same way."* The
    menu has three groups. The worker's: its tasks, its settings (its own form,
    already open), a shell, redraw, session details, and sleep. Swarm's: a new
-   task, what's new and Lock join the ones above. Settings: every page. Nothing
-   in it opens a further menu.
+   task, what's new and Lock join the ones above. Settings: every page.
+   *Amended again 2026-12-31, by the operator on seeing three groups at once:
+   "main items in there and then a > to a next set of items for settings ...
+   Then we can pull settings from the left [navigation] to save space. the IA of
+   this isn't great."* The menu is short. The worker, Settings and Help each open
+   a side menu, by pointing, pressing or the arrow keys, and no side menu opens
+   another. Settings has left a desktop's navigation, and shows there only while
+   the operator is in it, above its list of pages. Queues and Apiary, reached
+   from that list, are in its side menu too.
 5. **The header is 124 px whatever it says.** The terminal takes what is left,
    so a header that grew would resize every worker's screen. The strip below is
    gone; what passes, such as a picture uploading, lies over the terminal. What

@@ -40,8 +40,9 @@ afterEach(() => {
 });
 
 /** The header's rarely used tools are behind its Menu button (ADR 0356). */
-function pressMenu(item: string) {
+function pressMenu(item: string, inside?: string) {
   fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+  if (inside) fireEvent.click(screen.getByRole("menuitem", { name: inside }));
   fireEvent.click(within(screen.getByRole("menu", { name: "Menu" })).getByRole("menuitem", { name: item }));
 }
 
@@ -316,7 +317,7 @@ test("gives a Keeper a first-class Apiary control-room surface", async () => {
   expect(apiary).toHaveAttribute("aria-current", "page");
   expect(screen.getByText("Registration, not live presence")).toBeInTheDocument();
   directoryName = "Updated directory Hive";
-  pressMenu("Refresh everything");
+  pressMenu("Refresh everything", "Help");
   expect(await screen.findByText("Updated directory Hive")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Manage Apiary" }));
   expect(await screen.findByRole("button", { name: "Back to Apiary overview" })).toBeInTheDocument();
@@ -327,7 +328,7 @@ test("gives a Keeper a first-class Apiary control-room surface", async () => {
   const nameInput = screen.getByRole("textbox", { name: "Hive name" });
   fireEvent.change(nameInput, { target: { value: "Unsaved Hive name" } });
   directoryName = "Refreshed management Hive";
-  pressMenu("Refresh everything");
+  pressMenu("Refresh everything", "Help");
   expect(await screen.findByText("Refreshed management Hive")).toBeInTheDocument();
   expect(nameInput).toBeInTheDocument();
   expect(nameInput).toHaveValue("Unsaved Hive name");
@@ -582,7 +583,7 @@ test.each([["refresh", false], ["events", false], ["events", true]] as const)("k
   vi.stubGlobal("fetch", fetch);
   const refresh = async () => {
     if (source === "refresh") {
-      pressMenu("Refresh everything");
+      pressMenu("Refresh everything", "Help");
       return;
     }
     await waitFor(() => expect(sendEvent).toBeDefined());
@@ -1798,7 +1799,7 @@ test.each(["Fixture reload terminal", "Refresh everything"])("%s resets the sele
     const previous = screen.getByTestId("terminal-view");
     fetch.mockClear();
     holdReads = true;
-    if (action === "Refresh everything") pressMenu(action);
+    if (action === "Refresh everything") pressMenu(action, "Help");
     else fireEvent.click(screen.getByRole("button", { name: action }));
     expect(reset).toHaveBeenCalledOnce();
     expect(reset).toHaveBeenCalledWith(sessionId);
