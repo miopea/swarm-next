@@ -17,6 +17,43 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## 1.43.0
+
+The space above a worker's terminal is rebuilt, with the tools you use less in
+one menu, and a Night Watch you turn on stays on. The worker engine is the same
+build as in 1.42.0. Your database gains one table and a few columns (288 and
+289), and the update backs it up first. Install it with `swarm-package update`:
+the app moves and running workers keep running.
+
+### New features
+- On a computer, the header above a worker's terminal has three parts: who the
+  worker is, what it is working on and what comes next, and the latest thing it
+  reported. When a worker asks you something, the question and an Answer button
+  take the place of its latest report
+- A menu button at the top right holds the tools you use less, in short lists:
+  the worker's own, every settings page, and help. On a computer, Settings opens
+  from there and no longer takes a place on the left. Phones are unchanged
+- Worker settings, in that menu, opens the form of the worker you are looking at
+- Start and End Night Watch are in the menu
+- A worker can load the MCP servers you added to Claude yourself. It is off
+  until you tick "Load MCP servers besides Swarm's" in that worker's settings
+  and restart the worker. Then sign in with `/mcp` in its terminal
+- A to-do card in Needs you names the worker that asked, and a button opens that
+  worker's terminal
+- Approving a release also covers undoing it, so a bad release can be put back
+  without a second card for you
+- A card that records an order shows what you said and, beside it, the exact
+  words it will save
+- An app that moved to a new folder can read the tickets it filed from the old
+  one, once the old folder is listed for it
+
+### Fixes
+- A Night Watch you turn on yourself stays on until you turn it off. The first
+  use of Swarm on a computer ended it, so one turned on from a phone was soon
+  gone. A scheduled one still ends for that night when you return
+- A worker's name in the list is no longer broken up or hidden by a long state
+  beside it
+
 ## 1.42.0
 
 You can keep database backups on another disk, and Queen's reviews can finish
