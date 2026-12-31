@@ -40,9 +40,8 @@ afterEach(() => {
 });
 
 /** The header's rarely used tools are behind its Menu button (ADR 0356). */
-function pressMenu(item: string, inside?: string) {
+function pressMenu(item: string) {
   fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-  if (inside) fireEvent.click(screen.getByRole("menuitem", { name: inside }));
   fireEvent.click(within(screen.getByRole("menu", { name: "Menu" })).getByRole("menuitem", { name: item }));
 }
 
@@ -56,6 +55,31 @@ test("applies and remembers the selected color theme", async () => {
   pressMenu("Light theme");
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
   expect(window.localStorage.getItem("swarm-next.color-theme.v1")).toBe("light");
+});
+
+test("Night Watch dresses the Control room corner, and its moon ends one turned on by hand", async () => {
+  const boot = bootFetch();
+  let manual: string | null = "night_watch";
+  let reported = false;
+  const fetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/v1/control-room/events")) {
+      if (reported) return new Promise(() => {});
+      reported = true;
+      return Promise.resolve(ok({ cursor: 1, reset_required: false, events: [{ sequence: 1, kind: "presence_changed", entity_id: "p1", occurred_at: 1 }] }));
+    }
+    if (!url.endsWith("/api/v1/presence")) return boot(input);
+    if (init?.method === "PUT") manual = null;
+    return Promise.resolve(ok({ mode: manual ?? "at_hive", manual_mode: manual, source: manual ? "manual" : "active_device" }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "Night Watch", level: 1 })).toBeVisible();
+  await waitFor(() => expect(screen.getByRole("button", { name: "End Night Watch" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "End Night Watch" }));
+  expect(await screen.findByRole("heading", { name: "Control room", level: 1 })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "End Night Watch" })).not.toBeInTheDocument();
 });
 
 test("reports the connected runtime version", async () => {
@@ -317,7 +341,7 @@ test("gives a Keeper a first-class Apiary control-room surface", async () => {
   expect(apiary).toHaveAttribute("aria-current", "page");
   expect(screen.getByText("Registration, not live presence")).toBeInTheDocument();
   directoryName = "Updated directory Hive";
-  pressMenu("Refresh everything", "Help");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh everything" }));
   expect(await screen.findByText("Updated directory Hive")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Manage Apiary" }));
   expect(await screen.findByRole("button", { name: "Back to Apiary overview" })).toBeInTheDocument();
@@ -328,7 +352,7 @@ test("gives a Keeper a first-class Apiary control-room surface", async () => {
   const nameInput = screen.getByRole("textbox", { name: "Hive name" });
   fireEvent.change(nameInput, { target: { value: "Unsaved Hive name" } });
   directoryName = "Refreshed management Hive";
-  pressMenu("Refresh everything", "Help");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh everything" }));
   expect(await screen.findByText("Refreshed management Hive")).toBeInTheDocument();
   expect(nameInput).toBeInTheDocument();
   expect(nameInput).toHaveValue("Unsaved Hive name");
@@ -583,7 +607,7 @@ test.each([["refresh", false], ["events", false], ["events", true]] as const)("k
   vi.stubGlobal("fetch", fetch);
   const refresh = async () => {
     if (source === "refresh") {
-      pressMenu("Refresh everything", "Help");
+      fireEvent.click(screen.getByRole("button", { name: "Refresh everything" }));
       return;
     }
     await waitFor(() => expect(sendEvent).toBeDefined());
@@ -1799,7 +1823,7 @@ test.each(["Fixture reload terminal", "Refresh everything"])("%s resets the sele
     const previous = screen.getByTestId("terminal-view");
     fetch.mockClear();
     holdReads = true;
-    if (action === "Refresh everything") pressMenu(action, "Help");
+    if (action === "Refresh everything") fireEvent.click(screen.getByRole("button", { name: action }));
     else fireEvent.click(screen.getByRole("button", { name: action }));
     expect(reset).toHaveBeenCalledOnce();
     expect(reset).toHaveBeenCalledWith(sessionId);

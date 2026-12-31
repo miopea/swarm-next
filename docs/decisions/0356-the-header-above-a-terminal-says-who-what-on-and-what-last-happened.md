@@ -51,6 +51,9 @@ last done, which was readable only on its task.
    another. Settings has left a desktop's navigation, and shows there only while
    the operator is in it, above its list of pages. Queues and Apiary, reached
    from that list, are in its side menu too.
+   *And Refresh everything has its own button again, beside quick navigation.
+   The operator, 2026-12-31: "the refresh option should be easier to get to,
+   that is a good way to fix a stuck shell."*
 5. **The header is 124 px whatever it says.** The terminal takes what is left,
    so a header that grew would resize every worker's screen. The strip below is
    gone; what passes, such as a picture uploading, lies over the terminal. What

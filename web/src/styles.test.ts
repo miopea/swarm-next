@@ -394,7 +394,7 @@ test("keeps the phone terminal free of context chrome it does not need", () => {
   // The phone reclaimed a row of chrome, so the three-section header is a
   // desktop's (ADR 0356). A phone keeps its switcher, and beside it only what
   // it cannot deduce: that another device is driving this worker.
-  const phone = stylesheet.slice(stylesheet.indexOf(".worker-header, .header-actions .header-menu-button { display: none; }"));
+  const phone = stylesheet.slice(stylesheet.indexOf(".worker-header, .header-actions .header-menu-button, .header-actions .refresh-button { display: none; }"));
   expect(phone).toContain(".worker-context { display: flex; }");
   expect(phone).toContain(".header-actions .broadcast-button, .header-actions .feedback-button { display: grid; }");
   expect(stylesheet).toContain(".header-actions .popout-button { display: none; }");

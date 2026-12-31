@@ -217,6 +217,7 @@ import WorkerContextBar from "./workers/WorkerContextBar";
 import WorkerHeader from "./workers/WorkerHeader";
 import { startOfToday } from "./workers/latestLine";
 import HeaderMenu from "./navigation/HeaderMenu";
+import NightSky from "./presence/NightSky";
 import ModelTag from "./workers/ModelTag";
 import SharedWorkLine from "./workers/SharedWorkLine";
 import { workerTitleLine } from "./workers/workerTitleLine";
@@ -720,6 +721,7 @@ export function App() {
   useVisiblePolling(refreshTakeovers, Boolean(operatorToken) && !detached, 5_000);
 
   const [presence, setPresence] = useState<OperatorPresence>();
+  const nightWatch = presence?.mode === "night_watch";
   // Stable, because each change refetches the screenshots shown on a card.
   const readDecisionImage = useCallback((decisionId: string, imageId: string, signal: AbortSignal) => {
     if (!operatorToken) return Promise.reject(new Error("Operator session is unavailable"));
@@ -2466,13 +2468,14 @@ export function App() {
           from. Without this a popped-out worker panel could only ever show the
           one worker it opened with. */}
       <aside className={`control-rail surface-${surface}${detached ? " detached-rail" : ""}${surface === "workers" && activeWorker && !detached ? " terminal-focus" : ""}${navTucked ? " nav-tucked" : ""}`} aria-label={detached ? `${surfaceLabel(surface)} controls` : "Swarm navigation"}>
-        {detached ? null : <div className="brand-lockup">
+        {detached ? null : <div className={`brand-lockup${nightWatch ? " night-watch" : ""}`}>
           {/* The Hive's own mark is the QUEEN. It defaulted to role="worker", so the
               control room was headed by one of the workers rather than by the Hive
               — and every worker avatar below it is the same drawing, which is what
               made the header read as just another bee. */}
-          <div className="brand-mark"><BeeMascot role="queen" expression="available" /></div>
-          <div className="brand-copy"><p className="eyebrow">Swarm</p><div className="brand-title"><h1>Control room</h1><PlanUsageIndicator reading={planUsage} /></div><HiveContextIndicator identity={hiveIdentity} /></div>
+          <div className="brand-mark"><BeeMascot role="queen" expression="available" nightWatch={nightWatch} /></div>
+          <div className="brand-copy"><p className="eyebrow">Swarm</p><div className="brand-title"><h1>{nightWatch ? "Night Watch" : "Control room"}</h1><PlanUsageIndicator reading={planUsage} /></div><HiveContextIndicator identity={hiveIdentity} /></div>
+          {nightWatch ? <NightSky disabled={busy} onEnd={presence?.manual_mode === "night_watch" ? () => void changePresenceMode(null) : undefined} /> : null}
         </div>}
 
         {operatorToken ? (
@@ -2816,7 +2819,7 @@ export function App() {
               latest={workerLatest?.workerId === activeWorker.id ? workerLatest.latest : undefined}
               repository={repository}
               connection={activeSession ? terminalConnection : undefined}
-              nightWatch={presence?.mode === "night_watch"}
+              nightWatch={nightWatch}
               engagement={activeWorkerEngagement}
               onClaim={() => void claimActiveWorker(activeWorker.id)}
               onOpenQueue={openWorkerQueue}
@@ -2898,6 +2901,7 @@ export function App() {
             {popoutBlocked && <span className="saving-state" role="alert">Your browser blocked the new window</span>}
             {operatorToken && <button className="icon-button broadcast-button" aria-label="Tell every worker" title="Say one thing to every running worker" onClick={() => setShowBroadcast(true)}><BroadcastIcon /></button>}
             {operatorToken && <button className="icon-button feedback-button" aria-label="Report a problem" onClick={() => setShowFeedback(true)}><FeedbackIcon /></button>}
+            {operatorToken && <button className="icon-button refresh-button" aria-label="Refresh everything" title="Refresh everything, and rebuild the terminal you are looking at" onClick={() => void refreshControlRoom(true)} disabled={busy}><RefreshIcon /></button>}
             {operatorToken && <button className="icon-button command-button" aria-label="Open quick navigation" onClick={() => setShowCommands(true)}><CommandIcon /></button>}
             {/* LAST IN THE ROW, so it sits at the far right where a menu is
                 reached for. Operator, 2026-09-13: "it should be on the far
@@ -2955,7 +2959,6 @@ export function App() {
                 ] },
                 { label: "Help", items: [
                   { label: "What's new", detail: "What each release brought", run: () => void openReleaseNotes() },
-                  { label: "Refresh everything", detail: "Refresh data and rebuild the visible terminal", disabled: busy, run: () => void refreshControlRoom(true) },
                   { label: "Report a problem", run: () => setShowFeedback(true) },
                 ] },
                 null,
@@ -3447,6 +3450,7 @@ function rememberWorkerVisibility(visibility: WorkerVisibility) {
 function DecisionIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-7 7v3l-2 3h18l-2-3v-3a7 7 0 0 0-7-7ZM9 20h6"/></svg>; }
 function FeedbackIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M12 8v4M12 14h.01"/></svg>; }
 function BroadcastIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l6 4V5L8 9H4Z"/><path d="M17.5 8.5a5 5 0 0 1 0 7"/></svg>; }
+function RefreshIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M6.1 9a7 7 0 0 1 11.4-2.4L20 9M4 15l2.5 2.4A7 7 0 0 0 17.9 15" /></svg>; }
 function CommandIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4M8 11h6M11 8v6"/></svg>; }
 /* A CHEVRON, NOT A HAMBURGER, and it points at what the tap will do. Operator,
    2026-09-13, asked whether the hamburger was the most obvious icon and then

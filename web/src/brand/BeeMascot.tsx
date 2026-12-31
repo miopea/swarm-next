@@ -15,9 +15,11 @@ type Props = {
    * cannot change what `expression` is reporting.
    */
   mark?: BeeMark;
+  /** Dressed for Night Watch: a nightcap in place of the crown, and a lantern. */
+  nightWatch?: boolean;
 };
 
-export default function BeeMascot({ role = "worker", expression = "available", className = "", label, mark = "plain" }: Props) {
+export default function BeeMascot({ role = "worker", expression = "available", className = "", label, mark = "plain", nightWatch = false }: Props) {
   const female = role !== "drone";
   const sleeping = expression === "sleeping";
   const queen = role === "queen";
@@ -47,11 +49,22 @@ export default function BeeMascot({ role = "worker", expression = "available", c
         <circle cx={drone ? 42 : 38} cy="5" r="3" />
         <circle cx={drone ? 79 : 85} cy={drone ? 5 : 6} r="3" />
       </g>
-      {queen && <g className="bee-diadem"><path d="m47 19 2-11 8 8 4-13 5 13 9-8-1 12" /><circle cx="61" cy="7" r="2.5" /></g>}
+      {queen && !nightWatch && <g className="bee-diadem"><path d="m47 19 2-11 8 8 4-13 5 13 9-8-1 12" /><circle cx="61" cy="7" r="2.5" /></g>}
       <BeeHairFront mark={mark} />
       <BeeFace expression={expression} female={female} />
       <BeeWorn mark={mark} />
+      {nightWatch && <g className="bee-nightcap">
+        <path d="M37 27C41 7 63-2 80 6c15 6 22 18 23 32-7-9-13-13-20-13Z" />
+        <path className="bee-nightcap-trim" d="M36 25c16-7 34-7 50 0 2 4 1 8-2 9-15-6-31-6-46 0-3-2-4-6-2-9Z" />
+        <circle className="bee-nightcap-trim" cx="103" cy="42" r="7" />
+      </g>}
       {!sleeping && <path className="bee-arm" d={expression === "thinking" ? "M77 69c10-4 11-11 7-17" : expression === "blocked" ? "M78 70c10-4 14-9 17-16" : "M43 70c-8 4-12 8-14 14"} />}
+      {nightWatch && <g className="bee-lantern">
+        <circle className="bee-lantern-glow" cx="99" cy="88" r="21" />
+        <path d="M92 76c0-9 14-9 14 0" />
+        <rect className="bee-lantern-light" x="89" y="77" width="20" height="24" rx="5" />
+        <path d="M87 77h24M87 101h24" />
+      </g>}
       {expression === "complete" && <g className="bee-complete-mark"><circle cx="94" cy="82" r="16" /><path d="m86 82 6 6 11-14" /></g>}
       {expression === "blocked" && <g className="bee-blocked-mark"><path d="M91 79h19M100.5 69v20" /></g>}
       {sleeping && <g className="bee-sleep-mark"><path d="m88 35 10-8H88l10-8" /><path d="m99 48 7-6h-7l7-6" /></g>}
