@@ -29,6 +29,30 @@ pub(crate) fn migrate_worker_launch_choices(
     transaction.pragma_update(None, "user_version", version)
 }
 
+/// Whether one worker loads MCP servers besides Swarm's, when that last changed,
+/// and what its latest launch carried of it (ADR 0355).
+pub(crate) fn migrate_other_mcp(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    for (table, column, kind) in [
+        (
+            "worker_profiles",
+            "other_mcp",
+            "INTEGER NOT NULL DEFAULT 0 CHECK (other_mcp IN (0, 1))",
+        ),
+        ("worker_profiles", "other_mcp_changed_at", "INTEGER"),
+        (
+            "worker_launch_choices",
+            "other_mcp",
+            "INTEGER CHECK (other_mcp IN (0, 1))",
+        ),
+    ] {
+        crate::add_column_once(transaction, table, column, kind, version)?;
+    }
+    Ok(())
+}
+
 /// The choices Swarm wrote beside a Claude worker's config before it started.
 /// `None` is a choice it could not write.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -41,6 +65,8 @@ pub struct LaunchChoices {
     /// off when Swarm wrote its skills folder (ADR 0191), as
     /// [`SkillsOffNow`] spells them.
     pub swarm_skills_off: Option<String>,
+    /// Whether its launch loaded the operator's other MCP servers (ADR 0355).
+    pub other_mcp: Option<bool>,
 }
 
 /// For each role, the skills it is offered that the operator has turned off
@@ -102,6 +128,9 @@ struct RunningClaudeWorker {
     task_reads: Option<bool>,
     launched_system_access: Option<SystemAccess>,
     swarm_skills_off: Option<String>,
+    other_mcp: bool,
+    other_mcp_changed_at: Option<i64>,
+    launched_other_mcp: Option<bool>,
 }
 
 fn running_claude_workers(
@@ -116,7 +145,8 @@ fn running_claude_workers(
                  WHERE change.worker_id = worker.id),
                 launch.session_id = session.session_id,
                 launch.remote_control, launch.queen_releases, launch.system_access,
-                launch.task_reads, launch.swarm_skills_off
+                launch.task_reads, launch.swarm_skills_off,
+                worker.other_mcp, worker.other_mcp_changed_at, launch.other_mcp
          FROM worker_sessions AS session
          JOIN worker_profiles AS worker ON worker.id = session.worker_id
          LEFT JOIN worker_launch_choices AS launch ON launch.worker_id = session.worker_id
@@ -141,6 +171,9 @@ fn running_claude_workers(
                 .map(|stored| SystemAccess::from_stored(&stored)),
             task_reads: row.get(10)?,
             swarm_skills_off: row.get(11)?,
+            other_mcp: row.get(12)?,
+            other_mcp_changed_at: row.get(13)?,
+            launched_other_mcp: row.get(14)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -234,6 +267,18 @@ fn behind_from(
         ) {
             settings.push(RestartBoundSetting::SwarmSkills);
         }
+        // A missing value is judged by time, as the skills above are.
+        if session_behind_setting(
+            launched(
+                worker.recorded && worker.launched_other_mcp.is_some(),
+                worker.launched_other_mcp,
+            ),
+            &worker.other_mcp,
+            worker.other_mcp_changed_at,
+            worker.started_at,
+        ) {
+            settings.push(RestartBoundSetting::OtherMcp);
+        }
         if !settings.is_empty() {
             behind.push(WorkerBehindSettings {
                 worker_id,
@@ -261,8 +306,8 @@ impl TaskStore {
         self.connection()?.execute(
             "INSERT INTO worker_launch_choices
                  (worker_id, session_id, remote_control, queen_releases, system_access, launched_at,
-                  task_reads, swarm_skills_off)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                  task_reads, swarm_skills_off, other_mcp)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(worker_id) DO UPDATE SET
                  session_id = excluded.session_id,
                  remote_control = excluded.remote_control,
@@ -270,7 +315,8 @@ impl TaskStore {
                  system_access = excluded.system_access,
                  launched_at = excluded.launched_at,
                  task_reads = excluded.task_reads,
-                 swarm_skills_off = excluded.swarm_skills_off",
+                 swarm_skills_off = excluded.swarm_skills_off,
+                 other_mcp = excluded.other_mcp",
             params![
                 worker_id.to_string(),
                 session_id.to_string(),
@@ -279,7 +325,8 @@ impl TaskStore {
                 choices.system_access.map(SystemAccess::as_str),
                 now,
                 choices.task_reads,
-                choices.swarm_skills_off.as_deref()
+                choices.swarm_skills_off.as_deref(),
+                choices.other_mcp
             ],
         )?;
         Ok(())
@@ -331,6 +378,7 @@ mod tests {
                     task_reads: Some(store.task_reads().unwrap()),
                     system_access: Some(store.get_worker_profile(worker).unwrap().system_access),
                     swarm_skills_off: Some(String::new()),
+                    other_mcp: None,
                 },
                 0,
             )
@@ -409,6 +457,7 @@ mod tests {
                     task_reads: Some(false),
                     system_access: Some(SystemAccess::None),
                     swarm_skills_off: None,
+                    other_mcp: None,
                 },
                 0,
             )
@@ -476,6 +525,7 @@ mod tests {
                     task_reads: None,
                     system_access: Some(SystemAccess::None),
                     swarm_skills_off: None,
+                    other_mcp: None,
                 },
                 0,
             )
@@ -502,6 +552,59 @@ mod tests {
             behind(&store),
             vec![("petal".to_owned(), vec![RestartBoundSetting::QueenReleases])]
         );
+    }
+
+    /// ADR 0355. A launch recorded by an earlier release says nothing of it, so
+    /// nobody is asked to restart until the setting changes.
+    #[test]
+    fn loading_other_mcp_servers_asks_for_a_restart_until_a_launch_carries_it() {
+        let store = TaskStore::in_memory().unwrap();
+        let (worker, session) = running(&store, "Aster");
+        let launch = |other_mcp| {
+            let choices = LaunchChoices {
+                remote_control: Some(false),
+                queen_releases: Some(false),
+                task_reads: Some(false),
+                system_access: Some(SystemAccess::None),
+                swarm_skills_off: Some(String::new()),
+                other_mcp,
+            };
+            store
+                .record_worker_launch_choices(worker, session, &choices, 1)
+                .unwrap();
+        };
+        let behind = || {
+            store
+                .workers_behind_settings(&SkillsOffNow::default())
+                .unwrap()
+                .into_iter()
+                .flat_map(|worker| worker.settings)
+                .filter(|setting| *setting == RestartBoundSetting::OtherMcp)
+                .count()
+        };
+        let set = |on| {
+            store
+                .update_worker_profile(
+                    worker,
+                    &crate::WorkerProfileEdit {
+                        other_mcp: Some(on),
+                        ..crate::WorkerProfileEdit::default()
+                    },
+                )
+                .unwrap()
+        };
+        launch(None);
+        assert_eq!(behind(), 0);
+        assert!(!set(false).other_mcp);
+        assert_eq!(behind(), 0, "saving the same answer changes nothing");
+        assert!(set(true).other_mcp);
+        assert_eq!(behind(), 1);
+        launch(Some(false));
+        assert_eq!(behind(), 1);
+        launch(Some(true));
+        assert_eq!(behind(), 0);
+        set(false);
+        assert_eq!(behind(), 1);
     }
 
     #[test]
@@ -573,6 +676,7 @@ mod tests {
                     task_reads: Some(false),
                     system_access: Some(SystemAccess::None),
                     swarm_skills_off: Some("swarm-checkpoint".to_owned()),
+                    other_mcp: None,
                 },
                 0,
             )
@@ -597,6 +701,7 @@ mod tests {
                     task_reads: Some(false),
                     system_access: Some(SystemAccess::None),
                     swarm_skills_off: None,
+                    other_mcp: None,
                 },
                 0,
             )

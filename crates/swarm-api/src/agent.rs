@@ -555,6 +555,33 @@ impl AgentBridge {
         Ok(path)
     }
 
+    /// Lists the operator's other MCP servers beside Swarm's in a worker's
+    /// config, read from Claude's own global config at `source`, or leaves
+    /// Swarm's alone when `source` is `None` (ADR 0355).
+    ///
+    /// # Errors
+    /// Returns an error when either file cannot be read or written, or when the
+    /// result is larger than the terminal host reads. The config then holds
+    /// Swarm's server alone wherever it could still be written.
+    pub fn apply_other_mcp_servers(
+        &self,
+        worker_id: WorkerId,
+        workspace: &str,
+        source: Option<&Path>,
+    ) -> Result<(), AgentBridgeError> {
+        let path = self.config_root.join(format!("{worker_id}.json"));
+        let current = std::fs::read(&path)?;
+        let (alone, listed) = crate::other_mcp::configs(&current, workspace, source)?;
+        let next = listed.as_ref().unwrap_or(&alone);
+        if *next != current {
+            write_private_atomic(&path, next)?;
+        }
+        if listed.is_none() && source.is_some() {
+            return Err(AgentBridgeError::OtherMcpUnreadable);
+        }
+        Ok(())
+    }
+
     fn worker_config_payload(&self, token: &str) -> Result<Vec<u8>, serde_json::Error> {
         serde_json::to_vec_pretty(&json!({
             "mcpServers": {
@@ -10561,6 +10588,8 @@ pub enum AgentBridgeError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Store(#[from] TaskStoreError),
+    #[error("Claude's own config could not be read, or lists more than a worker's config can hold")]
+    OtherMcpUnreadable,
 }
 
 #[cfg(test)]
@@ -10574,6 +10603,42 @@ mod tests {
     };
     use swarm_persistence::JiraProjectBindingInput;
     use tempfile::tempdir;
+
+    /// ADR 0355: the worker's own credential survives both ways, and turning the
+    /// setting off takes the other servers out again.
+    #[test]
+    fn a_workers_other_servers_come_and_go_beside_its_own_credential() {
+        let (bridge, _store, _queen, worker, directory) = setup();
+        let path = bridge.ensure_worker_config(worker).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let claude = directory.path().join(".claude.json");
+        std::fs::write(
+            &claude,
+            r#"{"projects":{"/garden":{"mcpServers":{"flows":{"type":"http","url":"https://flows.example.test"}}}}}"#,
+        )
+        .unwrap();
+
+        bridge
+            .apply_other_mcp_servers(worker, "/garden", Some(&claude))
+            .unwrap();
+        let listed = std::fs::read_to_string(&path).unwrap();
+        assert!(listed.contains("https://flows.example.test"), "{listed}");
+        assert_eq!(token_from_config(&listed), token_from_config(&before));
+        assert_eq!(bridge.ensure_worker_config(worker).unwrap(), path);
+
+        std::fs::write(&claude, "not json").unwrap();
+        assert!(
+            bridge
+                .apply_other_mcp_servers(worker, "/garden", Some(&claude))
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        bridge
+            .apply_other_mcp_servers(worker, "/garden", None)
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
 
     #[tokio::test]
     async fn evidence_reads_do_not_wake_control_room_but_mutations_do() {

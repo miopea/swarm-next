@@ -1347,6 +1347,7 @@ mod tests {
                         task_reads: Some(false),
                         system_access: Some(swarm_domain::SystemAccess::None),
                         swarm_skills_off: Some(String::new()),
+                        other_mcp: None,
                     },
                     0,
                 )
@@ -1515,6 +1516,7 @@ mod tests {
             board_read: false,
             operator_word: false,
             no_shared_work: false,
+            other_mcp: false,
             system_access: swarm_domain::SystemAccess::None,
         }
     }

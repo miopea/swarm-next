@@ -197,6 +197,8 @@ pub struct WorkerProfileEdit<'a> {
     pub board_read: Option<bool>,
     /// Whether Swarm keeps this worker out of shared work (ADR 0330).
     pub no_shared_work: Option<bool>,
+    /// Whether this worker loads MCP servers besides Swarm's (ADR 0355).
+    pub other_mcp: Option<bool>,
     /// A new system-access level AND who is setting it, which is one field on
     /// purpose.
     ///
@@ -218,6 +220,7 @@ impl WorkerProfileEdit<'_> {
             && self.workspace.is_none()
             && self.board_read.is_none()
             && self.no_shared_work.is_none()
+            && self.other_mcp.is_none()
             && self.system_access.is_none()
     }
 }
@@ -1004,7 +1007,7 @@ impl TaskStore {
                    p.created_at, p.updated_at, p.description, p.ephemeral,
                    p.mark, p.board_read, p.system_access, ",
             word_counts!("p.id"),
-            ", p.no_shared_work
+            ", p.no_shared_work, p.other_mcp
             FROM worker_profiles p
             LEFT JOIN worker_sessions s
               ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -1098,7 +1101,7 @@ impl TaskStore {
                        p.created_at, p.updated_at, p.description, p.ephemeral,
                    p.mark, p.board_read, p.system_access, ",
                     word_counts!("p.id"),
-                    ", p.no_shared_work
+                    ", p.no_shared_work, p.other_mcp
                 FROM worker_profiles p
                 LEFT JOIN worker_sessions s
                   ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -2337,7 +2340,7 @@ impl TaskStore {
                        p.created_at, p.updated_at, p.description, p.ephemeral,
                    p.mark, p.board_read, p.system_access, ",
                     word_counts!("p.id"),
-                    ", p.no_shared_work
+                    ", p.no_shared_work, p.other_mcp
                 FROM worker_profiles p
                 LEFT JOIN worker_sessions s
                   ON s.worker_id = p.id AND s.ended_at IS NULL
@@ -2541,6 +2544,8 @@ fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerProfile> 
         operator_word: row.get(19)?,
         // 20, appended for the same reason (ADR 0330).
         no_shared_work: row.get(20)?,
+        // 21, appended for the same reason (ADR 0355).
+        other_mcp: row.get(21)?,
     })
 }
 
@@ -2576,6 +2581,15 @@ fn write_worker_flags(
         transaction.execute(
             "UPDATE worker_profiles SET no_shared_work = ?2 WHERE id = ?1",
             params![worker_id.to_string(), no_shared_work],
+        )?;
+    }
+    if let Some(other_mcp) = edit.other_mcp {
+        // Dated only when it changes: a session from before launches recorded
+        // this is judged by that date (ADR 0132).
+        transaction.execute(
+            "UPDATE worker_profiles SET other_mcp = ?2, other_mcp_changed_at = unixepoch()
+             WHERE id = ?1 AND other_mcp <> ?2",
+            params![worker_id.to_string(), other_mcp],
         )?;
     }
     Ok(())

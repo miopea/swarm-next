@@ -2908,7 +2908,7 @@ export async function restartSupersededWorkers(operatorToken: string): Promise<{
 }
 
 /** A setting a running worker reads only when it starts (ADR 0132). */
-export type RestartBoundSetting = "worker_model" | "remote_control" | "queen_releases" | "task_reads" | "system_access" | "swarm_skills";
+export type RestartBoundSetting = "worker_model" | "remote_control" | "queen_releases" | "task_reads" | "system_access" | "swarm_skills" | "other_mcp";
 /** A running worker still on an older value of one or more of those settings. */
 export type WorkerBehindSettings = { worker_id: string; name: string; settings: RestartBoundSetting[] };
 export type SettingsRestart = { workers: WorkerBehindSettings[] };

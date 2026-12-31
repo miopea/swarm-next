@@ -414,6 +414,47 @@ test("the operator can keep a worker out of shared work, and only that change is
   );
 });
 
+test("the operator can let a worker load other MCP servers, and only that change is sent", async () => {
+  const onUpdate = vi.fn().mockResolvedValue(undefined);
+  const claude: Worker = { ...budget, provider: "claude_code" };
+  const settings = (worker: Worker) => (
+    <WorkerSettings
+      workers={[queen, worker]}
+      workspaces={[]}
+      busy={false}
+      providers={{ claude_code: true, codex: true }}
+      onCreate={vi.fn()} onUpdate={onUpdate} onChooseMark={vi.fn()} onRemove={vi.fn()}
+      onDraftDescription={vi.fn().mockResolvedValue("")}
+      onReorder={vi.fn()}
+    />
+  );
+  const rendered = render(settings(claude));
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const toggle = screen.getByLabelText(/Load MCP servers besides Swarm/);
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Save worker" }));
+  expect(onUpdate).toHaveBeenLastCalledWith(
+    claude.id, claude.name, claude.description ?? "", "claude_code", claude.autostart,
+    undefined, false, false, false, "none", undefined, undefined, true,
+  );
+  rendered.rerender(settings({ ...claude, other_mcp: true }));
+  expect(await screen.findByText("loads other MCP servers")).toBeInTheDocument();
+});
+
+test("a worker that is not Claude's is not offered other MCP servers", () => {
+  render(
+    <WorkerSettings
+      workers={[queen, { ...budget, provider: "codex" }]} workspaces={[]} busy={false}
+      providers={{ claude_code: true, codex: true }}
+      onCreate={vi.fn()} onUpdate={vi.fn()} onChooseMark={vi.fn()} onRemove={vi.fn()}
+      onDraftDescription={vi.fn().mockResolvedValue("")} onReorder={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.queryByLabelText(/Load MCP servers besides Swarm/)).not.toBeInTheDocument();
+});
+
 /**
  * ⚠️ PRIVILEGE YOU CANNOT SEE IS PRIVILEGE YOU CANNOT AUDIT.
  *

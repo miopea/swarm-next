@@ -76,6 +76,7 @@ mod notices;
 mod notifications;
 mod operator_orders;
 mod orchestration;
+mod other_mcp;
 mod outgoing_routes;
 mod outlook;
 mod passkeys;

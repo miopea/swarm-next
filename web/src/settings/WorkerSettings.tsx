@@ -18,7 +18,7 @@ type Props = {
   providers: ProviderCapabilities;
   providerCapabilitiesUnavailable?: boolean;
   onCreate: (name: string, workspace: string, provider: ProviderKind, allowOutsideRoots: boolean, acknowledgeExperimentalProvider?: boolean) => Promise<void>;
-  onUpdate: (workerId: string, name: string, description: string, provider: ProviderKind, autostart: boolean, workspace?: string, allowOutsideRoots?: boolean, acknowledgeExperimentalProvider?: boolean, boardRead?: boolean, systemAccess?: SystemAccess, operatorWord?: boolean, noSharedWork?: boolean) => Promise<void>;
+  onUpdate: (workerId: string, name: string, description: string, provider: ProviderKind, autostart: boolean, workspace?: string, allowOutsideRoots?: boolean, acknowledgeExperimentalProvider?: boolean, boardRead?: boolean, systemAccess?: SystemAccess, operatorWord?: boolean, noSharedWork?: boolean, otherMcp?: boolean) => Promise<void>;
   /** Applies a chosen bee on its own, without the rest of the edit form. */
   onChooseMark: (workerId: string, mark: string) => Promise<void>;
   onRemove: (workerId: string) => Promise<void>;
@@ -322,12 +322,13 @@ const SYSTEM_ACCESS_CHIP: Record<SystemAccess, string | undefined> = {
  */
 export function WorkerCapabilities({ worker }: { worker: Worker }) {
   const access = SYSTEM_ACCESS_CHIP[worker.system_access] ?? undefined;
-  if (!worker.board_read && !worker.operator_word && !worker.no_shared_work && !access) return null;
+  if (!worker.board_read && !worker.operator_word && !worker.no_shared_work && !worker.other_mcp && !access) return null;
   return (
     <span className="worker-capability-chips">
       {worker.board_read && <span className="worker-capability-chip">reads the whole board</span>}
       {worker.no_shared_work && <span className="worker-capability-chip worker-capability-chip-wide">kept out of shared work</span>}
       {worker.operator_word && <span className="worker-capability-chip worker-capability-chip-wide">speaks for you to Queen</span>}
+      {worker.other_mcp && <span className="worker-capability-chip">loads other MCP servers</span>}
       {access && (
         <span className={`worker-capability-chip${worker.system_access === "full" ? " worker-capability-chip-wide" : ""}`}>
           {access}
@@ -396,6 +397,16 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
       setNoSharedWork(savedSharing);
     }
   }, [savedSharing]);
+  // And for loading other MCP servers (ADR 0355).
+  const savedOtherMcp = Boolean(worker.other_mcp);
+  const [otherMcp, setOtherMcp] = useState(savedOtherMcp);
+  const lastKnownOtherMcp = useRef(savedOtherMcp);
+  useEffect(() => {
+    if (savedOtherMcp !== lastKnownOtherMcp.current) {
+      lastKnownOtherMcp.current = savedOtherMcp;
+      setOtherMcp(savedOtherMcp);
+    }
+  }, [savedOtherMcp]);
   // ⚠️ THE SECOND STEP FOR THE TOP LEVEL, and only when RAISING to it. A worker
   // already at Full does not re-confirm on every unrelated edit, or the
   // confirmation becomes something people click past without reading — which is
@@ -416,19 +427,22 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
   const moving = normalizePath(repository.trim()) !== normalizePath(worker.workspace);
   const customRepository = moving && Boolean(repository.trim()) && !workspaces.some((choice) => normalizePath(choice.path) === normalizePath(repository.trim()));
   const repositoryBlocked = moving && (!repository.trim() || (customRepository && !allowOutsideRoots));
-  const dirty = name !== worker.name || descriptionChanged || provider !== worker.provider || autostart !== worker.autostart || boardRead !== worker.board_read || operatorWord !== savedWord || noSharedWork !== savedSharing || systemAccess !== worker.system_access || moving;
+  const dirty = name !== worker.name || descriptionChanged || provider !== worker.provider || autostart !== worker.autostart || boardRead !== worker.board_read || operatorWord !== savedWord || noSharedWork !== savedSharing || otherMcp !== savedOtherMcp || systemAccess !== worker.system_access || moving;
 
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!name.trim() || repositoryBlocked || experimentalBlocked) return;
     setSaveError("");
-    // Each sent only when it changed, and the word before the sharing setting.
-    const word = operatorWord === savedWord ? undefined : operatorWord;
-    const changedWord: [] | [boolean | undefined] | [boolean | undefined, boolean] =
-      noSharedWork !== savedSharing ? [word, noSharedWork] : word === undefined ? [] : [word];
+    // Each sent only when it changed: the word, then sharing, then other servers.
+    const changed: [boolean?, boolean?, boolean?] = [
+      operatorWord === savedWord ? undefined : operatorWord,
+      noSharedWork === savedSharing ? undefined : noSharedWork,
+      otherMcp === savedOtherMcp ? undefined : otherMcp,
+    ];
+    while (changed.length && changed.at(-1) === undefined) changed.pop();
     try {
-      if (newExperimentalBinding) await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, true, boardRead, systemAccess, ...changedWord);
-      else await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, false, boardRead, systemAccess, ...changedWord);
+      if (newExperimentalBinding) await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, true, boardRead, systemAccess, ...changed);
+      else await onUpdate(worker.id, name, description, provider, autostart, moving ? repository.trim() : undefined, customRepository && allowOutsideRoots, false, boardRead, systemAccess, ...changed);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "The worker could not be saved. Your choices are unchanged.");
       return;
@@ -448,6 +462,7 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
     setBoardRead(worker.board_read);
     setOperatorWord(savedWord);
     setNoSharedWork(savedSharing);
+    setOtherMcp(savedOtherMcp);
     // Falling back to "none" rather than undefined: a select whose value matches
     // no option silently displays the FIRST one, which reads as a deliberate
     // setting of "ask me every time" when the truth is that the field is absent.
@@ -597,6 +612,7 @@ function WorkerPreferenceRow({ worker, workspaces, busy, first, last, managed, o
             <legend>What this worker may do</legend>
             <label className="worker-check"><input type="checkbox" checked={boardRead} onChange={(event) => setBoardRead(event.target.checked)} /><span><strong>Read the whole board</strong><small>It can see every task and its history, so you can ask it what is happening without spending a Queen turn. It still cannot move, assign or approve anything — what it may act on is its own assignment, exactly as before.</small></span></label>
             {!worker.ephemeral && <label className="worker-check"><input type="checkbox" checked={operatorWord} onChange={(event) => setOperatorWord(event.target.checked)} /><span><strong>Speak for me to Queen</strong><small>Queen does what it tells her as if you had said it: what goes first, who does what, and the go for merges, releases and production changes. When she doubts it, she does it and says so. She holds it and asks you only when it goes against an order or a decision you recorded.</small><small>It is faster, but something this worker misread could reach people before you see it. Your daily notice lists what she did on its word. Cards that ask for your press stay yours, and this worker still changes nothing on the board itself.</small></span></label>}
+            {(provider === "claude_code" || otherMcp) && <label className="worker-check"><input type="checkbox" checked={otherMcp} onChange={(event) => setOtherMcp(event.target.checked)} /><span><strong>Load MCP servers besides Swarm&rsquo;s</strong><small>It also loads the servers you added with <code>claude mcp add</code>, in its repository&rsquo;s folder or for everything. Sign in to one with /mcp in its terminal. It can then use every tool that server has, as you.</small><small>{provider === "claude_code" ? "It loads them when it next starts, so restart it after you turn this on or add a server." : "Not in effect: only Claude workers use it."}</small></span></label>}
             <div className="worker-field">
               <label htmlFor={`worker-system-access-${worker.id}`}>Commands it may run without asking</label>
               <select id={`worker-system-access-${worker.id}`} value={systemAccess} onChange={(event) => { setSystemAccess(event.target.value as SystemAccess); setUnderstandsFullAccess(false); }}>

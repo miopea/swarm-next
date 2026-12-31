@@ -72,6 +72,8 @@ export type Worker = {
    * reason as `operator_word`.
    */
   no_shared_work?: boolean;
+  /** Loads the MCP servers the operator added to Claude, beside Swarm's own (ADR 0355). */
+  other_mcp?: boolean;
   /**
    * The model a running Claude worker's latest reply came from, as Claude
    * names it ("claude-fable-5-2"), read from its transcript (ADR 0334). Absent
@@ -191,6 +193,8 @@ export type UpdateWorkerInput = {
   operator_word?: boolean;
   /** Whether Swarm keeps this worker out of shared work (ADR 0330). Sent only when it changed. */
   no_shared_work?: boolean;
+  /** Loads the MCP servers the operator added to Claude, beside Swarm's own (ADR 0355). */
+  other_mcp?: boolean;
 };
 
 export type RepositoryState = {

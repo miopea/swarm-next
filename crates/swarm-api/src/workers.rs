@@ -83,6 +83,9 @@ pub(super) struct UpdateWorkerRequest {
     /// Whether Swarm keeps this worker out of shared work (ADR 0330): it hands
     /// it no shared task and no due check of its repository.
     no_shared_work: Option<bool>,
+    /// Whether this worker loads the MCP servers the operator added to Claude,
+    /// beside Swarm's own (ADR 0355). It takes them when it next starts.
+    other_mcp: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1560,6 +1563,7 @@ pub(super) async fn update_worker(
         && request.autostart.is_none()
         && request.board_read.is_none()
         && request.no_shared_work.is_none()
+        && request.other_mcp.is_none()
         && request.system_access.is_none()
         && workspace.is_none();
     let profile = if already_set {
@@ -1578,6 +1582,7 @@ pub(super) async fn update_worker(
                     workspace: workspace.as_deref(),
                     board_read: request.board_read,
                     no_shared_work: request.no_shared_work,
+                    other_mcp: request.other_mcp,
                     system_access: request.system_access.map(|level| (level, "operator")),
                 },
             )
