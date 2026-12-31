@@ -219,6 +219,23 @@ export async function fetchWorkerRepository(
   return response.json() as Promise<RepositoryState | null>;
 }
 
+/** What a worker last said and finished, for the header above its terminal (ADR 0356). */
+export type WorkerLatest = {
+  update: { at: number; note: string; task_id: string; task_title: string } | null;
+  /** When its Active task last became Active. */
+  active_since: number | null;
+  /** How many of its tasks completed since the moment asked about. */
+  finished: number;
+};
+
+export async function fetchWorkerLatest(operatorToken: string, workerId: string, since: number): Promise<WorkerLatest> {
+  const response = await authenticatedFetch(
+    operatorToken,
+    `/api/v1/workers/${encodeURIComponent(workerId)}/latest?since=${since}`,
+  );
+  return response.json() as Promise<WorkerLatest>;
+}
+
 export async function fetchWorkers(operatorToken: string, signal?: AbortSignal): Promise<Worker[]> {
   const response = await authenticatedFetch(operatorToken, "/api/v1/workers", { signal });
   return response.json() as Promise<Worker[]>;

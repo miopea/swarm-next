@@ -6438,6 +6438,10 @@ fn api_router(state: AppState) -> Router {
             get(workers::worker_repository),
         )
         .route(
+            "/api/v1/workers/{worker_id}/latest",
+            get(workers::worker_latest),
+        )
+        .route(
             "/api/v1/workers/{worker_id}/conversation",
             put(workers::repoint_worker_conversation),
         )

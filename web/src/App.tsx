@@ -137,8 +137,10 @@ import {
   type TaskDraftInput,
   type TaskState,
   type TaskUpdateInput,
+  fetchWorkerLatest,
   fetchWorkerRepository,
   type RepositoryState,
+  type WorkerLatest,
   type Worker,
   type WorkspaceChoice,
   readTunnel,
@@ -212,6 +214,9 @@ import { terminalWorkspace } from "./terminal/TerminalWorkspace";
 import WorkerRosterItem from "./workers/WorkerRosterItem";
 import WorkerAvatar from "./workers/WorkerAvatar";
 import WorkerContextBar from "./workers/WorkerContextBar";
+import WorkerHeader from "./workers/WorkerHeader";
+import { startOfToday } from "./workers/latestLine";
+import HeaderMenu from "./navigation/HeaderMenu";
 import ModelTag from "./workers/ModelTag";
 import SharedWorkLine from "./workers/SharedWorkLine";
 import { workerTitleLine } from "./workers/workerTitleLine";
@@ -557,6 +562,8 @@ export function App() {
   const sharedMachineResources = useMemo(() => ({ state: machineResources, refresh: refreshSharedMachineResources, setDiagnosticsActive }), [machineResources, refreshSharedMachineResources]);
   const machinePressure = machinePressureNotice(machineResources);
   const [repository, setRepository] = useState<RepositoryState | null>();
+  const [workerLatest, setWorkerLatest] = useState<{ workerId: string; latest: WorkerLatest }>();
+  const [sessionDetailsRequest, setSessionDetailsRequest] = useState(0);
   const [popoutBlocked, setPopoutBlocked] = useState(false);
   // A window opened to show one surface shows exactly that: no navigation, no
   // second copy of everything. Duplicating the whole app was what made a
@@ -2240,6 +2247,15 @@ export function App() {
     changeTaskView({ ...DEFAULT_TASK_VIEW, worker: workerId, tab: "ready" });
     setSurface("tasks");
   }
+  /** Shows a worker's finished work that no release carries yet. */
+  function openWorkerUnreleased(workerId: string) {
+    changeTaskView({ ...DEFAULT_TASK_VIEW, worker: workerId, tab: "awaiting_release" });
+    setSurface("tasks");
+  }
+  function showDecision(decisionId: string) {
+    setDecisionFocus((current) => ({ id: decisionId, request: (current?.request ?? 0) + 1 }));
+    setSurface("decisions");
+  }
   const workByWorker = useMemo(() => {
     const grouped = new Map<string, Task[]>();
     tasks.forEach((task) => {
@@ -2255,6 +2271,9 @@ export function App() {
   }, [tasks, workers]);
   const sharedWorkByWorker = useMemo(() => new Map(workers.map((worker) => [worker.id, sharedWork(worker, tasks)])), [workers, tasks]);
   const activeWorkerWork = activeWorker ? workByWorker.get(activeWorker.id) : undefined;
+  const activeWorkerQuestion = activeWorker ? decisions
+    .filter((decision) => decision.requesting_worker_id === activeWorker.id && needsOperatorDecision(decision))
+    .sort((left, right) => left.created_at - right.created_at)[0] : undefined;
   /** What each running worker is doing, for the line under its name (ADR 0220). */
   const titleLines = useMemo(
     () => new Map(workers.map((worker) => [worker.id, workerTitleLine(worker, tasks, decisions, openChecks)])),
@@ -2280,6 +2299,8 @@ export function App() {
    * phone shows on the terminal screen, and the picker is one tap behind it.
    */
   const activeWorkerLine = activeWorker ? workerSwitcherLine(activeWorker) : undefined;
+  // Resting says when its next task comes back, which the header shows itself.
+  const activeWorkerBusyWith = activeWorker && activeWorkerLine?.key === "buzzing" ? titleLines.get(activeWorker.id)?.text : undefined;
   const activeWorkerEngagement = activeWorker ? foreignEngagement(activeWorker, presenceDeviceId()) : undefined;
   const shownTask = shownTaskId ? boardTasks.find((task) => task.id === shownTaskId) : undefined;
   const taskProjects = useMemo(() => [...new Map(jiraTaskLinks.map((link) => [link.project_key, {
@@ -2337,10 +2358,7 @@ export function App() {
       id: `decision-${decision.id}`,
       label: decision.title,
       ...decisionCommandPresentation(decision),
-      run: () => {
-        setDecisionFocus((current) => ({ id: decision.id, request: (current?.request ?? 0) + 1 }));
-        setSurface("decisions");
-      },
+      run: () => showDecision(decision.id),
     })),
   ], [openTaskCount, queuedTaskCount, attentionCount, pendingAssistCount, workers, tasks, decisions, activeSessionId, operatorToken, federated, keeper]);
 
@@ -2373,6 +2391,19 @@ export function App() {
       .catch(() => { if (current) setRepository(null); });
     return () => { current = false; };
   }, [operatorToken, activeWorker?.id]);
+
+  // Read again whenever the board changes, which is when a worker's latest
+  // update can have. The last answer stays up meanwhile, so nothing flickers.
+  const boardSequence = recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0;
+  useEffect(() => {
+    const workerId = activeWorker?.id;
+    if (!operatorToken || !workerId || surface !== "workers") return;
+    let current = true;
+    void fetchWorkerLatest(operatorToken, workerId, startOfToday())
+      .then((latest) => { if (current) setWorkerLatest({ workerId, latest }); })
+      .catch(() => { /* The header says nothing rather than something old. */ });
+    return () => { current = false; };
+  }, [operatorToken, activeWorker?.id, surface, boardSequence]);
 
   /**
    * The count in the browser tab, which is the only part of this that reaches
@@ -2747,17 +2778,33 @@ export function App() {
           from retaining xterm's detached accelerated layer over the next view. */}
       <section className="workspace" key={surface}>
         <header className="workspace-header">
-          <div>
+          {surface === "workers" && activeWorker ? (
+            <WorkerHeader
+              worker={activeWorker}
+              work={activeWorkerWork}
+              busyWith={activeWorkerBusyWith}
+              question={activeWorkerQuestion}
+              latest={workerLatest?.workerId === activeWorker.id ? workerLatest.latest : undefined}
+              repository={repository}
+              connection={activeSession ? terminalConnection : undefined}
+              nightWatch={presence?.mode === "night_watch"}
+              engagement={activeWorkerEngagement}
+              onClaim={() => void claimActiveWorker(activeWorker.id)}
+              onOpenQueue={openWorkerQueue}
+              onOpenUnreleased={openWorkerUnreleased}
+              onAnswer={showDecision}
+            />
+          ) : <div>
             <p className="eyebrow">{surface === "decisions" ? "Attention without interruption" : surface === "queues" ? "Who has the next move" : surface === "tasks" ? "Plan and dispatch" : surface === "apiary" ? "Organization without noise" : surface === "notices" ? "Read when it suits you" : surface === "settings" ? "Preferences and diagnostics" : "Persistent terminal"}</p>
             {/* Detaching lives in the rail beside each surface's own entry, on
                 the operator's ruling. The heading names one surface; the rail
                 lists them all, which is where a per-surface action belongs. */}
             <div className="workspace-heading">
-              <h2>{surface === "decisions" ? "Needs you" : surface === "queues" ? "Queues" : surface === "tasks" ? "Task board" : surface === "apiary" ? keeper ? "Keeper" : "Member Hive" : surface === "notices" ? "Notices" : surface === "settings" ? "Settings" : activeSession ? activeWorker?.name ?? workerName(activeSession.session_id) : "Worker terminal"}{surface === "workers" && activeSession ? <> <ModelTag model={activeWorker?.reply_model} /></> : null}</h2>
+              <h2>{surface === "decisions" ? "Needs you" : surface === "queues" ? "Queues" : surface === "tasks" ? "Task board" : surface === "apiary" ? keeper ? "Keeper" : "Member Hive" : surface === "notices" ? "Notices" : surface === "settings" ? "Settings" : activeSession ? workerName(activeSession.session_id) : "Worker terminal"}</h2>
 
             </div>
             <HiveContextIndicator identity={hiveIdentity} compact />
-          </div>
+          </div>}
           {surface === "workers" && operatorToken ? (
             /* STATE, WITHOUT TAKING A COLUMN. The operator ruled this row down to
                the name and Work here (decision 01a04edb), so nothing is added
@@ -2802,15 +2849,8 @@ export function App() {
           {surface === "workers" && activeWorker && activeWorkerWork?.current ? (
             <WorkerContextBar
               worker={activeWorker}
-              currentTask={activeWorkerWork.current}
-              openCount={activeWorkerWork.openCount}
-              workSummary={activeWorkerWork.summary}
-              repository={repository}
               engagement={activeWorkerEngagement}
-              unconfirmedDelivery={activeWorker.unconfirmed_delivery}
               onClaim={() => void claimActiveWorker(activeWorker.id)}
-              taskStateLabel={taskStateLabel}
-              onOpenQueue={openWorkerQueue}
             />
           ) : null}
           <div className="header-actions">
@@ -2859,9 +2899,18 @@ export function App() {
                 {navTucked && attentionCount > 0 ? <small className="nav-menu-waiting" aria-hidden="true">{attentionCount}</small> : null}
               </button>
             )}
-            <button className="icon-button theme-button" aria-label={`Switch to ${colorTheme === "light" ? "dark" : "light"} theme`} onClick={() => changeColorTheme(colorTheme === "light" ? "dark" : "light")}><ThemeIcon theme={colorTheme} /></button>
-            {operatorToken && <button className="icon-button refresh-button" aria-label="Refresh control room" title="Refresh data and rebuild the visible terminal" onClick={() => void refreshControlRoom(true)} disabled={busy}><RefreshIcon /></button>}
-
+            <HeaderMenu items={[
+              ...(operatorToken && surface === "workers" && activeSession ? [
+                { label: "Redraw terminal", detail: "Rebuild this terminal's view, for when it looks wrong", run: reloadTerminalView },
+                { label: "Session details", run: () => setSessionDetailsRequest((current) => current + 1) },
+              ] : []),
+              ...(operatorToken ? [
+                { label: "Refresh everything", detail: "Refresh data and rebuild the visible terminal", disabled: busy, run: () => void refreshControlRoom(true) },
+                { label: "Tell every worker", detail: "Say one thing to every running worker", run: () => setShowBroadcast(true) },
+                { label: "Report a problem", run: () => setShowFeedback(true) },
+              ] : []),
+              { label: colorTheme === "light" ? "Dark theme" : "Light theme", run: () => changeColorTheme(colorTheme === "light" ? "dark" : "light") },
+            ]} />
           </div>
         </header>
         {operationError && <div className="operation-error" role="alert">{operationError}</div>}
@@ -3301,7 +3350,7 @@ export function App() {
         ) : activeSession ? (
           <TerminalLoadBoundary key={`${operatorToken}:${activeSession.session_id}:${terminalRevision}`}>
             <Suspense fallback={<div className="terminal-empty">Preparing terminal…</div>}>
-              <TerminalView operatorToken={operatorToken} session={activeSession} busy={busy} canStop={activeWorker?.role !== "queen"} mobileKeysVisible={mobileKeysVisible} onMobileKeysVisibleChange={changeMobileKeysVisibility} onRefresh={reloadTerminalView} queenAutomation={activeWorker?.role === "queen" ? queenAutomation : undefined} queenAutonomy={activeWorker?.role === "queen" ? queenPolicy?.[presence?.mode ?? "at_hive"] : undefined} onOpenQueenSettings={activeWorker?.role === "queen" ? () => openSettings("settings-workers") : undefined} onConnectionStateChange={setTerminalConnection} navigationVisible={!navTucked} />
+              <TerminalView operatorToken={operatorToken} session={activeSession} busy={busy} canStop={activeWorker?.role !== "queen"} mobileKeysVisible={mobileKeysVisible} onMobileKeysVisibleChange={changeMobileKeysVisibility} onRefresh={reloadTerminalView} queenAutomation={activeWorker?.role === "queen" ? queenAutomation : undefined} queenAutonomy={activeWorker?.role === "queen" ? queenPolicy?.[presence?.mode ?? "at_hive"] : undefined} onOpenQueenSettings={activeWorker?.role === "queen" ? () => openSettings("settings-workers") : undefined} onConnectionStateChange={setTerminalConnection} sessionDetailsRequest={sessionDetailsRequest} navigationVisible={!navTucked} />
             </Suspense>
           </TerminalLoadBoundary>
         ) : activeWorker ? (
@@ -3407,9 +3456,7 @@ function surfaceLabel(surface: Surface): string {
 function NoticeIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16l-7-4-7 4Z"/></svg>; }
 function PopoutIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>; }
 function DiagnosticsIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg>; }
-function RefreshIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M6.1 9a7 7 0 0 1 11.4-2.4L20 9M4 15l2.5 2.4A7 7 0 0 0 17.9 15" /></svg>; }
 function SettingsIcon() { return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>; }
-function ThemeIcon({ theme }: { theme: ColorTheme }) { return theme === "light" ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/><circle cx="12" cy="12" r="4"/></svg> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15.5A8 8 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z"/></svg>; }
 
 function isTypingTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || Boolean(target.closest("[role='menu'], .xterm")));

@@ -789,7 +789,9 @@ async function checkSurface(browser, surface) {
     if (consoleErrors.length || pageErrors.length) {
       throw new Error(`${surface.name}: browser errors: ${[...consoleErrors, ...pageErrors].join(" | ")}`);
     }
-    await page.getByRole("button", { name: "Report a problem" }).click();
+    // A desktop keeps it behind the header's menu (ADR 0356).
+    if (!surface.mobile) await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole(surface.mobile ? "button" : "menuitem", { name: "Report a problem" }).click();
     const feedbackDialog = page.getByRole("dialog", { name: "Capture what felt wrong" });
     await feedbackDialog.waitFor();
     await page.getByLabel("What did you expect?").fill("Acceptance preview only");

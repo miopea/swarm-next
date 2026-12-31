@@ -86,6 +86,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     presentationFixtures.set(presentationDevice, next);
     return json(next);
   }
+  if (/^\/api\/v1\/workers\/[^/]+\/latest$/.test(path)) {
+    const at = Math.floor(Date.now() / 1000);
+    return json({ active_since: at - 42 * 60, finished: 5, update: { at: at - 6 * 60, task_id: "fictional", task_title: "Fictional task", note: "Tests pass. Opening the pull request now." } });
+  }
   // The lifecycle's moves, as the server serves them (ADR 0239).
   if (path === "/api/v1/tasks/moves") {
     return json({

@@ -218,7 +218,7 @@ async function exerciseReadOnlySurface(page) {
       const panel = page.locator(".terminal-panel");
       await panel.waitFor();
       try {
-        await panel.getByText("connected", { exact: true }).waitFor();
+        await panel.getByText("connected", { exact: true }).waitFor({ state: "attached" });
       } catch {
         const state = (await panel.locator(".connection-state").textContent().catch(() => null))?.trim() || "missing";
         const detail = (await panel.locator(".terminal-toolbar small").first().textContent().catch(() => null))?.trim() || "none";

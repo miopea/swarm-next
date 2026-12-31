@@ -9,6 +9,8 @@ type Props = {
   onClose: () => void;
   children: ReactNode;
   className?: string;
+  /** Opened from something that never scrolls away, so a scroll elsewhere leaves it open. */
+  anchored?: boolean;
 };
 
 const VIEWPORT_GUTTER = 8;
@@ -18,7 +20,7 @@ export function pointFromElement(element: HTMLElement): MenuPoint {
   return { x: bounds.right, y: bounds.bottom };
 }
 
-export default function CursorMenu({ label, point, onClose, children, className = "" }: Props) {
+export default function CursorMenu({ label, point, onClose, children, className = "", anchored = false }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(point);
 
@@ -59,14 +61,14 @@ export default function CursorMenu({ label, point, onClose, children, className 
     document.addEventListener("pointerdown", dismiss);
     document.addEventListener("keydown", closeOnEscape);
     window.addEventListener("resize", closeOnViewportChange);
-    window.addEventListener("scroll", closeOnViewportChange, true);
+    if (!anchored) window.addEventListener("scroll", closeOnViewportChange, true);
     return () => {
       document.removeEventListener("pointerdown", dismiss);
       document.removeEventListener("keydown", closeOnEscape);
       window.removeEventListener("resize", closeOnViewportChange);
       window.removeEventListener("scroll", closeOnViewportChange, true);
     };
-  }, [onClose]);
+  }, [onClose, anchored]);
 
   return createPortal(
     <div

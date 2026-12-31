@@ -2658,14 +2658,10 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
 .runtime-update-provider, .runtime-update-worker_settings { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
 .runtime-update-failed { border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); color: var(--bad-strong); }
 .runtime-update-spinner { width: 10px; height: 10px; border: 2px solid color-mix(in srgb, var(--action-strong) 35%, transparent); border-top-color: var(--action-strong); border-radius: 50%; animation: maintenance-spin .9s linear infinite; }
-.worker-repository { display: inline-flex; box-sizing: border-box; min-height: var(--pill-height); flex: 0 0 auto; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--muted); font-size: var(--size-xs); white-space: nowrap; }
-.worker-repository-branch { overflow: hidden; max-width: 14ch; text-overflow: ellipsis; font-family: "Atkinson Hyperlegible Mono Variable", Consolas, monospace; }
-.worker-repository-dirty { display: inline-flex; min-width: 16px; height: 16px; align-items: center; justify-content: center; padding: 0 3px; border-radius: var(--radius-pill); color: var(--on-action); background: var(--warn); font-size: var(--size-xs); font-weight: 700; }
 .jira-intake-filter > span:has(.email-inbox-refresh) { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .email-inbox-refresh { min-height: 28px; padding: 4px 10px; font-size: var(--size-xs); }
 .worker-unconfirmed-detail { flex: 0 0 auto; padding: 2px 9px; border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line)); border-radius: var(--radius-pill); color: var(--warn-strong); font-size: var(--size-xs); font-weight: 500; white-space: nowrap; }
 .worker-unconfirmed-mark { display: none; }
-.worker-engaged-elsewhere { flex: 0 0 auto; padding: 2px 9px; border: 1px solid color-mix(in srgb, var(--action-strong) 45%, var(--line)); border-radius: var(--radius-pill); color: var(--muted); font-size: var(--size-xs); white-space: nowrap; }
 .worker-unconfirmed { display: inline-flex; width: 16px; height: 16px; flex: 0 0 auto; align-items: center; justify-content: center; margin-left: 5px; border-radius: 50%; color: var(--on-action); background: var(--warn); font-size: var(--size-xs); font-weight: 700; vertical-align: middle; }
 /* A tint of whatever the label is actually written in, rather than a fixed
    grey. On a state with a solid fill — buzzing paints the pill green and writes
@@ -2690,13 +2686,65 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
    that holds it, because that badge is where the operator asks the question. */
 .worker-claim { min-height: var(--pill-height); flex: 0 0 auto; padding: 0 10px; border: 1px solid var(--action-strong); border-radius: var(--radius-pill); color: var(--text); background: var(--action-soft); font-size: var(--size-xs); font-weight: 600; }
 .worker-claim:hover { background: var(--surface-raised); }
-.worker-context { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 6px; }
-.worker-context-task { display: flex; box-sizing: border-box; min-height: var(--pill-height); min-width: 0; max-width: 100%; align-items: center; gap: 8px; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--soft); }
-.worker-context-task:hover { border-color: var(--action-strong); background: var(--surface-raised); }
-.worker-context-task .task-state { flex: 0 0 auto; }
-.worker-context-title { overflow: hidden; color: var(--text); font-size: var(--size-sm); text-overflow: ellipsis; white-space: nowrap; }
-.worker-context-queue { box-sizing: border-box; min-height: var(--pill-height); flex: 0 0 auto; padding: 2px 9px; border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--muted); background: var(--soft); font-size: var(--size-xs); }
-.worker-context-queue:hover { color: var(--text); border-color: var(--action-strong); }
+.worker-context { min-width: 0; align-items: center; gap: 6px; }
+/* THE DESKTOP HEADER ABOVE A TERMINAL (ADR 0356): who, what on, what last
+   happened. ONE FIXED HEIGHT, whatever it says: the terminal takes what is
+   left, so a header that grew by a line would resize every worker's screen as
+   the operator moved between them. Text gives way at two lines instead. */
+.workspace-header:has(.worker-header) { height: 124px; padding: 0 20px 0 24px; align-items: stretch; gap: 16px; container-type: inline-size; }
+.workspace-header:has(.worker-header) .header-actions { align-self: flex-start; padding-top: 14px; }
+.worker-header { display: grid; min-width: 0; flex: 1 1 auto; grid-template-columns: minmax(150px, 230px) minmax(0, 1.1fr) minmax(0, 1fr); }
+.worker-header > section { display: flex; min-width: 0; margin: 12px 0; padding: 0 20px; flex-direction: column; gap: 4px; overflow: hidden; border-left: 1px solid var(--line); }
+.worker-header > section:first-child { padding-left: 0; border-left: 0; }
+.worker-header p { margin: 0; }
+.worker-header-name { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.worker-header-name h2 { overflow: hidden; line-height: 28px; text-overflow: ellipsis; white-space: nowrap; }
+.worker-header-model { flex: 0 0 auto; padding: 1px 8px; border-radius: var(--radius-pill); color: var(--muted); background: var(--soft); font-size: var(--size-xs); white-space: nowrap; }
+.worker-header-model.costly { color: var(--warn-strong); }
+.worker-header-line { display: flex; min-width: 0; min-height: 24px; align-items: center; gap: 10px; color: var(--muted); font-size: var(--size-sm); line-height: 20px; white-space: nowrap; }
+.worker-header-line > * { flex: 0 0 auto; }
+.worker-header-state { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-weight: 500; }
+.worker-header-state::before { width: 8px; height: 8px; border-radius: 50%; background: var(--worker-state); content: ""; }
+.worker-header-state small { color: var(--muted); font-size: var(--size-xs); font-weight: 400; }
+.worker-header-alert, .worker-header-night { padding: 1px 8px; border-radius: var(--radius-pill); font-size: var(--size-xs); }
+.worker-header-alert { color: var(--bad-strong); background: var(--bad-soft); text-transform: capitalize; }
+.worker-header-night { color: var(--blocked-strong); background: var(--blocked-soft); }
+.worker-header-repository code { overflow: hidden; flex: 0 1 auto; font-family: "Atkinson Hyperlegible Mono Variable", Consolas, monospace; font-size: var(--size-xs); text-overflow: ellipsis; }
+.worker-header-label { color: var(--muted); font-size: var(--size-xs); line-height: 18px; white-space: nowrap; }
+.worker-header-text { display: -webkit-box; min-height: 0; padding: 0; overflow: hidden; flex: 0 0 auto; border: 0; color: var(--text); background: transparent; font-size: var(--size-sm); font-weight: 400; line-height: 20px; text-align: left; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.worker-header-text.asked { font-weight: 500; }
+.worker-header-text.quiet { color: var(--muted); }
+.worker-header-next { min-width: 0; min-height: 0; padding: 0; overflow: hidden; flex: 0 1 auto; border: 0; color: var(--text); background: transparent; font-size: var(--size-sm); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.worker-header-link { min-height: 24px; padding: 0; border: 0; color: var(--action-text); background: transparent; font-size: var(--size-sm); font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
+button.worker-header-text:hover, button.worker-header-next:hover { text-decoration: underline; text-underline-offset: 3px; }
+.worker-header-action { min-height: 28px; padding: 0 12px; border-color: var(--action-strong); color: var(--action-text); background: var(--action-soft); font-size: var(--size-sm); }
+/* By the header's own width, not the window's: the worker list beside it is
+   as wide as the operator drags it. */
+@container (max-width: 760px) {
+  .worker-header { grid-template-columns: 172px minmax(0, 1fr) minmax(0, 1fr); }
+  .worker-header > section { padding: 0 12px; }
+  .worker-header-model, .worker-header-finished { display: none; }
+}
+/* Its own focus ring would be cut by the section's edge. */
+.worker-header button:focus-visible { outline-offset: -2px; }
+/* A phone has its switcher, and the buttons the menu holds on a desktop. */
+.worker-context { display: none; }
+.header-actions .broadcast-button, .header-actions .feedback-button, .operator-presence-chip { display: none; }
+@media (max-width: 680px) {
+  .worker-header, .header-actions .header-menu-button { display: none; }
+  .workspace-header:has(.worker-header) { height: auto; padding: 7px 12px; align-items: center; gap: 0; container-type: normal; }
+  .workspace-header:has(.worker-header) .header-actions { align-self: center; padding-top: 0; }
+  .worker-context { display: flex; }
+  .header-actions .broadcast-button, .header-actions .feedback-button { display: grid; }
+  .operator-presence-chip { display: inline-flex; }
+}
+@media (min-width: 681px) {
+  .terminal-panel { position: relative; }
+  .terminal-toolbar-idle { display: none; }
+  /* Kept for what lasts, it does not repeat what the header or its menu has. */
+  .terminal-toolbar-kept .connection-connected, .terminal-toolbar-kept .terminal-session-details:not([open], .has-recovery) { display: none; }
+  .terminal-toolbar-over { position: absolute; z-index: 9; top: 0; right: 0; left: 0; box-shadow: var(--shadow); }
+}
 .terminal-connection-dot, .terminal-sleep-button { display: none; }
 .connection-state { padding: 3px 7px; border-radius: var(--radius-pill); color: var(--muted); background: var(--soft); font-size: var(--size-xs); text-transform: capitalize; }
 .connection-connected { color: var(--good-strong); background: var(--good-soft); }
@@ -2938,11 +2986,6 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
      element rather than one of two branches — so there is nothing left that can
      be hidden on one worker and not another. */
   .mobile-worker-switcher-trigger .mobile-worker-task { overflow: hidden; color: var(--muted); font-size: var(--size-xs); text-overflow: ellipsis; white-space: nowrap; }
-  /* Only the pill. The +N queue button and the branch chip are ALREADY hidden at
-     this width by existing rules — measured with these selectors ablated, both
-     still computed display:none — so listing them here would be a rule that
-     cannot fail and would read like it was doing something. */
-  .worker-context .worker-engaged-elsewhere { display: none; }
   /* ⚠️ THE BRIEFING WARNING IS A MARK HERE, NOT A SENTENCE. As a sentence it
      would not shrink or wrap, so it took the whole row: the switcher collapsed
      to a sliver nobody could tap and the actions were pushed off the screen
@@ -2976,11 +3019,6 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
   /* Presence keeps its signal and gives up its word. The dot carries the state
      by colour and the control keeps its accessible name, which is ~70px of a
      360px screen returned to the selector. */
-  /* Theme is a preference and already lives in Settings. The phone row keeps
-     what is glanceable or urgent: which worker, presence, report, navigate,
-     lock. */
-  .header-actions .theme-button { display: none; }
-  .header-actions .refresh-button { display: none; }
   .header-actions .popout-button { display: none; }
   .header-actions .icon-button { width: var(--pill-touch-height); height: var(--pill-touch-height); min-height: var(--pill-touch-height); }
   .header-actions .secondary-button { height: var(--pill-touch-height); min-height: var(--pill-touch-height); padding-inline: 10px; }
@@ -3264,13 +3302,7 @@ kbd { display: inline-grid; min-width: 25px; min-height: 24px; margin-left: 4px;
      a phone, so a toolbar with nothing transient left to report gives its row
      back to the terminal instead of showing an empty strip. */
   .terminal-toolbar-quiet { display: none; }
-  /* The phone keeps the context bar only for the one thing it cannot work out
-     for itself: that another device holds this worker, and so its terminal
-     width follows that device rather than this screen. Everything else is
-     reachable through the worker switcher, and a row of chips here would give
-     back the vertical space the phone layout just reclaimed. */
   .worker-context { flex: 0 0 auto; }
-  .worker-context-task, .worker-context-queue, .worker-repository { display: none; }
   /* Sized to match the presence indicator beside it. A 10px dot next to a 24px
      one reads as something that fell off rather than a pair of states. */
   .terminal-connection-dot { display: inline-block; box-sizing: content-box; width: 10px; height: 10px; flex: 0 0 auto; padding: 7px; border-radius: var(--radius-pill); background: var(--good); background-clip: content-box; }

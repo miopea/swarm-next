@@ -30,6 +30,7 @@ export type {
 export {
   createWorker,
   draftWorkerDescription,
+  fetchWorkerLatest,
   fetchWorkerRepository,
   fetchWorkers,
   fetchWorkerConversations,
@@ -213,6 +214,7 @@ export type {
   ReleaseVersionNotes,
   UpdateWorkerInput,
   RepositoryState,
+  WorkerLatest,
   SystemAccess,
   Worker,
   WorkerAttentionState,

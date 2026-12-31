@@ -5,13 +5,25 @@
  */
 const COSTLY_FAMILIES = ["fable"];
 
+/** Every family by name, for the one place that shows a single worker (ADR 0356). */
+const FAMILIES = [...COSTLY_FAMILIES, "opus", "sonnet", "haiku"];
+
 /**
  * "claude-fable-5-2" reads "Fable 5.2". A date or other long part after the
  * version is not part of the name. Any other model reads as nothing.
  */
 export function costlyModelLabel(model?: string): string | undefined {
+  return familyLabel(model, COSTLY_FAMILIES);
+}
+
+/** The same name for any Claude model: "Opus 5.6". */
+export function modelLabel(model?: string): string | undefined {
+  return familyLabel(model, FAMILIES);
+}
+
+function familyLabel(model: string | undefined, families: readonly string[]): string | undefined {
   const parts = (model ?? "").toLowerCase().split("-");
-  const at = parts.findIndex((part) => COSTLY_FAMILIES.includes(part));
+  const at = parts.findIndex((part) => families.includes(part));
   if (at < 0) return undefined;
   const version: string[] = [];
   for (const part of parts.slice(at + 1)) {

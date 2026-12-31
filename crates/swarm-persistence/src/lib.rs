@@ -86,10 +86,12 @@ mod queen_undos;
 mod ready_order;
 mod unanswered_prompts;
 mod undo_cards;
+mod worker_latest;
 mod worker_word;
 pub use permission_prompts::{PermissionPrompt, SeenPrompt, StoppedWorker};
 pub use prompt_passes::PromptPass;
 pub use unanswered_prompts::UnansweredPrompt;
+pub use worker_latest::{WorkerLatest, WorkerUpdate};
 pub use worker_word::{
     MAX_WORD_CHANGE_CHARS, MAX_WORD_CHANGES, MAX_WORD_DOUBT_CHARS, NamedWorker, OpenWord,
     RecordedWord, WordChange, WordOutcome,
