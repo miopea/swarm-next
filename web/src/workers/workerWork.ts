@@ -65,6 +65,11 @@ function rank(order: Task["state"][], state: Task["state"]): number {
 
 export type WorkerWork = {
   current?: Task;
+  /** The Ready task it takes up after `current`, in queue order. */
+  next?: Task;
+  /** How many wait on something, and how many are finished but not released. */
+  waiting: number;
+  unreleased: number;
   summary?: string;
   /**
    * The summary with what it folds, for its hover: why each waiting task
@@ -127,7 +132,7 @@ export function workerWork(tasks: Task[], sharesRepository = false): WorkerWork 
       return stateOrder || compareInQueue(left, right) || left.created_at - right.created_at;
     });
 
-  if (open.length === 0) return { openCount: 0 };
+  if (open.length === 0) return { openCount: 0, waiting: 0, unreleased: 0 };
 
   const current = [...open].sort((left, right) => {
     const stateOrder = rank(CURRENT_ORDER, left.state) - rank(CURRENT_ORDER, right.state);
@@ -160,7 +165,8 @@ export function workerWork(tasks: Task[], sharesRepository = false): WorkerWork 
       : undefined,
   ].filter(Boolean).join(" ");
 
-  return { current, summary, detail, openCount: open.length };
+  const next = open.find((task) => task.state === "ready" && task.id !== current.id);
+  return { current, next, waiting: blocked.length, unreleased: counts.get("awaiting_release") ?? 0, summary, detail, openCount: open.length };
 }
 
 /** The work of a worker's repository that no worker holds. */

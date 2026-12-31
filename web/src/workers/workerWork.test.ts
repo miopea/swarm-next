@@ -243,3 +243,14 @@ test("a sharing worker's own Ready work says why it is its own", () => {
   expect(sharing.detail).toBe("Open work: 1 waiting · 1 ready. 1 waiting: 1 on a person. 1 ready kept for this worker: started and set aside, or given to it by you. The rest of its repository's Ready work is on the Shared line.");
   expect(workerWork(tasks).detail).toBe("Open work: 1 waiting · 1 ready. 1 waiting: 1 on a person.");
 });
+
+test("names what comes after the current task, and counts what waits and what is unreleased", () => {
+  const work = workerWork([
+    task("active", "active", 1), task("later", "ready", 3), task("next", "ready", 2),
+    task("stuck", "blocked", 4), task("shipped-soon", "awaiting_release", 5),
+  ]);
+  expect(work.next?.id).toBe("next");
+  expect([work.waiting, work.unreleased]).toEqual([1, 1]);
+  // The Ready task already shown as current is not also what comes next.
+  expect(workerWork([task("only", "ready", 1)]).next).toBeUndefined();
+});

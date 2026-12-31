@@ -66,6 +66,8 @@ import SwitchboardSettings from "../settings/SwitchboardSettings";
 import type { SwitchboardConnection } from "../api/switchboard";
 import MachinePressureBadge from "../runtime/MachinePressureBadge";
 import StaleBundleNotice from "../StaleBundleNotice";
+import HeaderMenu from "../navigation/HeaderMenu";
+import WorkerHeader from "../workers/WorkerHeader";
 import WorkerContextBar from "../workers/WorkerContextBar";
 import WhatsNewModal from "../runtime/WhatsNewModal";
 import UnsettledReviewCard from "../decisions/UnsettledReviewCard";
@@ -564,17 +566,17 @@ export const SURFACES: Surface[] = [
 
         <WorkerContextBar
           worker={demoWorkers[0]}
-          currentTask={demoTasks[0]}
-          openCount={3}
-          workSummary="1 active · 2 ready"
-          repository={{ branch: "main", detached: false, changed_paths: 2 }}
           engagement={{ deviceClass: "desktop", detail: "another desktop is driving this worker" }}
           onClaim={() => {}}
-          taskStateLabel={(task) => task.state}
-          onOpenQueue={() => {}}
         />
       </div>
     ),
+  },
+  {
+    id: "worker-header",
+    title: "The desktop header above a worker's terminal",
+    why: "Three sections with one job each (ADR 0356). Its height never changes with what it says, or the terminal under it would be resized on every switch.",
+    render: () => <WorkerHeaderStates />,
   },
   {
     id: "worker-names",
@@ -1593,4 +1595,36 @@ function InPlaceBoard() {
     onMove={asyncNoop} onChangeWait={asyncNoop} onAssign={asyncNoop} onStartWorker={asyncNoop} onOpenWorker={noop}
     onFetchActivity={async () => ({ events: [], truncated: false })} onFetchJiraComments={async () => []}
     onAddJiraComment={async () => ({ state: "queued" })} onRetryJira={asyncNoop} onJiraImported={asyncNoop} onReorder={asyncNoop} />;
+}
+
+/** The header's moments, at a wide and a narrow workspace. */
+function WorkerHeaderStates() {
+  const worker: Worker = { ...demoWorkers[0], name: "Garden", running: true, attention_state: "buzzing", reply_model: "claude-opus-5-6" };
+  const at = Math.floor(Date.now() / 1000);
+  const active: Task = { ...demoTasks[0], state: "active", title: "The planting calendar shows the wrong week for beds that were moved, and its reminder still goes to whoever looked after the old bed" };
+  const next: Task = { ...demoTasks[0], id: "next", state: "ready", title: "Seed list prints the old supplier" };
+  const work = { current: active, next, openCount: 6, waiting: 3, unreleased: 2, summary: "1 active · 2 awaiting release · 3 waiting · 1 ready" };
+  const latest = { active_since: at - 42 * 60, finished: 5, update: { at: at - 6 * 60, task_id: active.id, task_title: active.title, note: "Tests pass. Opening the pull request now, and the reminder text is checked against the old bed's owner in both languages before it merges." } };
+  const repository = { branch: "fix/moved-beds", detached: false, changed_paths: 26 };
+  const base = { worker, work, latest, repository, connection: "connected", onClaim: () => {}, onOpenQueue: () => {}, onOpenUnreleased: () => {}, onAnswer: () => {} };
+  const blocked: Task = { ...active, state: "blocked", wait: { kind: "outside", party: "the supplier", needs: "their price list", cleared: false } as Task["wait"] };
+  const states: { name: string; props: React.ComponentProps<typeof WorkerHeader> }[] = [
+    { name: "Working", props: base },
+    { name: "It asks you something", props: { ...base, question: { ...demoDecision, title: "Should moved beds keep their old reminder dates, or start again from the day they moved?" } } },
+    { name: "Connection lost, briefing unconfirmed", props: { ...base, connection: "disconnected", worker: { ...worker, unconfirmed_delivery: true } } },
+    { name: "Night Watch, on your phone", props: { ...base, nightWatch: true, engagement: { deviceClass: "mobile", detail: "a phone is driving this worker" } } },
+    { name: "Only waiting work", props: { ...base, worker: { ...worker, attention_state: "resting" }, work: { ...work, current: blocked, next: undefined }, latest: { ...latest, active_since: null } } },
+    { name: "Busy with a check", props: { ...base, work: { ...work, current: next, next: undefined }, busyWith: "Reading a check: The water log rounds to the wrong day" } },
+    { name: "Nothing at all", props: { ...base, worker: { ...worker, attention_state: "resting", reply_model: undefined }, work: undefined, latest: { update: null, active_since: null, finished: 0 }, repository: null } },
+  ];
+  return (
+    <div style={{ display: "grid", gap: 16 }}>
+      {[1100, 640].map((width) => states.map((state) => (
+        <div key={`${width}-${state.name}`} style={{ width }}>
+          <small>{state.name}</small>
+          <header className="workspace-header"><WorkerHeader {...state.props} /><div className="header-actions"><HeaderMenu items={[{ label: "Report a problem", run: () => {} }]} /></div></header>
+        </div>
+      )))}
+    </div>
+  );
 }

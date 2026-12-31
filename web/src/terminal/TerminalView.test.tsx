@@ -213,6 +213,28 @@ test("keeps the internal terminal id behind session details", () => {
   expect(screen.queryByText(/Continuation fallback/)).not.toBeInTheDocument();
 });
 
+test("under a worker's header the bar is not there until something needs it, and then lies over the terminal", () => {
+  // ADR 0356. A row that came and went would resize the terminal, and with it
+  // the worker's own screen, each time.
+  const view = (request?: number, over = {}) => <TerminalView busy={false} operatorToken="browser-session-cookie" session={{ session_id: "session-1", running: true }} sessionDetailsRequest={request} {...over} />;
+  const { container, rerender } = render(view(0));
+  const bar = container.querySelector(".terminal-toolbar")!;
+  expect(bar).toHaveClass("terminal-toolbar-idle");
+
+  rerender(view(1));
+  expect(bar).toHaveClass("terminal-toolbar-over");
+  expect(screen.getByText("session-1").closest("details")).toHaveAttribute("open");
+
+  act(() => controller.controlListener?.("available"));
+  expect(bar).toHaveClass("terminal-toolbar-kept");
+  expect(screen.getByRole("button", { name: "Resume Here" })).toBeInTheDocument();
+
+  // The shell window has no header above it, so its bar stays as it was.
+  cleanup();
+  const shell = render(view());
+  expect(shell.container.querySelector(".terminal-toolbar")!.className).not.toMatch(/idle|over|kept/);
+});
+
 test("pasting into the search field remains native instead of writing to the terminal", () => {
   render(<TerminalView busy={false} operatorToken="browser-session-cookie" session={{ session_id: "session-1", running: true }} />);
   act(() => controller.findListener!());

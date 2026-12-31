@@ -39,6 +39,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The header's rarely used tools are behind its Menu button (ADR 0356). */
+function pressMenu(item: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+  fireEvent.click(within(screen.getByRole("menu", { name: "Menu" })).getByRole("menuitem", { name: item }));
+}
+
 test("applies and remembers the selected color theme", async () => {
   window.localStorage.setItem("swarm-next.color-theme.v1", "dark");
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(ok({ status: "ok", version: "0.1.0" })));
@@ -46,7 +52,7 @@ test("applies and remembers the selected color theme", async () => {
   render(<App />);
 
   expect(document.documentElement).toHaveAttribute("data-theme", "dark");
-  fireEvent.click(screen.getByRole("button", { name: "Switch to light theme" }));
+  pressMenu("Light theme");
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
   expect(window.localStorage.getItem("swarm-next.color-theme.v1")).toBe("light");
 });
@@ -310,7 +316,7 @@ test("gives a Keeper a first-class Apiary control-room surface", async () => {
   expect(apiary).toHaveAttribute("aria-current", "page");
   expect(screen.getByText("Registration, not live presence")).toBeInTheDocument();
   directoryName = "Updated directory Hive";
-  fireEvent.click(screen.getByRole("button", { name: "Refresh control room" }));
+  pressMenu("Refresh everything");
   expect(await screen.findByText("Updated directory Hive")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Manage Apiary" }));
   expect(await screen.findByRole("button", { name: "Back to Apiary overview" })).toBeInTheDocument();
@@ -321,7 +327,7 @@ test("gives a Keeper a first-class Apiary control-room surface", async () => {
   const nameInput = screen.getByRole("textbox", { name: "Hive name" });
   fireEvent.change(nameInput, { target: { value: "Unsaved Hive name" } });
   directoryName = "Refreshed management Hive";
-  fireEvent.click(screen.getByRole("button", { name: "Refresh control room" }));
+  pressMenu("Refresh everything");
   expect(await screen.findByText("Refreshed management Hive")).toBeInTheDocument();
   expect(nameInput).toBeInTheDocument();
   expect(nameInput).toHaveValue("Unsaved Hive name");
@@ -490,7 +496,7 @@ test.each(["/api/v1/auth/session", "/api/v1/tasks"])("offers saved-session recov
   await waitFor(() => expect(screen.queryByRole("status", { name: "Restoring Hive session" })).not.toBeInTheDocument());
   expect(screen.queryByRole("button", { name: "Try reconnecting" })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Operator token")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Refresh control room" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Open quick navigation" })).toBeInTheDocument();
   expect(fetch.mock.calls.filter(([url]) => String(url).includes("/auth/session")).length).toBe(3);
 });
 
@@ -576,7 +582,7 @@ test.each([["refresh", false], ["events", false], ["events", true]] as const)("k
   vi.stubGlobal("fetch", fetch);
   const refresh = async () => {
     if (source === "refresh") {
-      fireEvent.click(screen.getByRole("button", { name: "Refresh control room" }));
+      pressMenu("Refresh everything");
       return;
     }
     await waitFor(() => expect(sendEvent).toBeDefined());
@@ -931,7 +937,8 @@ test("a worker on a costly model shows it beside its name in the terminal header
   vi.stubGlobal("fetch", fetch);
 
   render(<App />);
-  await waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/^Queen \(Fable 5\.2\)$/));
+  await waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/^Queen$/));
+  expect(within(screen.getByRole("region", { name: "Worker" })).getByText("Fable 5.2")).toHaveClass("costly");
 
   fireEvent.click(await screen.findByRole("button", { name: "Switch worker, current Queen, Resting" }));
   const dialog = screen.getByRole("dialog", { name: "Where do you want to work?" });
@@ -1766,7 +1773,7 @@ test("a worker change re-reads which workers run behind the installed release", 
   }
 });
 
-test.each(["Fixture reload terminal", "Refresh control room"])("%s resets the selected renderer without waiting for API reads", async (action) => {
+test.each(["Fixture reload terminal", "Refresh everything"])("%s resets the selected renderer without waiting for API reads", async (action) => {
   window.sessionStorage.setItem("swarm-next.surface.v1", "workers");
   const sessionId = "019fedfc-1c30-70e1-a5e2-9a3c94268082";
   const base = bootFetch();
@@ -1791,7 +1798,8 @@ test.each(["Fixture reload terminal", "Refresh control room"])("%s resets the se
     const previous = screen.getByTestId("terminal-view");
     fetch.mockClear();
     holdReads = true;
-    fireEvent.click(screen.getByRole("button", { name: action }));
+    if (action === "Refresh everything") pressMenu(action);
+    else fireEvent.click(screen.getByRole("button", { name: action }));
     expect(reset).toHaveBeenCalledOnce();
     expect(reset).toHaveBeenCalledWith(sessionId);
     // The local reset is synchronous. Yielding here lets unrelated bootstrap

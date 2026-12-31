@@ -6,7 +6,7 @@ use std::{
 
 use axum::{
     Json,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -1496,6 +1496,45 @@ mod conversation_choice_fence_tests {
     }
 
     #[tokio::test]
+    async fn the_latest_read_needs_the_operator_and_answers_for_a_silent_worker() {
+        let store = TaskStore::in_memory().unwrap();
+        let worker = store
+            .create_worker(
+                "Pantry",
+                ProviderKind::ClaudeCode,
+                "/workspace/pantry",
+                false,
+                1,
+            )
+            .unwrap();
+        let app = crate::router(
+            AppState::default()
+                .with_task_store(store)
+                .with_terminal_host(HostClient::new("/nonexistent/host.sock"), "test-operator"),
+        );
+        let get = |token: &str| {
+            Request::builder()
+                .uri(format!("/api/v1/workers/{}/latest?since=0", worker.id))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let refused = app.clone().oneshot(get("someone-else")).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+        let response = app.oneshot(get("test-operator")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "update": null, "active_since": null, "finished": 0 })
+        );
+    }
+
+    #[tokio::test]
     async fn an_engine_one_protocol_behind_still_fences_a_chosen_conversation() {
         // The app is installed before the engine (ADR 0157), so the engine an
         // operator's choice must reach can be on the oldest protocol this API
@@ -2273,6 +2312,26 @@ pub(super) async fn worker_repository(
     let status = repository_status(&profile.workspace).await;
     let body = status.as_deref().map(parse_repository_status);
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct LatestQuery {
+    /// The start of the operator's day, which only their browser knows.
+    since: i64,
+}
+
+/// What the worker last said and finished, for the header above its terminal.
+pub(super) async fn worker_latest(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(worker_id): AxumPath<WorkerId>,
+    Query(query): Query<LatestQuery>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let latest = task_store(&state)?
+        .worker_latest(worker_id, query.since)
+        .map_err(|error| task_store_error(&error))?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(latest)).into_response())
 }
 
 /// Runs one bounded porcelain status. A repository that is missing, is not a

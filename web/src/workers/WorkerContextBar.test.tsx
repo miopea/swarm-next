@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import type { Task, Worker } from "../api";
+import type { DecisionRequest, Task, Worker } from "../api";
 import WorkerContextBar from "./WorkerContextBar";
+import WorkerHeader, { type WorkerHeaderProps } from "./WorkerHeader";
 
 afterEach(cleanup);
 
@@ -18,21 +19,24 @@ const task: Task = {
   position: 1, created_at: 1, updated_at: 1,
 };
 
-const render_ = (over: Partial<React.ComponentProps<typeof WorkerContextBar>> = {}) =>
+const header = (over: Partial<WorkerHeaderProps> = {}) =>
   render(
-    <WorkerContextBar
+    <WorkerHeader
       worker={worker}
-      currentTask={task}
-      openCount={1}
-      taskStateLabel={() => "In progress"}
+      work={{ current: task, openCount: 1, waiting: 0, unreleased: 0 }}
+      onClaim={vi.fn()}
       onOpenQueue={vi.fn()}
+      onOpenUnreleased={vi.fn()}
+      onAnswer={vi.fn()}
       {...over}
     />,
   );
 
+const now = () => Math.floor(Date.now() / 1000);
+
 test("opens the worker's queue focused on the task it names", () => {
   const onOpenQueue = vi.fn();
-  render_({ onOpenQueue });
+  header({ onOpenQueue });
 
   fireEvent.click(screen.getByRole("button", { name: /Render content blocks/ }));
 
@@ -41,86 +45,117 @@ test("opens the worker's queue focused on the task it names", () => {
   expect(onOpenQueue).toHaveBeenCalledWith("worker-1", "task-1");
 });
 
-test("the workload summary says whose work it counts", () => {
-  // Read beside a single task row, a bare "1 active · 5 blocked · 1 ready"
-  // invites the reading that those numbers describe THIS task. The operator
-  // asked what it meant.
-  render_({ openCount: 7, workSummary: "1 active · 5 blocked · 1 ready" });
-
-  expect(screen.getByRole("button", { name: /Show all/ })).toHaveAttribute(
-    "title",
-    "Public Website's open work: 1 active · 5 blocked · 1 ready",
-  );
-});
-
 test("offers the rest of the queue only when there is more than one task", () => {
-  render_({ openCount: 1 });
+  header();
   expect(screen.queryByRole("button", { name: /Show all/ })).not.toBeInTheDocument();
 
   cleanup();
   const onOpenQueue = vi.fn();
-  render_({ openCount: 4, onOpenQueue });
+  header({ work: { current: task, openCount: 4, waiting: 0, unreleased: 0, summary: "1 active · 3 review" }, onOpenQueue });
   const queue = screen.getByRole("button", { name: "Show all 4 open tasks for Public Website" });
 
   // Three *others*, beside the one already named.
   expect(queue).toHaveTextContent("+3");
+  expect(queue).toHaveAttribute("title", "1 active · 3 review");
   fireEvent.click(queue);
   expect(onOpenQueue).toHaveBeenCalledWith("worker-1");
 });
 
-test("says the branch matches HEAD when nothing differs", () => {
-  render_({ repository: { branch: "main", detached: false, changed_paths: 0 } });
+test("names the next task, and does not count it among the others", () => {
+  header({ work: { current: task, next: { ...task, id: "task-2", title: "Print the seed list", state: "ready" }, openCount: 4, waiting: 0, unreleased: 0 } });
 
-  expect(screen.getByText("main").parentElement).toHaveAttribute(
-    "title",
-    "rcg-public-web on main, matching HEAD",
-  );
+  expect(screen.getByRole("button", { name: "Print the seed list" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Show all 4/ })).toHaveTextContent("+2");
 });
 
-test("counts the paths that differ from HEAD", () => {
-  render_({ repository: { branch: "main", detached: false, changed_paths: 3 } });
+test("only Active work reads as worked on", () => {
+  header({ latest: { update: null, active_since: now() - 42 * 60, finished: 0 } });
+  expect(screen.getByText("Working on · 42 min")).toBeInTheDocument();
 
-  expect(screen.getByText("3")).toBeInTheDocument();
-  expect(screen.getByText("main").parentElement).toHaveAttribute(
-    "title",
-    "rcg-public-web on main, with 3 path(s) differing from HEAD",
-  );
+  cleanup();
+  header({ work: { current: { ...task, state: "ready" }, openCount: 1, waiting: 0, unreleased: 0 } });
+  expect(screen.getByText("Next up")).toBeInTheDocument();
+  expect(screen.queryByText(/Working on/)).not.toBeInTheDocument();
+});
+
+test("busy with something the board holds no task for, it says that and not its next task", () => {
+  header({ busyWith: "Reading a check: Render content blocks", work: { current: { ...task, state: "ready", title: "Something later" }, openCount: 1, waiting: 0, unreleased: 0 } });
+
+  expect(screen.getByText("Reading a check: Render content blocks")).toBeInTheDocument();
+  expect(screen.queryByText("Something later")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Show all 1/ })).toHaveTextContent("+1");
+});
+
+test("says what last happened, and counts only what there is", () => {
+  const onOpenUnreleased = vi.fn();
+  header({
+    latest: { update: { at: now() - 360, note: "REPORT.\nTests pass, opening the pull request.", task_id: "task-1", task_title: "Render content blocks" }, active_since: null, finished: 5 },
+    work: { current: task, openCount: 3, waiting: 0, unreleased: 2 },
+    onOpenUnreleased,
+  });
+
+  expect(screen.getByText("Latest · 6 min ago")).toBeInTheDocument();
+  expect(screen.getByText("Tests pass, opening the pull request.")).toBeInTheDocument();
+  expect(screen.getByText("5 finished today")).toBeInTheDocument();
+  expect(screen.queryByText(/waiting/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "2 not live yet" }));
+  expect(onOpenUnreleased).toHaveBeenCalledWith("worker-1");
+});
+
+test("a question takes the latest section over until it is answered", () => {
+  const onAnswer = vi.fn();
+  header({
+    question: { id: "decision-1", title: "Keep the old dates?" } as DecisionRequest,
+    latest: { update: { at: now(), note: "Asked.", task_id: "task-1", task_title: "Render content blocks" }, active_since: null, finished: 0 },
+    onAnswer,
+  });
+
+  expect(screen.getByText("Keep the old dates?")).toBeInTheDocument();
+  expect(screen.queryByText("Asked.")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  expect(onAnswer).toHaveBeenCalledWith("decision-1");
+});
+
+test("shows the branch and how much differs from HEAD", () => {
+  header({ repository: { branch: "main", detached: false, changed_paths: 0 } });
+  expect(screen.getByText("main")).toBeInTheDocument();
+  expect(screen.queryByText(/file/)).not.toBeInTheDocument();
+
+  cleanup();
+  header({ repository: { branch: "main", detached: false, changed_paths: 3 } });
+  expect(screen.getByText("3 files")).toBeInTheDocument();
 });
 
 test("names a detached HEAD rather than inventing a branch", () => {
-  render_({ repository: { branch: null, detached: true, changed_paths: 0 } });
-
-  expect(screen.getByText("detached").parentElement).toHaveAttribute(
-    "title",
-    "rcg-public-web has a detached HEAD",
-  );
+  header({ repository: { branch: null, detached: true, changed_paths: 0 } });
+  expect(screen.getByText("detached")).toBeInTheDocument();
 });
 
 test("says nothing about a workspace that is not a checkout", () => {
-  render_({ repository: null });
-
-  expect(screen.queryByText("detached")).not.toBeInTheDocument();
-  expect(document.querySelector(".worker-repository")).toBeNull();
+  header({ repository: null });
+  expect(document.querySelector(".worker-header-repository")).toBeNull();
 });
 
-test("names the device driving the worker, when it is not this one", () => {
-  render_({ engagement: { deviceClass: "mobile", detail: "a phone is driving this worker" } });
+test("a normal connection is not said, and a lost one replaces the state", () => {
+  header({ connection: "connected" });
+  expect(screen.getByText("Resting")).toBeInTheDocument();
+  expect(screen.queryByText(/connected/)).not.toBeInTheDocument();
 
-  expect(screen.getByRole("status")).toHaveTextContent("On phone");
+  cleanup();
+  header({ connection: "disconnected" });
+  expect(screen.getByRole("status")).toHaveTextContent("Terminal disconnected");
+  expect(screen.queryByText("Resting")).not.toBeInTheDocument();
 });
 
 test("says what the unconfirmed-delivery mark means and where to look", () => {
   // The roster mark explains itself on hover and then leads nowhere: opening
   // the worker said nothing about what it meant or how to clear it.
-  render_({ unconfirmedDelivery: true });
-
+  render(<WorkerContextBar worker={{ ...worker, unconfirmed_delivery: true }} onClaim={vi.fn()} />);
   expect(screen.getByRole("status")).toHaveTextContent("Briefing unconfirmed");
   expect(screen.getByRole("status")).toHaveTextContent("check the terminal");
-});
 
-test("stays quiet when every briefing was confirmed", () => {
-  render_({ unconfirmedDelivery: false });
-
+  cleanup();
+  render(<WorkerContextBar worker={worker} onClaim={vi.fn()} />);
   expect(screen.queryByText(/Briefing unconfirmed/)).not.toBeInTheDocument();
 });
 
@@ -130,34 +165,19 @@ test("offers to take a worker held by another screen, without typing into it", (
   // — which sends real input to a real provider. Reclaiming a screen and
   // instructing an agent are not the same act.
   const onClaim = vi.fn();
-  render(
-    <WorkerContextBar
-      worker={worker}
-      currentTask={task}
-      openCount={1}
-      engagement={{ deviceClass: "desktop", detail: "Held by another desktop" }}
-      taskStateLabel={() => "Active"}
-      onOpenQueue={vi.fn()}
-      onClaim={onClaim}
-    />,
-  );
-
-  expect(screen.getByText("On another desktop")).toBeInTheDocument();
+  const engagement = { deviceClass: "mobile" as const, detail: "a phone is driving this worker" };
+  header({ engagement, onClaim });
+  expect(screen.getByRole("status")).toHaveTextContent("Your phone has this worker");
   fireEvent.click(screen.getByRole("button", { name: "Work here" }));
-  expect(onClaim).toHaveBeenCalledOnce();
+
+  cleanup();
+  render(<WorkerContextBar worker={worker} engagement={engagement} onClaim={onClaim} />);
+  fireEvent.click(screen.getByRole("button", { name: "Work here" }));
+  expect(onClaim).toHaveBeenCalledTimes(2);
 });
 
 test("says nothing about claiming a worker no other screen holds", () => {
-  render(
-    <WorkerContextBar
-      worker={worker}
-      currentTask={task}
-      openCount={1}
-      taskStateLabel={() => "Active"}
-      onOpenQueue={vi.fn()}
-      onClaim={vi.fn()}
-    />,
-  );
-
+  header();
+  render(<WorkerContextBar worker={worker} onClaim={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "Work here" })).not.toBeInTheDocument();
 });

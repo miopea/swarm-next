@@ -27,9 +27,15 @@ export interface TerminalViewProps {
   onConnectionStateChange?: (state: TerminalConnectionState) => void;
   /** Whether the phone navigation is on screen, which shortens the terminal. */
   navigationVisible?: boolean;
+  /**
+   * Counts the header menu's presses of Session details. Passing it says the
+   * header above carries this worker's state (ADR 0356), so on a desktop the
+   * bar shows only while it has something of its own to say.
+   */
+  sessionDetailsRequest?: number;
 }
 
-export default function TerminalView({ session, operatorToken, busy, canStop = true, mobileKeysVisible, onMobileKeysVisibleChange, onRefresh, queenAutomation, queenAutonomy, onOpenQueenSettings, onConnectionStateChange, navigationVisible }: TerminalViewProps) {
+export default function TerminalView({ session, operatorToken, busy, canStop = true, mobileKeysVisible, onMobileKeysVisibleChange, onRefresh, queenAutomation, queenAutonomy, onOpenQueenSettings, onConnectionStateChange, navigationVisible, sessionDetailsRequest }: TerminalViewProps) {
   const mount = useRef<HTMLDivElement>(null);
   const controller = useMemo<TerminalController>(() => {
     terminalWorkspace.authenticate(operatorToken);
@@ -346,6 +352,23 @@ export default function TerminalView({ session, operatorToken, busy, canStop = t
     applyGeometryHold("navigation", navigationVisible === true);
   }, [applyGeometryHold, navigationVisible]);
 
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const answeredDetails = useRef(sessionDetailsRequest);
+  useEffect(() => {
+    if (answeredDetails.current === sessionDetailsRequest) return;
+    answeredDetails.current = sessionDetailsRequest;
+    setDetailsOpen(true);
+  }, [sessionDetailsRequest]);
+  const recoveryNote = !session.confirmed_selection && (session.recovery_outcome
+    ? Boolean(recoveryOutcomeNote(session.recovery_outcome))
+    : session.recovery_attempt?.step.kind === "continue");
+  // What lasts keeps its own row. What passes lies over the terminal's top
+  // edge, because a row that comes and goes would resize the terminal, and so
+  // the worker's screen, each time a picture is pasted.
+  const lasting = recoveryNote || Boolean(queenAutonomy || queenAutomation)
+    || control === "elsewhere" || control === "available" || control === "unsupported";
+  const passing = detailsOpen || Boolean(detail) || attachmentState !== "idle" || selectionRefused || connectionState === "recovery_required";
+  const desktopBar = sessionDetailsRequest === undefined ? "" : lasting ? " terminal-toolbar-kept" : passing ? " terminal-toolbar-over" : " terminal-toolbar-idle";
   const quiet = connectionState === "connected" && control === "owned" && !detail && attachmentState === "idle";
   const attachmentWaitReason = connectionState === "connected" && control !== "owned"
     ? "Resume Here to add it to this terminal"
@@ -380,10 +403,10 @@ export default function TerminalView({ session, operatorToken, busy, canStop = t
       onDrop={(event) => void handleDrop(event)}
       data-drop-active={dropActive || undefined}
     >
-      <div className={`terminal-toolbar${quiet ? " terminal-toolbar-quiet" : ""}`}>
+      <div className={`terminal-toolbar${quiet ? " terminal-toolbar-quiet" : ""}${desktopBar}`}>
         <div className="terminal-connection-summary">
           <span className={`connection-state connection-${connectionState}`}>{connectionState.replace("_", " ")}</span>
-          <details className={`terminal-session-details${session.recovery_outcome || session.recovery_attempt ? " has-recovery" : ""}`}>
+          <details className={`terminal-session-details${session.recovery_outcome || session.recovery_attempt ? " has-recovery" : ""}`} open={detailsOpen} onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
             <summary>Session details</summary>
             <div className="terminal-session-popover">
               <strong>Swarm terminal session</strong>

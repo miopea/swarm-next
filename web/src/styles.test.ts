@@ -391,12 +391,12 @@ test("gives the phone terminal its row back when the toolbar has nothing to repo
 });
 
 test("keeps the phone terminal free of context chrome it does not need", () => {
-  // The phone reclaimed a row of chrome; a bar of context chips would give it
-  // straight back. Only the fact a phone cannot deduce survives: that another
-  // device is driving this worker, and so owns its terminal width.
-  expect(stylesheet).toContain(
-    ".worker-context-task, .worker-context-queue, .worker-repository { display: none; }",
-  );
+  // The phone reclaimed a row of chrome, so the three-section header is a
+  // desktop's (ADR 0356). A phone keeps its switcher, and beside it only what
+  // it cannot deduce: that another device is driving this worker.
+  const phone = stylesheet.slice(stylesheet.indexOf(".worker-header, .header-actions .header-menu-button { display: none; }"));
+  expect(phone).toContain(".worker-context { display: flex; }");
+  expect(phone).toContain(".header-actions .broadcast-button, .header-actions .feedback-button { display: grid; }");
   expect(stylesheet).toContain(".header-actions .popout-button { display: none; }");
 });
 
@@ -664,12 +664,7 @@ test("renders every header pill at one height, and lets the chrome yield before 
   expect(pillHeight).toBeTruthy();
 
   // Every pill-shaped control is sized by the token rather than by its content.
-  for (const pill of [
-    ".worker-context-task",
-    ".worker-repository",
-    ".worker-context-queue",
-    ".operator-presence-chip",
-  ]) {
+  for (const pill of [".worker-claim", ".operator-presence-chip"]) {
     expect(stylesheet).toMatch(
       new RegExp(`${pill.replace(".", "\\.")}[^{]*\\{[^}]*min-height:\\s*var\\(--pill-height\\)`),
     );
@@ -1112,4 +1107,16 @@ test("a worker's state drops under its name rather than cutting it", () => {
   expect(stylesheet).toMatch(/\.worker-copy-heading > \.worker-attention-label \{[^}]*flex: 0 1 auto;[^}]*max-width: 100%;/);
   expect(stylesheet).toMatch(/\.worker-name-line strong \{[^}]*overflow-wrap: break-word;/);
   expect(stylesheet).toMatch(/\.worker-list \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
+});
+
+/**
+ * The terminal takes whatever the header leaves, so a header that grew by a
+ * line would resize the worker's own screen each time the operator moved to
+ * another worker (ADR 0356).
+ */
+test("the desktop worker header is one height whatever it says", () => {
+  expect(stylesheet).toContain(".workspace-header:has(.worker-header) { height: 124px;");
+  expect(stylesheet).toMatch(/\.worker-header-text \{[^}]*-webkit-line-clamp: 2;/);
+  // What passes lies over the terminal instead of pushing it down.
+  expect(stylesheet).toMatch(/\.terminal-toolbar-over \{ position: absolute;/);
 });
