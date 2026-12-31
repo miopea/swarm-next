@@ -13,7 +13,7 @@ const worker = (over: Partial<Worker> & Pick<Worker, "id" | "name">): Worker => 
 test("says plainly when no worker may do more than its own task", () => {
   render(<WorkerAccessSettings workers={[worker({ id: "w1", name: "Hub" })]} onShowWorker={vi.fn()} />);
 
-  expect(screen.getByText("No worker can read the whole board, run machine commands without asking you, or speak for you to Queen.")).toBeInTheDocument();
+  expect(screen.getByText("No worker can read the whole board, run machine commands without asking you, load MCP servers besides Swarm's, or speak for you to Queen.")).toBeInTheDocument();
   expect(screen.queryByRole("list")).not.toBeInTheDocument();
 });
 
@@ -30,17 +30,19 @@ test("lists only the workers holding raised access, and links each to its own se
         worker({ id: "w2", name: "Scout", board_read: true, system_access: "inspect" }),
         worker({ id: "w3", name: "Ops", system_access: "full" }),
         worker({ id: "w4", name: "Lookout", operator_word: true }),
+        worker({ id: "w5", name: "Flows", other_mcp: true }),
       ]}
       onShowWorker={onShowWorker}
     />,
   );
 
   const rows = within(screen.getByRole("list")).getAllByRole("listitem");
-  expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["Scout", "Ops", "Lookout"]);
+  expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["Scout", "Ops", "Lookout", "Flows"]);
   expect(rows[0]).toHaveTextContent("reads the whole board");
   expect(rows[0]).toHaveTextContent("can look at the machine");
   expect(rows[1]).toHaveTextContent("runs any command");
   expect(rows[2]).toHaveTextContent("speaks for you to Queen");
+  expect(rows[3]).toHaveTextContent("loads other MCP servers");
 
   fireEvent.click(screen.getByRole("button", { name: "Edit Ops" }));
   expect(onShowWorker).toHaveBeenCalledWith("w3");

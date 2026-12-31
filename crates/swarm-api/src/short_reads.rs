@@ -195,6 +195,7 @@ pub(crate) fn roster_entry(
             "board_read",
             "operator_word",
             "no_shared_work",
+            "other_mcp",
         ] {
             remove_when(fields, mark, &Value::Bool(false));
         }

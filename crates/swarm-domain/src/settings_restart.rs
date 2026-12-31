@@ -23,6 +23,8 @@ pub enum RestartBoundSetting {
     SystemAccess,
     /// Which of Swarm's skills the operator turned off (ADR 0191).
     SwarmSkills,
+    /// Whether one worker loads MCP servers besides Swarm's (ADR 0355).
+    OtherMcp,
 }
 
 impl RestartBoundSetting {
@@ -35,6 +37,7 @@ impl RestartBoundSetting {
             Self::TaskReads => "task_reads",
             Self::SystemAccess => "system_access",
             Self::SwarmSkills => "swarm_skills",
+            Self::OtherMcp => "other_mcp",
         }
     }
 }
@@ -118,6 +121,7 @@ mod tests {
             RestartBoundSetting::QueenReleases,
             RestartBoundSetting::TaskReads,
             RestartBoundSetting::SystemAccess,
+            RestartBoundSetting::OtherMcp,
         ]
         .map(RestartBoundSetting::as_str);
         assert_eq!(
@@ -127,7 +131,8 @@ mod tests {
                 "remote_control",
                 "queen_releases",
                 "task_reads",
-                "system_access"
+                "system_access",
+                "other_mcp"
             ]
         );
     }

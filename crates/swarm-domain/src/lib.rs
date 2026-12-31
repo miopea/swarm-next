@@ -1248,6 +1248,7 @@ mod tests {
             board_read: false,
             operator_word: false,
             no_shared_work: false,
+            other_mcp: false,
             system_access: crate::SystemAccess::None,
         };
         assert_eq!(profile.role, WorkerRole::Queen);

@@ -219,6 +219,7 @@ const SETTING_NAME: Record<RestartBoundSetting, string> = {
   task_reads: "Task reads",
   system_access: "System access",
   swarm_skills: "Swarm skills",
+  other_mcp: "Other MCP servers",
 };
 
 /**

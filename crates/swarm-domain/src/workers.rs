@@ -308,6 +308,11 @@ pub struct WorkerProfile {
     /// work, a check that stays with it, and what it has started.
     #[serde(default)]
     pub no_shared_work: bool,
+    /// Whether this worker also loads the MCP servers the operator added to
+    /// Claude for its repository or for everything, beside Swarm's own (ADR
+    /// 0355). It takes them when it next starts.
+    #[serde(default)]
+    pub other_mcp: bool,
     /// The bee this worker wears, when an operator chose one.
     ///
     /// None is the ordinary case and means "derive it from my id", so a Hive

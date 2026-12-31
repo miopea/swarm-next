@@ -792,7 +792,9 @@ const SWITCHBOARD_DRAFTS_SCHEMA_MARKER: i64 = 286;
 const SWITCHBOARD_SENT_SCHEMA_MARKER: i64 = 287;
 /// Which release card an undo card undoes (ADR 0354).
 const UNDO_CARDS_SCHEMA_MARKER: i64 = 288;
-const CURRENT_SCHEMA_VERSION: i64 = UNDO_CARDS_SCHEMA_MARKER;
+/// Whether a worker loads MCP servers besides Swarm's (ADR 0355).
+const OTHER_MCP_SCHEMA_MARKER: i64 = 289;
+const CURRENT_SCHEMA_VERSION: i64 = OTHER_MCP_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6158,6 +6160,9 @@ fn migrate_operators_choice_schema_steps(
     }
     if schema_version < UNDO_CARDS_SCHEMA_MARKER {
         undo_cards::migrate_undo_cards(transaction, UNDO_CARDS_SCHEMA_MARKER)?;
+    }
+    if schema_version < OTHER_MCP_SCHEMA_MARKER {
+        settings_restart::migrate_other_mcp(transaction, OTHER_MCP_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13443,6 +13448,18 @@ mod tests {
                 ALTER TABLE operator_order_cards DROP COLUMN said;",
             probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table'
                 AND name = 'undo_cards'",
+        },
+        // Whether a worker loads other MCP servers (ADR 0355): three columns.
+        SchemaStep {
+            table: "worker_profiles",
+            artifact: "other_mcp",
+            undo_sql: "ALTER TABLE worker_launch_choices DROP COLUMN other_mcp;
+                ALTER TABLE worker_profiles DROP COLUMN other_mcp_changed_at;
+                ALTER TABLE worker_profiles DROP COLUMN other_mcp;",
+            probe_sql: "SELECT (SELECT COUNT(*) = 2 FROM pragma_table_info('worker_profiles')
+                    WHERE name IN ('other_mcp', 'other_mcp_changed_at'))
+                AND (SELECT COUNT(*) = 1 FROM pragma_table_info('worker_launch_choices')
+                    WHERE name = 'other_mcp')",
         },
     ];
 

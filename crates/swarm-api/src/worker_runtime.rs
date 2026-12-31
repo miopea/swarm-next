@@ -552,6 +552,8 @@ fn write_claude_launch_settings(
     state: &AppState,
     profile: &WorkerProfile,
 ) -> Option<swarm_persistence::LaunchChoices> {
+    // Before the check below: a worker moved off Claude loses them too.
+    let other_mcp = write_other_mcp_servers(state, profile);
     let bridge = state.agent_bridge.as_ref()?;
     if profile.provider != ProviderKind::ClaudeCode {
         return None;
@@ -611,7 +613,34 @@ fn write_claude_launch_settings(
         task_reads,
         system_access,
         swarm_skills_off,
+        other_mcp,
     })
+}
+
+/// Lists the operator's other MCP servers beside Swarm's in the worker's config,
+/// or takes them out (ADR 0355). Returns whether this launch loads them, `None`
+/// when that could not be written.
+///
+/// Run for every provider that reaches the board: a worker moved off Claude
+/// must not keep servers Swarm wrote for Claude.
+fn write_other_mcp_servers(state: &AppState, profile: &WorkerProfile) -> Option<bool> {
+    if !provider_reaches_the_board(profile.provider) {
+        return None;
+    }
+    let wanted = profile.other_mcp && profile.provider == ProviderKind::ClaudeCode;
+    let source = wanted.then(crate::other_mcp::claudes_config).flatten();
+    match state.agent_bridge.as_ref()?.apply_other_mcp_servers(
+        profile.id,
+        &profile.workspace,
+        source.as_deref(),
+    ) {
+        Ok(()) => Some(wanted),
+        Err(error) => {
+            // The worker still starts, with Swarm's own tools.
+            tracing::warn!(%error, "could not write this worker's other MCP servers");
+            None
+        }
+    }
 }
 
 /// A start that moves Queen onto a new conversation forked from her current
@@ -4000,6 +4029,7 @@ mod tests {
             board_read: false,
             operator_word: false,
             no_shared_work: false,
+            other_mcp: false,
             system_access: swarm_domain::SystemAccess::None,
         }
     }
