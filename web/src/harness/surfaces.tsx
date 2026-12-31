@@ -924,6 +924,26 @@ export const SURFACES: Surface[] = [
     ),
   },
   {
+    id: "needs-you-tabs",
+    title: "Needs you: Parked, History and Activity (ADR 0358)",
+    why: "Invented parked work of every kind, with an answered and a withdrawn request, to check that Parked scans, that its filters fit a phone, and that each tab says what it is",
+    render: () => (
+      <div className="attention-workspace">
+        <DecisionInbox
+          decisions={[demoDecision,
+            { ...demoDecision, id: "answered", title: "Use the shorter form", state: "resolved", resolution_action: "approve" },
+            { ...demoDecision, id: "withdrawn", title: "Rename the orchard page", state: "withdrawn", withdrawal_reason: "The page was removed." }]}
+          tasks={parkedTasks()}
+          workers={demoWorkers}
+          busy={false}
+          onOpenTask={() => undefined}
+          onFetchActivity={async () => ({ events: [], truncated: false })}
+          onResolve={async () => undefined}
+        />
+      </div>
+    ),
+  },
+  {
     id: "typed-waits",
     title: "Typed waits (ADR 0119)",
     why: "Invented operator actions as items among the cards, one joined to a card, Queen's work past her limit, and an outside wait in Parked, to check the one list, the joined wait, the late list and the comes-back line",
@@ -1627,4 +1647,25 @@ function WorkerHeaderStates() {
       )))}
     </div>
   );
+}
+
+/** Parked work as a busy Hive has it: long titles, long parties, dates near and far. */
+function parkedTasks(): Task[] {
+  const now = Math.floor(Date.now() / 1000);
+  const rows: [string, string | null, string, number, Task["priority"]][] = [
+    ["[orchard] Read the first night's payout run", "the first night run", "The 8:05 run to have finished, so it can be read", 0.4, "normal"],
+    ["Turn on the stream reminder before Friday's stream", null, "Nothing can happen until this date.", 0.9, "high"],
+    ["[orchard][web] Correct the three addresses the office reported, then read each one back in the directory", "the office", "The three addresses corrected, or word to leave them, once the operator has sent the email", 2, "normal"],
+    ["Copy the staging storage figure into the report", "the hosting company", "A storage figure dated after the copy; it can lag 72 hours", 3, "low"],
+    ["Bring the reviewer's fixes to the live listing; done when the store shows a published update with the new package", "the store's review team (ticket 1042)", "Their OK on the captioned pictures and the 1.0.1 package, or a request for changes", 5, "high"],
+    ["Recheck the two package overrides", null, "Nothing can happen until this date.", 12, "low"],
+    ["Popular topics from 30 days of searches", "the first month of live searches", "30 days of searches to build from, then ask the operator which topics to pin", 28, "low"],
+    ["Renew the calendar key", "the calendar", "The key lasts until December", 340, "low"],
+  ];
+  return rows.map(([title, party, needs, days, priority], index) => ({
+    ...demoTasks[0]!, id: `parked-${index}`, title, priority, state: "blocked",
+    blocked_note: party ? null : "Read the page once the date arrives and record what it says.",
+    assigned_worker_id: demoWorkers[index % demoWorkers.length]!.id,
+    wait: { kind: party ? "outside" : "date", needs, party, resume_at: now + Math.round(days * 86_400), done_at: null, cleared: false },
+  }));
 }

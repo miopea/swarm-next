@@ -99,7 +99,7 @@ test("withdrawn requests leave attention and history never presents them as appr
   const request: DecisionRequest = { ...pending, state: "withdrawn", withdrawal_reason: "The defect was repaired." };
   render(<DecisionInbox decisions={[request]} workers={[]} tasks={[]} busy={false} onResolve={vi.fn()} />);
   expect(screen.queryByText(request.title)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
   expect(screen.getByText(request.title)).toBeInTheDocument();
   expect(screen.getByText(/The defect was repaired/)).toBeInTheDocument();
   expect(screen.getByText("No operator decision or approval was recorded.")).toBeInTheDocument();
@@ -166,7 +166,7 @@ test.each([
   fireEvent.click(button);
   await waitFor(() => expect(onResolve).toHaveBeenCalledWith(request, action, "", "inbox_action"));
   view.rerender(<DecisionInbox {...props} decisions={[{ ...request, state: "resolved", resolution_action: action }]} />);
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
   expect(screen.getAllByText(action, { exact: true }).some(node => node.tagName === "STRONG")).toBe(true);
 });
 
@@ -197,7 +197,7 @@ test("case-sensitive advice never highlights a different authored action", () =>
 
 test("resolved history labels advice as historical rather than a new request", () => {
   render(<DecisionInbox decisions={[{ ...resolved, urgency: "time_sensitive" }]} tasks={[]} workers={[worker]} busy={false} onResolve={vi.fn()} />);
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
   expect(screen.getByText("Answered")).toBeVisible();
   expect(screen.getByText("Petal recommended")).toBeVisible();
   expect(screen.queryByText("When ready")).not.toBeInTheDocument();
@@ -315,7 +315,7 @@ test("keeps resolved history quiet until the operator asks for it", () => {
   expect(screen.getByText("Stabilize reloads")).toBeInTheDocument();
   expect(screen.queryByText("Approve release")).not.toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
   expect(screen.getByText("Approve release")).toBeInTheDocument();
   expect(screen.getAllByText(/Checks are green/)).toHaveLength(4);
   expect(screen.getByText("Delivered to worker")).toBeInTheDocument();
@@ -377,7 +377,7 @@ test.each([false, true])("reveals and focuses a resolved decision with reduced m
 
   const card = await screen.findByRole("article", { name: "" });
   await waitFor(() => expect(card).toHaveFocus());
-  expect(screen.getByRole("checkbox", { name: "Show history" })).toBeChecked();
+  expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
   expect(scrollIntoView).toHaveBeenCalledWith({ behavior: reduce ? "instant" : "smooth", block: "center" });
 });
 
@@ -386,7 +386,7 @@ test.each(["resolved", "withdrawn"] as const)("search navigation opens %s histor
   render(<DecisionInbox decisions={[{ ...pending, state }]} tasks={[]} workers={[]} busy={false}
     focusDecisionId={pending.id} focusRequest={1} onResolve={onResolve} />);
   await waitFor(() => expect(screen.getByRole("article")).toHaveFocus());
-  expect(screen.getByRole("checkbox", { name: "Show history" })).toBeChecked();
+  expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText(state === "resolved" ? "Answered" : "Withdrawn", { selector: ".decision-urgency" })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Something else/ })).not.toBeInTheDocument();
   expect(onResolve).not.toHaveBeenCalled();
@@ -423,11 +423,14 @@ test("attention tabs support manual keyboard activation without starting reads o
   const parked = screen.getByRole("tab", { name: /^Parked/ });
   const activity = screen.getByRole("tab", { name: "Activity" });
   attention.focus();
-  // Parked sits between the two now, so reaching Activity by arrow is two
-  // presses. The property under test is unchanged: focus moves, nothing reads.
+  // Parked and History sit between the two, so reaching Activity by arrow is
+  // three presses. The property under test is unchanged: focus moves, nothing reads.
   fireEvent.keyDown(attention, { key: "ArrowRight" });
   expect(parked).toHaveFocus();
   fireEvent.keyDown(parked, { key: "ArrowRight" });
+  const history = screen.getByRole("tab", { name: "History" });
+  expect(history).toHaveFocus();
+  fireEvent.keyDown(history, { key: "ArrowRight" });
   expect(activity).toHaveFocus();
   expect(attention).toHaveAttribute("aria-selected", "true");
   expect(activity).toHaveAttribute("tabindex", "-1");
@@ -734,7 +737,7 @@ test("a late failed send cannot resurrect an answer resolved by a newer snapshot
   view.rerender(<DecisionInbox {...props} decisions={[{ ...pending, state: "resolved", resolution_action: "answered", resolution_note: "Prepare a preview first", delivery_state: "queued" }]} />);
   rejectSend(new Error("The old response was lost"));
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "Tell the worker what to do instead" })).not.toBeInTheDocument());
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.getByText("Waiting for a quiet moment")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Say something else" })).not.toBeInTheDocument();
@@ -1092,7 +1095,7 @@ test("a grant Queen made is labelled as hers in history", () => {
     granted_by_queen: "queen-1",
   };
   render(<DecisionInbox decisions={[granted]} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} />);
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
   expect(screen.getByText(/Granted by Queen:/)).toBeInTheDocument();
 });
 
@@ -1175,10 +1178,10 @@ test("does not carry a refusal notice onto a question that is already resolved",
     ...resolved,
     refused_native_answer: { reason: "unverified", seen_at: 100 },
   }]} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} />);
-  // Resolved work is behind "Show history", so the card has to be ON SCREEN for
+  // Resolved work is in History, so the card has to be ON SCREEN for
   // this to be asserting anything at all. Without this the test passed against a
   // component that renders the notice unconditionally.
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
   expect(screen.getByText("Approve release")).toBeInTheDocument();
 
   expect(screen.queryByText(/An answer was typed in this worker's terminal/)).not.toBeInTheDocument();
@@ -1235,10 +1238,10 @@ test("waiting on the world is reachable from the tab bar and counts only that", 
   const parked = screen.getByRole("tab", { name: /^Parked/ });
   expect(parked).toHaveTextContent("1");
   fireEvent.click(parked);
-  expect(screen.getByText("Waiting on the world")).toBeInTheDocument();
+  expect(screen.getByText(/You do not have to do anything/)).toBeInTheDocument();
   expect(screen.getByText("Blocked on the vendor answer")).toBeInTheDocument();
   // Each row offers an action rather than only reading as a list.
-  expect(screen.getAllByRole("button", { name: "Open" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Open task" })).toHaveLength(1);
 });
 
 test("an operator-owed park is not in Parked: it is a Needs you item with Done", () => {
@@ -1262,7 +1265,8 @@ test("an outside wait says who it waits on and when it comes back", () => {
   render(<DecisionInbox decisions={[]} workers={[]} tasks={[outside]} busy={false} onResolve={vi.fn()} />);
   fireEvent.click(screen.getByRole("tab", { name: /^Parked/ }));
   expect(screen.getByText("X4 back to Available")).toBeInTheDocument();
-  expect(screen.getByText(/on Spectrum · comes back/)).toBeInTheDocument();
+  expect(screen.getByText("rcg-network · waiting for Spectrum")).toBeInTheDocument();
+  expect(screen.getByText("Today")).toBeInTheDocument();
 });
 
 test("a block with no recorded park reason is not listed as parked", () => {
@@ -1270,7 +1274,7 @@ test("a block with no recorded park reason is not listed as parked", () => {
   render(<DecisionInbox decisions={[]} workers={[]} tasks={[prerequisiteBlock]} busy={false} onResolve={vi.fn()} />);
   expect(screen.getByRole("tab", { name: /^Parked/ })).toHaveTextContent("0");
   fireEvent.click(screen.getByRole("tab", { name: /^Parked/ }));
-  expect(screen.getByText(/Nothing is waiting on the world/)).toBeInTheDocument();
+  expect(screen.getByText("Nothing is parked.")).toBeInTheDocument();
 });
 
 test("arrow keys reach every tab, including the third one", () => {
@@ -1286,6 +1290,9 @@ test("arrow keys reach every tab, including the third one", () => {
   fireEvent.keyDown(needs, { key: "ArrowRight" });
   expect(parked).toHaveFocus();
   fireEvent.keyDown(parked, { key: "ArrowRight" });
+  const history = screen.getByRole("tab", { name: "History" });
+  expect(history).toHaveFocus();
+  fireEvent.keyDown(history, { key: "ArrowRight" });
   expect(activity).toHaveFocus();
   fireEvent.keyDown(activity, { key: "ArrowRight" });
   expect(needs).toHaveFocus();
@@ -1317,9 +1324,44 @@ test("a long handoff note is summarised to one sentence, not dumped whole", () =
   expect(screen.queryByText(/\*\*BLOCKED/)).not.toBeInTheDocument();
 });
 
+test("parked work is grouped by when it comes back, and its filters pick out what matters to the operator", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const parked = (id: string, title: string, days: number, extra: object = {}, party = "a vendor") => ({
+    id, title, workspace: "/w/orchard", updated_at: now - 60, priority: "normal", assigned_worker_id: "worker-1",
+    wait: { kind: "outside", needs: "an answer", party, resume_at: now + days * 86_400, done_at: null, cleared: false }, ...extra,
+  }) as unknown as Task;
+  const petal = { id: "worker-1", name: "Petal", workspace: "/w/orchard" } as Worker;
+  render(<DecisionInbox decisions={[]} workers={[petal]} busy={false} onResolve={vi.fn()} tasks={[
+    parked("later", "Renew the key", 200),
+    parked("week", "[orchard] Read the report", 3, { priority: "high" }),
+    parked("soon", "Check the payout", 0.5, {}, "the operator's email"),
+  ]} />);
+  fireEvent.click(screen.getByRole("tab", { name: /^Parked/ }));
+
+  expect(screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent)).toEqual(["Next 24 hours 1", "Next 7 days 1", "Later 1"]);
+  expect(screen.getAllByText("Petal · waiting for a vendor")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "High priority 1" }));
+  expect(screen.getByText("Read the report")).toBeInTheDocument();
+  expect(screen.queryByText("Check the payout")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Mentions you 1" }));
+  expect(screen.getByText("Check the payout")).toBeInTheDocument();
+  expect(screen.queryByText("Renew the key")).not.toBeInTheDocument();
+});
+
+test("a card opened by a link is reported once shown, so answering it does not open History later", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const onFocused = vi.fn();
+  const props = { tasks: [], workers: [], busy: false, onResolve: vi.fn(), onFocused };
+  const { rerender } = render(<DecisionInbox {...props} decisions={[pending]} focusDecisionId={pending.id} focusRequest={1} />);
+  await waitFor(() => expect(onFocused).toHaveBeenCalledTimes(1));
+  rerender(<DecisionInbox {...props} decisions={[{ ...pending, state: "resolved" }]} />);
+  expect(screen.getByRole("tab", { name: /^Needs you/ })).toHaveAttribute("aria-selected", "true");
+  expect(onFocused).toHaveBeenCalledTimes(1);
+});
+
 const titles = () => screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
 
-test("finds a pending or answered request by its text and says when nothing matches (ADR 0301)", () => {
+test("finds a waiting request on Needs you and an answered one in History, each by its own search (ADR 0301)", () => {
   const petal = { id: "worker-1", name: "Petal", workspace: "/home/bee/projects/orchard" } as Worker;
   render(<DecisionInbox decisions={[pending, resolved]} tasks={[]} workers={[petal]} busy={false} onResolve={vi.fn()} />);
   const find = screen.getByRole("searchbox", { name: "Find a request" });
@@ -1327,21 +1369,18 @@ test("finds a pending or answered request by its text and says when nothing matc
   fireEvent.change(find, { target: { value: "DURABLE" } });
   expect(titles()).toEqual(["Choose the durable route"]);
   expect(screen.getByRole("status", { name: "" })).toHaveTextContent("1 request matches");
-
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
-  fireEvent.change(find, { target: { value: "checks are green" } });
-  expect(titles()).toEqual(["Approve release"]);
-
-  fireEvent.change(find, { target: { value: "orchard" } });
-  expect(titles()).toEqual(["Choose the durable route", "Approve release"]);
-  expect(screen.getByText("2 requests match")).toBeInTheDocument();
-
   fireEvent.change(find, { target: { value: "no request says this" } });
   expect(screen.getByRole("heading", { name: "No matching requests" })).toBeInTheDocument();
   expect(screen.queryAllByRole("heading", { level: 4 })).toEqual([]);
 
-  fireEvent.change(find, { target: { value: "" } });
-  expect(titles()).toEqual(["Choose the durable route", "Approve release"]);
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
+  // History's own search starts empty: the other tab's words do not hide it.
+  expect(titles()).toEqual(["Approve release"]);
+  const findHistory = screen.getByRole("searchbox", { name: "Find in history" });
+  fireEvent.change(findHistory, { target: { value: "checks are green" } });
+  expect(titles()).toEqual(["Approve release"]);
+  fireEvent.change(findHistory, { target: { value: "no request says this" } });
+  expect(screen.getByText("Nothing in history contains that.")).toBeInTheDocument();
 });
 
 test("searches all history on the server for answers the page does not hold (ADR 0301)", async () => {
@@ -1349,8 +1388,8 @@ test("searches all history on the server for answers the page does not hold (ADR
   const newer = { ...resolved, id: "decision-new", title: "Orchard window", resolved_at: 5 };
   const onSearchHistory = vi.fn().mockResolvedValue([pending, older]);
   render(<DecisionInbox decisions={[pending, newer]} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} onSearchHistory={onSearchHistory} />);
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
-  fireEvent.change(screen.getByRole("searchbox", { name: "Find a request" }), { target: { value: " Orchard " } });
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find in history" }), { target: { value: " Orchard " } });
 
   // What the page holds shows at once, while all history is searched.
   expect(titles()).toEqual(["Orchard window"]);

@@ -1695,7 +1695,10 @@ button.task-waiting-on-you:hover { filter: brightness(.95); }
 .decision-inbox-intro { display: flex; max-width: 1180px; margin: 0 auto 20px; align-items: end; justify-content: space-between; gap: 24px; }
 .decision-inbox-intro h3 { margin: 0 0 7px; font-size: var(--size-lg); }
 .decision-inbox-intro p:not(.eyebrow) { max-width: 690px; margin: 0; color: var(--muted); font-size: var(--size-sm); line-height: 1.55; }
-.decision-history-toggle { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; color: var(--muted); font-size: var(--size-xs); }
+/* What a tab is, in a line, at the top of Parked and History (ADR 0358). */
+.attention-intro { display: flex; flex-wrap: wrap; max-width: 1180px; margin: 0 auto 18px; align-items: end; justify-content: space-between; gap: 14px 24px; }
+.attention-intro h3 { margin: 0 0 7px; font-size: var(--size-lg); }
+.attention-intro p { max-width: 690px; margin: 0; color: var(--muted); font-size: var(--size-sm); line-height: 1.55; }
 .decision-inbox-controls { display: flex; flex: 0 1 auto; align-items: center; gap: 18px; }
 .decision-filter { display: grid; gap: 5px; color: var(--quiet-strong); font-size: var(--size-xs); font-weight: 650; }
 .decision-filter input { width: 300px; max-width: 100%; min-height: 38px; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text); font: inherit; font-size: var(--size-sm); font-weight: 400; }
@@ -3268,7 +3271,9 @@ button.worker-header-text:hover, button.worker-header-next:hover { text-decorati
   .queen-attention-bee svg { width: 34px; height: 34px; }
   .queen-attention-actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; }
   .queen-attention-actions :is(button, a.jira-link) { width: 100%; min-height: 44px; }
-  .attention-tabs { margin-bottom: 16px; }
+  .attention-tabs { margin-bottom: 16px; gap: 0; justify-content: space-between; }
+  .attention-tabs button { padding: 6px 9px; font-size: var(--size-sm); white-space: nowrap; }
+  .attention-tabs small { min-width: 18px; height: 18px; margin-left: 2px; }
   .decision-inbox-intro { align-items: start; flex-direction: column; gap: 12px; }
   .decision-inbox-controls { width: 100%; align-items: stretch; flex-direction: column; gap: 12px; }
   .decision-filter input { width: 100%; min-height: 44px; }
@@ -4089,24 +4094,41 @@ button.worker-header-text:hover, button.worker-header-next:hover { text-decorati
 .decision-clarification li + li { border-top: 1px solid var(--line); }
 .clarification-reply { border-left: 3px solid var(--action); padding-left: .75rem; }
 
-/* Parked work: the tab that exists because the nagging stopped.
-   Two groups, kept visually apart — a park is the operator's own decision to
-   wait, an external wait is the world's, and blurring them invites unmaking a
-   decision that was never made. */
-.parked-work { display: flex; flex-direction: column; gap: 1.5rem; }
-.parked-group h4 { margin: 0 0 0.25rem; display: flex; align-items: baseline; gap: 0.5rem; }
-.parked-group h4 small { font-weight: 400; opacity: 0.7; }
-.parked-group > p.muted { margin: 0 0 0.75rem; }
-.parked-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.75rem; }
-.parked-list > li { border-left: 2px solid var(--line); padding-left: 0.75rem; }
-.parked-row { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
-.parked-title { font-weight: 600; }
-.parked-open { flex: 0 0 auto; min-height: 30px; padding: 3px 12px; }
-.parked-meta { margin: 0.1rem 0 0; font-size: var(--size-sm); }
-/* The handoff gist: ONE line, clamped. These notes are worker-to-Queen
-   handoffs of several hundred words, and rendering one whole turned this list
-   into a wall the operator could not scan. */
-.parked-gist { margin: 0.35rem 0 0; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Parked work: one line each, by when it comes back, with what a worker wrote
+   folded under it (ADR 0358). There can be seventy, and the whole of each made
+   a list nobody could scan. */
+.parked-work { max-width: 1180px; margin: 0 auto; }
+.parked-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+.parked-filters button { min-height: 34px; padding: 5px 13px; border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--muted); background: transparent; font-size: var(--size-sm); }
+.parked-filters button[aria-pressed="true"] { border-color: var(--edge); color: var(--text); background: var(--good-soft); font-weight: 600; }
+.parked-filters small { font-variant-numeric: tabular-nums; }
+.parked-group { margin-bottom: 22px; }
+.parked-group h4 { margin: 0 0 6px; color: var(--muted); font-size: var(--size-sm); font-weight: 600; }
+.parked-group h4 small { font-weight: 400; }
+.parked-list { margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); list-style: none; background: var(--surface); }
+.parked-list > li + li { border-top: 1px solid var(--line); }
+.parked-row summary { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; align-items: center; gap: 4px 16px; padding: 9px 14px; cursor: pointer; list-style: none; }
+.parked-row summary::-webkit-details-marker { display: none; }
+.parked-row summary:hover, .parked-row[open] summary { background: var(--soft); }
+.parked-when, .parked-what { display: grid; min-width: 0; gap: 2px; }
+.parked-when strong { font-size: var(--size-sm); font-weight: 600; }
+.parked-when small, .parked-meta { color: var(--muted); font-size: var(--size-xs); }
+.parked-title { font-size: var(--size-sm); font-weight: 600; }
+.parked-row:not([open]) :is(.parked-title, .parked-meta) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.parked-flags { display: flex; gap: 6px; }
+.parked-flag { padding: 2px 8px; border-radius: var(--radius-pill); font-size: var(--size-xs); font-weight: 600; white-space: nowrap; }
+.parked-flag.high { color: var(--warn-strong); background: var(--warn-soft); }
+.parked-flag.you { color: var(--blocked-strong); background: var(--blocked-soft); }
+.parked-detail { display: grid; justify-items: start; gap: 8px; padding: 4px 14px 14px 134px; font-size: var(--size-sm); line-height: 1.5; }
+.parked-detail p { max-width: 75ch; margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .parked-row summary { grid-template-columns: minmax(0, 1fr) auto; padding: 11px 12px; }
+  .parked-when { display: flex; align-items: baseline; gap: 6px; }
+  .parked-what { grid-row: 2; grid-column: 1 / -1; }
+  .parked-row:not([open]) .parked-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+  .parked-filters button { min-height: 44px; }
+  .parked-detail { padding-left: 12px; }
+}
 .parked-blurb { margin: 0 0 0.75rem; }
 /* Read-later notices (ADR 0209, 0346). Closed, each is a title, one line and a
    time, so the page can be scanned; opening one shows its text, laid out. An

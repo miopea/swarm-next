@@ -41,7 +41,7 @@ export default function WorkActivity({ activity, tasks, workers, loading, failed
   return (
     <section className="work-activity" aria-labelledby="work-activity-heading">
       <div className="work-activity-intro">
-        <div><p className="eyebrow">Durable work record</p><h3 id="work-activity-heading">What changed recently</h3><p>Task progress, assignments, and edits stay here without terminal output or background system noise.</p></div>
+        <div><h3 id="work-activity-heading">What changed recently</h3><p>A log of what you, the workers and Swarm did on tasks: started, finished, handed out or edited. Nothing here waits for you.</p></div>
         <div className="work-activity-controls">
           <label><span>Find work</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Task title" /></label>
           <label><span>Show</span><select value={filter} onChange={(event) => setFilter(event.target.value as ActivityFilter)}><option value="all">All activity</option><option value="progress">Progress</option><option value="assignments">Assignments</option><option value="changes">Created and edited</option></select></label>
