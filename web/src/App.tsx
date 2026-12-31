@@ -615,6 +615,7 @@ export function App() {
   const [taskView, changeTaskView] = useTaskView();
   const workerRail = useWorkerRailWidth();
   const [decisionFocus, setDecisionFocus] = useState<{ id: string; request: number }>();
+  const clearDecisionFocus = useCallback(() => setDecisionFocus(undefined), []);
   const [showBroadcast, setShowBroadcast] = useState(false);
   /**
    * Whether each worker's pinned conversation is still the newest one.
@@ -3232,6 +3233,7 @@ export function App() {
               busy={busy || databaseRecoveryRequired}
               focusDecisionId={decisionFocus?.id}
               focusRequest={decisionFocus?.request}
+              onFocused={clearDecisionFocus}
               additionalPendingCount={Number(databaseRecoveryRequired) + pendingAssistCount + queenAutomationAttentionCount + heldDeliveryAttentionCount + operatorWaitAttentionCount + permissionPromptWorkers.length + workerReturnAttentionCount + workerEngineAttentionCount + workerCannotRunCount + conversationDriftAttentionCount + awaitingReply.length + heldResolutions.length + jiraReplies.length + outgoing.drafts.length + githubReviewsOwed.length}
               waits={operatorWaits}
               renderWait={(wait) => {

@@ -186,7 +186,7 @@ test("an answered card shows the screenshots sent with the answer, not a questio
   };
   const onFetchImage = vi.fn().mockResolvedValue(new Blob([PNG_BYTES], { type: "image/png" }));
   render(<DecisionInbox decisions={[answered]} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} onFetchImage={onFetchImage} />);
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
 
   const list = await screen.findByRole("list", { name: "Screenshots you sent with this answer" });
   expect(await within(list).findAllByRole("img")).toHaveLength(1);
@@ -200,7 +200,7 @@ test("an answered card without a way to read images says how many went", () => {
     images: [{ id: "image-1", decision_id: pending.id, clarification_id: null, media_type: "image/png", byte_len: 18, attached_at: 2 }],
   };
   render(<DecisionInbox decisions={[answered]} tasks={[]} workers={[]} busy={false} onResolve={vi.fn()} />);
-  fireEvent.click(screen.getByRole("checkbox", { name: "Show history" }));
+  fireEvent.click(screen.getByRole("tab", { name: "History" }));
 
   expect(screen.getByText("1 screenshot sent")).toBeInTheDocument();
 });
