@@ -27,3 +27,16 @@ test("an age is short, and never negative when clocks disagree", () => {
 test("today starts at the operator's own midnight", () => {
   expect(startOfToday(new Date(2026, 11, 31, 13, 5))).toBe(new Date(2026, 11, 31).getTime() / 1000);
 });
+
+test("the numbers and links a worker cites do not take the header's two lines", () => {
+  const id = "01a2cd5c-e56f-7202-a22b-8a0c2e80d3f8";
+  const head = "3b0d5655732249ab7e4672c6726bc916df4b5c75";
+  expect(latestLine(`The operator answered "Not now" (decision ${id}), so nothing moved.`)).toBe('The operator answered "Not now", so nothing moved.');
+  expect(latestLine(`Built, waiting for your GO: PR #1441, head ${head}, 7 of 7 checks passed.`)).toBe("Built, waiting for your GO: PR #1441, 7 of 7 checks passed.");
+  expect(latestLine(`PR #764 drops it (https://github.com/example/garden/pull/764, head ${head}).`)).toBe("PR #764 drops it.");
+  expect(latestLine('Restarted (decision 01a2c9e8, resolved). It is up.')).toBe("Restarted. It is up.");
+  expect(latestLine("Read back: https://garden.example/api/v1/strings?ns=a gives the legend.")).toBe("Read back: garden.example gives the legend.");
+  // An aside that cites nothing is part of the sentence.
+  expect(latestLine("Two parts (166 and 167) are applied.")).toBe("Two parts (166 and 167) are applied.");
+  expect(latestLine(id)).toBe(id);
+});

@@ -2,13 +2,18 @@ import { useCallback, useState } from "react";
 
 import CursorMenu, { pointFromElement, type MenuPoint } from "../shared/CursorMenu";
 
-export type HeaderMenuItem = { label: string; detail?: string; disabled?: boolean; run: () => void };
+export type HeaderMenuItem = { label: string; detail?: string; disabled?: boolean; danger?: boolean; run: () => void };
+export type HeaderMenuGroup = { label: string; items: HeaderMenuItem[] };
 
 /**
  * The desktop header's rarely used tools, behind one button (ADR 0356). A tool
- * used a few times a month does not hold a place on every screen.
+ * used a few times a month does not hold a place on every screen, and none of
+ * them is more than one press further in than this.
+ *
+ * The last group stands beside the others, so the list stays short enough to
+ * read at a glance.
  */
-export default function HeaderMenu({ items }: { items: HeaderMenuItem[] }) {
+export default function HeaderMenu({ groups }: { groups: HeaderMenuGroup[] }) {
   const [point, setPoint] = useState<MenuPoint>();
   const close = useCallback(() => setPoint(undefined), []);
   return (
@@ -30,9 +35,14 @@ export default function HeaderMenu({ items }: { items: HeaderMenuItem[] }) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
       </button>
       {point ? (
-        <CursorMenu label="Menu" point={point} onClose={close} className="worker-menu" anchored>
-          {items.map((item) => (
-            <button key={item.label} type="button" role="menuitem" disabled={item.disabled} title={item.detail} onClick={() => { close(); item.run(); }}>{item.label}</button>
+        <CursorMenu label="Menu" point={point} onClose={close} className="worker-menu header-menu" anchored>
+          {groups.map((group) => (
+            <div key={group.label} role="group" aria-label={group.label}>
+              <p aria-hidden="true">{group.label}</p>
+              {group.items.map((item) => (
+                <button key={item.label} type="button" role="menuitem" className={item.danger ? "danger-text" : undefined} disabled={item.disabled} title={item.detail} onClick={() => { close(); item.run(); }}>{item.label}</button>
+              ))}
+            </div>
           ))}
         </CursorMenu>
       ) : null}

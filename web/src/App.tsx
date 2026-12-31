@@ -190,7 +190,7 @@ import RuntimeUpdateConfirm from "./runtime/RuntimeUpdateConfirm";
 import RuntimeUpdateCards from "./runtime/RuntimeUpdateCards";
 import HeldBriefingList from "./orchestration/HeldBriefingList";
 import WhatsNewModal from "./runtime/WhatsNewModal";
-import { readSeenVersion, storeSeenVersion, whatsNewFor } from "./runtime/whatsNew";
+import { olderThan, readSeenVersion, storeSeenVersion, whatsNewFor } from "./runtime/whatsNew";
 import type { RuntimeUpdateSummary } from "./runtime/runtimeUpdates";
 import HiveContextIndicator from "./controlRoom/HiveContextIndicator";
 import PlanUsageIndicator, { PlanUsageSummary } from "./controlRoom/PlanUsageIndicator";
@@ -237,6 +237,8 @@ import {
 import { measureRoutePaint } from "./runtime/routePaint";
 import { reconcileTerminalSelection, restoreTerminalSelection, saveTerminalSelection, selectTerminal, type TerminalSelection } from "./navigation/terminalSelection";
 import { workerEngineMatches } from "./runtime/workerEngine";
+
+const RELEASES_PAGE = "https://github.com/miopea/swarm-next/releases";
 
 const loadTerminalView = () => import("./terminal/TerminalView");
 const TerminalView = lazy(loadTerminalView);
@@ -385,6 +387,8 @@ export function App() {
   const { runtimeUpdates, developmentMode, refreshRuntimeUpdate, engineAttention } = useRuntimeUpdate(operatorToken || undefined);
   const dogfoodCollection = useDogfoodCollection(operatorToken, developmentMode, import.meta.env.VITE_SWARM_BUILD_VERSION);
   const [whatsNew, setWhatsNew] = useState<ReleaseVersionNotes[]>([]);
+  /** Opened from the menu, rather than by an update. */
+  const [whatsNewAsked, setWhatsNewAsked] = useState(false);
   const [whatsNewTruncated, setWhatsNewTruncated] = useState(false);
   const [whatsNewEarlier, setWhatsNewEarlier] = useState<ReleaseVersionNotes[]>([]);
   // Asked for ONCE per session rather than polled: the notes only change when
@@ -424,6 +428,8 @@ export function App() {
   // a link into a section has to keep working.
   /** What the operator typed into the settings filter. */
   const [settingsQuery, setSettingsQuery] = useState("");
+  /** The worker whose settings form was asked for, until it is open. */
+  const [editWorkerId, setEditWorkerId] = useState<string>();
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(
     () => readSettingsSection() ?? "settings-hive",
   );
@@ -2314,6 +2320,27 @@ export function App() {
     setSettingsSection(section);
     setSurface("settings");
   };
+  /** Its own form, open: the roster is long, and finding the row was most of the work. */
+  const openWorkerSettings = (worker: Worker) => {
+    setSettingsQuery("");
+    if (worker.role === "queen") return openSettings("settings-authority");
+    setEditWorkerId(worker.id);
+    openSettings("settings-workers");
+  };
+  const openReleaseNotes = async () => {
+    if (!operatorToken) return;
+    try {
+      const { releases } = await fetchReleaseNotes(operatorToken);
+      // A Hive built from a checkout carries no notes of its own.
+      if (releases.length === 0) return void window.open(RELEASES_PAGE, "_blank", "noopener");
+      setWhatsNewTruncated(false);
+      setWhatsNewEarlier([]);
+      setWhatsNewAsked(true);
+      setWhatsNew(olderThan(releases, []));
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : "The release notes could not be read.");
+    }
+  };
   const openQueenForAttention = () => {
     const queen = workers.find((worker) => worker.role === "queen");
     if (!queen) return openSettings("settings-workers");
@@ -2899,17 +2926,33 @@ export function App() {
                 {navTucked && attentionCount > 0 ? <small className="nav-menu-waiting" aria-hidden="true">{attentionCount}</small> : null}
               </button>
             )}
-            <HeaderMenu items={[
-              ...(operatorToken && surface === "workers" && activeSession ? [
+            <HeaderMenu groups={[
+              ...(operatorToken && surface === "workers" && activeSession ? [{ label: activeWorker?.name ?? "This terminal", items: [
+                ...(activeWorker ? [
+                  { label: "Its tasks", detail: "Every open task it holds, on the board", run: () => openWorkerQueue(activeWorker.id) },
+                  { label: "Its settings", detail: activeWorker.role === "queen" ? "What Queen may do" : "Model, access, tools and description", run: () => openWorkerSettings(activeWorker) },
+                  { label: "Open a shell here", detail: "A plain terminal in its workspace", run: () => void openShellForWorker(activeWorker) },
+                ] : []),
                 { label: "Redraw terminal", detail: "Rebuild this terminal's view, for when it looks wrong", run: reloadTerminalView },
                 { label: "Session details", run: () => setSessionDetailsRequest((current) => current + 1) },
-              ] : []),
-              ...(operatorToken ? [
-                { label: "Refresh everything", detail: "Refresh data and rebuild the visible terminal", disabled: busy, run: () => void refreshControlRoom(true) },
-                { label: "Tell every worker", detail: "Say one thing to every running worker", run: () => setShowBroadcast(true) },
-                { label: "Report a problem", run: () => setShowFeedback(true) },
-              ] : []),
-              { label: colorTheme === "light" ? "Dark theme" : "Light theme", run: () => changeColorTheme(colorTheme === "light" ? "dark" : "light") },
+                ...(activeWorker?.running && activeWorker.role !== "queen" ? [
+                  { label: "Put worker to sleep", danger: true, disabled: busy, run: () => void stopSession(activeSession.session_id) },
+                ] : []),
+              ] }] : []),
+              { label: "Swarm", items: [
+                ...(operatorToken ? [
+                  { label: "New task", run: () => { setTaskComposeRequest((current) => current + 1); setSurface("tasks"); } },
+                  { label: "Tell every worker", detail: "Say one thing to every running worker", run: () => setShowBroadcast(true) },
+                  { label: "Refresh everything", detail: "Refresh data and rebuild the visible terminal", disabled: busy, run: () => void refreshControlRoom(true) },
+                  { label: "What's new", detail: "What each release brought", run: () => void openReleaseNotes() },
+                  { label: "Report a problem", run: () => setShowFeedback(true) },
+                ] : []),
+                { label: colorTheme === "light" ? "Dark theme" : "Light theme", run: () => changeColorTheme(colorTheme === "light" ? "dark" : "light") },
+                ...(operatorToken ? [{ label: "Lock Swarm", detail: "Require the operator token again", run: () => void logout() }] : []),
+              ] },
+              ...(operatorToken ? [{ label: "Settings", items: visibleSettingsSections(developmentMode).map(([id, label]) => (
+                { label, run: () => { setSettingsQuery(""); openSettings(id); } }
+              )) }] : []),
             ]} />
           </div>
         </header>
@@ -3040,7 +3083,8 @@ export function App() {
             releases={whatsNew}
             truncated={whatsNewTruncated}
             earlier={whatsNewEarlier}
-            onDismiss={() => setWhatsNew([])}
+            heading={whatsNewAsked ? "Release notes" : undefined}
+            onDismiss={() => { setWhatsNew([]); setWhatsNewAsked(false); }}
           />
         ) : null}
         {operatorToken && runtimeConfirm ? (
@@ -3296,6 +3340,8 @@ export function App() {
             <SettingsWorkspace
               section={settingsSection}
               query={settingsQuery}
+              editWorkerId={editWorkerId}
+              onEditWorkerOpened={() => setEditWorkerId(undefined)}
               busy={busy}
               workerEngineProgress={workerEngineProgress}
               colorTheme={colorTheme}
