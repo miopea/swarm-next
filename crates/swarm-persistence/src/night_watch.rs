@@ -488,9 +488,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(mobile.presence.mode, PresenceMode::NightWatch);
-        store
-            .set_manual_presence(Some(PresenceMode::NightWatch), now)
-            .unwrap();
         let returned = store
             .record_presence_observation_with_return(
                 desktop,
@@ -516,6 +513,37 @@ mod tests {
             store.operator_presence(now + 2).unwrap().source,
             PresenceSource::Scheduled
         );
+    }
+
+    /// The operator turned it on from a phone, opened Settings on the desktop,
+    /// and it was off (2026-12-31, ADR 0357).
+    #[test]
+    fn a_night_watch_turned_on_by_hand_outlasts_a_desktop_return() {
+        use swarm_domain::{
+            PresenceDeviceClass, PresenceDeviceId, PresenceMode, PresenceObservationState,
+            PresenceSource,
+        };
+        let store = TaskStore::in_memory().unwrap();
+        let now = instant("2026-09-03T12:00:00Z");
+        store
+            .set_manual_presence(Some(PresenceMode::NightWatch), now)
+            .unwrap();
+        let desktop = PresenceDeviceId::new();
+        let returned = store
+            .record_presence_observation_with_return(
+                desktop,
+                PresenceDeviceClass::Desktop,
+                PresenceObservationState::Active,
+                true,
+                now + 1,
+            )
+            .unwrap();
+        assert!(!returned.changed);
+        assert_eq!(returned.presence.mode, PresenceMode::NightWatch);
+        assert_eq!(returned.presence.source, PresenceSource::Manual);
+
+        let off = store.set_manual_presence(None, now + 2).unwrap();
+        assert_eq!(off.presence.mode, PresenceMode::AtHive);
     }
 
     #[test]

@@ -114,9 +114,9 @@ export class PresenceController {
     }
   }
 
-  setPresenceMode(mode: OperatorPresence["mode"] | undefined) {
+  setPresence(presence: OperatorPresence | undefined) {
     this.#policyRevision += 1;
-    this.#nightWatch = mode === "night_watch";
+    this.#nightWatch = endsOnReturn(presence);
   }
 
   async #restoreLockDetection(generation: number) {
@@ -199,7 +199,7 @@ export class PresenceController {
         // Keep flushing the latest pending state without publishing old evidence.
         if (observationRevision !== this.#observationRevision || policyRevision !== this.#policyRevision) continue;
         if (state === "active") this.#lastActiveSentAt = this.now();
-        this.#nightWatch = presence.mode === "night_watch";
+        this.#nightWatch = endsOnReturn(presence);
         this.#onPresence(presence);
       } catch {
         // The next explicit event or bounded heartbeat retries. Presence expires safely server-side.
@@ -223,6 +223,15 @@ export function presenceDeviceId(): string {
 
 export function deviceClass(): PresenceDeviceClass {
   return /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? "mobile" : "desktop";
+}
+
+/**
+ * Using the desktop ends a scheduled Night Watch, so each interaction reports
+ * itself at once until it has. One turned on by hand stays (ADR 0357), and
+ * reporting every key press against it would never stop.
+ */
+function endsOnReturn(presence: OperatorPresence | undefined): boolean {
+  return presence?.mode === "night_watch" && presence.source === "scheduled";
 }
 
 function controllerAborted(controller: AbortController | undefined) {

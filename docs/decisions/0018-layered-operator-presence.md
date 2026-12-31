@@ -1,6 +1,6 @@
 # ADR-0018: Layered, server-authoritative operator presence
 
-Status: Accepted
+Status: Accepted. Amended by ADR 0357: a Night Watch turned on by hand stays on.
 
 ## Context
 

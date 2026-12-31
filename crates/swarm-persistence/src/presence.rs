@@ -168,12 +168,9 @@ impl TaskStore {
             && device_class == PresenceDeviceClass::Desktop
             && state == PresenceObservationState::Active
         {
+            // Tonight's schedule only. A Night Watch the operator turned on
+            // stays until they turn it off (ADR 0357).
             super::night_watch::dismiss_current(&transaction, now)?;
-            transaction.execute(
-                "UPDATE operator_presence_preferences SET manual_mode = NULL, updated_at = ?2
-                 WHERE operator_id = ?1 AND manual_mode = 'night_watch'",
-                params![operator_id.to_string(), now],
-            )?;
         }
         let expires_at = now.saturating_add(observation_ttl(state));
         transaction.execute(
