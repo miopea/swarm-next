@@ -90,7 +90,7 @@ export default function NightWatchSettings({ operatorToken }: { operatorToken: s
 
   return <div className="night-watch-settings">
     <h4>Night Watch schedule</h4>
-    <p>Use local times in the zone below. Returning to Swarm on desktop ends this watch; phone use does not. The next scheduled night can begin normally.</p>
+    <p>Use local times in the zone below. Returning to Swarm on desktop ends a scheduled watch; phone use does not. The next scheduled night can begin normally. One you turn on yourself stays until you turn it off.</p>
     {!loading && <p aria-label="Saved Night Watch schedule">{persisted?.enabled
       ? `Saved schedule: daily ${time(persisted.start_minute)}–${time(persisted.end_minute)}${persisted.end_minute < persisted.start_minute ? " the next day" : ""} · ${persisted.timezone}.`
       : "No automatic Night Watch is scheduled. You can still choose Night Watch manually."}</p>}

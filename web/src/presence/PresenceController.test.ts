@@ -105,6 +105,24 @@ test("mobile devices never request desktop lock-detection permission", async () 
   controller.stop();
 });
 
+const scheduledNight: OperatorPresence = { mode: "night_watch", manual_mode: null, source: "scheduled" };
+
+test("a Night Watch turned on by hand is not reported against on every key press", async () => {
+  const byHand: OperatorPresence = { mode: "night_watch", manual_mode: "night_watch", source: "manual" };
+  const observe = vi.fn().mockResolvedValue(byHand);
+  const controller = new PresenceController(observe);
+  controller.start("secret", vi.fn(), vi.fn());
+  await vi.runAllTicks();
+  controller.setPresence(byHand);
+  const before = observe.mock.calls.length;
+  for (const key of ["a", "b", "c"]) {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    await vi.runAllTicks();
+  }
+  expect(observe.mock.calls.length).toBe(before);
+  controller.stop();
+});
+
 test("stale observations cannot replace a newer device state or mode", async () => {
   const replies: ((presence: OperatorPresence) => void)[] = [];
   const observe = vi.fn().mockImplementation(() => new Promise<OperatorPresence>((resolve) => replies.push(resolve)));
@@ -117,7 +135,7 @@ test("stale observations cannot replace a newer device state or mode", async () 
   await vi.runAllTicks();
   expect(onPresence).not.toHaveBeenCalled();
   expect(observe).toHaveBeenCalledTimes(2);
-  controller.setPresenceMode("night_watch");
+  controller.setPresence(scheduledNight);
   replies[1]({ mode: "away", manual_mode: null, source: "inactive_device" });
   await vi.runAllTicks();
   expect(onPresence).not.toHaveBeenCalled();
@@ -136,7 +154,7 @@ test("desktop return survives a heartbeat queued behind another observation", as
   const observe = vi.fn().mockImplementation(() => new Promise<OperatorPresence>((resolve) => replies.push(resolve)));
   const controller = new PresenceController(observe);
   controller.start("secret", vi.fn(), vi.fn());
-  controller.setPresenceMode("night_watch");
+  controller.setPresence(scheduledNight);
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
   await vi.advanceTimersByTimeAsync(60_000);
   expect(observe).toHaveBeenCalledTimes(1);
@@ -182,7 +200,7 @@ test("desktop entry and deliberate return are distinct from background heartbeat
   expect(observe.mock.lastCall?.[4]).toBe(true);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(observe.mock.lastCall?.[4]).toBe(false);
-  controller.setPresenceMode("night_watch");
+  controller.setPresence(scheduledNight);
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
   await vi.runAllTicks();
   expect(observe.mock.lastCall?.[4]).toBe(true);

@@ -335,7 +335,7 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
             </select>
             <small>Every device opens here.</small>
           </label>
-          <p>Automatic presence follows device activity and your schedule. Night Watch ends when you return to Swarm on desktop; other manual modes stay until you choose Automatic.</p>
+          <p>Automatic presence follows device activity and your schedule. A mode you choose here stays, on every device, until you choose Automatic.</p>
           <NightWatchSettings operatorToken={operatorToken} />
           <label htmlFor="presence-mode"><span>Presence policy</span>
             <select

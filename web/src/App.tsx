@@ -755,7 +755,7 @@ export function App() {
   const [experimentalHandoff, setExperimentalHandoff] = useState<{ worker: Worker; provider: ProviderKind }>();
   const [notificationState, setNotificationState] = useState<NotificationCapabilityState>("unsupported");
   const presenceController = useMemo(() => new PresenceController(), []);
-  useEffect(() => presenceController.setPresenceMode(presence?.mode), [presenceController, presence?.mode]);
+  useEffect(() => presenceController.setPresence(presence), [presenceController, presence?.mode, presence?.source]);
   const notificationController = useMemo(() => new NotificationController(), []);
   const presentationDevice = useMemo<PresentationDeviceClass>(() => deviceClass(), []);
 
@@ -2943,6 +2943,9 @@ export function App() {
                 ...(operatorToken ? [
                   { label: "New task", run: () => { setTaskComposeRequest((current) => current + 1); setSurface("tasks"); } },
                   { label: "Tell every worker", detail: "Say one thing to every running worker", run: () => setShowBroadcast(true) },
+                  presence?.manual_mode === "night_watch"
+                    ? { label: "End Night Watch", detail: "Back to Automatic", run: () => void changePresenceMode(null) }
+                    : { label: "Start Night Watch", detail: "Stays on, on every device, until you end it here or in Settings", run: () => void changePresenceMode("night_watch") },
                   { label: "Refresh everything", detail: "Refresh data and rebuild the visible terminal", disabled: busy, run: () => void refreshControlRoom(true) },
                   { label: "What's new", detail: "What each release brought", run: () => void openReleaseNotes() },
                   { label: "Report a problem", run: () => setShowFeedback(true) },
