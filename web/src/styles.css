@@ -221,6 +221,18 @@ svg:not(.bee-mascot) { width: 18px; height: 18px; fill: none; stroke: currentCol
 .brand-lockup h1 { margin: 0; font-size: var(--size-md); letter-spacing: -.01em; }
 .brand-mark { display: grid; width: 42px; height: 42px; flex: 0 0 auto; place-items: center; border: 1px solid var(--action); border-radius: var(--radius); color: var(--text); background: var(--action-soft); }
 .brand-mark .bee-mascot { width: 34px; height: 34px; }
+/* Night Watch dresses this corner the same in both themes, so it sets the
+   colours everything inside it is drawn from. */
+.brand-lockup.night-watch { --text: #f4eedb; --muted: #b9c3e2; --line: #46568a; --edge: #7284bd; --surface-raised: #202b50; --warn-strong: #f0c25e; --bad-strong: #f0aaa4; --focus: #f3d98b; --blocked-strong: #dccbf5; --blocked-soft: #3d3768; --good-strong: #c3dba9; --good-soft: #2e4650; z-index: 30; margin: -8px -4px 16px; padding: 12px 10px 12px 8px; border: 1px solid #33426f; border-radius: var(--radius); color: var(--text); background: linear-gradient(155deg, #16203f, #263463); }
+.night-watch .brand-mark { border-color: #d9ab4a; background: #33437a; }
+.brand-lockup .night-stars { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.night-stars > * { fill: #f4e7b8; stroke: none; opacity: .75; }
+.night-moon { position: absolute; top: 6px; right: 7px; display: grid; width: 28px; height: 28px; padding: 0; place-items: center; border: 0; border-radius: 50%; background: transparent; }
+button.night-moon { cursor: pointer; }
+button.night-moon:hover { background: rgb(255 255 255 / 14%); }
+.night-moon .night-moon-shape { fill: #f6dc8c; stroke: #f6dc8c; }
+@keyframes night-twinkle { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: no-preference) { .night-stars .night-star-bright { animation: night-twinkle 6s ease-in-out infinite; } }
 .eyebrow { margin: 0 0 5px; color: var(--muted); font-size: var(--size-xs); font-weight: 500; letter-spacing: .11em; text-transform: uppercase; }
 .hive-context-indicator { display: flex; min-width: 0; align-items: center; gap: 6px; margin-top: 5px; color: var(--muted); font-size: var(--size-xs); line-height: 1.2; }
 .hive-context-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2738,7 +2750,7 @@ button.worker-header-text:hover, button.worker-header-next:hover { text-decorati
 .worker-context { display: none; }
 .header-actions .broadcast-button, .header-actions .feedback-button, .operator-presence-chip { display: none; }
 @media (max-width: 680px) {
-  .worker-header, .header-actions .header-menu-button { display: none; }
+  .worker-header, .header-actions .header-menu-button, .header-actions .refresh-button { display: none; }
   .workspace-header:has(.worker-header) { height: auto; padding: 7px 12px; align-items: center; gap: 0; container-type: normal; }
   .workspace-header:has(.worker-header) .header-actions { align-self: center; padding-top: 0; }
   .worker-context { display: flex; }
@@ -2812,6 +2824,11 @@ button.worker-header-text:hover, button.worker-header-next:hover { text-decorati
 .bee-eye-glint { fill: #fffdf4; }
 .bee-lashes { stroke-width: 1.7; }
 .bee-leaf { fill: #8d9b7a; stroke: #536052; stroke-width: 2; }
+.bee-nightcap path, .bee-lantern path { fill: #6f8ad0; stroke: #302b1f; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.bee-nightcap .bee-nightcap-trim { fill: #fbf3dc; stroke: #302b1f; stroke-width: 2.4; }
+.bee-lantern path { fill: none; }
+.bee-lantern-light { fill: #ffd76a; stroke: #302b1f; stroke-width: 2.6; }
+.bee-lantern-glow { fill: #ffd76a; opacity: .35; }
 .bee-diadem path { fill: #8d9b7a; stroke: #536052; stroke-width: 1.8; }
 .bee-diadem circle { fill: #9f7d9e; stroke: #536052; stroke-width: 1.5; }
 .bee-complete-mark circle { fill: #b97f7b; stroke: #536052; stroke-width: 2; }

@@ -20,6 +20,12 @@
    itself. Settings, You keeps the same choice.
 4. **Turning it off returns to Automatic.** Within the scheduled hours that is
    the scheduled watch, which then ends as in 2.
+5. **The Control room's corner wears the night.** *Added 2026-12-31, by the
+   operator: "should this area get restyled in a cute/fun way when we are in
+   night watch?"* On every page of a desktop, the corner turns night blue, reads
+   Night Watch, and the Queen has a nightcap and a lantern. Its moon ends a
+   watch turned on by hand. On a scheduled night the moon is only drawn. Phones
+   do not show this corner.
 
 ## Consequences
 
