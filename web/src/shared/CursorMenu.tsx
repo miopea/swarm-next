@@ -37,7 +37,10 @@ export default function CursorMenu({ label, point, onClose, children, className 
   }, [point]);
 
   function moveFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
-    const actions = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []);
+    // Within the menu that has focus: a side menu open beside this one is its own list.
+    const scope = document.activeElement?.closest<HTMLElement>('[role="menu"]') ?? menuRef.current;
+    const actions = Array.from(scope?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [])
+      .filter((action) => action.closest('[role="menu"]') === scope);
     if (!actions.length) return;
     const current = actions.indexOf(document.activeElement as HTMLElement);
     let target: number | undefined;

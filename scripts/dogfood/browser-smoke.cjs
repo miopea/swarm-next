@@ -26,10 +26,20 @@ const requestedSurfaceNames = new Set((process.env.SWARM_BROWSER_SURFACES || "de
 const surfaces = configuredSurfaces.filter((surface) => requestedSurfaceNames.has(surface.name));
 if (!surfaces.length) throw new Error("SWARM_BROWSER_SURFACES must include desktop or mobile");
 
+// A desktop opens Settings from the header's menu, and its rail entry shows
+// only while it is in Settings (ADR 0356). A phone keeps the rail entry.
+async function openSettings(page) {
+  const entry = page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Settings", exact: true });
+  if (await entry.isVisible()) return entry.click();
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Your Hive", exact: true }).click();
+}
+
 // Queues and Apiary open from the top of the Settings list, not the primary
 // navigation (since 2026-12-03), so reaching either is Settings, then its entry.
 async function openFromSettings(page, entry) {
-  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Settings", exact: true }).click();
+  await openSettings(page);
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: entry }).click();
 }
 
@@ -173,7 +183,7 @@ async function checkPersonalHiveSurface(browser, surface) {
       await tokenInput.fill(operatorToken);
       await page.getByRole("button", { name: "Unlock Swarm" }).click();
     }
-    await page.getByRole("button", { name: /Settings/ }).click();
+    await openSettings(page);
     await page.getByRole("heading", { name: "Settings" }).waitFor();
     errors.length = 0;
     // A Hive in no Apiary joins one from Your Hive; there is no Apiary screen yet.
@@ -453,18 +463,19 @@ async function checkSurface(browser, surface) {
       { name: "needs-you", nav: /Needs you/, ready: () => page.getByRole("heading", { name: "Needs you" }) },
       { name: "tasks", nav: /Tasks/, ready: () => page.getByRole("heading", { name: "Task board" }) },
       { name: "workers", nav: /Workers/, ready: () => page.locator(".terminal-panel") },
-      { name: "settings", nav: /Settings/, ready: () => page.getByRole("heading", { name: "Settings" }) },
+      { name: "settings", ready: () => page.getByRole("heading", { name: "Settings" }) },
     ];
     // Queues, and Apiary once this Hive is in one, open from the Settings list.
     // They go before Settings, which must stay last: the checks after this
     // loop start on the Settings page.
     navigationTargets.splice(3, 0, { name: "queues", entry: /^Queues/, ready: () => page.getByRole("heading", { name: "Queues", level: 2 }) });
-    await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Settings", exact: true }).click();
+    await openSettings(page);
     if (await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: /^Apiary/ }).count()) {
       navigationTargets.splice(4, 0, { name: "apiary", entry: /^Apiary/, ready: () => page.locator(".keeper-control-room") });
     }
     for (const target of navigationTargets) {
       if (target.entry) await openFromSettings(page, target.entry);
+      else if (target.name === "settings") await openSettings(page);
       else await page.getByRole("button", { name: target.nav }).click();
       await target.ready().first().waitFor();
       if (target.name === "needs-you") {
@@ -655,7 +666,7 @@ async function checkSurface(browser, surface) {
         throw new Error(`${surface.name}: task composer did not expose its expanded state`);
       }
       await page.screenshot({ path: path.join(outputRoot, `${surface.name}-tasks-compose.png`), fullPage: true });
-      await page.getByRole("button", { name: /Settings/ }).click();
+      await openSettings(page);
       await page.getByRole("heading", { name: "Settings" }).waitFor();
     }
 
@@ -791,6 +802,7 @@ async function checkSurface(browser, surface) {
     }
     // A desktop keeps it behind the header's menu (ADR 0356).
     if (!surface.mobile) await page.getByRole("button", { name: "Menu", exact: true }).click();
+    if (!surface.mobile) await page.getByRole("menuitem", { name: "Help", exact: true }).click();
     await page.getByRole(surface.mobile ? "button" : "menuitem", { name: "Report a problem" }).click();
     const feedbackDialog = page.getByRole("dialog", { name: "Capture what felt wrong" });
     await feedbackDialog.waitFor();
@@ -1007,7 +1019,7 @@ async function checkSurface(browser, surface) {
     }
     const createTaskFocused = await taskTitle.evaluate((input) => input === document.activeElement);
     if (!createTaskFocused) throw new Error(`${surface.name}: quick task creation did not focus the title`);
-    await page.getByRole("button", { name: /Settings/ }).click();
+    await openSettings(page);
     await page.getByRole("button", { name: "Download Hive backup" }).waitFor();
     const backup = surface.mobile ? undefined : await verifyBackupDownload(page);
     accessibleControlCount += await verifyAccessibleControls(page, `${surface.name}/settings-detail`);

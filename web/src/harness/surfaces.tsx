@@ -1622,7 +1622,7 @@ function WorkerHeaderStates() {
       {[1100, 640].map((width) => states.map((state) => (
         <div key={`${width}-${state.name}`} style={{ width }}>
           <small>{state.name}</small>
-          <header className="workspace-header"><WorkerHeader {...state.props} /><div className="header-actions"><HeaderMenu groups={[{ label: "Swarm", items: [{ label: "Report a problem", run: () => {} }] }]} /></div></header>
+          <header className="workspace-header"><WorkerHeader {...state.props} /><div className="header-actions"><HeaderMenu entries={[{ label: "Report a problem", run: () => {} }]} /></div></header>
         </div>
       )))}
     </div>

@@ -211,9 +211,20 @@ async function browserSessionMetadata(context) {
   } : { present: false };
 }
 
+// A desktop opens Settings from the header's menu, and its rail entry shows
+// only while it is in Settings (ADR 0356). A phone keeps the rail entry.
+async function openSettings(page) {
+  const entry = page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Settings", exact: true });
+  if (await entry.isVisible()) return entry.click();
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Your Hive", exact: true }).click();
+}
+
 async function exerciseReadOnlySurface(page) {
   for (const surface of [/Workers/, /Tasks/, /Settings/]) {
-    await page.getByRole("button", { name: surface }).click();
+    if (surface.source === "Settings") await openSettings(page);
+    else await page.getByRole("button", { name: surface }).click();
     if (surface.source === "Workers") {
       const panel = page.locator(".terminal-panel");
       await panel.waitFor();
@@ -238,7 +249,7 @@ async function openAuthenticatedSettings(page) {
     await tokenInput.fill(operatorToken);
     await page.getByRole("button", { name: "Unlock Swarm" }).click();
   }
-  await page.getByRole("button", { name: /Settings/ }).click();
+  await openSettings(page);
   await page.getByRole("heading", { name: "Settings" }).waitFor();
   if (await tokenInput.isVisible().catch(() => false)) throw new Error("browser authentication did not complete");
 }
