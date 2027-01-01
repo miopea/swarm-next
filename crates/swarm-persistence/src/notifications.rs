@@ -7,7 +7,7 @@ use swarm_domain::{
 };
 
 use super::{
-    TaskStore, TaskStoreError, insert_control_room_event,
+    PushNotice, TaskStore, TaskStoreError, insert_control_room_event,
     presence::{local_operator_id, operator_presence_from_connection},
 };
 
@@ -52,6 +52,11 @@ pub struct NotificationDispatch {
     pub decision_id: Option<DecisionRequestId>,
     pub urgency: DecisionUrgency,
     pub test: bool,
+    /// What it is about. The push service replaces a shown notification with a
+    /// later one under the same key.
+    pub subject_key: String,
+    /// What it says and how it may be answered (ADR 0360).
+    pub notice: PushNotice,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -451,7 +456,7 @@ impl TaskStore {
         let deliveries = {
             let mut statement = transaction.prepare(
                 "SELECT n.id, n.subscription_id, s.endpoint, s.p256dh, s.auth,
-                        n.decision_id, n.urgency, n.kind
+                        n.decision_id, n.urgency, n.kind, n.subject_key
                  FROM notification_deliveries n
                  JOIN notification_subscriptions s
                    ON s.device_id = n.subscription_id AND s.operator_id = n.operator_id
@@ -469,18 +474,44 @@ impl TaskStore {
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 let urgency = DecisionUrgency::from_str(&row.get::<_, String>(6)?)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                Ok(NotificationDispatch {
-                    delivery_id: row.get(0)?,
-                    subscription_id,
-                    endpoint: row.get(2)?,
-                    p256dh: row.get(3)?,
-                    auth: row.get(4)?,
-                    decision_id,
-                    urgency,
-                    test: row.get::<_, String>(7)? == "test",
-                })
+                let kind: String = row.get(7)?;
+                let subject_key: String = row.get(8)?;
+                let test = kind == "test";
+                Ok((
+                    kind,
+                    NotificationDispatch {
+                        delivery_id: row.get(0)?,
+                        subscription_id,
+                        endpoint: row.get(2)?,
+                        p256dh: row.get(3)?,
+                        auth: row.get(4)?,
+                        decision_id,
+                        urgency,
+                        test,
+                        subject_key,
+                        notice: PushNotice::default(),
+                    },
+                ))
             })?;
-            rows.collect::<Result<Vec<_>, _>>()?
+            let mut deliveries = Vec::new();
+            for row in rows {
+                let (kind, mut delivery) = row?;
+                if !delivery.test {
+                    delivery.notice = crate::push_notices::notice(
+                        &transaction,
+                        &kind,
+                        &delivery.subject_key,
+                        delivery.decision_id,
+                    )
+                    .unwrap_or_else(|_| {
+                        // One unreadable card must not stop the others, and
+                        // opening it shows what is wrong with it.
+                        crate::push_notices::unnamed("Open Swarm to see what is waiting.")
+                    });
+                }
+                deliveries.push(delivery);
+            }
+            deliveries
         };
         for delivery in &deliveries {
             transaction.execute(

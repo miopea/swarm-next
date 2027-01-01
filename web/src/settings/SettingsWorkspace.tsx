@@ -499,7 +499,7 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
       {shows("settings-notifications") && (
     <section id="settings-notifications" className="settings-card notification-settings" aria-labelledby="notification-heading">
           <div><p className="eyebrow">Mobile attention</p><h3 id="notification-heading">Let urgent work find you</h3></div>
-          <p>Notifications are quiet while you are At the Hive. Reachable and Night Watch can deliver generic, private prompts when a worker needs a decision.</p>
+          <p>Notifications are quiet while you are At the Hive. In Reachable and Night Watch they say which worker needs you and what for. Where your browser supports it, you can answer a question or allow a command right from the notification.</p>
           {!mobile ? <label htmlFor="notification-policy"><span>Notify me</span>
             <select
               id="notification-policy"
@@ -545,7 +545,7 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
             )}
             <button className="secondary-button" disabled={notificationState !== "enabled"} onClick={() => void onTestNotification()}>Test this device</button>
           </div>
-          <small className="privacy-note">Notification text never includes repository names, task titles, evidence, credentials, or terminal output.</small>
+          <small className="privacy-note">Notifications show a worker's name and a short summary, which can appear on a locked screen; your phone's own settings can hide them there. They never include commands, evidence, credentials, or terminal output.</small>
         </section>
       )}
       {shows("settings-appearance") && (

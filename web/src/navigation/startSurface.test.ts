@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 
-import { readSavedSurface, saveSurface, surfaceWasRequested } from "./startSurface";
+import { forgetLinkedDecision, readLinkedDecision, readSavedSurface, saveSurface, surfaceWasRequested } from "./startSurface";
 
 beforeEach(() => {
   window.sessionStorage.clear();
@@ -61,4 +61,12 @@ test("a normal launch does not gain an explicit surface override", () => {
   saveSurface("queues");
   expect(window.location.search).toBe("");
   expect(surfaceWasRequested()).toBe(false);
+});
+
+test("a linked card is read once and leaves the rest of the address alone", () => {
+  window.history.replaceState(null, "", "/?surface=decisions&decision=card-1");
+  expect(readLinkedDecision()).toBe("card-1");
+  forgetLinkedDecision();
+  expect(window.location.search).toBe("?surface=decisions");
+  expect(readLinkedDecision()).toBeUndefined();
 });

@@ -156,6 +156,45 @@ pub(super) async fn decision_image(
     crate::decision_images::image_response(&state, task_store(&state)?, decision_id, image_id).await
 }
 
+/// Takes a recorded answer to the worker that asked.
+pub(super) async fn carry_to_the_worker(
+    state: &Arc<AppState>,
+    decision_id: swarm_domain::DecisionRequestId,
+    worker_id: swarm_domain::WorkerId,
+) {
+    // Answering a worker is an explicit operator action. Wake that exact worker
+    // so the durable reply does not sit indefinitely behind a sleeping process.
+    // A failed wake remains visible on the worker and the queued reply stays
+    // durable for a later retry; the recorded operator decision is never lost.
+    // A spare worker Swarm holds, or one Queen or the operator put to sleep,
+    // is not woken for it: the answer waits for its next run (ADR 0252,
+    // ADR 0295).
+    match worker_runtime::wake_for_answer(state, worker_id, TerminalSize::default()).await {
+        Ok(None) => {}
+        Ok(Some(reason)) => tracing::info!(
+            decision_id = %decision_id,
+            worker_id = %worker_id,
+            reason,
+            "a card's answer waits for a worker Swarm does not wake"
+        ),
+        Err(error) => {
+            state
+                .worker_errors
+                .write()
+                .await
+                .insert(worker_id, error.message.clone());
+            tracing::warn!(
+                decision_id = %decision_id,
+                worker_id = %worker_id,
+                message = %error.message,
+                "decision requester could not be woken after operator resolution"
+            );
+        }
+    }
+    state.control_room_notify.notify_waiters();
+    state.deliver_coordination().await;
+}
+
 pub(super) async fn resolve_decision(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -213,43 +252,7 @@ pub(super) async fn resolve_decision(
         surface = %if request.surface.is_empty() { "unreported" } else { &request.surface },
         "operator resolved a decision"
     );
-    // Answering a worker is an explicit operator action. Wake that exact worker
-    // so the durable reply does not sit indefinitely behind a sleeping process.
-    // A failed wake remains visible on the worker and the queued reply stays
-    // durable for a later retry; the recorded operator decision is never lost.
-    // A spare worker Swarm holds, or one Queen or the operator put to sleep,
-    // is not woken for it: the answer waits for its next run (ADR 0252,
-    // ADR 0295).
-    match worker_runtime::wake_for_answer(
-        &state,
-        resolved.requesting_worker_id,
-        TerminalSize::default(),
-    )
-    .await
-    {
-        Ok(None) => {}
-        Ok(Some(reason)) => tracing::info!(
-            decision_id = %decision_id,
-            worker_id = %resolved.requesting_worker_id,
-            reason,
-            "a card's answer waits for a worker Swarm does not wake"
-        ),
-        Err(error) => {
-            state
-                .worker_errors
-                .write()
-                .await
-                .insert(resolved.requesting_worker_id, error.message.clone());
-            tracing::warn!(
-                decision_id = %decision_id,
-                worker_id = %resolved.requesting_worker_id,
-                message = %error.message,
-                "decision requester could not be woken after operator resolution"
-            );
-        }
-    }
-    state.control_room_notify.notify_waiters();
-    state.deliver_coordination().await;
+    carry_to_the_worker(&state, decision_id, resolved.requesting_worker_id).await;
     let store = task_store(&state)?;
     let decision = store
         .get_decision_request(decision_id)
