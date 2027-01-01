@@ -17,6 +17,44 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## 1.44.0
+
+Notifications say who needs you and what for, and they go away once the item is
+handled. On a Jira service desk, agents can no longer post what the customer
+reads. This release brings a new worker engine build, which applies by itself
+once every worker is resting, or from Settings with Apply worker engine update.
+Nothing below waits for it. Your database gains one column and one table (290
+and 291), and the update backs it up first. Install it with
+`swarm-package update`: the app moves and running workers keep running.
+
+### New features
+- A notification names the worker and says what it needs, and a tap opens that
+  card. Where the browser allows buttons, such as Chrome or Edge on Android and
+  Windows, you can answer a question or allow a command from the notification
+  itself. A name and a summary can show on a locked screen: your device's own
+  setting to hide notification content hides them
+- Opening Swarm clears its notifications on that device, and handling an item
+  clears its notification on your other devices too. Open Swarm once on each
+  device after the update so that it picks this up
+- Before you post to Jira, Swarm says who will see the words. On a service desk
+  ticket you can post a staff-only note, which the person who raised it does not
+  see
+- On a service desk ticket, agents can post only staff-only notes. Words the
+  customer would read wait as a draft for you to post. Answering a question card
+  no longer posts them. If you let Queen post ticket updates, she still posts
+  the plain ones: done, deployed, or information needed
+- A task that only waits to see something happen becomes a check on the finished
+  work, and no longer sits on the board as blocked
+
+### Fixes
+- After you answered a card, a worker could stay stuck at the same question in
+  its terminal until you pressed Esc there. Swarm closes that question again and
+  passes on your answer
+- An item you had not looked at could send its notification again and again. Each
+  device now gets it once, unless something new happens on it
+- A Jira comment posted by an agent is no longer recorded in the task's history
+  as yours
+
 ## 1.43.1
 
 Needs you is easier to read, and the corner of the Control room dresses for the
