@@ -48,6 +48,8 @@ pub(crate) enum JiraPostError {
     Refused(String),
     /// It may have been posted.
     Unknown,
+    /// Posted as a staff-only note, and Jira did not say it kept it to staff.
+    NotConfirmedStaffOnly,
 }
 
 /// A ticket Jira made or commented on.
@@ -110,12 +112,21 @@ impl JiraReadinessProbe {
         &self,
         issue_key: &str,
         body: &str,
+        staff_only: bool,
     ) -> Result<JiraPosted, JiraPostError> {
-        self.post(
-            &["issue", issue_key, "comment"],
-            &json!({ "body": document(body) }),
-        )
-        .await?;
+        let mut comment = json!({ "body": document(body) });
+        if staff_only {
+            self.takes_staff_notes(issue_key)
+                .await
+                .map_err(|error| JiraPostError::Refused(error.to_string()))?;
+            comment["properties"] = super::audience::staff_only_property();
+        }
+        let answer = self
+            .post(&["issue", issue_key, "comment"], &comment)
+            .await?;
+        if staff_only && !super::audience::kept_to_staff(&answer) {
+            return Err(JiraPostError::NotConfirmedStaffOnly);
+        }
         Ok(self.posted(issue_key).await)
     }
 

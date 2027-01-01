@@ -90,6 +90,8 @@ export type JiraReplyPosted = {
   error: string | null;
   posted_at: number;
   resolve: boolean;
+  /** Pressed as a staff-only note. Older servers omit it. */
+  staff_only?: boolean;
 };
 /** A reply a worker drafted for a Jira ticket, waiting on the operator (ADR 0177). */
 export type JiraReplyAwaiting = {
@@ -118,8 +120,18 @@ export type JiraReplyPress = {
   error: string | null;
   resolution: string | null;
 };
-export type JiraComment = { id: string; author_name: string; body: string; created_at: string; updated_at: string };
-export type JiraCommentDispatch = { state: "queued" | "dispatching" | "delivered" | "conflict" | "uncertain" };
+/** Who sees an ordinary comment: whoever raised it too, or everyone who can open the ticket (ADR 0361). */
+export type JiraAudience = "requester" | "project";
+export type JiraComment = {
+  id: string;
+  author_name: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
+  /** A note the person who raised the ticket does not see. Older servers omit it. */
+  staff_only?: boolean;
+};
+export type JiraCommentDispatch = { state: "queued" | "dispatching" | "delivered" | "conflict" | "uncertain"; error?: string | null };
 export type JiraTaskAttachment = { id: string; filename: string; media_type: string; byte_size: number; is_image: boolean };
 export type JiraTaskDetail = { summary: string; description: string; attachments: JiraTaskAttachment[] };
 
@@ -138,11 +150,16 @@ export async function fetchJiraComments(operatorToken: string, taskId: string): 
   return response.json() as Promise<JiraComment[]>;
 }
 
-export async function addJiraComment(operatorToken: string, taskId: string, body: string): Promise<JiraCommentDispatch> {
+export async function fetchJiraAudience(operatorToken: string, issueKey: string): Promise<JiraAudience> {
+  const response = await authenticatedFetch(operatorToken, `/api/v1/integrations/jira/tickets/${encodeURIComponent(issueKey)}/audience`);
+  return ((await response.json()) as { audience: JiraAudience }).audience;
+}
+
+export async function addJiraComment(operatorToken: string, taskId: string, body: string, staffOnly = false): Promise<JiraCommentDispatch> {
   const response = await authenticatedFetch(operatorToken, `/api/v1/integrations/jira/task-links/${encodeURIComponent(taskId)}/comments`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ body }),
+    body: JSON.stringify({ body, staff_only: staffOnly }),
   });
   return response.json() as Promise<JiraCommentDispatch>;
 }
@@ -257,7 +274,7 @@ export async function fetchJiraReplies(operatorToken: string, signal?: AbortSign
 }
 
 /** Posts the reply in the operator's words; sent before this answers. */
-export async function postJiraReply(operatorToken: string, taskId: string, reply: { body: string; resolve: boolean }): Promise<JiraReplyPress> {
+export async function postJiraReply(operatorToken: string, taskId: string, reply: { body: string; resolve: boolean; staff_only: boolean }): Promise<JiraReplyPress> {
   const response = await authenticatedFetch(operatorToken, `/api/v1/integrations/jira/replies/${encodeURIComponent(taskId)}/post`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

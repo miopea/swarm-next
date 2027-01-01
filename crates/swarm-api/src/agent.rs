@@ -49,6 +49,7 @@ use tokio::sync::Notify;
 use tower::ServiceExt;
 
 use crate::checks;
+use crate::jira::JiraAudience;
 use crate::short_reads::{
     MOST_EVENTS, USUAL_EVENTS, answer_read_now, commits_on_file, full_task, history_events,
     history_messages, left_out, messages_read_now, newest_messages, recorded_commits, roster_entry,
@@ -1349,7 +1350,10 @@ struct AgentMcp {
 /// an ordinary card, and an order card that shows only the wording to save.
 /// 100: `swarm_transition_task` says how Queen closes a task that only waits
 /// to see something happen into a check kept with finished work (ADR 0359).
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 100;
+/// 101: `staff_only` on `swarm_comment_jira_task` and `swarm_draft_outgoing`
+/// (ADR 0361). An agent posts nothing the person who raised a ticket would read. A
+/// session holding the older schema is refused, and told what to do instead.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 101;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1369,7 +1373,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 100;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "5d7169707a4348078300040d9b0aee0e26767dec706fabdb5e651047482f5eb3";
+    "057943bc74e35d6a3595255772cdfa558fb963378ec5863dc5f8b673e27c31aa";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -4502,7 +4506,12 @@ impl AgentMcp {
             .comments(&link.issue_key)
             .await
             .map_err(|error| ApplicationError::IntegrationUnavailable(error.to_string()))?;
-        structured(json!({ "issue_key": link.issue_key, "comments": comments }))
+        let audience = self.jira.comment_audience(&link.issue_key).await.ok();
+        structured(json!({
+            "issue_key": link.issue_key,
+            "comments": comments,
+            "new_comment_seen_by": seen_by(audience, false),
+        }))
     }
 
     /// Lists the files on a task's Jira issue, or shows the model one image
@@ -4806,18 +4815,49 @@ impl AgentMcp {
     ) -> Result<CallToolResult, ApplicationError> {
         let input = parse::<CommentJiraTaskInput>(arguments)?;
         let task_id = self.visible_task_id(&input.task_id)?;
-        let comment = self
+        let link = self
             .tasks
             .store()
-            .queue_jira_comment(task_id, &input.body)?;
-        self.sent_to_jira(task_id, &comment).await
+            .jira_issue_link_for_task(task_id)?
+            .ok_or(ApplicationError::Store(TaskStoreError::TaskHasNoJiraIssue))?;
+        let key = link.issue_key;
+        let audience = self.state.jira_readiness.comment_audience(&key).await;
+        let staff_only = input.staff_only.unwrap_or(false);
+        match (staff_only, &audience) {
+            (true, Ok(JiraAudience::Project)) => {
+                return Err(ApplicationError::Refused(format!(
+                    "Not posted: {key} is in a project with no staff-only notes, so everyone who can open it sees every comment. Leave staff_only out to post it for all of them."
+                )));
+            }
+            (false, Ok(JiraAudience::Requester)) => {
+                return Err(ApplicationError::Refused(format!(
+                    "Not posted: the person who raised {key} would read it, and only the operator posts what they read. {DRAFT_IT}"
+                )));
+            }
+            (false, Err(error)) => {
+                return Err(ApplicationError::Refused(format!(
+                    "Not posted: Swarm could not check who sees a comment on {key} ({error}), so the person who raised it might read it. {DRAFT_IT}"
+                )));
+            }
+            _ => {}
+        }
+        let comment = self.tasks.store().queue_jira_comment(
+            task_id,
+            &input.body,
+            staff_only,
+            Some(self.principal.worker_id),
+        )?;
+        self.sent_to_jira(task_id, &comment, seen_by(audience.ok(), staff_only))
+            .await
     }
 
-    /// Sends a queued comment now, and answers with what Jira did with it.
+    /// Sends a queued comment now, and answers with what Jira did with it and
+    /// who sees it there.
     async fn sent_to_jira(
         &self,
         task_id: TaskId,
         comment: &str,
+        seen_by: &str,
     ) -> Result<CallToolResult, ApplicationError> {
         self.state.deliver_jira_comments().await;
         let (state, error) = self
@@ -4827,6 +4867,9 @@ impl AgentMcp {
             .unwrap_or_else(|| ("queued".to_owned(), None));
         let meaning = match state.as_str() {
             "delivered" => "Jira has the comment.",
+            "conflict" if error.as_deref() == Some("staff_note_not_confirmed") => {
+                "It is on the ticket, but Jira did not say it kept it to staff, so the person who raised the ticket may see it. Do not post it again. Tell the operator now, so they can check the ticket and take it down."
+            }
             "conflict" => {
                 "Jira refused the comment and it was not posted. The error says why; the operator can retry it from the task."
             }
@@ -4842,6 +4885,7 @@ impl AgentMcp {
             "state": state,
             "error": error,
             "meaning": meaning,
+            "seen_by": seen_by,
         }))
     }
 
@@ -4884,7 +4928,13 @@ impl AgentMcp {
             super::unix_timestamp(),
         )?;
         tracing::info!(%task_id, kind = input.kind.as_str(), "Queen posted a ticket update");
-        let answer = self.sent_to_jira(task_id, &posted.comment_id).await;
+        let answer = self
+            .sent_to_jira(
+                task_id,
+                &posted.comment_id,
+                seen_by(Some(JiraAudience::Requester), false),
+            )
+            .await;
         // A completion that was waiting for this reply goes now, as it does
         // after the operator's press.
         if posted.resolution_follows {
@@ -4939,6 +4989,7 @@ impl AgentMcp {
             "task_id": task_id,
             "state": "drafted",
             "awaiting": "the operator, who edits it if they want and posts it from Needs you",
+            "seen_by": seen_by(Some(JiraAudience::Requester), false),
             "next_action": "Nothing is posted until the operator presses, or Queen posts it because it only states a fact she checked. Do not post it yourself with swarm_comment_jira_task, and do not ask them about it in a decision: the draft is the question.",
         }))
     }
@@ -4976,6 +5027,27 @@ impl AgentMcp {
             }
             _ => None,
         };
+        let seen = match &content {
+            OutgoingContent::JiraComment {
+                issue_key,
+                staff_only,
+                ..
+            } => {
+                let audience = self
+                    .state
+                    .jira_readiness
+                    .comment_audience(issue_key)
+                    .await
+                    .ok();
+                if *staff_only && audience == Some(JiraAudience::Project) {
+                    return Err(ApplicationError::Refused(format!(
+                        "Not drafted: {issue_key} is in a project with no staff-only notes, so everyone who can open it sees every comment."
+                    )));
+                }
+                Some(seen_by(audience, *staff_only))
+            }
+            _ => None,
+        };
         if let OutgoingContent::EmailReply { task_id, .. } = &content {
             // Changing a waiting answer to the same email (ADR 0348).
             self.may_write_reply(*task_id, || {
@@ -5010,6 +5082,7 @@ impl AgentMcp {
             "draft_id": id,
             "state": "drafted",
             "assigned_to": assigned_to,
+            "seen_by": seen,
             "awaiting": "the operator, who edits it if they want and sends it from Needs you",
             "next_action": "Nothing has gone out. Tell the operator it waits in Needs you. To change it before they send it, call this again with draft_id. swarm_list_outgoing_drafts says later what became of it.",
         }))
@@ -7811,6 +7884,9 @@ struct ReadDecisionImageInput {
 struct CommentJiraTaskInput {
     task_id: String,
     body: String,
+    /// Needed where the person who raised the ticket would otherwise see it:
+    /// only the operator posts what they read (ADR 0361).
+    staff_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -7846,6 +7922,7 @@ struct DraftOutgoingInput {
     project_key: Option<String>,
     issue_type: Option<String>,
     assignee: Option<String>,
+    staff_only: Option<bool>,
     draft_id: Option<String>,
 }
 
@@ -7858,6 +7935,13 @@ impl DraftOutgoingInput {
                 )))
             })
         };
+        if self.staff_only == Some(true) && !matches!(self.kind, OutgoingKind::JiraComment) {
+            return Err(ApplicationError::from(
+                TaskStoreError::InvalidOutgoingDraft(
+                    "only a Jira comment can be staff only".to_owned(),
+                ),
+            ));
+        }
         Ok(match self.kind {
             OutgoingKind::Email => OutgoingContent::Email {
                 to: self.to,
@@ -7873,6 +7957,7 @@ impl DraftOutgoingInput {
             OutgoingKind::JiraComment => OutgoingContent::JiraComment {
                 issue_key: needs(self.issue_key, "issue_key")?,
                 body: self.body,
+                staff_only: self.staff_only.unwrap_or(false),
             },
             OutgoingKind::JiraIssue => OutgoingContent::JiraIssue {
                 project_key: needs(self.project_key, "project_key")?,
@@ -9683,10 +9768,30 @@ fn transition_task_tool() -> Tool {
     )
 }
 
+/// What an agent does instead of posting words the requester would read.
+const DRAFT_IT: &str = "For a note only staff see, call again with staff_only true. For words meant for that person, draft them: swarm_draft_jira_reply on your own task, or swarm_draft_outgoing with kind jira_comment. The operator reads the draft in Needs you, with who will see it, and posts it. An answer to a decision card is not that press.";
+
+/// Who sees a comment once it is on the ticket, in words (ADR 0361). `None` is
+/// a ticket Swarm could not check.
+const fn seen_by(audience: Option<JiraAudience>, staff_only: bool) -> &'static str {
+    match (staff_only, audience) {
+        (true, _) => "Only people who work the ticket in Jira. The person who raised it does not.",
+        (false, Some(JiraAudience::Requester)) => {
+            "The person who raised the ticket, and everyone who works it."
+        }
+        (false, Some(JiraAudience::Project)) => {
+            "Everyone who can open the ticket in Jira. This project has no staff-only notes."
+        }
+        (false, None) => {
+            "Swarm could not check. Take it that the person who raised the ticket sees it."
+        }
+    }
+}
+
 fn list_jira_comments_tool() -> Tool {
     tool(
         "swarm_list_jira_comments",
-        "Read the Jira discussion for a linked task visible to this agent. Workers may read only their current assignment; Queen may read any Hive task. An image in a comment shows as \"[attachment]\"; swarm_read_jira_attachment lists and shows them.",
+        "Read the Jira discussion for a linked task visible to this agent. Workers may read only their current assignment; Queen may read any Hive task. An image in a comment shows as \"[attachment]\"; swarm_read_jira_attachment lists and shows them. `staff_only` marks a note the person who raised the ticket does not see: never repeat what it says in a reply to them. `new_comment_seen_by` says who would see an ordinary comment of yours.",
         &json!({
             "type": "object",
             "properties": { "task_id": { "type": "string", "format": "uuid" } },
@@ -10396,12 +10501,13 @@ fn draft_email_reply_tool() -> Tool {
 fn comment_jira_task_tool() -> Tool {
     tool(
         "swarm_comment_jira_task",
-        "Post a progress update, question, evidence note, or handoff to the Jira discussion for a linked task visible to this agent. It is sent at once, and the answer says whether Jira took it (state 'delivered') or why not. Your answer to the person who raised the ticket is not this: draft it with swarm_draft_jira_reply so the operator posts it.",
+        "Post a progress update, question, evidence note, or handoff to the Jira discussion for a linked task visible to this agent. It is sent at once, and the answer says whether Jira took it (state 'delivered') or why not. WHO SEES IT: on a service desk ticket the person who raised it sees an ordinary comment, and only the operator posts what they read. There this posts staff_only notes alone, and refuses the rest. Your answer to the person who raised the ticket is a draft the operator posts: swarm_draft_jira_reply, or swarm_draft_outgoing for a ticket that is not your task. A decision card is never the way to ask: saying yes on one posts nothing.",
         &json!({
             "type": "object",
             "properties": {
                 "task_id": { "type": "string", "format": "uuid" },
-                "body": { "type": "string", "minLength": 1, "maxLength": 4000 }
+                "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+                "staff_only": { "type": "boolean", "description": "true: a note only people who work the ticket in Jira see. Needed on a service desk ticket, where anything else is refused. Other projects have no staff-only notes, and true is refused there." }
             },
             "required": ["task_id", "body"],
             "additionalProperties": false
@@ -10413,7 +10519,7 @@ fn comment_jira_task_tool() -> Tool {
 fn draft_jira_reply_tool() -> Tool {
     tool(
         "swarm_draft_jira_reply",
-        "Draft the reply to the person who raised a Jira ticket, for the operator to post. They see it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. KEEP IT SHORT: 100 words at most, for someone who does not build software; Queen cannot post a longer one, so it waits for the operator. Say what changed and what they can do now. No record, rule or task numbers, no account of how the systems work inside, and nothing about how it was tested; that belongs in your handoff. A later draft replaces an earlier one, on another worker's ticket too when the operator asks you to change it: read it first with swarm_list_outgoing_drafts. IF THE FIX IS STILL TO COME, say so in the reply, and name the tasks that carry it in your Review handoff with \"Split into: <full task id>, <full task id>\": the ticket stays open until they are live, and Swarm then drafts the reply that says it is fixed. For a Jira-linked task assigned to you, including one already completed.",
+        "Draft the reply to the person who raised a Jira ticket, for the operator to post. That person reads it once it is posted, so put nothing in it that is for staff alone. The operator sees it in Needs you with the ticket, can edit it, and one press posts it to Jira straight away. Nothing else posts it, except that Queen may post one that only says the work is done, is deployed or needs information, while the operator lets her. Use this instead of asking the operator to approve a reply with swarm_request_decision and then posting it yourself: that relay is what kept approved replies off the ticket. KEEP IT SHORT: 100 words at most, for someone who does not build software; Queen cannot post a longer one, so it waits for the operator. Say what changed and what they can do now. No record, rule or task numbers, no account of how the systems work inside, and nothing about how it was tested; that belongs in your handoff. A later draft replaces an earlier one, on another worker's ticket too when the operator asks you to change it: read it first with swarm_list_outgoing_drafts. IF THE FIX IS STILL TO COME, say so in the reply, and name the tasks that carry it in your Review handoff with \"Split into: <full task id>, <full task id>\": the ticket stays open until they are live, and Swarm then drafts the reply that says it is fixed. For a Jira-linked task assigned to you, including one already completed.",
         &json!({
             "type": "object",
             "properties": {
@@ -10453,6 +10559,7 @@ fn draft_outgoing_tool() -> Tool {
                 "project_key": { "type": "string", "maxLength": 64, "description": "jira_issue: such as HELP." },
                 "issue_type": { "type": "string", "maxLength": 255, "description": "jira_issue: as the project names it. Task when left out." },
                 "assignee": { "type": "string", "minLength": 1, "maxLength": 255, "description": "jira_issue: who it is for, by the name or email Jira knows. Swarm looks them up in that project and refuses a name that fits nobody or several, naming them. Left out, nobody is assigned." },
+                "staff_only": { "type": "boolean", "description": "jira_comment: true for a note the person who raised the ticket does not see. Only service desk projects have them. Left out or false, they see it, and the answer's seen_by says so." },
                 "draft_id": { "type": "string", "format": "uuid", "description": "Replaces a draft that waits in Needs you, yours or another worker's. Give every field again, changed or not." }
             },
             "required": ["kind", "body"],
@@ -24534,9 +24641,27 @@ prefix"
         Json(Value::Array(found))
     }
 
+    /// What the fake Jira says about a new comment. HELP-44 is a service desk
+    /// ticket whose Jira does not confirm a note was kept to staff.
+    fn taken_by_jira(key: &str, body: &Value) -> Value {
+        let internal = body["properties"][0]["value"]["internal"] == true;
+        json!({ "id": "10000", "jsdPublic": key == "HELP-44" || !internal })
+    }
+
+    /// HELP tickets are in a service desk, and the rest are not.
+    async fn ticket_in_jira(axum::extract::Path(key): axum::extract::Path<String>) -> Json<Value> {
+        let kind = if key.starts_with("HELP") {
+            "service_desk"
+        } else {
+            "software"
+        };
+        Json(json!({ "fields": { "project": { "projectTypeKey": kind } } }))
+    }
+
     /// A fake Jira that takes comments on WEB-42 and refuses them on WEB-43,
     /// a Hive whose store and Jira client the agent bridge shares, and a
     /// worker holding WEB-42 with WEB-43 held by nobody.
+    #[allow(clippy::too_many_lines)] // One fake Jira and the Hive that uses it.
     async fn jira_comment_hive() -> (
         AgentBridge,
         Arc<crate::AppState>,
@@ -24553,17 +24678,22 @@ prefix"
                 axum::routing::get(assignable_people),
             )
             .route(
+                "/rest/api/3/issue/{key}",
+                axum::routing::get(ticket_in_jira),
+            )
+            .route(
                 "/rest/api/3/issue/{key}/comment",
                 axum::routing::post(
                     move |axum::extract::Path(key): axum::extract::Path<String>,
                           Json(body): Json<Value>| {
                         let recorded = Arc::clone(&recorded);
                         async move {
+                            let taken = taken_by_jira(&key, &body);
                             recorded.lock().unwrap().push((key.clone(), body));
                             if key == "WEB-43" {
                                 (StatusCode::FORBIDDEN, Json(json!({})))
                             } else {
-                                (StatusCode::CREATED, Json(json!({ "id": "10000" })))
+                                (StatusCode::CREATED, Json(taken))
                             }
                         }
                     },
@@ -24619,7 +24749,12 @@ prefix"
         let tasks = store
             .sync_jira_issues(
                 binding.id,
-                &[snapshot("20042", "WEB-42"), snapshot("20043", "WEB-43")],
+                &[
+                    snapshot("20042", "WEB-42"),
+                    snapshot("20043", "WEB-43"),
+                    snapshot("20007", "HELP-7"),
+                    snapshot("20044", "HELP-44"),
+                ],
             )
             .unwrap();
         store
@@ -24702,6 +24837,97 @@ prefix"
             "{answer}"
         );
         assert_eq!(posted.lock().unwrap().len(), 1);
+    }
+
+    /// ADR 0361. On 2027-01-01 a comment written for staff was read by the
+    /// person who had raised the ticket, and nothing had said they would. A
+    /// comment there is the operator's to post; an agent posts staff-only notes.
+    #[tokio::test]
+    async fn an_agent_posts_nothing_the_person_who_raised_a_ticket_would_read() {
+        let (bridge, state, store, _, (own, _), posted) = jira_comment_hive().await;
+        let queen = store.ensure_queen("/workspace/queen").unwrap().id;
+        store
+            .bind_worker_session(queen, swarm_domain::WorkerSessionId::new())
+            .unwrap();
+        let token = bearer_from_path(&bridge.ensure_worker_config(queen).unwrap());
+        let binding = store
+            .jira_issue_link_for_task(own)
+            .unwrap()
+            .unwrap()
+            .binding_id;
+        let links = store.list_jira_issue_links(binding).unwrap();
+        let on = |key: &str| {
+            let link = links.iter().find(|link| link.issue_key == key);
+            link.unwrap().task_id
+        };
+        let (desk, unsure) = (on("HELP-7"), on("HELP-44"));
+        let post = async |task: TaskId, staff_only: Option<bool>| {
+            let mut words = json!({ "task_id": task, "body": "The account is locked." });
+            if let Some(staff_only) = staff_only {
+                words["staff_only"] = json!(staff_only);
+            }
+            let answer = call_as(&bridge, &state, &token, "swarm_comment_jira_task", words).await;
+            answer["result"].clone()
+        };
+
+        for shown in [None, Some(false)] {
+            let refused = post(desk, shown).await;
+            assert_eq!(refused["isError"], true, "{refused}");
+            assert!(refused.to_string().contains("only the operator posts"));
+        }
+        let nowhere = post(own, Some(true)).await;
+        assert_eq!(nowhere["isError"], true, "{nowhere}");
+        assert!(nowhere.to_string().contains("no staff-only notes"));
+        assert!(posted.lock().unwrap().is_empty(), "nothing reached Jira");
+
+        let note = post(desk, Some(true)).await["structuredContent"].clone();
+        assert_eq!(note["state"], "delivered", "{note}");
+        assert!(note["seen_by"].as_str().unwrap().starts_with("Only people"));
+        let sent = posted.lock().unwrap().clone();
+        assert_eq!(
+            sent[0].1["properties"],
+            json!([{ "key": "sd.public.comment", "value": { "internal": true } }])
+        );
+        let history = store.list_task_activity(desk, 10).unwrap();
+        let queued = history
+            .events
+            .iter()
+            .find(|event| event.note.contains("note queued"));
+        assert_eq!(
+            queued.unwrap().actor_kind,
+            swarm_domain::TaskActivityActorKind::Worker,
+            "an agent's note is not recorded as the operator's"
+        );
+
+        let doubtful = post(unsure, Some(true)).await["structuredContent"].clone();
+        assert_eq!(doubtful["error"], "staff_note_not_confirmed", "{doubtful}");
+        assert!(doubtful["meaning"].as_str().unwrap().contains("may see it"));
+    }
+
+    /// ADR 0361. A drafted comment says who will see it, and a staff-only one
+    /// is not drafted for a project that would show it to everyone.
+    #[tokio::test]
+    async fn a_drafted_jira_comment_says_who_will_see_it() {
+        let (bridge, state, store, token, _, _) = jira_comment_hive().await;
+        let draft = async |key: &str, staff_only: bool| {
+            let words = json!({ "kind": "jira_comment", "issue_key": key, "body": "Hello.", "staff_only": staff_only });
+            let answer = call_as(&bridge, &state, &token, "swarm_draft_outgoing", words).await;
+            answer["result"].clone()
+        };
+        let drafted = draft("HELP-7", false).await;
+        let seen = drafted["structuredContent"]["seen_by"].as_str().unwrap();
+        assert!(seen.starts_with("The person who raised"), "{seen}");
+        assert_eq!(draft("WEB-42", true).await["isError"], true);
+        assert_eq!(draft("HELP-7", true).await["isError"], false);
+        let cards = store.outgoing_drafts_awaiting().unwrap();
+        assert_eq!(cards.len(), 2);
+        assert!(cards.iter().any(|card| matches!(
+            &card.content,
+            OutgoingContent::JiraComment {
+                staff_only: true,
+                ..
+            }
+        )));
     }
 
     /// ADR 0338. Queen and the Scout post in the thread the task came from, at
@@ -25125,6 +25351,7 @@ prefix"
                 OutgoingContent::JiraComment {
                     issue_key: "FAR-9".into(),
                     body: "Helo.".into(),
+                    staff_only: false,
                 },
                 None,
                 1_000,

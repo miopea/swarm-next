@@ -1,6 +1,7 @@
 import { useCallback, useState, type DragEvent } from "react";
 import { useVisiblePolling } from "../runtime/useVisiblePolling";
 
+import { fetchJiraAudience } from "../api";
 import {
   type EmailTaskSource,
   type HeldBriefing,
@@ -52,7 +53,7 @@ export type TaskCardProps = {
   onPrerequisiteChanged?: (updated: Task) => void;
   onFetchActivity: (taskId: string, signal?: AbortSignal, before?: number) => Promise<TaskActivityPage>;
   onFetchJiraComments: (taskId: string) => Promise<JiraComment[]>;
-  onAddJiraComment: (taskId: string, body: string) => Promise<{ state: string }>;
+  onAddJiraComment: (taskId: string, body: string, staffOnly: boolean) => Promise<{ state: string; error?: string | null }>;
   onRetryJira: (task: Task) => Promise<void>;
   canMoveEarlier: boolean;
   canMoveLater: boolean;
@@ -235,7 +236,7 @@ export default function TaskCard({ task, heldBriefing, jiraLink, emailSources, o
           panels inside declare one too, which does nothing from in here — that
           is how they came to be auto-placed into a named column and drawn on
           top of the assignment cell. */}
-      {discussionMounted && jiraLink && <div className="task-card-panel" hidden={!discussionOpen}><JiraDiscussion taskId={task.id} issueKey={jiraLink.issue_key} onFetch={onFetchJiraComments} onAdd={onAddJiraComment} /></div>}
+      {discussionMounted && jiraLink && <div className="task-card-panel" hidden={!discussionOpen}><JiraDiscussion taskId={task.id} issueKey={jiraLink.issue_key} onFetch={onFetchJiraComments} onAdd={onAddJiraComment} onReadAudience={(issueKey) => fetchJiraAudience(operatorToken, issueKey)} /></div>}
       {emailDetailsMounted && emailSources.length > 0 && <div className="task-card-panel" hidden={!emailDetailsOpen}><EmailResolutionPanel operatorToken={operatorToken} task={task} sources={emailSources} /></div>}
       {detailsOpen && <TaskDetailDialog task={task} jiraLink={jiraLink} emailSources={emailSources} workers={workers} operatorToken={operatorToken} busy={busy} onClose={() => setDetailsOpen(false)} onSave={(input) => onUpdate(task, input)} onRemove={() => onRemove(task)} onMove={onMove && ((state, note) => onMove(task, state, note))} onChangeWait={onChangeWait && ((note) => onChangeWait(task, note))} />}
       {prerequisitesOpen && onPrerequisiteChanged && <TaskPrerequisiteDialog task={task} candidates={prerequisiteCandidates} operatorToken={operatorToken} onChanged={onPrerequisiteChanged} onClose={() => setPrerequisitesOpen(false)} />}

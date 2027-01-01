@@ -93,6 +93,7 @@ export type {
 } from "./api/migration";
 export {
   addJiraComment,
+  fetchJiraAudience,
   connectJiraWithApiToken,
   createJiraBinding,
   disconnectJira,
@@ -174,6 +175,7 @@ export type {
   JiraReplyAwaiting,
   JiraReplyPosted,
   JiraReplyPress,
+  JiraAudience,
   JiraComment,
   JiraCommentDispatch,
   JiraConnectionState,

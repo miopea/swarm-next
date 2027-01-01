@@ -199,9 +199,16 @@ async fn carry(
             let outlook = state.outlook.read().await.clone();
             reply(&outlook, draft, body, action).await
         }
-        OutgoingContent::JiraComment { issue_key, body } => {
-            posted(state.jira_readiness.post_comment(issue_key, body).await)
-        }
+        OutgoingContent::JiraComment {
+            issue_key,
+            body,
+            staff_only,
+        } => posted(
+            state
+                .jira_readiness
+                .post_comment(issue_key, body, *staff_only)
+                .await,
+        ),
         OutgoingContent::JiraIssue {
             project_key,
             issue_type,
@@ -389,6 +396,9 @@ fn posted(outcome: Result<JiraPosted, JiraPostError>) -> PressAnswer {
         Err(JiraPostError::Unknown) => {
             uncertain("Jira did not confirm it, so it may have been posted")
         }
+        Err(JiraPostError::NotConfirmedStaffOnly) => uncertain(
+            "It is on the ticket, but Jira did not say it kept it to staff, so the person who raised it may see it",
+        ),
     }
 }
 

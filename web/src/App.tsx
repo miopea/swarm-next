@@ -89,6 +89,7 @@ import {
   fetchRecentTaskActivity,
   fetchJiraComments,
   addJiraComment,
+  fetchJiraAudience,
   removeWorker,
   removeTask,
   restoreTask,
@@ -1601,15 +1602,15 @@ export function App() {
    * Posts a drafted Jira reply in the operator's words, sent before the
    * request answers, and resolves the ticket too when asked (ADR 0177).
    */
-  async function postDraftedJiraReply(item: JiraReplyAwaiting, body: string, resolve: boolean) {
+  async function postDraftedJiraReply(item: JiraReplyAwaiting, body: string, resolve: boolean, staffOnly: boolean) {
     if (!operatorToken) return;
     await perform(async () => {
       try {
-        const press = await postJiraReply(operatorToken, item.task_id, { body, resolve });
+        const press = await postJiraReply(operatorToken, item.task_id, { body, resolve, staff_only: staffOnly });
         if (press.state === "delivered") {
           setJiraReplyResults((current) => [
             ...current.filter((result) => result.task_id !== item.task_id),
-            { task_id: item.task_id, issue_key: item.issue_key, ...press },
+            { task_id: item.task_id, issue_key: item.issue_key, staff_only: staffOnly, ...press },
           ]);
         }
       } finally {
@@ -1617,7 +1618,7 @@ export function App() {
         // reply posted without resolving brings the resolution's card back.
         await refreshJiraReplyCards(operatorToken);
       }
-    }, resolve ? "Posting the reply and resolving…" : "Posting the reply to Jira…");
+    }, resolve ? "Posting the reply and resolving…" : staffOnly ? "Posting the staff-only note…" : "Posting the reply to Jira…");
   }
 
   /** Claude rewrites a drafted reply; the card shows it, and nothing is saved or posted. */
@@ -3252,8 +3253,8 @@ export function App() {
                 <WorkerEngineAttentionCard attention={engineAttention} onReview={() => { setSettingsQuery(""); openSettings("settings-updates"); }} />
                 <OperatorWaitCard waits={operatorWaits} onOpenTask={openTaskView} />
                 <UnansweredEmailAttentionCard awaiting={awaitingReply} busy={busy} onSendReply={sendAwaitingReply} onSaveReply={saveAwaitingReply} onReviseReply={reviseAwaitingReply} onRetryReply={(replyId) => void retryAwaitingReply(replyId)} onDontSend={(taskId) => void dontSendAwaitingReply(taskId)} onSaveAsDraft={saveAwaitingReplyAsDraft} onReconnectForDrafts={() => void reconnectMailboxForDrafts()} onOpenTask={openTaskView} />
-                <OutgoingDraftCards drafts={outgoing.drafts} mailboxes={outgoing.mailboxes} results={outgoingResults} busy={busy} onPress={(draft, action, content, accountId) => void pressOutgoing(draft, action, content, accountId)} onDrop={(id) => void dropOutgoing(id)} onReconnect={() => void reconnectMailboxForDrafts()} onDismissResult={(id) => setOutgoingResults((current) => current.filter((result) => result.id !== id))} />
-                <JiraReplyAttentionCard issueUrls={jiraIssueUrls} replies={jiraReplies} results={jiraReplyResults} busy={busy} onPost={(item, body, resolve) => void postDraftedJiraReply(item, body, resolve)} onRevise={reviseDraftedJiraReply} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={openTaskView} />
+                <OutgoingDraftCards drafts={outgoing.drafts} mailboxes={outgoing.mailboxes} results={outgoingResults} busy={busy} onReadAudience={(issueKey) => fetchJiraAudience(operatorToken, issueKey)} onPress={(draft, action, content, accountId) => void pressOutgoing(draft, action, content, accountId)} onDrop={(id) => void dropOutgoing(id)} onReconnect={() => void reconnectMailboxForDrafts()} onDismissResult={(id) => setOutgoingResults((current) => current.filter((result) => result.id !== id))} />
+                <JiraReplyAttentionCard issueUrls={jiraIssueUrls} replies={jiraReplies} results={jiraReplyResults} busy={busy} onReadAudience={(issueKey) => fetchJiraAudience(operatorToken, issueKey)} onPost={(item, body, resolve, staffOnly) => void postDraftedJiraReply(item, body, resolve, staffOnly)} onRevise={reviseDraftedJiraReply} onDiscard={(taskId) => void discardDraftedJiraReply(taskId)} onDismissResult={(taskId) => setJiraReplyResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={openTaskView} />
                 <JiraResolutionAttentionCard issueUrls={jiraIssueUrls} held={heldResolutions} busy={busy} onConfirm={(taskId) => void answerHeldResolution(taskId, true)} onLeaveOpen={(taskId) => void answerHeldResolution(taskId, false)} onWriteReply={(taskId, instruction) => void writeReplyOnTicket(taskId, instruction)} onOpenTask={openTaskView} />
                 <GithubReviewAttentionCard owed={githubReviewsOwed} results={githubReviewResults} busy={busy} onSubmit={(item, verdict, comment) => void submitOwedReview(item, verdict, comment)} onDismissResult={(taskId) => setGithubReviewResults((current) => current.filter((result) => result.task_id !== taskId))} onOpenTask={openTaskView} />
                 <QueenAutomationAttentionCard status={queenAutomation} queenRequestPending={pendingQueenDecisionCount > 0} coveredBySpecificDecision={pendingQueenDecisionCount > 0} onOpenQueen={openQueenForAttention} onReviewSettings={() => openSettings("settings-workers")} onRetry={resumeQueenReview} />
@@ -3347,7 +3348,7 @@ export function App() {
           </Suspense>
         ) : surface === "tasks" ? (
           <Suspense fallback={<WorkspaceLoading label="task board" />}>
-            <TaskBoard tasks={boardTasks} openChecks={openChecks} sharedWorkRefreshKey={`${heldDeliveryRefresh}:${recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0}`} heldBriefings={heldBriefings} onPrerequisiteChanged={replaceTask} onCompletedPanelOpen={() => { if (operatorToken) loadSettledTasks(operatorToken); }} jiraTaskLinks={jiraTaskLinks} operatorToken={operatorToken} hiveIdentity={hiveIdentity} focusTaskId={taskFocus?.id} focusRequest={taskFocus?.request} composeRequest={taskComposeRequest} sessions={sessions} workers={workers} busy={busy} view={taskView} onViewChange={changeTaskView} projects={taskProjects} onJiraSync={() => void syncJiraBoard()} onCreate={addTask} onUpdate={editTask} onRemove={removeTaskFromHive} onRestore={restoreTaskToHive} onTransition={moveTask} onMove={moveTaskFromView} onChangeWait={changeTaskWaitFromView} onAssign={setTaskWorker} onStartWorker={startWorkerForTask} onOpenWorker={openWorker} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); void refreshControlRoom(); }} onOpenNeedsYou={() => showSurface("decisions")} onFetchActivity={readTaskActivity} onFetchJiraComments={(taskId) => fetchJiraComments(operatorToken, taskId)} onAddJiraComment={(taskId, body) => addJiraComment(operatorToken, taskId, body)} onRetryJira={retryTaskJira} onJiraImported={refreshControlRoom} onEmailImported={refreshControlRoom} onReorder={reorderOpenTasks} onPlace={placeReadyTask} onClearPlace={clearReadyTaskPlace} />
+            <TaskBoard tasks={boardTasks} openChecks={openChecks} sharedWorkRefreshKey={`${heldDeliveryRefresh}:${recentEvents.filter((event) => event.kind === "tasks_changed").at(-1)?.sequence ?? 0}`} heldBriefings={heldBriefings} onPrerequisiteChanged={replaceTask} onCompletedPanelOpen={() => { if (operatorToken) loadSettledTasks(operatorToken); }} jiraTaskLinks={jiraTaskLinks} operatorToken={operatorToken} hiveIdentity={hiveIdentity} focusTaskId={taskFocus?.id} focusRequest={taskFocus?.request} composeRequest={taskComposeRequest} sessions={sessions} workers={workers} busy={busy} view={taskView} onViewChange={changeTaskView} projects={taskProjects} onJiraSync={() => void syncJiraBoard()} onCreate={addTask} onUpdate={editTask} onRemove={removeTaskFromHive} onRestore={restoreTaskToHive} onTransition={moveTask} onMove={moveTaskFromView} onChangeWait={changeTaskWaitFromView} onAssign={setTaskWorker} onStartWorker={startWorkerForTask} onOpenWorker={openWorker} onOpenTask={(taskId) => { setTaskFocus((current) => ({ id: taskId, request: (current?.request ?? 0) + 1 })); void refreshControlRoom(); }} onOpenNeedsYou={() => showSurface("decisions")} onFetchActivity={readTaskActivity} onFetchJiraComments={(taskId) => fetchJiraComments(operatorToken, taskId)} onAddJiraComment={(taskId, body, staffOnly) => addJiraComment(operatorToken, taskId, body, staffOnly)} onRetryJira={retryTaskJira} onJiraImported={refreshControlRoom} onEmailImported={refreshControlRoom} onReorder={reorderOpenTasks} onPlace={placeReadyTask} onClearPlace={clearReadyTaskPlace} />
           </Suspense>
         ) : surface === "apiary" && hiveIdentity ? (
           <Suspense fallback={<WorkspaceLoading label="Apiary" />}>

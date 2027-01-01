@@ -35,13 +35,13 @@ pub enum OutgoingContent {
         body: String,
     },
     /// Answers the newest email of a task that came in by email.
-    EmailReply {
-        task_id: TaskId,
-        body: String,
-    },
+    EmailReply { task_id: TaskId, body: String },
     JiraComment {
         issue_key: String,
         body: String,
+        /// A note the person who raised the ticket does not see (ADR 0361).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        staff_only: bool,
     },
     JiraIssue {
         project_key: String,
@@ -61,10 +61,7 @@ pub enum OutgoingContent {
         task_id: Option<TaskId>,
     },
     /// Says something to an agent or person there, about no task.
-    SwitchboardMessage {
-        to: String,
-        body: String,
-    },
+    SwitchboardMessage { to: String, body: String },
 }
 
 /// Who a new ticket is assigned to: Jira's own id, and the name the card shows.
@@ -116,7 +113,11 @@ impl OutgoingContent {
                 task_id,
                 body: text(&body)?,
             },
-            Self::JiraComment { issue_key, body } => {
+            Self::JiraComment {
+                issue_key,
+                body,
+                staff_only,
+            } => {
                 let key = issue_key.trim().to_uppercase();
                 let known = key.split_once('-').is_some_and(|(project, number)| {
                     is_project_key(project)
@@ -130,6 +131,7 @@ impl OutgoingContent {
                 Self::JiraComment {
                     issue_key: key,
                     body: text(&body)?,
+                    staff_only,
                 }
             }
             Self::JiraIssue {
@@ -456,6 +458,7 @@ fn read_drafts(
                     content: OutgoingContent::JiraComment {
                         issue_key: String::new(),
                         body: String::new(),
+                        staff_only: false,
                     },
                     thread,
                     for_task: row.get(14)?,

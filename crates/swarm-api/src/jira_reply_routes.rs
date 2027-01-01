@@ -26,6 +26,9 @@ pub(super) struct PostJiraReplyRequest {
     body: String,
     #[serde(default)]
     resolve: bool,
+    /// Post it as a note the requester does not see (ADR 0361).
+    #[serde(default)]
+    staff_only: bool,
 }
 
 /// Where the press left the reply, and the resolution when one follows it.
@@ -61,9 +64,19 @@ pub(super) async fn post_jira_reply(
     authorize(&state, &headers)?;
     let task_id = parse_task_id(&task_id)?;
     let store = task_store(&state)?;
-    let posted = store
-        .post_jira_reply(task_id, &request.body, request.resolve, unix_timestamp())
-        .map_err(|error| task_store_error(&error))?;
+    let posted = if request.staff_only {
+        if request.resolve {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "staff_note_cannot_resolve",
+                "A staff-only note tells the requester nothing, so it cannot resolve the ticket.",
+            ));
+        }
+        store.post_jira_staff_note(task_id, &request.body, unix_timestamp())
+    } else {
+        store.post_jira_reply(task_id, &request.body, request.resolve, unix_timestamp())
+    }
+    .map_err(|error| task_store_error(&error))?;
     state.control_room_notify.notify_waiters();
     state.deliver_jira_comments().await;
     let (delivery, error) = store

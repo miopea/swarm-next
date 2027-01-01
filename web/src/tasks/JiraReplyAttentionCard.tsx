@@ -3,10 +3,11 @@ import { useState } from "react";
 import type { JiraReplyAwaiting, JiraReplyPress, TaskState } from "../api";
 import BeeMascot from "../brand/BeeMascot";
 import AskClaudeToChange, { countWords } from "./AskClaudeToChange";
+import { JiraSeenBy, StaffOnlyChoice, useJiraAudience, type ReadAudience } from "./JiraAudience";
 import JiraLink from "./JiraLink";
 
 /** A press Jira took, kept after the reply leaves Needs you. */
-export type JiraReplyResult = JiraReplyPress & { task_id: string; issue_key: string };
+export type JiraReplyResult = JiraReplyPress & { task_id: string; issue_key: string; staff_only?: boolean };
 
 /** A press still being carried out: the buttons wait for it. */
 const IN_FLIGHT = new Set(["queued", "dispatching"]);
@@ -34,6 +35,7 @@ const JIRA_ERRORS: Record<string, string> = {
   not_configured: "Jira is not connected to this Hive",
   network_unavailable: "Jira could not be reached",
   invalid_response: "Jira answered in a way Swarm could not read",
+  staff_notes_unavailable: "its project has no staff-only notes, so everyone who can open it would see this",
   response_limit_exceeded: "Jira's answer was too large to read",
 };
 
@@ -62,6 +64,7 @@ export default function JiraReplyAttentionCard({
   issueUrls,
   results = [],
   busy = false,
+  onReadAudience,
   onPost,
   onRevise,
   onDiscard,
@@ -74,7 +77,8 @@ export default function JiraReplyAttentionCard({
   /** Presses Jira took, until the operator dismisses them. */
   results?: JiraReplyResult[];
   busy?: boolean;
-  onPost?: (item: JiraReplyAwaiting, body: string, resolve: boolean) => void;
+  onReadAudience?: ReadAudience;
+  onPost?: (item: JiraReplyAwaiting, body: string, resolve: boolean, staffOnly: boolean) => void;
   /** Rewrites the text as the operator says and returns it, saving and posting nothing. */
   onRevise?: (taskId: string, body: string, instruction: string) => Promise<string | null>;
   onDiscard?: (taskId: string) => void;
@@ -82,6 +86,7 @@ export default function JiraReplyAttentionCard({
   onOpenTask: (taskId: string) => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [staffChoices, setStaffChoices] = useState<Record<string, boolean>>({});
   const waiting = new Set(replies.map((item) => item.task_id));
   const finished = results.filter((result) => !waiting.has(result.task_id));
   if (replies.length === 0 && finished.length === 0) return null;
@@ -93,6 +98,9 @@ export default function JiraReplyAttentionCard({
         const edit = `${item.task_id}:${item.drafted_at}`;
         const body = drafts[edit] ?? item.body;
         const write = (value: string) => setDrafts((current) => ({ ...current, [edit]: value }));
+        // Kept from a press Jira did not take, so pressing again cannot make a
+        // staff-only note into a reply.
+        const staffOnly = staffChoices[edit] ?? item.posted?.staff_only ?? false;
         const inFlight = item.posted ? IN_FLIGHT.has(item.posted.state) : false;
         const disabled = busy || inFlight || !onPost;
         const empty = body.trim() === "";
@@ -105,9 +113,9 @@ export default function JiraReplyAttentionCard({
             type="button"
             disabled={disabled || empty}
             title={empty ? "Write the reply first" : undefined}
-            onClick={() => onPost?.(item, body, resolve)}
+            onClick={() => onPost?.(item, body, resolve, staffOnly)}
           >
-            {resolve ? "Post reply and resolve" : "Post reply"}
+            {staffOnly ? "Post staff-only note" : resolve ? "Post reply and resolve" : "Post reply"}
           </button>
         );
         return (
@@ -129,6 +137,7 @@ export default function JiraReplyAttentionCard({
                 />
               </label>
               <small className="muted">{countWords(body)} words</small>
+              {inFlight ? null : <ReplySeenBy item={item} staffOnly={staffOnly} disabled={disabled} onStaffOnly={(value) => setStaffChoices((current) => ({ ...current, [edit]: value }))} onReadAudience={onReadAudience} />}
               {onRevise && !inFlight ? (
                 <AskClaudeToChange
                   key={edit}
@@ -154,6 +163,8 @@ export default function JiraReplyAttentionCard({
                     ))}
                   </ul>
                 </div>
+              ) : item.resolution_held && staffOnly ? (
+                <p className="muted">A staff-only note does not resolve the ticket. It then waits here for you to resolve.</p>
               ) : item.resolution_held ? (
                 <p className="muted">
                   The ticket is complete here and waits for you to resolve it in Jira. Post reply and resolve
@@ -168,7 +179,7 @@ export default function JiraReplyAttentionCard({
               {item.posted ? <PostedStatus item={item} /> : null}
             </div>
             <div className="queen-attention-actions">
-              {item.resolution_held ? [post(true, true), post(false, false)] : post(false, true)}
+              {item.resolution_held && !staffOnly ? [post(true, true), post(false, false)] : post(false, true)}
               <button className="secondary-button" type="button" disabled={busy || inFlight || !onDiscard} onClick={() => onDiscard?.(item.task_id)}>
                 Don&rsquo;t post
               </button>
@@ -187,8 +198,8 @@ export default function JiraReplyAttentionCard({
             <span className="queen-attention-bee" aria-hidden="true"><BeeMascot expression="focused" /></span>
             <div>
               <p className="eyebrow">Jira reply</p>
-              <h3 id={heading}>Reply posted on {result.issue_key}</h3>
-              <p role="status">Jira has the reply.{resolutionSentence(result.resolution)}</p>
+              <h3 id={heading}>{result.staff_only ? "Staff-only note" : "Reply"} posted on {result.issue_key}</h3>
+              <p role="status">{result.staff_only ? "Jira has the note. The person who raised it was told nothing." : "Jira has the reply."}{resolutionSentence(result.resolution)}</p>
             </div>
             <div className="queen-attention-actions">
               <button className="text-button" type="button" onClick={() => onDismissResult?.(result.task_id)}>
@@ -206,6 +217,23 @@ export default function JiraReplyAttentionCard({
   );
 }
 
+/** Who will read the draft, and the choice to keep it among staff (ADR 0361). */
+function ReplySeenBy({ item, staffOnly, disabled, onStaffOnly, onReadAudience }: {
+  item: JiraReplyAwaiting;
+  staffOnly: boolean;
+  disabled: boolean;
+  onStaffOnly: (staffOnly: boolean) => void;
+  onReadAudience?: ReadAudience;
+}) {
+  const audience = useJiraAudience(item.issue_key, onReadAudience);
+  return (
+    <>
+      <StaffOnlyChoice audience={audience} checked={staffOnly} disabled={disabled} onChange={onStaffOnly} />
+      <JiraSeenBy audience={audience} staffOnly={staffOnly} requester={item.requester_name ?? undefined} />
+    </>
+  );
+}
+
 function resolutionSentence(resolution: string | null): string {
   if (resolution === null) return "";
   if (resolution === "delivered") return " The ticket is resolved.";
@@ -217,6 +245,14 @@ function resolutionSentence(resolution: string | null): string {
 function PostedStatus({ item }: { item: JiraReplyAwaiting }) {
   const posted = item.posted;
   if (!posted) return null;
+  if (posted.error === "staff_note_not_confirmed") {
+    return (
+      <p className="unanswered-email-failure" role="alert">
+        The note is on {item.issue_key}, but Jira did not say it kept it to staff. Check the ticket now: the person
+        who raised it may see it. Then choose Don&rsquo;t post to clear this card.
+      </p>
+    );
+  }
   if (posted.state === "conflict") {
     return (
       <p className="unanswered-email-failure" role="alert">

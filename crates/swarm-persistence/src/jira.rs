@@ -38,6 +38,8 @@ pub struct JiraCommentDispatch {
     pub task_id: TaskId,
     pub issue_key: String,
     pub body: String,
+    /// A note the person who raised the ticket must not see (ADR 0361).
+    pub staff_only: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1026,13 +1028,15 @@ impl TaskStore {
             "SELECT task.id, link.issue_key, COALESCE(binding.project_name, ''), task.title,
                     delivery.updated_at,
                     (SELECT MAX(comment.delivered_at) FROM jira_comment_deliveries comment
-                     WHERE comment.task_id = task.id AND comment.state = 'delivered'),
+                     WHERE comment.task_id = task.id AND comment.state = 'delivered'
+                       AND comment.staff_only = 0),
                     (SELECT activity.note FROM task_activity activity
                      WHERE activity.task_id = task.id AND activity.kind = 'state_changed'
                        AND activity.to_state = 'review' AND activity.note <> ''
                      ORDER BY activity.sequence DESC LIMIT 1),
                     (SELECT comment.body FROM jira_comment_deliveries comment
                      WHERE comment.task_id = task.id AND comment.state = 'delivered'
+                       AND comment.staff_only = 0
                      ORDER BY comment.delivered_at DESC, comment.id DESC LIMIT 1)
              FROM jira_transition_deliveries delivery
              JOIN tasks task ON task.id = delivery.task_id
@@ -1156,7 +1160,8 @@ impl TaskStore {
             .map_err(Into::into)
     }
 
-    /// Queues one bounded Jira comment for durable delivery.
+    /// Queues one bounded Jira comment for durable delivery. `by` is the worker
+    /// that wrote it, or nobody when the operator did.
     ///
     /// # Errors
     ///
@@ -1166,14 +1171,25 @@ impl TaskStore {
         &self,
         task_id: TaskId,
         body: &str,
+        staff_only: bool,
+        by: Option<swarm_domain::WorkerId>,
     ) -> Result<String, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let id = queue_comment_in(&transaction, task_id, body)?;
+        let id = queue_comment_in(&transaction, task_id, body, staff_only)?;
         transaction.execute(
-            "INSERT INTO task_activity (task_id, kind, note, actor_kind)
-             VALUES (?1, 'details_updated', ?2, 'operator')",
-            params![task_id.to_string(), "Jira comment queued"],
+            "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+             VALUES (?1, 'details_updated', ?2, ?3, ?4)",
+            params![
+                task_id.to_string(),
+                if staff_only {
+                    "Staff-only Jira note queued"
+                } else {
+                    "Jira comment queued"
+                },
+                if by.is_some() { "worker" } else { "operator" },
+                by.map(|id| id.to_string()),
+            ],
         )?;
         insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
         transaction.commit()?;
@@ -1213,7 +1229,8 @@ impl TaskStore {
         let transaction = connection.transaction()?;
         let candidates = {
             let mut statement = transaction.prepare(
-                "SELECT delivery.id, delivery.task_id, link.issue_key, delivery.body
+                "SELECT delivery.id, delivery.task_id, link.issue_key, delivery.body,
+                        delivery.staff_only
                  FROM jira_comment_deliveries delivery
                  JOIN jira_issue_links link ON link.task_id = delivery.task_id
                  WHERE delivery.state = 'queued' AND delivery.available_at <= ?1
@@ -1227,6 +1244,7 @@ impl TaskStore {
                         task_id: parse_domain_id(&row.get::<_, String>(1)?)?,
                         issue_key: row.get(2)?,
                         body: row.get(3)?,
+                        staff_only: row.get(4)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?
@@ -1776,6 +1794,7 @@ pub(crate) fn queue_comment_in(
     transaction: &rusqlite::Transaction<'_>,
     task_id: TaskId,
     body: &str,
+    staff_only: bool,
 ) -> Result<String, TaskStoreError> {
     let body = body.trim();
     if body.is_empty() || body.len() > MAX_COMMENT_BYTES || body.chars().any(|c| c == '\0') {
@@ -1800,11 +1819,26 @@ pub(crate) fn queue_comment_in(
     }
     let id = uuid::Uuid::now_v7().to_string();
     transaction.execute(
-        "INSERT INTO jira_comment_deliveries (id, task_id, body, state)
-         VALUES (?1, ?2, ?3, 'queued')",
-        params![id, task_id.to_string(), body],
+        "INSERT INTO jira_comment_deliveries (id, task_id, body, state, staff_only)
+         VALUES (?1, ?2, ?3, 'queued', ?4)",
+        params![id, task_id.to_string(), body, staff_only],
     )?;
     Ok(id)
+}
+
+/// Which comments are notes for staff alone (ADR 0361). Every comment already
+/// there was an ordinary one.
+pub(crate) fn migrate_staff_only_comments(
+    transaction: &rusqlite::Transaction<'_>,
+    version: i64,
+) -> rusqlite::Result<()> {
+    crate::add_column_once(
+        transaction,
+        "jira_comment_deliveries",
+        "staff_only",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (staff_only IN (0, 1))",
+        version,
+    )
 }
 
 pub(crate) fn table_sql_mentions(
@@ -3016,7 +3050,7 @@ pub(crate) mod tests {
         assert_eq!(link.jira_status_name, "In Progress");
 
         let comment_id = store
-            .queue_jira_comment(task.id, "Verified on desktop and mobile")
+            .queue_jira_comment(task.id, "Verified on desktop and mobile", false, None)
             .unwrap();
         assert_eq!(
             store
@@ -3288,6 +3322,29 @@ pub(crate) mod tests {
             held[0].handoff.as_deref(),
             Some("Answered the requester's question.")
         );
+    }
+
+    /// ADR 0361. The card that asks to resolve a ticket shows the last reply on
+    /// it. A note the requester never saw is not one.
+    #[test]
+    fn a_staff_only_note_is_kept_as_one_and_is_no_reply() {
+        let store = TaskStore::in_memory().unwrap();
+        let (_, task) = support_ticket_in_review(&store, true);
+        store
+            .queue_jira_comment(task.id, "The account was locked.", true, None)
+            .unwrap();
+        let note = store.claim_jira_comments(2_000_000_000).unwrap().remove(0);
+        assert!(note.staff_only);
+        assert!(
+            store
+                .complete_jira_comment(&note.id, 2_000_000_001)
+                .unwrap()
+        );
+
+        settle_as_the_coordinator(&store, &task);
+
+        let held = store.held_jira_resolutions().unwrap().remove(0);
+        assert_eq!((held.last_reply_at, held.last_reply), (None, None));
     }
 
     /// Queen completing it is held too: she approves the no-deployment claim

@@ -323,8 +323,15 @@ impl TaskStore {
         if let Some(why) = refusal(kind, &facts(&transaction, task_id, &body)?) {
             return Err(refused(&format!("Not posted: {why}")));
         }
-        let posted =
-            crate::jira_replies::queue_reply(&transaction, task_id, &body, false, None, now)?;
+        let posted = crate::jira_replies::queue_reply(
+            &transaction,
+            task_id,
+            &body,
+            false,
+            false,
+            None,
+            now,
+        )?;
         transaction.execute(
             "INSERT INTO queen_ticket_updates (comment_id, task_id, kind, checked, posted_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",

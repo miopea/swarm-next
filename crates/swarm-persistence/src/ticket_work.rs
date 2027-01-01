@@ -315,7 +315,7 @@ impl TaskStore {
                 "SELECT draft.body, COALESCE(comment.state = 'delivered', 0)
                  FROM jira_reply_drafts draft
                  LEFT JOIN jira_comment_deliveries comment ON comment.id = draft.comment_id
-                 WHERE draft.task_id = ?1",
+                 WHERE draft.task_id = ?1 AND COALESCE(comment.staff_only, 0) = 0",
                 [task_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

@@ -4,7 +4,7 @@ import { authenticatedFetch } from "./request";
 export type OutgoingContent =
   | { kind: "email"; to: string[]; cc: string[]; subject: string; body: string }
   | { kind: "email_reply"; task_id: string; body: string }
-  | { kind: "jira_comment"; issue_key: string; body: string }
+  | { kind: "jira_comment"; issue_key: string; body: string; staff_only?: boolean }
   | { kind: "jira_issue"; project_key: string; issue_type: string; summary: string; body: string; assignee?: { account_id: string; name: string } }
   | { kind: "switchboard_task"; to: string; body: string; task_id?: string }
   | { kind: "switchboard_message"; to: string; body: string };

@@ -60,6 +60,8 @@ import UnansweredEmailAttentionCard from "../tasks/UnansweredEmailAttentionCard"
 import JiraResolutionAttentionCard from "../tasks/JiraResolutionAttentionCard";
 import OutgoingDraftCards from "../tasks/OutgoingDraftCard";
 import JiraReplyAttentionCard from "../tasks/JiraReplyAttentionCard";
+import JiraDiscussion from "../tasks/JiraDiscussion";
+import type { ReadAudience } from "../tasks/JiraAudience";
 import GithubReviewAttentionCard from "../tasks/GithubReviewAttentionCard";
 import ConnectionsSettings from "../settings/ConnectionsSettings";
 import SwitchboardSettings from "../settings/SwitchboardSettings";
@@ -82,6 +84,9 @@ import { machinePressureNotice, type MachineResourceState } from "../runtime/mac
  * point of looking is to look at what they looked at, so the counts, the
  * repeated worker names and the waiting times come from 01a04943's screenshot.
  */
+/** HELP is a service desk, and every other project is not. */
+const harnessAudience: ReadAudience = async (issueKey) => (issueKey.startsWith("HELP") ? "requester" : "project");
+
 const now = Math.floor(Date.now() / 1000);
 
 const waitingEmail: UnansweredEmailTask = {
@@ -679,6 +684,25 @@ export const SURFACES: Surface[] = [
     },
   },
   {
+    id: "jira-discussion",
+    title: "A ticket's Jira discussion",
+    why: "a service desk ticket, where the person who raised it sees every comment that is not staff only, and a project ticket, where there are no such notes",
+    render: () => (
+      <div className="attention-workspace">
+        {["HELP-204", "WEB-12"].map((issueKey) => (
+          <JiraDiscussion
+            key={issueKey} taskId={issueKey} issueKey={issueKey} onReadAudience={harnessAudience}
+            onAdd={async () => ({ state: "delivered" })}
+            onFetch={async () => [
+              { id: "1", author_name: "Robin Vale", body: "The map is blank on my phone.", created_at: "2026-10-22T12:00:00Z", updated_at: "2026-10-22T12:00:00Z" },
+              { id: "2", author_name: "Wren Hollis", body: "The font is missing from the shared folder.", created_at: "2026-10-22T12:09:00Z", updated_at: "2026-10-22T12:09:00Z", staff_only: issueKey === "HELP-204" },
+            ]}
+          />
+        ))}
+      </div>
+    ),
+  },
+  {
     id: "needs-you",
     title: "Needs you",
     why: "an email draft, Jira replies, a Jira resolution and a GitHub review waiting for the operator, and an actionable request; waiting work is on the separate Queues fixture",
@@ -697,10 +721,13 @@ export const SURFACES: Surface[] = [
                 { id: "fictional-email", worker_name: "Garden", thread: null, state: "waiting", error: null, revision: 1, drafted_at: 1_792_700_000, content: { kind: "email", to: ["robin.vale@example.test"], cc: ["wren@example.test"], subject: "Watering while you are away", body: "Hi Robin,\n\nThe beds are set to water at six each morning until the fourth. Nothing is needed from you.\n\nIf the tank light turns red, please call me." } },
                 { id: "fictional-reply", worker_name: "Garden", thread: { sender_name: "Wren Hollis", sender_address: "wren@example.test", received_at: 1_792_690_000, task_title: "The garden map is blank" }, state: "refused", error: "draft_permission_missing", revision: 3, drafted_at: 1_792_700_010, content: { kind: "email_reply", task_id: "fictional-task", body: "Which phone are you using?" } },
                 { id: "fictional-comment", worker_name: "Ledger", thread: null, state: "uncertain", error: "Jira did not confirm it, so it may have been posted", revision: 3, drafted_at: 1_792_700_020, content: { kind: "jira_comment", issue_key: "HELP-204", body: "The map loads again on phones." } },
+                { id: "fictional-note", worker_name: "Ledger", thread: null, state: "waiting", error: null, revision: 1, drafted_at: 1_792_700_025, content: { kind: "jira_comment", issue_key: "HELP-204", body: "The font is missing from the shared folder; Wren can restore it.", staff_only: true } },
+                { id: "fictional-project-comment", worker_name: "Ledger", thread: null, state: "waiting", error: null, revision: 1, drafted_at: 1_792_700_026, content: { kind: "jira_comment", issue_key: "WEB-12", body: "Ready for another look." } },
                 { id: "fictional-ticket", worker_name: "Ledger", thread: null, state: "refused", error: "components: Component is required.", revision: 3, drafted_at: 1_792_700_030, content: { kind: "jira_issue", project_key: "HELP", issue_type: "Task", summary: "The garden map is blank on older phones", body: "It loads on newer phones only.", assignee: { account_id: "r1", name: "Robin Vale" } } },
                 { id: "fictional-switchboard-task", worker_name: "Queen", thread: null, for_task: "Plan the spring garden", state: "waiting", error: null, revision: 1, drafted_at: 1_792_700_040, content: { kind: "switchboard_task", to: "openai", body: "Please draw a plan of a garden with four raised beds and a water tank.\n\nSend it back as an SVG, with the beds labelled." } },
               ]}
               mailboxes={[{ id: "a", address: "operator@example.test" }, { id: "b", address: "garden@example.test" }]}
+              onReadAudience={harnessAudience}
               results={[{ id: "fictional-sent", state: "sent", error: null, key: "HELP-203", link: "https://jira.example.test/browse/HELP-203", content: { kind: "jira_comment", issue_key: "HELP-203", body: "Done." } }]}
               busy={false}
               onPress={() => undefined}
@@ -709,6 +736,7 @@ export const SURFACES: Surface[] = [
               onDismissResult={() => undefined}
             />
             <JiraReplyAttentionCard
+              onReadAudience={harnessAudience}
               issueUrls={new Map([["fictional-help-ticket", "https://jira.example.test/browse/HELP-204"], ["fictional-help-done", "https://jira.example.test/browse/HELP-201"]])}
               replies={[
                 {
