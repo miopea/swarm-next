@@ -799,7 +799,9 @@ const SWITCHBOARD_SENT_SCHEMA_MARKER: i64 = 287;
 const UNDO_CARDS_SCHEMA_MARKER: i64 = 288;
 /// Whether a worker loads MCP servers besides Swarm's (ADR 0355).
 const OTHER_MCP_SCHEMA_MARKER: i64 = 289;
-const CURRENT_SCHEMA_VERSION: i64 = OTHER_MCP_SCHEMA_MARKER;
+/// Which Jira comments are notes for staff alone (ADR 0361).
+const STAFF_ONLY_COMMENTS_SCHEMA_MARKER: i64 = 290;
+const CURRENT_SCHEMA_VERSION: i64 = STAFF_ONLY_COMMENTS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6179,6 +6181,9 @@ fn migrate_operators_choice_schema_steps(
     }
     if schema_version < OTHER_MCP_SCHEMA_MARKER {
         settings_restart::migrate_other_mcp(transaction, OTHER_MCP_SCHEMA_MARKER)?;
+    }
+    if schema_version < STAFF_ONLY_COMMENTS_SCHEMA_MARKER {
+        jira::migrate_staff_only_comments(transaction, STAFF_ONLY_COMMENTS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13476,6 +13481,14 @@ mod tests {
                     WHERE name IN ('other_mcp', 'other_mcp_changed_at'))
                 AND (SELECT COUNT(*) = 1 FROM pragma_table_info('worker_launch_choices')
                     WHERE name = 'other_mcp')",
+        },
+        // Which Jira comments are notes for staff alone (ADR 0361).
+        SchemaStep {
+            table: "jira_comment_deliveries",
+            artifact: "staff_only",
+            undo_sql: "ALTER TABLE jira_comment_deliveries DROP COLUMN staff_only;",
+            probe_sql: "SELECT COUNT(*) = 1 FROM pragma_table_info('jira_comment_deliveries')
+                WHERE name = 'staff_only'",
         },
     ];
 

@@ -46,6 +46,11 @@ async fn hive(drafts: bool) -> Hive {
         .route("/me", get(|| async { Json(json!({"id":"account-1","displayName":"Operator","mail":"operator@example.test","userPrincipalName":"operator@example.test"})) }))
         .route("/me/sendMail", note((StatusCode::ACCEPTED, Value::Null)))
         .route("/me/messages", note((StatusCode::CREATED, json!({"id":"draft-1","webLink":"https://outlook.office.com/mail/drafts/draft-1"}))))
+        .route("/rest/api/3/issue/HELP-7", get(|| async { Json(json!({"fields":{"project":{"projectTypeKey":"service_desk"}}})) }))
+        .route("/rest/api/3/issue/HELP-7/comment", note((StatusCode::CREATED, json!({"id":"1","jsdPublic":false}))))
+        .route("/rest/api/3/issue/HELP-8", get(|| async { Json(json!({"fields":{"project":{"projectTypeKey":"service_desk"}}})) }))
+        .route("/rest/api/3/issue/HELP-8/comment", note((StatusCode::CREATED, json!({"id":"1","jsdPublic":true}))))
+        .route("/rest/api/3/issue/WEB-7", get(|| async { Json(json!({"fields":{"project":{"projectTypeKey":"software"}}})) }))
         .route("/rest/api/3/issue/HELP-204/comment", note((StatusCode::CREATED, json!({"id":"1"}))))
         .route("/rest/api/3/issue/HELP-500/comment", note((StatusCode::BAD_GATEWAY, Value::Null)))
         .route("/rest/api/3/issue", {
@@ -291,6 +296,29 @@ async fn jira_posts_answer_with_the_ticket_or_jiras_own_reason() {
     let mut keys: Vec<_> = kept.iter().map(|one| one.ticket_key.as_deref()).collect();
     keys.sort_unstable();
     assert_eq!(keys, [Some("HELP-204"), Some("HELP-205")]);
+}
+
+/// ADR 0361: a staff-only note never goes out as an ordinary comment, and one
+/// Jira did not say it kept to staff is not called sent.
+#[tokio::test]
+async fn a_staff_only_note_goes_out_as_one_or_not_at_all() {
+    let hive = hive(true).await;
+    let note = |key: &str| json!({ "kind": "jira_comment", "issue_key": key, "body": "Locked.", "staff_only": true });
+    let press = async |key: &str| {
+        let id = hive.draft(note(key));
+        hive.press(&id, 1, "send", note(key)).await.1
+    };
+    assert_eq!(press("HELP-7").await["state"], "sent");
+    let (_, sent) = hive.sent().pop().unwrap();
+    assert_eq!(sent["properties"][0]["value"]["internal"], true);
+
+    let refused = press("WEB-7").await;
+    assert_eq!(refused["state"], "refused", "{refused}");
+    assert_eq!(hive.sent().len(), 1, "nothing was posted there");
+
+    let doubtful = press("HELP-8").await;
+    assert_eq!(doubtful["state"], "uncertain", "{doubtful}");
+    assert!(doubtful["error"].as_str().unwrap().contains("may see it"));
 }
 
 #[tokio::test]

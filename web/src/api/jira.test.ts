@@ -111,7 +111,7 @@ test("serializes Jira authorization, configuration, sync, retry, comment, and re
     body: JSON.stringify({ issue_ids: ["20000"] }),
   }));
   expect(fetch).toHaveBeenNthCalledWith(7, "/api/v1/integrations/jira/task-links/task%2Fone/comments", expect.objectContaining({
-    body: JSON.stringify({ body: "Ready for proof" }),
+    body: JSON.stringify({ body: "Ready for proof", staff_only: false }),
   }));
 });
 

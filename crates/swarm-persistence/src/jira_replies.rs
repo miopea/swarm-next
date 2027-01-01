@@ -389,7 +389,7 @@ pub(crate) fn queue_reply(
         params![task_id.to_string(), resolve],
         |row| row.get::<_, bool>(0),
     )?;
-    let comment_id = queue_comment_in(transaction, task_id, body)?;
+    let comment_id = queue_comment_in(transaction, task_id, body, false)?;
     transaction.execute(
         "UPDATE jira_reply_drafts
          SET body = ?2, comment_id = ?3, posted_at = ?4, resolve = ?5

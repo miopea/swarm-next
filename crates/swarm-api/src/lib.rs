@@ -4512,7 +4512,10 @@ pub(crate) async fn deliver_jira_comment_batch(
         }
     };
     for delivery in deliveries {
-        let outcome = match jira.add_comment(&delivery.issue_key, &delivery.body).await {
+        let outcome = match jira
+            .add_comment(&delivery.issue_key, &delivery.body, delivery.staff_only)
+            .await
+        {
             Ok(()) => store.complete_jira_comment(&delivery.id, unix_timestamp()),
             Err(error) => {
                 let retryable = error == jira::JiraAdapterError::NetworkUnavailable;
@@ -4556,6 +4559,8 @@ fn jira_adapter_error_code(error: jira::JiraAdapterError) -> &'static str {
         jira::JiraAdapterError::InvalidResponse => "invalid_response",
         jira::JiraAdapterError::ResponseLimitExceeded => "response_limit_exceeded",
         jira::JiraAdapterError::TransitionUnavailable => "transition_unavailable",
+        jira::JiraAdapterError::StaffNotesUnavailable => "staff_notes_unavailable",
+        jira::JiraAdapterError::StaffNoteNotConfirmed => "staff_note_not_confirmed",
     }
 }
 
@@ -5189,6 +5194,9 @@ fn default_terminal_columns() -> u16 {
 #[derive(Debug, Deserialize)]
 struct JiraCommentRequest {
     body: String,
+    /// A note the person who raised the ticket does not see (ADR 0361).
+    #[serde(default)]
+    staff_only: bool,
 }
 #[derive(Debug, Deserialize)]
 struct JiraProjectsQuery {
@@ -6275,6 +6283,10 @@ fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/integrations/jira/task-links/{task_id}/comments",
             get(jira_task_comments).post(create_jira_task_comment),
+        )
+        .route(
+            "/api/v1/integrations/jira/tickets/{issue_key}/audience",
+            get(jira_ticket_audience),
         )
         .route(
             "/api/v1/integrations/jira/task-links/{task_id}/retry",
@@ -9424,6 +9436,25 @@ async fn jira_task_comments(
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(comments)).into_response())
 }
 
+/// Who sees an ordinary comment on a ticket, for the cards that post one.
+async fn jira_ticket_audience(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(issue_key): Path<String>,
+) -> Result<Response, ApiError> {
+    authorize(&state, &headers)?;
+    let audience = state
+        .jira_readiness
+        .comment_audience(&issue_key)
+        .await
+        .map_err(jira_adapter_error)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "audience": audience })),
+    )
+        .into_response())
+}
+
 async fn jira_task_detail(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -9503,19 +9534,19 @@ async fn create_jira_task_comment(
     authorize(&state, &headers)?;
     let task_id = parse_task_id(&task_id)?;
     let store = task_store(&state)?;
-    store
-        .queue_jira_comment(task_id, &request.body)
+    let comment = store
+        .queue_jira_comment(task_id, &request.body, request.staff_only)
         .map_err(|error| task_store_error(&error))?;
     state.control_room_notify.notify_waiters();
     state.deliver_jira_comments().await;
-    let state_name = store
-        .jira_comment_state_for_task(task_id)
+    let (state_name, why) = store
+        .jira_comment_delivery(&comment)
         .map_err(|error| task_store_error(&error))?
-        .unwrap_or_else(|| "delivered".into());
+        .unwrap_or_else(|| ("queued".into(), None));
     Ok((
         StatusCode::ACCEPTED,
         [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "state": state_name })),
+        Json(serde_json::json!({ "state": state_name, "error": why })),
     )
         .into_response())
 }
@@ -11983,7 +12014,9 @@ fn jira_federation_sync_condition(error: jira::JiraAdapterError) -> FederationSy
         jira::JiraAdapterError::PermissionDenied
         | jira::JiraAdapterError::InvalidResponse
         | jira::JiraAdapterError::ResponseLimitExceeded
-        | jira::JiraAdapterError::TransitionUnavailable => FederationSyncCondition::Incompatible,
+        | jira::JiraAdapterError::TransitionUnavailable
+        | jira::JiraAdapterError::StaffNotesUnavailable
+        | jira::JiraAdapterError::StaffNoteNotConfirmed => FederationSyncCondition::Incompatible,
     }
 }
 
@@ -12113,6 +12146,12 @@ fn jira_adapter_error(error: jira::JiraAdapterError) -> ApiError {
             StatusCode::CONFLICT,
             "jira_transition_unavailable",
             "Jira does not offer a workflow transition mapped to that Swarm state",
+        ),
+        error @ (jira::JiraAdapterError::StaffNotesUnavailable
+        | jira::JiraAdapterError::StaffNoteNotConfirmed) => ApiError::new(
+            StatusCode::CONFLICT,
+            jira_adapter_error_code(error),
+            error.to_string(),
         ),
     }
 }

@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { OutgoingAction, OutgoingContent, OutgoingDraft, OutgoingMailbox, OutgoingPress } from "../api";
 import BeeMascot from "../brand/BeeMascot";
+import { JiraSeenBy, StaffOnlyChoice, useJiraAudience, type ReadAudience } from "./JiraAudience";
 
 /** A press that went through, kept after its draft leaves Needs you. */
 export type OutgoingResult = OutgoingPress & { id: string; content: OutgoingContent };
@@ -15,7 +16,7 @@ function heading(draft: OutgoingDraft): string {
   switch (content.kind) {
     case "email": return "Send an email";
     case "email_reply": return `Reply to ${thread?.sender_name || thread?.sender_address || "an email"}`;
-    case "jira_comment": return `Comment on ${content.issue_key}`;
+    case "jira_comment": return `${content.staff_only ? "Staff-only note" : "Comment"} on ${content.issue_key}`;
     case "jira_issue": return `Create a ticket in ${content.project_key}`;
     case "switchboard_task": return `Ask ${content.to} to do this`;
     case "switchboard_message": return `Write to ${content.to}`;
@@ -26,7 +27,7 @@ const isSwitchboard = (content: OutgoingContent) => content.kind === "switchboar
 
 function sendLabel(content: OutgoingContent): string {
   switch (content.kind) {
-    case "jira_comment": return "Post comment";
+    case "jira_comment": return content.staff_only ? "Post staff-only note" : "Post comment";
     case "jira_issue": return "Create ticket";
     case "switchboard_task": return "Send task";
     case "switchboard_message": return "Send message";
@@ -60,11 +61,12 @@ const addressList = (value: string) => value.split(/[\s,;]+/).filter(Boolean);
  * it in a terminal hours ago. Email and Jira go out under their name, and the
  * switchboard's as this Hive's agent.
  */
-export default function OutgoingDraftCards({ drafts, mailboxes = [], results = [], busy = false, onPress, onDrop, onReconnect, onDismissResult }: {
+export default function OutgoingDraftCards({ drafts, mailboxes = [], results = [], busy = false, onReadAudience, onPress, onDrop, onReconnect, onDismissResult }: {
   drafts: OutgoingDraft[];
   mailboxes?: OutgoingMailbox[];
   results?: OutgoingResult[];
   busy?: boolean;
+  onReadAudience?: ReadAudience;
   onPress?: PressHandler;
   onDrop?: (id: string) => void;
   onReconnect?: () => void;
@@ -74,17 +76,18 @@ export default function OutgoingDraftCards({ drafts, mailboxes = [], results = [
     <>
       {drafts.map((draft) => (
         // A draft its worker rewrote starts again from the new words.
-        <DraftCard key={`${draft.id}:${draft.drafted_at}`} draft={draft} mailboxes={mailboxes} busy={busy} onPress={onPress} onDrop={onDrop} onReconnect={onReconnect} />
+        <DraftCard key={`${draft.id}:${draft.drafted_at}`} draft={draft} mailboxes={mailboxes} busy={busy} onReadAudience={onReadAudience} onPress={onPress} onDrop={onDrop} onReconnect={onReconnect} />
       ))}
       {results.map((result) => <ResultCard key={result.id} result={result} onDismiss={onDismissResult} />)}
     </>
   );
 }
 
-function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
+function DraftCard({ draft, mailboxes, busy, onReadAudience, onPress, onDrop, onReconnect }: {
   draft: OutgoingDraft;
   mailboxes: OutgoingMailbox[];
   busy: boolean;
+  onReadAudience?: ReadAudience;
   onPress?: PressHandler;
   onDrop?: (id: string) => void;
   onReconnect?: () => void;
@@ -99,7 +102,8 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
   const locked = busy || draft.state === "sending";
   const email = isEmail(content);
   const final: OutgoingContent = content.kind === "email" ? { ...content, to: addressList(to), cc: addressList(cc) } : content;
-  const missing = missingPart(final, account);
+  const audience = useJiraAudience(content.kind === "jira_comment" ? content.issue_key : null, onReadAudience);
+  const missing = missingPart(final, account) ?? (content.kind === "jira_comment" && content.staff_only && audience === "project" ? "This project has no staff-only notes" : undefined);
   const press = (action: OutgoingAction) => onPress?.(draft, action, final, content.kind === "email" ? account?.id ?? null : null);
   const field = (label: string, value: string, change: (value: string) => void) => (
     <label className="outgoing-field">
@@ -161,6 +165,12 @@ function DraftCard({ draft, mailboxes, busy, onPress, onDrop, onReconnect }: {
           <span className="field-caption">{bodyLabel(content)}</span>
           <textarea rows={7} value={content.body} disabled={locked} onChange={(event) => setContent({ ...content, body: event.target.value })} />
         </label>
+        {content.kind === "jira_comment" ? (
+          <>
+            <StaffOnlyChoice audience={audience} checked={content.staff_only ?? false} disabled={locked} onChange={(staff_only) => setContent({ ...content, staff_only })} />
+            <JiraSeenBy audience={audience} staffOnly={content.staff_only} />
+          </>
+        ) : null}
         <DraftStatus draft={draft} busy={busy} onReconnect={onReconnect} />
       </div>
       <div className="queen-attention-actions">
@@ -222,7 +232,7 @@ function ResultCard({ result, onDismiss }: { result: OutgoingResult; onDismiss?:
     : content.kind === "email" ? `Email sent to ${content.to.join(", ")}`
     : content.kind === "email_reply" ? "Reply sent"
     : content.kind === "jira_issue" ? `Created ${result.key ?? "the ticket"}`
-    : content.kind === "jira_comment" ? `Comment posted on ${result.key ?? content.issue_key}`
+    : content.kind === "jira_comment" ? `${content.staff_only ? "Staff-only note" : "Comment"} posted on ${result.key ?? content.issue_key}`
     : `${content.kind === "switchboard_task" ? "Task" : "Message"} sent to ${content.to}`;
   const place = isSwitchboard(content) ? "the switchboard" : isEmail(content) ? "Outlook" : "Jira";
   return (

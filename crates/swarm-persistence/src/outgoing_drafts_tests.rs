@@ -30,6 +30,7 @@ fn comment(key: &str) -> OutgoingContent {
     OutgoingContent::JiraComment {
         issue_key: key.into(),
         body: "Fixed.".into(),
+        staff_only: false,
     }
 }
 

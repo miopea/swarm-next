@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use swarm_domain::{JiraConnectionState, TaskPriority, TaskState};
 use swarm_persistence::MAX_TASK_DESCRIPTION_BYTES as MAX_ISSUE_DESCRIPTION_BYTES;
 
+mod audience;
 mod outgoing;
+pub(crate) use audience::JiraAudience;
 pub(crate) use outgoing::{JiraPostError, JiraPosted, NewIssue};
 
 const PAGE_SIZE: usize = 50;
@@ -140,6 +142,9 @@ pub(crate) struct JiraComment {
     pub body: String,
     pub created_at: String,
     pub updated_at: String,
+    /// A note the person who raised the ticket does not see (ADR 0361).
+    #[serde(default)]
+    pub staff_only: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -179,6 +184,10 @@ pub(crate) enum JiraAdapterError {
     InvalidResponse,
     ResponseLimitExceeded,
     TransitionUnavailable,
+    /// Every comment in this project is seen by everyone who can open it.
+    StaffNotesUnavailable,
+    /// Jira took a staff-only note without saying it kept it to staff.
+    StaffNoteNotConfirmed,
 }
 
 impl std::fmt::Display for JiraAdapterError {
@@ -192,6 +201,12 @@ impl std::fmt::Display for JiraAdapterError {
             Self::ResponseLimitExceeded => "Jira response exceeded the bounded operation limit",
             Self::TransitionUnavailable => {
                 "Jira does not offer a mapped transition for this task state"
+            }
+            Self::StaffNotesUnavailable => {
+                "This Jira project has no staff-only notes: everyone who can open the ticket sees every comment"
+            }
+            Self::StaffNoteNotConfirmed => {
+                "Jira took the note but did not say it kept it to staff, so the person who raised the ticket may see it"
             }
         })
     }
@@ -317,6 +332,8 @@ struct JiraCommentResponse {
     body: serde_json::Value,
     created: String,
     updated: String,
+    #[serde(rename = "jsdPublic")]
+    shown_to_requester: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -867,6 +884,7 @@ impl JiraReadinessProbe {
                     body,
                     created_at: comment.created,
                     updated_at: comment.updated,
+                    staff_only: comment.shown_to_requester == Some(false),
                 })
             })
             .collect())
@@ -996,6 +1014,7 @@ impl JiraReadinessProbe {
         &self,
         issue_id_or_key: &str,
         body: &str,
+        staff_only: bool,
     ) -> Result<(), JiraAdapterError> {
         let issue = issue_id_or_key.trim();
         let body = body.trim();
@@ -1008,6 +1027,9 @@ impl JiraReadinessProbe {
         {
             return Err(JiraAdapterError::InvalidResponse);
         }
+        if staff_only {
+            self.takes_staff_notes(issue).await?;
+        }
         let access = self.access().await?;
         let mut url = endpoint(&access.base_url, "/rest/api/3/issue/")?;
         url.path_segments_mut()
@@ -1015,22 +1037,33 @@ impl JiraReadinessProbe {
             .pop_if_empty()
             .push(issue)
             .push("comment");
+        let mut comment = serde_json::json!({
+            "body": {
+                "type": "doc",
+                "version": 1,
+                "content": [{
+                    "type": "paragraph",
+                    "content": [{ "type": "text", "text": body }]
+                }]
+            }
+        });
+        if staff_only {
+            comment["properties"] = audience::staff_only_property();
+        }
         let response = authorize(access.client.post(url), &access.authorization)
             .header(reqwest::header::ACCEPT, "application/json")
-            .json(&serde_json::json!({
-                "body": {
-                    "type": "doc",
-                    "version": 1,
-                    "content": [{
-                        "type": "paragraph",
-                        "content": [{ "type": "text", "text": body }]
-                    }]
-                }
-            }))
+            .json(&comment)
             .send()
             .await
             .map_err(|_| JiraAdapterError::NetworkUnavailable)?;
-        ensure_success(response.status())
+        ensure_success(response.status())?;
+        if staff_only {
+            let answer = response.json().await.unwrap_or(serde_json::Value::Null);
+            if !audience::kept_to_staff(&answer) {
+                return Err(JiraAdapterError::StaffNoteNotConfirmed);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) async fn transition_issue(
@@ -2540,7 +2573,7 @@ mod tests {
         assert_eq!(comments[0].author_name, "Bea");
         assert_eq!(comments[0].body, "Ready for review");
         adapter
-            .add_comment("WEB-42", "Shipped cleanly")
+            .add_comment("WEB-42", "Shipped cleanly", false)
             .await
             .unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 1);

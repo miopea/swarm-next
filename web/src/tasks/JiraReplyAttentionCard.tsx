@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { JiraReplyAwaiting, JiraReplyPress, TaskState } from "../api";
 import BeeMascot from "../brand/BeeMascot";
 import AskClaudeToChange, { countWords } from "./AskClaudeToChange";
+import { JiraSeenBy, useJiraAudience, type ReadAudience } from "./JiraAudience";
 import JiraLink from "./JiraLink";
 
 /** A press Jira took, kept after the reply leaves Needs you. */
@@ -62,6 +63,7 @@ export default function JiraReplyAttentionCard({
   issueUrls,
   results = [],
   busy = false,
+  onReadAudience,
   onPost,
   onRevise,
   onDiscard,
@@ -74,6 +76,7 @@ export default function JiraReplyAttentionCard({
   /** Presses Jira took, until the operator dismisses them. */
   results?: JiraReplyResult[];
   busy?: boolean;
+  onReadAudience?: ReadAudience;
   onPost?: (item: JiraReplyAwaiting, body: string, resolve: boolean) => void;
   /** Rewrites the text as the operator says and returns it, saving and posting nothing. */
   onRevise?: (taskId: string, body: string, instruction: string) => Promise<string | null>;
@@ -129,6 +132,7 @@ export default function JiraReplyAttentionCard({
                 />
               </label>
               <small className="muted">{countWords(body)} words</small>
+              {inFlight ? null : <ReplySeenBy item={item} onReadAudience={onReadAudience} />}
               {onRevise && !inFlight ? (
                 <AskClaudeToChange
                   key={edit}
@@ -204,6 +208,11 @@ export default function JiraReplyAttentionCard({
       })}
     </>
   );
+}
+
+function ReplySeenBy({ item, onReadAudience }: { item: JiraReplyAwaiting; onReadAudience?: ReadAudience }) {
+  const audience = useJiraAudience(item.issue_key, onReadAudience);
+  return <JiraSeenBy audience={audience} requester={item.requester_name ?? undefined} />;
 }
 
 function resolutionSentence(resolution: string | null): string {

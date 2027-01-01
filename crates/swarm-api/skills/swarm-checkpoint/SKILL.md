@@ -32,7 +32,8 @@ as verified.
 
 Write nothing to the board: the task is still Active and the commit is the
 record. Only a milestone someone is waiting on, on a Jira-linked task, goes
-to `swarm_comment_jira_task`.
+to `swarm_comment_jira_task`, with `staff_only` true unless the person who
+raised the ticket should read it.
 
 ## 2b. Red
 

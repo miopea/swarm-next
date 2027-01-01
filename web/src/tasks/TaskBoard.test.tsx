@@ -894,7 +894,7 @@ test("reads and posts Jira discussion without leaving the task", async () => {
   expect(await within(discussion).findByText("Ready for review")).toBeInTheDocument();
   fireEvent.change(within(discussion).getByLabelText("Add an update"), { target: { value: "Shipped cleanly" } });
   fireEvent.click(within(discussion).getByRole("button", { name: "Share to Jira" }));
-  await waitFor(() => expect(onAddJiraComment).toHaveBeenCalledWith(task.id, "Shipped cleanly"));
+  await waitFor(() => expect(onAddJiraComment).toHaveBeenCalledWith(task.id, "Shipped cleanly", false));
   expect(within(discussion).getByText("Shared to Jira.")).toBeInTheDocument();
   expect(onFetchJiraComments).toHaveBeenCalledTimes(2);
 });
