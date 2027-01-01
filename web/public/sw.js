@@ -16,6 +16,10 @@ self.addEventListener("push", (event) => {
   } catch {
     // Encrypted payload could not be decoded; the plain alert still says to look.
   }
+  if (typeof payload.clear === "string") {
+    event.waitUntil(takeDown(payload.clear));
+    return;
+  }
   const offered = Array.isArray(payload.actions) ? payload.actions : [];
   event.waitUntil(self.registration.showNotification(payload.title, {
     body: payload.body,
@@ -30,6 +34,61 @@ self.addEventListener("push", (event) => {
     })),
     data: { url: payload.url, decisionId: payload.decision_id, title: payload.title, tag: payload.tag, actions: offered },
   }));
+});
+
+/** How long a handled notification says so before it goes. */
+const HANDLED_SHOWN_MS = 3000;
+
+/**
+ * Takes down a notification whose item was handled somewhere else (ADR 0362).
+ *
+ * A browser expects each push to show something, and puts up a notice of its
+ * own when one does not. So the notification quietly says it was handled, and
+ * goes once this push is over. Where Swarm is on screen nothing is expected.
+ */
+async function takeDown(tag) {
+  const shown = await self.registration.getNotifications({ tag });
+  const windows = await clients.matchAll({ type: "window", includeUncontrolled: true });
+  const answeredHere = shown.some((one) => one.title.startsWith("Sent: "));
+  if (answeredHere) return;
+  if (windows.some((one) => one.visibilityState === "visible")) {
+    shown.forEach((one) => one.close());
+    return;
+  }
+  await self.registration.showNotification("Already handled", {
+    body: shown[0]?.title, tag, icon: ICON, badge: ICON, silent: true, data: { url: "/?surface=decisions", tag },
+  });
+  // Not waited for: the browser counts what shows when this push ends. If the
+  // worker is stopped first, what is left is still true.
+  setTimeout(async () => {
+    const left = await self.registration.getNotifications({ tag });
+    left.filter((one) => one.title === "Already handled").forEach((one) => one.close());
+  }, HANDLED_SHOWN_MS);
+}
+
+/** Tells Swarm this device closed one, so it is not sent or cleared again. */
+async function reportClosed(tag) {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 2000);
+  try {
+    const subscription = await self.registration.pushManager.getSubscription();
+    if (!tag || !subscription) return;
+    await fetch("/api/v1/notifications/closed", {
+      method: "POST",
+      credentials: "same-origin",
+      signal: controller.signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ endpoint: subscription.endpoint, tag }),
+    });
+  } catch {
+    // At worst this device is told once more that it was handled.
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+self.addEventListener("notificationclose", (event) => {
+  event.waitUntil(reportClosed(event.notification.data?.tag));
 });
 
 /** How long an answer may take before the phone says it was not confirmed. */
@@ -119,6 +178,7 @@ async function trace(windows, visible, action, surface, detail) {
 self.addEventListener("notificationclick", (event) => {
   const answer = answerFrom(event);
   event.notification.close();
+  event.waitUntil(reportClosed(event.notification.data?.tag));
   if (answer) {
     event.waitUntil(sendAnswer(event.notification.data, answer));
     return;

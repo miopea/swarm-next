@@ -336,11 +336,13 @@ pub use notices::NoticeRead;
 mod undrawn_writes;
 pub use undrawn_writes::UndrawnWrite;
 mod notifications;
+mod notifications_shown;
 mod terminal_control_projection;
 pub use notifications::{
     NotificationDeliveryFailure, NotificationDispatch, NotificationSettings, PushSubscriptionInput,
     VapidKeyMaterial,
 };
+pub use notifications_shown::NotificationClear;
 pub use push_notices::{PushAnswer, PushNotice, PushReply, PushResolution};
 pub use terminal_control_projection::TerminalControlProjection;
 mod deployment_grants;
@@ -801,7 +803,8 @@ const UNDO_CARDS_SCHEMA_MARKER: i64 = 288;
 const OTHER_MCP_SCHEMA_MARKER: i64 = 289;
 /// Which Jira comments are notes for staff alone (ADR 0361).
 const STAFF_ONLY_COMMENTS_SCHEMA_MARKER: i64 = 290;
-const CURRENT_SCHEMA_VERSION: i64 = STAFF_ONLY_COMMENTS_SCHEMA_MARKER;
+const NOTIFICATIONS_SHOWN_SCHEMA_MARKER: i64 = 291;
+const CURRENT_SCHEMA_VERSION: i64 = NOTIFICATIONS_SHOWN_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6184,6 +6187,12 @@ fn migrate_operators_choice_schema_steps(
     }
     if schema_version < STAFF_ONLY_COMMENTS_SCHEMA_MARKER {
         jira::migrate_staff_only_comments(transaction, STAFF_ONLY_COMMENTS_SCHEMA_MARKER)?;
+    }
+    if schema_version < NOTIFICATIONS_SHOWN_SCHEMA_MARKER {
+        notifications_shown::migrate_notifications_shown(
+            transaction,
+            NOTIFICATIONS_SHOWN_SCHEMA_MARKER,
+        )?;
     }
     Ok(())
 }
@@ -13489,6 +13498,13 @@ mod tests {
             undo_sql: "ALTER TABLE jira_comment_deliveries DROP COLUMN staff_only;",
             probe_sql: "SELECT COUNT(*) = 1 FROM pragma_table_info('jira_comment_deliveries')
                 WHERE name = 'staff_only'",
+        },
+        SchemaStep {
+            table: "notifications_shown",
+            artifact: "notifications_shown",
+            undo_sql: "DROP TABLE notifications_shown;",
+            probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'notifications_shown'",
         },
     ];
 
