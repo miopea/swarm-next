@@ -123,13 +123,13 @@ test("posts a drafted Jira reply in the operator's words and reports Jira's answ
   vi.stubGlobal("fetch", fetch);
 
   await expect(fetchJiraReplies("operator")).resolves.toHaveLength(1);
-  await expect(postJiraReply("operator", "task/1", { body: "Edited.", resolve: true }))
+  await expect(postJiraReply("operator", "task/1", { body: "Edited.", resolve: true, staff_only: false }))
     .resolves.toEqual({ state: "conflict", error: "permission_denied", resolution: "held" });
   await discardJiraReply("operator", "task/1");
 
   expect(fetch.mock.calls[0][0]).toBe("/api/v1/integrations/jira/replies");
   expect(fetch.mock.calls[1][0]).toBe("/api/v1/integrations/jira/replies/task%2F1/post");
-  expect(fetch.mock.calls[1][1]).toMatchObject({ method: "POST", body: JSON.stringify({ body: "Edited.", resolve: true }) });
+  expect(fetch.mock.calls[1][1]).toMatchObject({ method: "POST", body: JSON.stringify({ body: "Edited.", resolve: true, staff_only: false }) });
   expect(fetch.mock.calls[2][0]).toBe("/api/v1/integrations/jira/replies/task%2F1/discard");
   expect(fetch.mock.calls[2][1]).toMatchObject({ method: "POST" });
 });

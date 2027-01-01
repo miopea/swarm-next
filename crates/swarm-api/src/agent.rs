@@ -1351,8 +1351,8 @@ struct AgentMcp {
 /// 100: `swarm_transition_task` says how Queen closes a task that only waits
 /// to see something happen into a check kept with finished work (ADR 0359).
 /// 101: `staff_only` on `swarm_comment_jira_task` and `swarm_draft_outgoing`
-/// (ADR 0361). A session holding the older schema has its comment on a service
-/// desk ticket refused, with the field to add named in the refusal.
+/// (ADR 0361). An agent posts nothing the person who raised a ticket would read. A
+/// session holding the older schema is refused, and told what to do instead.
 pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 101;
 
 /// The tool-surface revision has to move with the surface itself.
@@ -4822,29 +4822,31 @@ impl AgentMcp {
             .ok_or(ApplicationError::Store(TaskStoreError::TaskHasNoJiraIssue))?;
         let key = link.issue_key;
         let audience = self.state.jira_readiness.comment_audience(&key).await;
-        match (input.staff_only, &audience) {
-            (Some(true), Ok(JiraAudience::Project)) => {
+        let staff_only = input.staff_only.unwrap_or(false);
+        match (staff_only, &audience) {
+            (true, Ok(JiraAudience::Project)) => {
                 return Err(ApplicationError::Refused(format!(
                     "Not posted: {key} is in a project with no staff-only notes, so everyone who can open it sees every comment. Leave staff_only out to post it for all of them."
                 )));
             }
-            (None, Ok(JiraAudience::Requester)) => {
+            (false, Ok(JiraAudience::Requester)) => {
                 return Err(ApplicationError::Refused(format!(
-                    "Not posted: the person who raised {key} sees an ordinary comment on it. Call again with staff_only true for a note only staff see, or staff_only false if the words are meant for them to read."
+                    "Not posted: the person who raised {key} would read it, and only the operator posts what they read. {DRAFT_IT}"
                 )));
             }
-            (None, Err(error)) => {
+            (false, Err(error)) => {
                 return Err(ApplicationError::Refused(format!(
-                    "Not posted: Swarm could not check who sees a comment on {key} ({error}). Call again with staff_only true for a note only staff see, or staff_only false if the person who raised it may read it."
+                    "Not posted: Swarm could not check who sees a comment on {key} ({error}), so the person who raised it might read it. {DRAFT_IT}"
                 )));
             }
             _ => {}
         }
-        let staff_only = input.staff_only.unwrap_or(false);
-        let comment = self
-            .tasks
-            .store()
-            .queue_jira_comment(task_id, &input.body, staff_only)?;
+        let comment = self.tasks.store().queue_jira_comment(
+            task_id,
+            &input.body,
+            staff_only,
+            Some(self.principal.worker_id),
+        )?;
         self.sent_to_jira(task_id, &comment, seen_by(audience.ok(), staff_only))
             .await
     }
@@ -7882,8 +7884,8 @@ struct ReadDecisionImageInput {
 struct CommentJiraTaskInput {
     task_id: String,
     body: String,
-    /// Left out, it is refused where the person who raised the ticket would
-    /// see it (ADR 0361).
+    /// Needed where the person who raised the ticket would otherwise see it:
+    /// only the operator posts what they read (ADR 0361).
     staff_only: Option<bool>,
 }
 
@@ -9766,6 +9768,9 @@ fn transition_task_tool() -> Tool {
     )
 }
 
+/// What an agent does instead of posting words the requester would read.
+const DRAFT_IT: &str = "For a note only staff see, call again with staff_only true. For words meant for that person, draft them: swarm_draft_jira_reply on your own task, or swarm_draft_outgoing with kind jira_comment. The operator reads the draft in Needs you, with who will see it, and posts it. An answer to a decision card is not that press.";
+
 /// Who sees a comment once it is on the ticket, in words (ADR 0361). `None` is
 /// a ticket Swarm could not check.
 const fn seen_by(audience: Option<JiraAudience>, staff_only: bool) -> &'static str {
@@ -10496,13 +10501,13 @@ fn draft_email_reply_tool() -> Tool {
 fn comment_jira_task_tool() -> Tool {
     tool(
         "swarm_comment_jira_task",
-        "Post a progress update, question, evidence note, or handoff to the Jira discussion for a linked task visible to this agent. It is sent at once, and the answer says whether Jira took it (state 'delivered') or why not. WHO SEES IT: on a service desk ticket the person who raised it sees an ordinary comment, so Swarm refuses one there until you say staff_only. Use staff_only true for anything about access, accounts, causes, other people or how the work is done. Your answer to the person who raised the ticket is not this: draft it with swarm_draft_jira_reply so the operator posts it.",
+        "Post a progress update, question, evidence note, or handoff to the Jira discussion for a linked task visible to this agent. It is sent at once, and the answer says whether Jira took it (state 'delivered') or why not. WHO SEES IT: on a service desk ticket the person who raised it sees an ordinary comment, and only the operator posts what they read. There this posts staff_only notes alone, and refuses the rest. Your answer to the person who raised the ticket is a draft the operator posts: swarm_draft_jira_reply, or swarm_draft_outgoing for a ticket that is not your task. A decision card is never the way to ask: saying yes on one posts nothing.",
         &json!({
             "type": "object",
             "properties": {
                 "task_id": { "type": "string", "format": "uuid" },
                 "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
-                "staff_only": { "type": "boolean", "description": "true: a note only people who work the ticket in Jira see. false: the person who raised it sees it too. Needed on a service desk ticket. Other projects have no staff-only notes, and true is refused there." }
+                "staff_only": { "type": "boolean", "description": "true: a note only people who work the ticket in Jira see. Needed on a service desk ticket, where anything else is refused. Other projects have no staff-only notes, and true is refused there." }
             },
             "required": ["task_id", "body"],
             "additionalProperties": false
@@ -24836,9 +24841,9 @@ prefix"
 
     /// ADR 0361. On 2027-01-01 a comment written for staff was read by the
     /// person who had raised the ticket, and nothing had said they would. A
-    /// comment there is refused until the writer says who it is for.
+    /// comment there is the operator's to post; an agent posts staff-only notes.
     #[tokio::test]
-    async fn a_service_desk_comment_is_not_posted_until_its_writer_says_who_sees_it() {
+    async fn an_agent_posts_nothing_the_person_who_raised_a_ticket_would_read() {
         let (bridge, state, store, _, (own, _), posted) = jira_comment_hive().await;
         let queen = store.ensure_queen("/workspace/queen").unwrap().id;
         store
@@ -24865,9 +24870,11 @@ prefix"
             answer["result"].clone()
         };
 
-        let unsaid = post(desk, None).await;
-        assert_eq!(unsaid["isError"], true, "{unsaid}");
-        assert!(unsaid.to_string().contains("sees an ordinary comment"));
+        for shown in [None, Some(false)] {
+            let refused = post(desk, shown).await;
+            assert_eq!(refused["isError"], true, "{refused}");
+            assert!(refused.to_string().contains("only the operator posts"));
+        }
         let nowhere = post(own, Some(true)).await;
         assert_eq!(nowhere["isError"], true, "{nowhere}");
         assert!(nowhere.to_string().contains("no staff-only notes"));
@@ -24876,16 +24883,21 @@ prefix"
         let note = post(desk, Some(true)).await["structuredContent"].clone();
         assert_eq!(note["state"], "delivered", "{note}");
         assert!(note["seen_by"].as_str().unwrap().starts_with("Only people"));
-        let open = post(desk, Some(false)).await["structuredContent"].clone();
-        assert_eq!(open["state"], "delivered", "{open}");
-        let seen = open["seen_by"].as_str().unwrap();
-        assert!(seen.starts_with("The person who raised"), "{seen}");
         let sent = posted.lock().unwrap().clone();
         assert_eq!(
             sent[0].1["properties"],
             json!([{ "key": "sd.public.comment", "value": { "internal": true } }])
         );
-        assert!(sent[1].1.get("properties").is_none(), "{:?}", sent[1]);
+        let history = store.list_task_activity(desk, 10).unwrap();
+        let queued = history
+            .events
+            .iter()
+            .find(|event| event.note.contains("note queued"));
+        assert_eq!(
+            queued.unwrap().actor_kind,
+            swarm_domain::TaskActivityActorKind::Worker,
+            "an agent's note is not recorded as the operator's"
+        );
 
         let doubtful = post(unsure, Some(true)).await["structuredContent"].clone();
         assert_eq!(doubtful["error"], "staff_note_not_confirmed", "{doubtful}");

@@ -123,6 +123,8 @@ pub struct JiraReplyPosted {
     /// The operator asked to resolve the ticket too. The held resolution is
     /// released when Jira takes the reply, and not before.
     pub resolve: bool,
+    /// Pressed as a note the requester must not see (ADR 0361).
+    pub staff_only: bool,
 }
 
 impl TaskStore {
@@ -238,7 +240,7 @@ impl TaskStore {
                     EXISTS (SELECT 1 FROM jira_transition_deliveries waiting
                             WHERE waiting.task_id = task.id AND waiting.state = 'queued'
                               AND waiting.target_task_state = 'completed'),
-                    link.jira_reporter_name
+                    link.jira_reporter_name, COALESCE(comment.staff_only, 0)
              FROM jira_reply_drafts draft
              JOIN tasks task ON task.id = draft.task_id
              JOIN jira_issue_links link ON link.task_id = task.id
@@ -257,6 +259,7 @@ impl TaskStore {
                         error: row.get(9)?,
                         posted_at,
                         resolve: row.get(11)?,
+                        staff_only: row.get(14)?,
                     }),
                     _ => None,
                 };
@@ -311,6 +314,32 @@ impl TaskStore {
         resolve: bool,
         now: i64,
     ) -> Result<PostedJiraReply, TaskStoreError> {
+        self.post_drafted(task_id, body, resolve, false, now)
+    }
+
+    /// As [`Self::post_jira_reply`], as a note for staff alone: the operator
+    /// read the draft and wants nobody who raised the ticket to (ADR 0361). It
+    /// answers nobody, so it never resolves a held ticket.
+    ///
+    /// # Errors
+    /// As [`Self::post_jira_reply`].
+    pub fn post_jira_staff_note(
+        &self,
+        task_id: TaskId,
+        body: &str,
+        now: i64,
+    ) -> Result<PostedJiraReply, TaskStoreError> {
+        self.post_drafted(task_id, body, false, true, now)
+    }
+
+    fn post_drafted(
+        &self,
+        task_id: TaskId,
+        body: &str,
+        resolve: bool,
+        staff_only: bool,
+        now: i64,
+    ) -> Result<PostedJiraReply, TaskStoreError> {
         let body = valid_body(body)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
@@ -320,13 +349,25 @@ impl TaskStore {
         if resolve {
             crate::ticket_work::ensure_live(&transaction, task_id)?;
         }
-        let posted = queue_reply(&transaction, task_id, body, resolve, failed.as_deref(), now)?;
+        let posted = queue_reply(
+            &transaction,
+            task_id,
+            body,
+            resolve,
+            staff_only,
+            failed.as_deref(),
+            now,
+        )?;
         transaction.execute(
             "INSERT INTO task_activity (task_id, kind, note, actor_kind)
              VALUES (?1, 'details_updated', ?2, 'operator')",
             params![
                 task_id.to_string(),
-                format!("The operator posted the reply drafted for {issue_key}.")
+                if staff_only {
+                    format!("The operator posted a staff-only note on {issue_key}, from the reply drafted for it.")
+                } else {
+                    format!("The operator posted the reply drafted for {issue_key}.")
+                }
             ],
         )?;
         insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
@@ -376,6 +417,7 @@ pub(crate) fn queue_reply(
     task_id: TaskId,
     body: &str,
     resolve: bool,
+    staff_only: bool,
     failed: Option<&str>,
     now: i64,
 ) -> Result<PostedJiraReply, TaskStoreError> {
@@ -389,7 +431,7 @@ pub(crate) fn queue_reply(
         params![task_id.to_string(), resolve],
         |row| row.get::<_, bool>(0),
     )?;
-    let comment_id = queue_comment_in(transaction, task_id, body, false)?;
+    let comment_id = queue_comment_in(transaction, task_id, body, staff_only)?;
     transaction.execute(
         "UPDATE jira_reply_drafts
          SET body = ?2, comment_id = ?3, posted_at = ?4, resolve = ?5
@@ -546,6 +588,32 @@ mod tests {
 
     /// THE OPERATOR'S ASK: a reply they approve reaches the ticket at once,
     /// with no relay through the worker. Nothing is posted by the draft.
+    /// ADR 0361. A draft the operator keeps among staff answers nobody: the
+    /// ticket stays theirs to resolve, and its words never reach the writer of
+    /// the next reply to the requester.
+    #[test]
+    fn a_draft_posted_for_staff_alone_answers_nobody() {
+        let store = TaskStore::in_memory().unwrap();
+        let (task, worker) = answered_ticket(&store);
+        store
+            .draft_jira_reply(worker, task.id, DRAFT, 1_500)
+            .unwrap();
+        let posted = store.post_jira_staff_note(task.id, DRAFT, 1_600).unwrap();
+        assert!(!posted.resolution_follows);
+        assert!(awaiting(&store)[0].posted.as_ref().unwrap().staff_only);
+        let note = store.claim_jira_comments(2_000_000_000).unwrap().remove(0);
+        assert!(note.staff_only);
+        store
+            .complete_jira_comment(&note.id, 2_000_000_001)
+            .unwrap();
+
+        assert!(awaiting(&store).is_empty());
+        let held = store.held_jira_resolutions().unwrap().remove(0);
+        assert_eq!(held.last_reply, None, "the requester was told nothing");
+        let done = store.ticket_work_done(task.id).unwrap();
+        assert_eq!(done.earlier_reply, None);
+    }
+
     #[test]
     fn a_drafted_reply_waits_for_the_operator_in_place_of_the_held_resolution() {
         let store = TaskStore::in_memory().unwrap();

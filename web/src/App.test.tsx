@@ -2542,7 +2542,7 @@ test("a drafted Jira reply is posted and resolved from Needs you in the operator
   expect(screen.queryByRole("button", { name: "Post reply and resolve" })).not.toBeInTheDocument();
   expect(fetch).toHaveBeenCalledWith(
     "/api/v1/integrations/jira/replies/task-204/post",
-    expect.objectContaining({ method: "POST", body: JSON.stringify({ body: "The map loads again on phones. Reload the page.", resolve: true }) }),
+    expect.objectContaining({ method: "POST", body: JSON.stringify({ body: "The map loads again on phones. Reload the page.", resolve: true, staff_only: false }) }),
   );
 
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));

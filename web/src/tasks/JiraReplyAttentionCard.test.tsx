@@ -44,7 +44,7 @@ test("the operator edits the draft and one press posts their words", () => {
 
   fireEvent.change(screen.getByRole("textbox", { name: "Draft reply for HELP-204" }), { target: { value: "Edited." } });
   fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
-  expect(onPost).toHaveBeenCalledWith(drafted, "Edited.", false);
+  expect(onPost).toHaveBeenCalledWith(drafted, "Edited.", false, false);
 });
 
 test("a requester Swarm has not read yet is the person who raised it", () => {
@@ -61,7 +61,7 @@ test("a held resolution makes post-and-resolve the first choice", () => {
   expect(buttons.slice(0, 2)).toEqual(["Post reply and resolve", "Post reply"]);
   expect(screen.getByRole("button", { name: "Post reply and resolve" })).toHaveClass("primary-action");
   fireEvent.click(screen.getByRole("button", { name: "Post reply and resolve" }));
-  expect(onPost).toHaveBeenCalledWith(expect.objectContaining({ task_id: "task-204" }), drafted.body, true);
+  expect(onPost).toHaveBeenCalledWith(expect.objectContaining({ task_id: "task-204" }), drafted.body, true, false);
 });
 
 test("a completion waiting on the reply says the ticket resolves once it is posted", () => {
@@ -194,4 +194,22 @@ test("the operator redirects a reply, reads the new one, and can take it back", 
   expect(onPost).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Undo revision" }));
   expect(reply).toHaveValue("My words, too long.");
+});
+
+test("a drafted reply can be posted as a staff-only note, which resolves nothing", async () => {
+  const onPost = vi.fn();
+  render(<JiraReplyAttentionCard replies={[{ ...drafted, resolution_held: true }]} onReadAudience={async () => "requester"} onPost={onPost} onOpenTask={vi.fn()} />);
+
+  fireEvent.click(await screen.findByLabelText("Staff-only note"));
+  expect(screen.getByText(/The person who raised it does not/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Post reply and resolve" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Post staff-only note" }));
+  expect(onPost).toHaveBeenCalledWith(expect.objectContaining({ task_id: drafted.task_id }), drafted.body, false, true);
+});
+
+test("a staff-only note Jira did not take stays one when it is pressed again", () => {
+  const onPost = vi.fn();
+  render(<JiraReplyAttentionCard replies={[{ ...drafted, posted: { state: "conflict", error: "permission_denied", posted_at: 1, resolve: false, staff_only: true } }]} onPost={onPost} onOpenTask={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Post staff-only note" }));
+  expect(onPost).toHaveBeenCalledWith(expect.anything(), drafted.body, false, true);
 });

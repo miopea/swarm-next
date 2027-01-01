@@ -1160,7 +1160,8 @@ impl TaskStore {
             .map_err(Into::into)
     }
 
-    /// Queues one bounded Jira comment for durable delivery.
+    /// Queues one bounded Jira comment for durable delivery. `by` is the worker
+    /// that wrote it, or nobody when the operator did.
     ///
     /// # Errors
     ///
@@ -1171,20 +1172,23 @@ impl TaskStore {
         task_id: TaskId,
         body: &str,
         staff_only: bool,
+        by: Option<swarm_domain::WorkerId>,
     ) -> Result<String, TaskStoreError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let id = queue_comment_in(&transaction, task_id, body, staff_only)?;
         transaction.execute(
-            "INSERT INTO task_activity (task_id, kind, note, actor_kind)
-             VALUES (?1, 'details_updated', ?2, 'operator')",
+            "INSERT INTO task_activity (task_id, kind, note, actor_kind, actor_id)
+             VALUES (?1, 'details_updated', ?2, ?3, ?4)",
             params![
                 task_id.to_string(),
                 if staff_only {
                     "Staff-only Jira note queued"
                 } else {
                     "Jira comment queued"
-                }
+                },
+                if by.is_some() { "worker" } else { "operator" },
+                by.map(|id| id.to_string()),
             ],
         )?;
         insert_control_room_event(&transaction, ControlRoomEventKind::TasksChanged)?;
@@ -3046,7 +3050,7 @@ pub(crate) mod tests {
         assert_eq!(link.jira_status_name, "In Progress");
 
         let comment_id = store
-            .queue_jira_comment(task.id, "Verified on desktop and mobile", false)
+            .queue_jira_comment(task.id, "Verified on desktop and mobile", false, None)
             .unwrap();
         assert_eq!(
             store
@@ -3327,7 +3331,7 @@ pub(crate) mod tests {
         let store = TaskStore::in_memory().unwrap();
         let (_, task) = support_ticket_in_review(&store, true);
         store
-            .queue_jira_comment(task.id, "The account was locked.", true)
+            .queue_jira_comment(task.id, "The account was locked.", true, None)
             .unwrap();
         let note = store.claim_jira_comments(2_000_000_000).unwrap().remove(0);
         assert!(note.staff_only);

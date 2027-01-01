@@ -90,6 +90,8 @@ export type JiraReplyPosted = {
   error: string | null;
   posted_at: number;
   resolve: boolean;
+  /** Pressed as a staff-only note. Older servers omit it. */
+  staff_only?: boolean;
 };
 /** A reply a worker drafted for a Jira ticket, waiting on the operator (ADR 0177). */
 export type JiraReplyAwaiting = {
@@ -272,7 +274,7 @@ export async function fetchJiraReplies(operatorToken: string, signal?: AbortSign
 }
 
 /** Posts the reply in the operator's words; sent before this answers. */
-export async function postJiraReply(operatorToken: string, taskId: string, reply: { body: string; resolve: boolean }): Promise<JiraReplyPress> {
+export async function postJiraReply(operatorToken: string, taskId: string, reply: { body: string; resolve: boolean; staff_only: boolean }): Promise<JiraReplyPress> {
   const response = await authenticatedFetch(operatorToken, `/api/v1/integrations/jira/replies/${encodeURIComponent(taskId)}/post`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

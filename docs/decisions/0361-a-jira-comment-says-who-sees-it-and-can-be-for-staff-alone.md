@@ -2,9 +2,12 @@
 
 - Status: Accepted
 - Date: 2027-01-01
-- Decided by: Queen, confirming the task filed after a comment written for staff
-  was read by the person who had raised the ticket. Nothing in the tool, the
-  drafted reply or the operator's card had said they would see it.
+- Decided by: the operator, in the Swarm Next worker's terminal, 2027-01-01,
+  after words meant for staff reached the person who had raised a ticket: "it
+  posted without approval causing confusion and there is no way to add an
+  internal response on the jira system". They had answered a card that asked
+  whether to give staff the steps in Jira and did not say the requester would
+  read them. Queen then posted the words.
 - Amends: ADR 0177 and ADR 0336, whose comments said nothing about who reads
   them. Who may post, and the operator's press, stand.
 
@@ -24,21 +27,26 @@ Read from real tickets on 2027-01-01:
 
 1. **Swarm reads who sees a comment from the ticket's own project**, each time,
    because a ticket can move.
-2. **An agent's comment on a service desk ticket is refused until it says who it
-   is for**, with `staff_only` true or false. The same holds when Swarm cannot
-   check. Elsewhere it may be left out. Every answer says who sees the comment.
+2. **Only the operator posts what the requester reads.** On a service desk
+   ticket an agent posts staff-only notes and nothing else, and the same holds
+   when Swarm cannot check. Words for the requester are drafted, and the
+   operator's press on that draft posts them. An answer to a decision card is
+   not that press. One exception stands, which the operator turned on: Queen's
+   plain facts under ADR 0258. Every answer says who sees the comment.
 3. **The operator sees it before they post**: on a drafted reply, a drafted
-   comment and a task's Jira discussion. Where Jira has staff-only notes, the
-   last two offer one. If Swarm cannot check, the page says to assume the person
+   comment and a task's Jira discussion. Where Jira has staff-only notes, each
+   offers one. If Swarm cannot check, the page says to assume the person
    who raised the ticket sees it.
 4. **A staff-only note is never posted as an ordinary comment.** Swarm checks
    the project again right before posting, and refuses where there are no such
    notes. If Jira's answer does not say the note was kept to staff, Swarm says
    the requester may see it. It does not delete the note.
 5. **A staff-only note is not a reply.** The card that asks to resolve a ticket
-   does not show one as the last reply. Comments read from Jira are marked.
-6. A drafted reply (ADR 0177) is always for the person who raised the ticket, so
-   it offers no such choice.
+   does not show one as the last reply, posting one does not resolve a ticket
+   the operator holds, and the next reply Claude writes is not given its words.
+   Comments read from Jira are marked.
+6. **The history names who wrote a comment.** An agent's was recorded as the
+   operator's.
 
 ## Consequences
 

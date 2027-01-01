@@ -9535,7 +9535,7 @@ async fn create_jira_task_comment(
     let task_id = parse_task_id(&task_id)?;
     let store = task_store(&state)?;
     let comment = store
-        .queue_jira_comment(task_id, &request.body, request.staff_only)
+        .queue_jira_comment(task_id, &request.body, request.staff_only, None)
         .map_err(|error| task_store_error(&error))?;
     state.control_room_notify.notify_waiters();
     state.deliver_jira_comments().await;
