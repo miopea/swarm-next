@@ -30,13 +30,18 @@ const HOW: &str = "Add one line of its own to say why: \"Carried by: <full task 
                    duplicate or superseded task, naming the task that carries its work; \
                    \"Source: decision <full id>\" when the operator ruled it out; \"Source: \
                    message <full id>\" when a worker whose word counts as theirs said so (ADR \
-                   0274); or \"No work: <what shows it>\" when there is nothing to do.";
+                   0274); or \"No work: <what shows it>\" when there is nothing to do. Work that builds \
+                   nothing and only waits to see something happen once is a check: name \"Kept as \
+                   check on: <full id of the finished task>\" with its Check, Due and Pass when \
+                   lines, and abandon it with swarm_transition_task (ADR 0359).";
 
 enum Basis<'note> {
     CarriedBy(&'note str),
     Ruling(&'note str),
     Word(&'note str),
     NoWork(&'note str),
+    /// A check kept with a finished task, which `waiting_checks` reads.
+    KeptCheck,
 }
 
 fn refused(why: impl std::fmt::Display) -> TaskStoreError {
@@ -58,6 +63,7 @@ fn read_basis(note: &str) -> Result<Basis<'_>, TaskStoreError> {
             .or_else(|| value(line, RULING).map(Basis::Ruling))
             .or_else(|| value(line, WORD).map(Basis::Word))
             .or_else(|| value(line, NO_WORK).map(Basis::NoWork))
+            .or_else(|| value(line, swarm_domain::KEPT_CHECK_LABEL).map(|_| Basis::KeptCheck))
     });
     let Some(basis) = found.next() else {
         return Err(refused(format!(
@@ -99,6 +105,7 @@ pub(crate) fn confirm_closing(
     match basis {
         Basis::Ruling(ruling) => return confirm_ruling(transaction, ruling),
         Basis::Word(message) => return confirm_word(transaction, message),
+        Basis::KeptCheck => return Ok(()),
         Basis::CarriedBy(_) | Basis::NoWork(_) => {}
     }
     let shipped: bool = transaction.query_row(
@@ -120,7 +127,7 @@ pub(crate) fn confirm_closing(
             "A \"No work:\" line says what shows there is nothing to do, such as what you read \
              or measured.",
         )),
-        Basis::NoWork(_) | Basis::Ruling(_) | Basis::Word(_) => Ok(()),
+        Basis::NoWork(_) | Basis::Ruling(_) | Basis::Word(_) | Basis::KeptCheck => Ok(()),
     }
 }
 

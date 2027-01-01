@@ -1347,7 +1347,9 @@ struct AgentMcp {
 /// 99: `swarm_request_decision` takes `undo_of`, and `swarm_file_order_card`
 /// takes `said` (ADR 0354). A session holding the older schema files an undo as
 /// an ordinary card, and an order card that shows only the wording to save.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 99;
+/// 100: `swarm_transition_task` says how Queen closes a task that only waits
+/// to see something happen into a check kept with finished work (ADR 0359).
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 100;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1467,7 +1469,7 @@ pub(super) const QUEEN_JUDGMENT_GUIDANCE: &str = "JUDGMENT AND DELEGATION. Trust
 
 /// What Queen decides without asking, and what she names when she does
 /// (ADR 0257, `docs/specs/queen-scope.md`).
-pub(super) const QUEEN_OWN_DECISIONS_GUIDANCE: &str = "DECIDING ON YOUR OWN. Decide these yourself and name what you relied on. DRAFTS: route a draft when its repository and its outcome are clear. When it needs a product choice nobody has made, file one card with your recommendation and block the draft on it. PRODUCT QUESTIONS: answer a worker's question when an operator decision, a spec or an ADR already settles it, and end the answer with a line that cites it: \"Source: decision <full id>\" or \"Source: <path of the spec or ADR>\". Swarm checks a decision you cite is one the operator resolved. When nothing recorded settles it, file one card with your recommendation; your own view is not a source. CLOSING: abandoning or retiring a task needs one line that says why, and Swarm refuses it without one: \"Carried by: <full task id>\" for a duplicate or superseded task, \"Source: decision <full id>\" when the operator ruled it out, or \"No work: <what shows it>\" when there is nothing to do. A task with commits or a deployment recorded closes as not done only on the operator's decision. Blocked work that turns out done is completed, not abandoned: once its worker's no-deployment claim is recorded and you approve it, or a deployment was recorded on it, move it from Blocked to Completed with a note saying what shows it is done. UNSURE ABOUT A CARD: ask the worker that filed it on the card's task first. Swarm takes \"unsure\" as your reason to hand it on only after that worker has answered; if it never does, the card goes to the operator by itself at your limit.";
+pub(super) const QUEEN_OWN_DECISIONS_GUIDANCE: &str = "DECIDING ON YOUR OWN. Decide these yourself and name what you relied on. DRAFTS: route a draft when its repository and its outcome are clear. When it needs a product choice nobody has made, file one card with your recommendation and block the draft on it. PRODUCT QUESTIONS: answer a worker's question when an operator decision, a spec or an ADR already settles it, and end the answer with a line that cites it: \"Source: decision <full id>\" or \"Source: <path of the spec or ADR>\". Swarm checks a decision you cite is one the operator resolved. When nothing recorded settles it, file one card with your recommendation; your own view is not a source. CLOSING: abandoning or retiring a task needs one line that says why, and Swarm refuses it without one: \"Carried by: <full task id>\" for a duplicate or superseded task, \"Source: decision <full id>\" when the operator ruled it out, or \"No work: <what shows it>\" when there is nothing to do. ONLY WAITING TO SEE IT HAPPEN: a task that builds nothing and only waits to see something happen once is a check, not a task. Abandon it with these lines, and Swarm keeps the check with the finished task and gives it to a free worker when it is due: \"Kept as check on: <full id of the finished task whose work it watches>\", \"Check: <what to read, for somebody who was not here>\", \"Due: <UTC time, or at once>\", \"Pass when: <the bar>\", and, only when one worker alone can read it, \"Stays with <worker's name>: <what only they have>\". It goes to the workers of the finished task's repository. Leave it a task when something must be done as well as seen, when a person must answer, or when other work waits on it. A task with commits or a deployment recorded closes as not done only on the operator's decision. Blocked work that turns out done is completed, not abandoned: once its worker's no-deployment claim is recorded and you approve it, or a deployment was recorded on it, move it from Blocked to Completed with a note saying what shows it is done. UNSURE ABOUT A CARD: ask the worker that filed it on the card's task first. Swarm takes \"unsure\" as your reason to hand it on only after that worker has answered; if it never does, the card goes to the operator by itself at your limit.";
 
 /// Undoing first, when something Queen granted or released breaks (ADR 0259).
 pub(super) const QUEEN_UNDO_GUIDANCE: &str = "UNDO FIRST. When something you granted or released breaks, have it undone before anyone looks for a better fix. Message the worker that ran it, on its task, with one line: \"Undo now: <what broke, and the undo its change saved>\". Swarm adds how it reports back. Use only an undo the change itself saved, which is the swap back or the values and rows its script wrote down; a new fix, a reversal written by hand or a database restore is not one. If that task has closed, file an urgent one for the same worker and send the line there. The undo's own command still needs its card, and you answer that card before anything else. When you give the go for a production release, ask its worker to check the live site afterwards and to swap back at once if that check fails. The worker answers with a line starting \"Undone:\" or \"Not undone:\"; Swarm then posts the operator a notice and lists it in your daily summary. Ask for neither line when nothing broke. If it was not undone, or the change saved no undo, file the operator one card at once saying what is broken and what you recommend.";
@@ -4311,6 +4313,11 @@ impl AgentMcp {
                 object.insert("handoff_note".to_owned(), json!(owed));
             }
         }
+        let next_step = next_step.or_else(|| {
+            (input.state == TaskState::Abandoned)
+                .then(|| kept_check_step(&input.note))
+                .flatten()
+        });
         if let (Some(next_step), Some(object)) = (next_step, payload.as_object_mut()) {
             object.insert("next_step".to_owned(), json!(next_step));
         }
@@ -7197,6 +7204,17 @@ fn release_hold_step(named: &[swarm_domain::NamedTask]) -> Option<String> {
     ))
 }
 
+/// Where a waiting task that closed into a check went (ADR 0359).
+fn kept_check_step(note: &str) -> Option<&'static str> {
+    note.lines()
+        .filter_map(|line| line.trim().get(..swarm_domain::KEPT_CHECK_LABEL.len()))
+        .any(|head| head.eq_ignore_ascii_case(swarm_domain::KEPT_CHECK_LABEL))
+        .then_some(
+            "Its check is kept with the finished task you named: swarm_list_checks shows it with \
+             its date, and Swarm gives it to a free worker then.",
+        )
+}
+
 /// When work that was set aside is handed out again (ADR 0270).
 fn comes_back_answer(when: &swarm_persistence::ComesBack) -> String {
     use swarm_persistence::ComesBack;
@@ -9644,7 +9662,7 @@ fn transition_task_tool() -> Tool {
     tool(
         "swarm_transition_task",
         DESCRIPTION.get_or_init(|| format!(
-            "Move a task through its explicit lifecycle. Workers may report only Active, Blocked, or Review for their own assignment, and set their Active task aside as Ready. SOMETHING ELSE GOES FIRST: move your Active task to Ready with a note saying what does, such as a granted command, a merge, a reload or work Queen ordered. It stays yours and keeps its place, the board shows the note, and you are briefed on it again by itself; `comes_back` in the answer says when. Never block it for that: nothing holds it. Work that cannot go on is Blocked, and finished work is Review. Queen must wake an assigned sleeping worker and observe its live session before moving Ready or Blocked work to Active. MOVING WORK TO READY ROUTES IT: a Ready task nobody holds is shared where two or more workers work in its repository, or assigned where one does, and the answer's `routing` says which; `unrouted` means it is still yours to route, and its `what_to_do` says how. Include a concise Blocked reason or Review handoff note. TO CHECK LATER THAT A FIX WORKED, add three lines to a Review or Awaiting release handoff: \"Check: <what to read>\", \"After: <n hours, days or weeks> from the <development|production> deployment\" and \"Pass when: <the bar, with a number>\". Swarm keeps the check with this task, and no other task is filed. That long after the deployment went live, as recorded on this task, Swarm gives it to a free worker of the repository as a short read; when you record the deployment late, give swarm_record_deployment its deployed_at. A pass is a line on this task, and only a fail makes a task. So write what to read for somebody who was not here: the query or the page, not \"my script\". When reading it needs something only you have, such as a signed-in browser, add a fourth line, \"Stays with me: <what only you have>\", and it comes to you alone. A bar that is a count read at one moment, such as \"0 such tasks\", needs no time to run: write \"After: at once from the <development|production> deployment\" and it is due as soon as that deployment is recorded. A task that closes with no such deployment recorded, such as a data write with no commits, starts its check then. Whoever reads it answers with swarm_record_check_result. WHEN YOU SPLIT A TASK'S WORK INTO ITS OWN TASKS, do not block it behind them: file them, then move it to Review with \"Split into: <full task id>, <full task id>\", and it closes with links to them. Each piece carries its own Check line; a task that recorded commits of its own is handed off as usual instead. WHEN BLOCKING ON SOMEONE, name the wait in the note and the task comes back to you by itself: \"Waiting on: operator\" with \"Needs: <what they must do>\" puts it in the operator's Needs you with Done, for something they do, and the rest of your note goes with it, so say there where they go and the steps, with links; a question or a choice is a decision instead, asked with swarm_request_decision, because Done answers nothing; \"Waiting on: Queen\" with \"Needs: <what she must answer>\" and no Recheck puts it in Queen's queue until she answers you on the task, but her GO on a pull request of finished work is not a wait: move the task to Review, and her GO and the merge move it on, unless the task has more to do that cannot move, which you name with \"Still to do: <what is left>\"; \"Waiting on: <who>\", where <who> is someone off the board, with \"Needs: <what must happen>\" and \"Recheck: <UTC time, e.g. 2026-10-20T13:00:00Z>\" brings it back to you at that time to check; \"Blocked until: <UTC time>\" brings it back on that date, but only a date someone else set: add \"Source: decision <id>\" for a resolved operator decision on the task, \"Source: message <id>\" for Queen's or the operator's message on it, or \"Source: task text “<its words naming the date>”\". Never date your own work: work that can go on stays Ready, and finished work that needs watching goes to Review with a Check line. Another worker on the board is never a \"Waiting on:\": link the task it must finish with prerequisite_id. BLOCKING ON A TASK SAYS WHAT IT NEEDS: add a line \"Needs from it: <what that task makes that this one cannot go on without>\". Order is not a need: work that could start stays Ready, and Swarm hands out Ready work by what matters, shared work included. A Needs line that is the operator's move belongs to \"Waiting on: operator\" or a decision, not under another name. Times are one hour to 30 days ahead. Completed requires verification evidence, including release or handoff evidence when shipping was part of done. Awaiting release is for work you have accepted that is finished and merely unshipped — it needs no evidence to enter, and it completes itself when a whole-task deployment is recorded, so send work there rather than holding it in review or closing it on a nothing-to-deploy claim that is really ships-later; it is a resting state and not a trap, and work that turns out unfinished returns through Active. REVIEW WORK MERGED AFTER ITS HANDOFF MOVES ON BY ITSELF: once the remote default branch holds every commit recorded for the task, Swarm moves built code to Awaiting release and completes documentation as nothing to deploy, so record your commits before the merge. A squash that landed after your handoff moves built code on too, once you record the squash commit beside them; squashed documentation and a rebase stay in Review. SHIPPING ONE INCREMENT OF SEVERAL DOES NOT CLOSE IT while some of its code is still to ship: record that with delivers_whole_task=false and the evidence is kept while the task stays where it is. ONCE ITS CODE IS IN PRODUCTION, what is left is named in steps_left on that deployment record: each step becomes its own task and this one completes. So unmet acceptance lines are unfinished work, not an external dependency: never park them as a blocker, which hides real remaining work among genuine waits. Abandoned closes work that was superseded or given up on and asks for no evidence, because nothing shipped and nothing is coming; it is Queen's to set, like Completed, and her note says why on one line: \"Carried by: <full task id>\", \"Source: decision <full id>\" or \"No work: <what shows it>\". Blocked work that turns out done is not given up: Queen completes it from Blocked on the same evidence as reviewed work. THE MOVES THAT EXIST, and every move not listed here is refused with \"task cannot move from X to Y\": {}. Read that as the exits, not only the entries: a state's meaning does not tell you what you can do next, and reading only entry conditions is how a task got parked behind a door somebody then could not find the handle for. Completed and Abandoned are the only genuinely final states. Refusal is about the shape of the move and never about your authority — being told a move does not exist is different from being told it is not yours to make, and the second says so. The answer leaves out the task's description and blocker note; a worker moving its task to Active still gets the description.",
+            "Move a task through its explicit lifecycle. Workers may report only Active, Blocked, or Review for their own assignment, and set their Active task aside as Ready. SOMETHING ELSE GOES FIRST: move your Active task to Ready with a note saying what does, such as a granted command, a merge, a reload or work Queen ordered. It stays yours and keeps its place, the board shows the note, and you are briefed on it again by itself; `comes_back` in the answer says when. Never block it for that: nothing holds it. Work that cannot go on is Blocked, and finished work is Review. Queen must wake an assigned sleeping worker and observe its live session before moving Ready or Blocked work to Active. MOVING WORK TO READY ROUTES IT: a Ready task nobody holds is shared where two or more workers work in its repository, or assigned where one does, and the answer's `routing` says which; `unrouted` means it is still yours to route, and its `what_to_do` says how. Include a concise Blocked reason or Review handoff note. TO CHECK LATER THAT A FIX WORKED, add three lines to a Review or Awaiting release handoff: \"Check: <what to read>\", \"After: <n hours, days or weeks> from the <development|production> deployment\" and \"Pass when: <the bar, with a number>\". Swarm keeps the check with this task, and no other task is filed. That long after the deployment went live, as recorded on this task, Swarm gives it to a free worker of the repository as a short read; when you record the deployment late, give swarm_record_deployment its deployed_at. A pass is a line on this task, and only a fail makes a task. So write what to read for somebody who was not here: the query or the page, not \"my script\". When reading it needs something only you have, such as a signed-in browser, add a fourth line, \"Stays with me: <what only you have>\", and it comes to you alone. A bar that is a count read at one moment, such as \"0 such tasks\", needs no time to run: write \"After: at once from the <development|production> deployment\" and it is due as soon as that deployment is recorded. A task that closes with no such deployment recorded, such as a data write with no commits, starts its check then. Whoever reads it answers with swarm_record_check_result. WHEN YOU SPLIT A TASK'S WORK INTO ITS OWN TASKS, do not block it behind them: file them, then move it to Review with \"Split into: <full task id>, <full task id>\", and it closes with links to them. Each piece carries its own Check line; a task that recorded commits of its own is handed off as usual instead. WHEN BLOCKING ON SOMEONE, name the wait in the note and the task comes back to you by itself: \"Waiting on: operator\" with \"Needs: <what they must do>\" puts it in the operator's Needs you with Done, for something they do, and the rest of your note goes with it, so say there where they go and the steps, with links; a question or a choice is a decision instead, asked with swarm_request_decision, because Done answers nothing; \"Waiting on: Queen\" with \"Needs: <what she must answer>\" and no Recheck puts it in Queen's queue until she answers you on the task, but her GO on a pull request of finished work is not a wait: move the task to Review, and her GO and the merge move it on, unless the task has more to do that cannot move, which you name with \"Still to do: <what is left>\"; \"Waiting on: <who>\", where <who> is someone off the board, with \"Needs: <what must happen>\" and \"Recheck: <UTC time, e.g. 2026-10-20T13:00:00Z>\" brings it back to you at that time to check; \"Blocked until: <UTC time>\" brings it back on that date, but only a date someone else set: add \"Source: decision <id>\" for a resolved operator decision on the task, \"Source: message <id>\" for Queen's or the operator's message on it, or \"Source: task text “<its words naming the date>”\". Never date your own work: work that can go on stays Ready, and finished work that needs watching goes to Review with a Check line. Another worker on the board is never a \"Waiting on:\": link the task it must finish with prerequisite_id. BLOCKING ON A TASK SAYS WHAT IT NEEDS: add a line \"Needs from it: <what that task makes that this one cannot go on without>\". Order is not a need: work that could start stays Ready, and Swarm hands out Ready work by what matters, shared work included. A Needs line that is the operator's move belongs to \"Waiting on: operator\" or a decision, not under another name. Times are one hour to 30 days ahead. Completed requires verification evidence, including release or handoff evidence when shipping was part of done. Awaiting release is for work you have accepted that is finished and merely unshipped — it needs no evidence to enter, and it completes itself when a whole-task deployment is recorded, so send work there rather than holding it in review or closing it on a nothing-to-deploy claim that is really ships-later; it is a resting state and not a trap, and work that turns out unfinished returns through Active. REVIEW WORK MERGED AFTER ITS HANDOFF MOVES ON BY ITSELF: once the remote default branch holds every commit recorded for the task, Swarm moves built code to Awaiting release and completes documentation as nothing to deploy, so record your commits before the merge. A squash that landed after your handoff moves built code on too, once you record the squash commit beside them; squashed documentation and a rebase stay in Review. SHIPPING ONE INCREMENT OF SEVERAL DOES NOT CLOSE IT while some of its code is still to ship: record that with delivers_whole_task=false and the evidence is kept while the task stays where it is. ONCE ITS CODE IS IN PRODUCTION, what is left is named in steps_left on that deployment record: each step becomes its own task and this one completes. So unmet acceptance lines are unfinished work, not an external dependency: never park them as a blocker, which hides real remaining work among genuine waits. Abandoned closes work that was superseded or given up on and asks for no evidence, because nothing shipped and nothing is coming; it is Queen's to set, like Completed, and her note says why on one line: \"Carried by: <full task id>\", \"Source: decision <full id>\" or \"No work: <what shows it>\". One that only waited to see something happen closes into a check on the finished task with \"Kept as check on: <full task id>\", \"Check:\", \"Due: <UTC time>\" and \"Pass when:\" lines. Blocked work that turns out done is not given up: Queen completes it from Blocked on the same evidence as reviewed work. THE MOVES THAT EXIST, and every move not listed here is refused with \"task cannot move from X to Y\": {}. Read that as the exits, not only the entries: a state's meaning does not tell you what you can do next, and reading only entry conditions is how a task got parked behind a door somebody then could not find the handle for. Completed and Abandoned are the only genuinely final states. Refusal is about the shape of the move and never about your authority — being told a move does not exist is different from being told it is not yours to make, and the second says so. The answer leaves out the task's description and blocker note; a worker moving its task to Active still gets the description.",
             lifecycle_moves(),
         )).as_str(),
         &json!({
@@ -21426,6 +21444,65 @@ prefix"
             store.get_task(duplicate.id).unwrap().state,
             TaskState::Abandoned
         );
+    }
+
+    /// Queen closes a task that only waits to see something happen, and the
+    /// list of checks shows it on the finished task (ADR 0359).
+    #[tokio::test]
+    async fn queen_closes_a_waiting_task_into_a_check() {
+        let (bridge, store, queen_id, _, _) = setup();
+        let queen_token = bearer_from_path(&bridge.ensure_worker_config(queen_id).unwrap());
+        let task = |title: &str| store.create_task(title, "/workspace/petal").unwrap().id;
+        let (done, waits) = (task("Name the month"), task("See a real one"));
+        for state in [TaskState::Ready, TaskState::Active, TaskState::Review] {
+            store.transition_task(done, state).unwrap();
+        }
+        store
+            .transition_task_with_note(done, TaskState::Completed, "Read on the page.")
+            .unwrap();
+        let call = async |name: &str, arguments: serde_json::Value| {
+            response_json(
+                handle(
+                    bridge.clone(),
+                    plain_state(),
+                    mcp_request(
+                        Some(&queen_token),
+                        "tools/call",
+                        &json!({ "name": name, "arguments": arguments }),
+                    ),
+                )
+                .await,
+            )
+            .await
+        };
+        let close = |bar: &str| {
+            json!({ "task_id": waits.to_string(), "state": "abandoned",
+                    "note": format!("Kept as check on: {done}\nCheck: the first real payment\n\
+                                     Due: at once\n{bar}") })
+        };
+
+        let refused = call("swarm_transition_task", close("")).await;
+        assert!(refused.to_string().contains("Pass when:"), "{refused}");
+        assert_eq!(store.get_task(waits).unwrap().state, TaskState::Draft);
+
+        let closed = call(
+            "swarm_transition_task",
+            close("Pass when: it names its month"),
+        )
+        .await;
+        let closed = &closed["result"]["structuredContent"];
+        assert_eq!(closed["state"], "abandoned", "{closed}");
+        assert!(
+            closed["next_step"]
+                .as_str()
+                .unwrap()
+                .contains("swarm_list_checks")
+        );
+        let listed = call("swarm_list_checks", json!({})).await;
+        let check = &listed["result"]["structuredContent"]["checks"][0];
+        assert_eq!(check["checks_task_id"], done.to_string(), "{listed}");
+        assert_eq!(check["stands"], "due");
+        assert_eq!(check["pass_when"], "it names its month");
     }
 
     /// The dispatch tells the worker: record the deployment, then write the
