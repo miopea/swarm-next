@@ -1,6 +1,6 @@
 # ADR-0019: Policy-driven, durable mobile attention
 
-Status: Accepted
+Status: Accepted; its content-free payloads are amended by ADR 0360
 
 ## Context
 

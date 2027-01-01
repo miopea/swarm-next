@@ -5898,6 +5898,10 @@ fn api_router(state: AppState) -> Router {
             post(notifications::test_notification),
         )
         .route(
+            "/api/v1/notifications/answer",
+            post(notifications::answer_from_notification),
+        )
+        .route(
             "/api/v1/notifications/click-trace",
             post(notifications::record_click_trace),
         )

@@ -199,7 +199,7 @@ import { fetchNotices, markNoticeRead, type NoticeList } from "./api/notices";
 import NoticesPage from "./notices/NoticesPage";
 import { visibleSettingsSections, clearSettingsSection, navigateToSettingsSection, readSettingsSection, type SettingsSection } from "./settings/settingsNavigation";
 import { useSettingsDeepLinks } from "./settings/useSettingsDeepLinks";
-import { isSurface, readSavedSurface, saveSurface, surfaceWasRequested, type Surface } from "./navigation/startSurface";
+import { forgetLinkedDecision, isSurface, readLinkedDecision, readSavedSurface, saveSurface, surfaceWasRequested, type Surface } from "./navigation/startSurface";
 import { PresenceController, deviceClass, presenceDeviceId, type LockDetectionState } from "./presence/PresenceController";
 import { PresenceModeSummary, presenceModeLabel } from "./presence/PresenceModeSummary";
 import { NotificationController, type NotificationCapabilityState } from "./notifications/NotificationController";
@@ -614,7 +614,11 @@ export function App() {
   // Kept in the address, so a reload or a shared link keeps the view (ADR 0211).
   const [taskView, changeTaskView] = useTaskView();
   const workerRail = useWorkerRailWidth();
-  const [decisionFocus, setDecisionFocus] = useState<{ id: string; request: number }>();
+  const [decisionFocus, setDecisionFocus] = useState<{ id: string; request: number } | undefined>(() => {
+    const id = readLinkedDecision();
+    return id ? { id, request: 1 } : undefined;
+  });
+  useEffect(forgetLinkedDecision, []);
   const clearDecisionFocus = useCallback(() => setDecisionFocus(undefined), []);
   const [showBroadcast, setShowBroadcast] = useState(false);
   /**
@@ -808,10 +812,11 @@ export function App() {
   useEffect(() => {
     if (detached || !("serviceWorker" in navigator)) return undefined;
     const onMessage = (event: MessageEvent) => {
-      const requested = (event.data as { type?: string; surface?: string } | null)?.type === "swarm-show-surface"
-        ? (event.data as { surface?: string }).surface
-        : undefined;
-      if (isSurface(requested)) setSurface(requested);
+      const message = event.data as { type?: string; surface?: string; decision?: string } | null;
+      if (message?.type !== "swarm-show-surface" || !isSurface(message.surface)) return;
+      setSurface(message.surface);
+      const { decision } = message;
+      if (decision) setDecisionFocus((current) => ({ id: decision, request: (current?.request ?? 0) + 1 }));
     };
     navigator.serviceWorker.addEventListener("message", onMessage);
     return () => navigator.serviceWorker.removeEventListener("message", onMessage);

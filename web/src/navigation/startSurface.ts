@@ -64,3 +64,16 @@ export function saveSurface(surface: Surface) {
     /* Surface persistence is a non-critical convenience. */
   }
 }
+
+/** The card a tapped notification asked for (ADR 0360). */
+export function readLinkedDecision(search: string = window.location.search): string | undefined {
+  return new URLSearchParams(search).get("decision") || undefined;
+}
+
+/** Takes that card out of the address, so a later reload does not open it again. */
+export function forgetLinkedDecision() {
+  const current = new URL(window.location.href);
+  if (!current.searchParams.has("decision")) return;
+  current.searchParams.delete("decision");
+  window.history.replaceState(window.history.state, "", current.toString());
+}
