@@ -226,6 +226,59 @@ pub fn background_work(provider: ProviderKind, snapshot: &TerminalSnapshot) -> B
 /// menu from an answered one still scrolled up the screen: once answered,
 /// Claude draws its composer below and this line is no longer last.
 fn claude_menu_is_open(visible: &str) -> bool {
+    ask_panel(visible).is_some() || framed_menu_is_open(visible)
+}
+
+/// The rows of Claude's question panel, from its question to its last option,
+/// and its header, as Claude Code 2.1.358 draws it (ADR 0363):
+///
+/// ```text
+/// ────────────────
+///   Ask · Jar
+///
+///   Which jar?
+///   ❯ 1. Amber
+///        A warm one
+///     2. Teal
+///     3. Type something else
+///
+///   enter to select · esc to cancel
+/// ```
+///
+/// A question of several rows has a `│` before each; one of a single row has
+/// none. Its footer drops hints from the front as the terminal narrows, and
+/// "esc to cancel" stays. Claude's other dialogs end the same way, so the
+/// "Ask" header under the lowest rule is what makes it a question. That footer
+/// is the last row only while the panel is open.
+fn ask_panel(visible: &str) -> Option<(&str, Vec<&str>)> {
+    let lines = visible.lines().map(str::trim).collect::<Vec<_>>();
+    let footer = lines.iter().rposition(|line| !line.is_empty())?;
+    if !lines[footer].ends_with("esc to cancel") {
+        return None;
+    }
+    let header = lines[..footer].iter().rposition(|line| is_rule(line))? + 1;
+    let named = lines[header].strip_prefix("Ask")?;
+    let rows = lines[header + 1..footer]
+        .iter()
+        .copied()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    ((named.starts_with(" · ") || named.starts_with("  "))
+        && rows
+            .iter()
+            .any(|row| is_numbered_choice(without_cursor(row))))
+    .then_some((lines[header], rows))
+}
+
+fn without_cursor(line: &str) -> &str {
+    line.strip_prefix('❯').map_or(line, str::trim_start)
+}
+
+/// The same menu as Claude Code drew it before 2.1.358.
+///
+/// COMPATIBILITY: owned by this reader. It goes, with `open_menu_options` and
+/// `open_menu_question`, once no Hive runs a Claude Code that draws it.
+fn framed_menu_is_open(visible: &str) -> bool {
     let mut lines = visible
         .lines()
         .rev()
@@ -274,8 +327,17 @@ impl ClaudeMenu {
     /// matches at any width and a reworded one never does.
     #[must_use]
     pub fn asks(&self, question: &str) -> bool {
-        open_menu_question(&self.visible)
-            .is_some_and(|shown| shown.split_whitespace().eq(question.split_whitespace()))
+        let shown = match ask_panel(&self.visible) {
+            Some((_, rows)) => Some(
+                rows.iter()
+                    .take_while(|row| !is_numbered_choice(without_cursor(row)))
+                    .map(|row| row.strip_prefix('│').unwrap_or(row))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            None => open_menu_question(&self.visible),
+        };
+        shown.is_some_and(|shown| shown.split_whitespace().eq(question.split_whitespace()))
     }
 
     /// Whether the menu offers exactly `labels`, in their order, and nothing
@@ -291,7 +353,18 @@ impl ClaudeMenu {
     /// row of its own.
     #[must_use]
     pub fn offers(&self, labels: &[String]) -> bool {
-        let Some(options) = open_menu_options(&self.visible) else {
+        let options = match ask_panel(&self.visible) {
+            // Several questions draw a tab for each, and only one tab's options.
+            Some((header, rows)) if header.starts_with("Ask · ") => {
+                let first = rows
+                    .iter()
+                    .position(|row| is_numbered_choice(without_cursor(row)));
+                first.and_then(|first| numbered_options(&rows[first..]))
+            }
+            Some(_) => None,
+            None => open_menu_options(&self.visible),
+        };
+        let Some(options) = options else {
             return false;
         };
         if labels.is_empty() || options.len() < labels.len() {
@@ -335,9 +408,14 @@ fn open_menu_options(visible: &str) -> Option<Vec<Vec<&str>>> {
     if tabs.matches(['☐', '☒', '✔']).count() > 1 || tabs.contains("Submit") {
         return None;
     }
+    numbered_options(&lines[question + 1..rule])
+}
+
+/// Options numbered from 1 with none missing, each with the rows under it.
+fn numbered_options<'a>(rows: &[&'a str]) -> Option<Vec<Vec<&'a str>>> {
     let mut options: Vec<Vec<&str>> = Vec::new();
-    for line in &lines[question + 1..rule] {
-        let line = line.strip_prefix('❯').map_or(*line, str::trim_start);
+    for line in rows {
+        let line = without_cursor(line);
         if line.is_empty() {
             continue;
         }
@@ -959,6 +1037,133 @@ mod tests {
             .map(|label| (*label).to_owned())
             .collect::<Vec<_>>();
         ClaudeMenu::read(&snapshot(screen)).is_some_and(|menu| menu.offers(&labels))
+    }
+
+    /// Claude Code 2.1.358's panel, as read off its own screen.
+    fn panel(header: &str, body: &str, footer: &str) -> String {
+        let rows = body.trim_matches('\n').replace('\n', "\r\n");
+        format!(
+            "❯ Fictional earlier words.\r\n\r\n────────────────────\r\n  {header}\r\n\r\n\
+             {rows}\r\n\r\n  {footer}"
+        )
+    }
+
+    const WIDE: &str = "↑/↓ to navigate · enter to select · esc to cancel";
+
+    fn jar_panel() -> String {
+        let body = "
+  Which fictional jar should hold the spare buttons this week?
+  ❯ 1. Amber (Recommended)
+       A warm one
+    2. Teal
+       A cool one
+    3. Type something else";
+        panel("Ask · Jar", body, WIDE)
+    }
+
+    /// The operator, 2027-01-01: a card answered in Needs you left "the
+    /// terminal still stuck in an askuser prompt". Claude had redrawn its menu
+    /// and Swarm no longer read one at all.
+    #[test]
+    fn the_redrawn_question_panel_is_read_wide_and_narrow() {
+        let labels = ["Amber (Recommended)", "Teal"];
+        assert!(asks(&snapshot(&jar_panel()), JAR));
+        assert!(offers(&jar_panel(), &labels));
+        assert_eq!(
+            classify_provider_activity(ProviderKind::ClaudeCode, &snapshot(&jar_panel())),
+            ProviderActivity::AwaitingOperator
+        );
+
+        let body = "
+  │ Which fictional jar
+  │ should hold the spare
+  │ buttons this week?
+  ❯ 1. Yes: send the
+       fictional parcel,
+       then mark it sent
+       One send.
+    2. Not now
+    3. Type something else";
+        for footer in ["enter to select · esc to cancel", "esc to cancel"] {
+            let narrow = panel("Ask · Jar", body, footer);
+            assert!(asks(&snapshot(&narrow), JAR), "{footer}");
+            assert!(offers(
+                &narrow,
+                &[
+                    "Yes: send the fictional parcel, then mark it sent",
+                    "Not now"
+                ]
+            ));
+        }
+    }
+
+    #[test]
+    fn a_redrawn_panel_of_several_questions_or_choices_is_known_by_its_words_alone() {
+        let body = "
+  Which fictional jar should hold the spare buttons this week?
+  ❯ 1. Amber
+       Warm
+    2. Teal
+       Cool
+    3. Type something else";
+        let tabs = panel(
+            "Ask  Jar   Shelf   Submit",
+            body,
+            "↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel",
+        );
+        assert!(asks(&snapshot(&tabs), JAR));
+        assert!(!offers(&tabs, &["Amber", "Teal"]));
+
+        let body = "
+  Which fictional jar should hold the spare buttons this week?
+  ❯ 1. [ ] Amber
+           Warm
+    2. [ ] Teal
+           Cool
+    3. [ ] Type something else
+       Submit";
+        let several = panel(
+            "Ask · Jar",
+            body,
+            "↑/↓ to navigate · space to toggle · esc to cancel",
+        );
+        assert!(asks(&snapshot(&several), JAR));
+        assert!(!offers(&several, &["Amber", "Teal"]));
+    }
+
+    /// Every doubt reads as no here too, because a yes presses Esc.
+    #[test]
+    fn a_redrawn_panel_that_is_not_the_cards_own_is_never_matched() {
+        let whole = jar_panel();
+        assert!(!asks(
+            &snapshot(&whole),
+            "Which fictional jar should hold the spare buttons today?"
+        ));
+        assert!(!offers(&whole, &["Amber", "Teal"]));
+        assert!(!offers(&whole, &["Teal", "Amber (Recommended)"]));
+        assert!(!offers(&whole, &["Amber (Recommended)"]));
+        // Answered: the composer is drawn below.
+        let answered = format!("{whole}\r\n● Done.\r\n────\r\n❯ \r\n────");
+        assert!(!asks(&snapshot(&answered), JAR));
+        // Its header scrolled off, so nothing says it is a question.
+        let cut = whole.replace("  Ask · Jar\r\n", "");
+        assert!(ClaudeMenu::read(&snapshot(&cut)).is_none());
+        // Another of Claude's own dialogs, which ends the same way.
+        let dialog = panel(
+            "Teach auto mode about your environment?",
+            "  ❯ 1. Yes\n    2. Not now\n    3. Don't show again",
+            "enter to confirm · esc to cancel",
+        );
+        assert!(ClaudeMenu::read(&snapshot(&dialog)).is_none());
+        // Ours in the transcript above another live question.
+        let other = panel(
+            "Ask · Lid",
+            "  Which fictional lid fits?\n  ❯ 1. Flat\n    2. Domed\n    3. Type something else",
+            WIDE,
+        );
+        let other = format!("{whole}\r\n{other}");
+        assert!(asks(&snapshot(&other), "Which fictional lid fits?"));
+        assert!(!asks(&snapshot(&other), JAR));
     }
 
     const PARCEL: &str = "May I send the fictional parcel to the depot?";
