@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 use serde::{Deserialize, Serialize};
 
+use crate::TaskId;
+
 /// The longest a Check line's reading or bar may be, in characters.
 pub const MAX_CHECK_TEXT_CHARS: usize = 600;
 /// The longest a Check may say why it stays with the worker that did the
@@ -43,6 +45,17 @@ pub const CHECK_LINE_FORM: &str = "Check: <what to read>\n\
      After: <how long, or \"at once\" for a count> from the <development|production> deployment\n\
      Pass when: <the result that counts as the fix working>\n\
      Stays with me: <optional: what only you have that reading it needs>";
+
+/// What closes a waiting task into a check kept with the finished task whose
+/// work it watches (ADR 0359).
+pub const KEPT_CHECK_FORM: &str = "Kept as check on: <full id of the finished task>\n\
+     Check: <what to read>\n\
+     Due: <UTC time, such as 2027-01-07T15:00:00Z, or \"at once\">\n\
+     Pass when: <the result that counts as it having happened>\n\
+     Stays with <worker's name>: <optional: what only they have that reading it needs>";
+
+/// The line that says a closing keeps a check.
+pub const KEPT_CHECK_LABEL: &str = "kept as check on:";
 
 /// A check's own id. One that was a Check task keeps that task's id, so a
 /// note that names it still finds it (ADR 0324).
@@ -225,6 +238,124 @@ pub fn parse_check_line(note: &str) -> Result<Option<CheckRequest>, CheckLineErr
         pass_when: pass_when.to_owned(),
         stays_because: stays_because.map(str::to_owned),
     }))
+}
+
+/// A check a waiting task closes into, read from the closing's note
+/// (ADR 0359). Its date is a time, because the work it reads has shipped.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DatedCheckRequest {
+    /// The finished task the check is kept with.
+    pub checks_task_id: TaskId,
+    pub what: String,
+    pub due_at: i64,
+    pub pass_when: String,
+    /// The one worker that can read it, by name, and what only they have.
+    pub stays_with: Option<(String, String)>,
+}
+
+/// Why a closing's check was refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DatedCheckError {
+    /// The line names no full task id.
+    TaskUnreadable,
+    /// A part is missing or empty.
+    Missing(&'static str),
+    /// The Due part is no UTC time and not "at once".
+    DueUnreadable,
+    /// The Due part has passed, or is over thirty days ahead.
+    DueOutOfRange,
+    /// The reading or the bar is longer than the limit.
+    TooLong,
+    /// The line that gives it to one worker names none, or gives no reason.
+    StaysUnreadable,
+}
+
+impl DatedCheckError {
+    /// What the refusal says, with the form that works.
+    #[must_use]
+    pub fn message(&self) -> String {
+        let why = match self {
+            Self::TaskUnreadable => "\"Kept as check on:\" holds only the full id of the finished task the check reads.".to_owned(),
+            Self::Missing(part) => format!("A kept check needs \"{part}\"."),
+            Self::DueUnreadable => "\"Due:\" needs a UTC time such as 2027-01-07T15:00:00Z, or \"at once\".".to_owned(),
+            Self::DueOutOfRange => "\"Due:\" must be ahead, by thirty days at most. Write \"at once\" for one that can be read now. One that has to wait longer is read then and put back with the result \"later\".".to_owned(),
+            Self::TooLong => format!("\"Check:\" and \"Pass when:\" may be at most {MAX_CHECK_TEXT_CHARS} characters each."),
+            Self::StaysUnreadable => format!("\"Stays with <worker's name>:\" names the worker and says what only they have that the check needs, in at most {MAX_CHECK_STAYS_CHARS} characters. Leave it out when any worker of the repository could read it."),
+        };
+        format!("{why} Write it as:\n{KEPT_CHECK_FORM}")
+    }
+}
+
+/// Reads the check a waiting task's closing keeps, when its note has a "Kept
+/// as check on:" line (ADR 0359).
+///
+/// # Errors
+/// Refuses one that names no full task id, lacks a part, names a time that is
+/// past or over thirty days ahead, is over the limits, or gives it to a worker
+/// without a name or a reason.
+pub fn parse_dated_check(
+    note: &str,
+    now: i64,
+) -> Result<Option<DatedCheckRequest>, DatedCheckError> {
+    let Some(checked) = labelled(note, KEPT_CHECK_LABEL.trim_end_matches(':')) else {
+        return Ok(None);
+    };
+    let checks_task_id = TaskId::from_str(checked.trim_end_matches('.'))
+        .map_err(|_| DatedCheckError::TaskUnreadable)?;
+    let part = |label: &str, named: &'static str| {
+        labelled(note, label)
+            .filter(|value| !value.is_empty())
+            .ok_or(DatedCheckError::Missing(named))
+    };
+    let what = part("check", "Check:")?;
+    let due = part("due", "Due:")?;
+    let pass_when = part("pass when", "Pass when:")?;
+    if [what, pass_when]
+        .iter()
+        .any(|text| text.chars().count() > MAX_CHECK_TEXT_CHARS)
+    {
+        return Err(DatedCheckError::TooLong);
+    }
+    let due_at = if due.trim_end_matches('.').eq_ignore_ascii_case("at once") {
+        now
+    } else {
+        let at = crate::parse_rfc3339_seconds(due).ok_or(DatedCheckError::DueUnreadable)?;
+        if !(now..=now + MAX_CHECK_AFTER_SECONDS).contains(&at) {
+            return Err(DatedCheckError::DueOutOfRange);
+        }
+        at
+    };
+    Ok(Some(DatedCheckRequest {
+        checks_task_id,
+        what: what.to_owned(),
+        due_at,
+        pass_when: pass_when.to_owned(),
+        stays_with: named_reader(note)?,
+    }))
+}
+
+/// "Stays with Petal: its signed-in browser": the worker and why. "me" names
+/// nobody here, since whoever closes the task does not read its check.
+fn named_reader(note: &str) -> Result<Option<(String, String)>, DatedCheckError> {
+    const LABEL: &str = "stays with";
+    let Some(rest) = note.lines().find_map(|line| {
+        let line = line.trim();
+        line.get(..LABEL.len())
+            .filter(|head| head.eq_ignore_ascii_case(LABEL))
+            .map(|_| &line[LABEL.len()..])
+    }) else {
+        return Ok(None);
+    };
+    let (name, why) = rest.split_once(':').unwrap_or((rest, ""));
+    let (name, why) = (name.trim(), why.trim());
+    if name.is_empty()
+        || name.eq_ignore_ascii_case("me")
+        || why.is_empty()
+        || why.chars().count() > MAX_CHECK_STAYS_CHARS
+    {
+        return Err(DatedCheckError::StaysUnreadable);
+    }
+    Ok(Some((name.to_owned(), why.to_owned())))
 }
 
 /// "24 hours from the production deployment", "2d after the development
@@ -478,6 +609,77 @@ mod tests {
     };
 
     const BAR: &str = "fewer than 5 refusals an hour across the day";
+
+    const KEPT: &str = "Nobody has made one yet.\n\
+        Kept as check on: 0199aaaa-0000-7000-8000-000000000001.\n\
+        Check: the first payment for several months, in Past receipts\n\
+        Due: 2026-12-20T15:00:00Z\n\
+        Pass when: every line names its month";
+    const KEPT_NOW: i64 = 1_797_120_000; // 2026-12-13T00:00:00Z
+
+    #[test]
+    fn a_closing_names_the_check_it_keeps() {
+        let read = |note: &str| super::parse_dated_check(note, KEPT_NOW);
+        let kept = read(KEPT).unwrap().unwrap();
+        assert_eq!(
+            kept.checks_task_id.to_string(),
+            "0199aaaa-0000-7000-8000-000000000001"
+        );
+        assert_eq!(kept.due_at, KEPT_NOW + 7 * 86_400 + 15 * 3_600);
+        assert_eq!(kept.pass_when, "every line names its month");
+        assert_eq!(kept.stays_with, None);
+
+        let at_once = read(&KEPT.replace("2026-12-20T15:00:00Z", "At once")).unwrap();
+        assert_eq!(at_once.unwrap().due_at, KEPT_NOW);
+        let hers = read(&format!("{KEPT}\nStays with Petal Web: its signed-in page")).unwrap();
+        assert_eq!(
+            hers.unwrap().stays_with,
+            Some(("Petal Web".to_owned(), "its signed-in page".to_owned()))
+        );
+        assert_eq!(read("Carried by: that one\nCheck: it").unwrap(), None);
+    }
+
+    #[test]
+    fn a_kept_check_written_wrongly_says_what_is_wrong() {
+        use super::DatedCheckError as Wrong;
+        for (from, to, error) in [
+            ("-000000000001", "", Wrong::TaskUnreadable),
+            ("Check: the", "It: the", Wrong::Missing("Check:")),
+            ("Due: 2026", "On: 2026", Wrong::Missing("Due:")),
+            (
+                "Pass when: every line names its month",
+                "Pass when:",
+                Wrong::Missing("Pass when:"),
+            ),
+            ("2026-12-20T15:00:00Z", "next week", Wrong::DueUnreadable),
+            (
+                "2026-12-20T15:00:00Z",
+                "2026-12-12T15:00:00Z",
+                Wrong::DueOutOfRange,
+            ),
+            (
+                "2026-12-20T15:00:00Z",
+                "2027-01-13T00:00:00Z",
+                Wrong::DueOutOfRange,
+            ),
+            (
+                "names its month",
+                "names its month\nStays with me: my page",
+                Wrong::StaysUnreadable,
+            ),
+            (
+                "names its month",
+                "names its month\nStays with Petal",
+                Wrong::StaysUnreadable,
+            ),
+        ] {
+            let note = KEPT.replace(from, to);
+            assert_ne!(note, KEPT);
+            let found = super::parse_dated_check(&note, KEPT_NOW).unwrap_err();
+            assert_eq!(found, error, "{note}");
+            assert!(found.message().contains("Kept as check on:"));
+        }
+    }
 
     #[test]
     fn a_handoff_s_check_line_is_read_in_three_parts() {

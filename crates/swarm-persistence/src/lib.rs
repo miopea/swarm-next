@@ -86,6 +86,7 @@ mod queen_undos;
 mod ready_order;
 mod unanswered_prompts;
 mod undo_cards;
+mod waiting_checks;
 mod worker_latest;
 mod worker_word;
 pub use permission_prompts::{PermissionPrompt, SeenPrompt, StoppedWorker};
@@ -3401,6 +3402,7 @@ impl TaskStore {
             return Err(TaskStoreError::ActiveTaskCannotBeRemoved);
         }
         queen_sources::confirm_closing(&transaction, id, reason, actor)?;
+        waiting_checks::refuse_on_removal(reason)?;
         transaction.execute(
             "DELETE FROM task_dispatches WHERE assignment_id IN (
                  SELECT id FROM task_assignments WHERE task_id = ?1 AND released_at IS NULL
@@ -4099,6 +4101,13 @@ impl TaskStore {
         if target == TaskState::Abandoned {
             queen_sources::confirm_closing(transaction, id, note, actor)?;
         }
+        // A waiting task closes into a check kept with finished work
+        // (ADR 0359), read before anything is written.
+        let kept = if target == TaskState::Abandoned {
+            waiting_checks::read_closing(transaction, id, current, note, now)?
+        } else {
+            None
+        };
         if target == TaskState::Active {
             ensure_worker_has_no_other_active_task(transaction, id)?;
         }
@@ -4270,6 +4279,9 @@ impl TaskStore {
         }
         if matches!(target, TaskState::Completed | TaskState::Abandoned) {
             task_checks::settle_closed(transaction, id, target, now)?;
+        }
+        if let Some(kept) = &kept {
+            waiting_checks::keep(transaction, id, kept, now)?;
         }
         if let Some(pieces) = &split {
             task_splits::record(transaction, id, pieces)?;
