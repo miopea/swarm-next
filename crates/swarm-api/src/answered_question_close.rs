@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 
 use swarm_domain::{DecisionRequestId, ProviderKind, WorkerSessionId};
 use swarm_persistence::{DecisionDispatch, TaskStore};
-use swarm_terminal::{ClaudeMenu, HostRequest, HostResponse, ProviderActivity, TerminalSnapshot};
+use swarm_terminal::{
+    ClaudeMenu, HostRequest, HostResponse, ProviderActivity, ProviderTurnWait, TerminalSnapshot,
+};
 
 use crate::coordination_delivery::coordination_request;
 use crate::{HostClient, TerminalWriteProvenance, provider_activity, unix_timestamp};
@@ -46,6 +48,9 @@ const MENU_CLOSE_POLL: Duration = Duration::from_millis(250);
 #[derive(Debug, Default)]
 pub(super) struct AnsweredQuestions {
     pressed: Mutex<VecDeque<DecisionRequestId>>,
+    /// Those whose worker sat at a question Swarm could not read, so each is
+    /// logged once and not on every pass. Bounded the same way.
+    unread: Mutex<VecDeque<DecisionRequestId>>,
 }
 
 impl AnsweredQuestions {
@@ -61,11 +66,26 @@ impl AnsweredQuestions {
 
     fn record(&self, decision: DecisionRequestId) {
         if let Ok(mut pressed) = self.pressed.lock() {
-            if pressed.len() == Self::CAPACITY {
-                pressed.pop_front();
-            }
-            pressed.push_back(decision);
+            Self::keep(&mut pressed, decision);
         }
+    }
+
+    /// Whether this is the first time an unreadable question is met for it.
+    fn unread_is_news(&self, decision: DecisionRequestId) -> bool {
+        self.unread.lock().is_ok_and(|mut unread| {
+            let news = !unread.contains(&decision);
+            if news {
+                Self::keep(&mut unread, decision);
+            }
+            news
+        })
+    }
+
+    fn keep(kept: &mut VecDeque<DecisionRequestId>, decision: DecisionRequestId) {
+        if kept.len() == Self::CAPACITY {
+            kept.pop_front();
+        }
+        kept.push_back(decision);
     }
 }
 
@@ -75,6 +95,9 @@ enum Closing {
     /// The screen is not showing this decision's question, or Esc was already
     /// pressed for it. Nothing was written.
     LeftAlone,
+    /// Claude says it is asking a question, and no menu could be read on its
+    /// screen. Nothing was written. A redrawn menu looks like this (ADR 0363).
+    Unread,
     /// Esc was pressed and the question has left the screen.
     Closed,
     /// Esc was pressed, or may have been, and the question was still on screen
@@ -115,6 +138,12 @@ pub(super) async fn close_answered_question(
     .await;
     match closing {
         Closing::LeftAlone => false,
+        Closing::Unread => {
+            if answered.unread_is_news(delivery.decision_id) {
+                tracing::warn!(decision_id = %delivery.decision_id, worker_id = %delivery.worker_id, "an answer waits behind a question Swarm cannot read on this worker's screen; Claude may draw its menu differently now");
+            }
+            false
+        }
         Closing::Closed => {
             tracing::info!(decision_id = %delivery.decision_id, worker_id = %delivery.worker_id, "the operator answered this question in Needs you; closed it on the worker's screen to deliver the answer");
             true
@@ -150,9 +179,12 @@ async fn close_matching_menu(
     if provider != ProviderKind::ClaudeCode || (questions.is_empty() && buttons.is_empty()) {
         return Closing::LeftAlone;
     }
-    let Some(snapshot) = awaiting_snapshot(client, session_id, provider).await else {
+    let Some((snapshot, asking)) = awaiting_snapshot(client, session_id, provider).await else {
         return Closing::LeftAlone;
     };
+    if asking && ClaudeMenu::read(&snapshot).is_none() {
+        return Closing::Unread;
+    }
     if !shows_cards_question(&snapshot, questions, buttons) || answered.already_pressed(decision) {
         return Closing::LeftAlone;
     }
@@ -196,12 +228,13 @@ fn shows_cards_question(
     ClaudeMenu::read(snapshot).is_some_and(|menu| is_cards_question(&menu, questions, buttons))
 }
 
-/// The screen, only while this running session is waiting on the operator.
+/// The screen, only while this running session is waiting on the operator, and
+/// whether Claude itself reported that it is asking a question.
 async fn awaiting_snapshot(
     client: &HostClient,
     session_id: WorkerSessionId,
     provider: ProviderKind,
-) -> Option<TerminalSnapshot> {
+) -> Option<(TerminalSnapshot, bool)> {
     let response = read(client, session_id).await?;
     let HostResponse::Output {
         resume: swarm_terminal::Resume::Snapshot { snapshot },
@@ -220,7 +253,10 @@ async fn awaiting_snapshot(
         unix_timestamp(),
     )
     .activity;
-    (activity == ProviderActivity::AwaitingOperator).then_some(snapshot)
+    let asking = provider_turn
+        .as_ref()
+        .is_some_and(|turn| turn.waiting == Some(ProviderTurnWait::Question));
+    (activity == ProviderActivity::AwaitingOperator).then_some((snapshot, asking))
 }
 
 async fn current_snapshot(
@@ -384,6 +420,64 @@ mod tests {
         .await;
         assert_eq!(again, Closing::LeftAlone);
         assert_eq!(escapes(&server.await.unwrap()), 0);
+    }
+
+    /// ADR 0363: Claude Code 2.1.358 redrew its menu, and every answer waited
+    /// behind its own question again with nothing in the log to say so.
+    #[tokio::test]
+    async fn the_redrawn_menu_is_closed_and_one_nobody_can_read_is_reported_once() {
+        let session = WorkerSessionId::new();
+        let decision = DecisionRequestId::new();
+        let answered = AnsweredQuestions::default();
+        let redrawn = "● Fictional work.\r\n\r\n──────────\r\n  Ask · Jar\r\n\r\n\
+             \u{20} Which fictional jar should hold the spare buttons?\r\n\
+             \u{20} ❯ 1. Amber\r\n    2. Teal\r\n    3. Type something else\r\n\r\n\
+             \u{20} enter to select · esc to cancel";
+        let asking = |text: &str| {
+            let mut response = screen(session, text);
+            if let HostResponse::Output { provider_turn, .. } = &mut response {
+                *provider_turn = Some(swarm_terminal::ProviderTurn {
+                    waiting: Some(ProviderTurnWait::Question),
+                    ..swarm_terminal::ProviderTurn::default()
+                });
+            }
+            response
+        };
+        let (_directory, client, server) = host(vec![
+            asking(redrawn),
+            HostResponse::Acknowledged,
+            screen(session, CLOSED),
+        ]);
+        let closing = close_matching_menu(
+            &client,
+            session,
+            ProviderKind::ClaudeCode,
+            &[JAR],
+            &[],
+            decision,
+            &answered,
+        )
+        .await;
+        assert_eq!(closing, Closing::Closed);
+        assert_eq!(escapes(&server.await.unwrap()), 1);
+
+        // The next redraw: Claude says it is asking, and no menu is known.
+        let unknown = redrawn.replace("Ask · Jar", "Jar, please");
+        let (_directory, client, server) = host(vec![asking(&unknown)]);
+        let closing = close_matching_menu(
+            &client,
+            session,
+            ProviderKind::ClaudeCode,
+            &[JAR],
+            &[],
+            DecisionRequestId::new(),
+            &answered,
+        )
+        .await;
+        assert_eq!(closing, Closing::Unread);
+        assert_eq!(escapes(&server.await.unwrap()), 0);
+        assert!(answered.unread_is_news(decision));
+        assert!(!answered.unread_is_news(decision));
     }
 
     /// The operator's ruling: "Only when the question on screen matches the
