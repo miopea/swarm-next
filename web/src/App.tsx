@@ -204,6 +204,7 @@ import { forgetLinkedDecision, isSurface, readLinkedDecision, readSavedSurface, 
 import { PresenceController, deviceClass, presenceDeviceId, type LockDetectionState } from "./presence/PresenceController";
 import { PresenceModeSummary, presenceModeLabel } from "./presence/PresenceModeSummary";
 import { NotificationController, type NotificationCapabilityState } from "./notifications/NotificationController";
+import { clearShownNotifications } from "./notifications/clearShownNotifications";
 import TaskBoardControls from "./tasks/TaskBoardControls";
 import { countParts, partsLine } from "./tasks/openParts";
 import { repositoryChoices, tabOf } from "./tasks/taskBoardModel";
@@ -2198,6 +2199,20 @@ export function App() {
     // attentionCount is a dependency on purpose: reading the queue, then having
     // a new item arrive while still looking at it, is still having seen it.
   }, [operatorToken, surface, attentionCount]);
+  // Opening Swarm, or bringing it to the front, takes its notifications down.
+  useEffect(() => {
+    if (!operatorToken || detached) return undefined;
+    const clear = () => {
+      if (document.visibilityState === "visible") void clearShownNotifications(operatorToken);
+    };
+    clear();
+    document.addEventListener("visibilitychange", clear);
+    window.addEventListener("focus", clear);
+    return () => {
+      document.removeEventListener("visibilitychange", clear);
+      window.removeEventListener("focus", clear);
+    };
+  }, [operatorToken, detached, surface]);
   const orphanSessions = useMemo(
     () => sessions.filter((session) => session.running && !workers.some((worker) => worker.active_session_id === session.session_id)),
     [sessions, workers],

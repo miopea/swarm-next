@@ -11,8 +11,8 @@ use p256::PublicKey;
 use serde::{Deserialize, Serialize};
 use swarm_domain::{DecisionUrgency, NotificationPolicy, PresenceDeviceClass, PresenceDeviceId};
 use swarm_persistence::{
-    GRANT_COMMAND_ACTION, NotificationDeliveryFailure, NotificationDispatch, NotificationSettings,
-    PushAnswer, PushReply, PushResolution, PushSubscriptionInput, TaskStore,
+    GRANT_COMMAND_ACTION, NotificationClear, NotificationDeliveryFailure, NotificationDispatch,
+    NotificationSettings, PushAnswer, PushReply, PushResolution, PushSubscriptionInput, TaskStore,
 };
 use tokio::sync::Mutex;
 
@@ -25,6 +25,11 @@ use super::{
 const ANSWER_SURFACE: &str = "notification";
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 const PUSH_TTL: Duration = Duration::from_secs(60 * 60);
+/// A notification stays on a device that is offline, so taking it down waits
+/// for that device longer than a new one would.
+const CLEAR_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// What a notification's tag starts with, before the item it is about.
+const TAG_PREFIX: &str = "swarm-";
 /// Under the 4,096 bytes a browser push service carries, with room for the
 /// encryption around it.
 const MAX_PUSH_PAYLOAD_BYTES: usize = 3_800;
@@ -101,23 +106,65 @@ impl NotificationSender {
                 tracing::warn!(delivery_id = delivery.delivery_id, message = %error, "notification delivery outcome could not be persisted");
             }
         }
+        self.clear_handled().await;
+    }
+
+    /// Takes down what devices still show for items handled since (ADR 0362).
+    async fn clear_handled(&self) {
+        let clears = match self.store.claim_notification_clears(unix_timestamp()) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(message = %error, "handled notifications could not be claimed");
+                return;
+            }
+        };
+        for clear in clears {
+            let result = self
+                .push(
+                    &clear.endpoint,
+                    &clear.p256dh,
+                    &clear.auth,
+                    &clear_payload(&clear),
+                    CLEAR_TTL,
+                )
+                .await;
+            if let Err(error) = self.store.finish_notification_clear(&clear, result.err()) {
+                tracing::warn!(message = %error, "a handled notification's outcome could not be persisted");
+            }
+        }
     }
 
     async fn send(
         &self,
         delivery: &NotificationDispatch,
     ) -> Result<(), NotificationDeliveryFailure> {
-        validate_push_endpoint(&delivery.endpoint)
+        self.push(
+            &delivery.endpoint,
+            &delivery.p256dh,
+            &delivery.auth,
+            &notification_payload(delivery),
+            PUSH_TTL,
+        )
+        .await
+    }
+
+    async fn push(
+        &self,
+        endpoint: &str,
+        p256dh: &[u8],
+        auth: &[u8],
+        payload: &[u8],
+        ttl: Duration,
+    ) -> Result<(), NotificationDeliveryFailure> {
+        validate_push_endpoint(endpoint).map_err(|_| NotificationDeliveryFailure::Permanent)?;
+        let endpoint =
+            reqwest::Url::parse(endpoint).map_err(|_| NotificationDeliveryFailure::Permanent)?;
+        let public_key = PublicKey::from_sec1_bytes(p256dh)
             .map_err(|_| NotificationDeliveryFailure::Permanent)?;
-        let endpoint = reqwest::Url::parse(&delivery.endpoint)
-            .map_err(|_| NotificationDeliveryFailure::Permanent)?;
-        let public_key = PublicKey::from_sec1_bytes(&delivery.p256dh)
-            .map_err(|_| NotificationDeliveryFailure::Permanent)?;
-        let payload = notification_payload(delivery);
         if payload.len() > MAX_PUSH_PAYLOAD_BYTES {
             return Err(NotificationDeliveryFailure::Permanent);
         }
-        let body = web_push::encrypt(&payload, &public_key, &delivery.auth)
+        let body = web_push::encrypt(payload, &public_key, auth)
             .map_err(|_| NotificationDeliveryFailure::Permanent)?;
         let authorization = self
             .vapid
@@ -126,7 +173,7 @@ impl NotificationSender {
         let response = self
             .client
             .post(endpoint)
-            .header("TTL", PUSH_TTL.as_secs())
+            .header("TTL", ttl.as_secs())
             .header(header::CONTENT_ENCODING, "aes128gcm")
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header(header::AUTHORIZATION, authorization)
@@ -207,6 +254,12 @@ const MAX_BUTTON_BYTES: usize = 60;
 /// written out in the text.
 const WHOLE_BUTTON_BYTES: usize = 18;
 
+/// Names the notification to take down and nothing about what it said.
+fn clear_payload(clear: &NotificationClear) -> Vec<u8> {
+    let tag = format!("{TAG_PREFIX}{}", clear.subject_key);
+    serde_json::to_vec(&serde_json::json!({ "clear": tag })).expect("a tag is serializable")
+}
+
 fn notification_payload(delivery: &NotificationDispatch) -> Vec<u8> {
     let whole = worded_payload(delivery, true);
     if whole.len() <= MAX_PUSH_PAYLOAD_BYTES {
@@ -248,7 +301,7 @@ fn worded_payload(delivery: &NotificationDispatch, with_context: bool) -> Vec<u8
                 |worker| format!("{worker}: {headline}"),
             ),
             body: body.join("\n"),
-            tag: format!("swarm-{}", delivery.subject_key),
+            tag: format!("{TAG_PREFIX}{}", delivery.subject_key),
             url: delivery.decision_id.map_or_else(
                 || "/?surface=decisions".to_owned(),
                 |id| format!("/?surface=decisions&decision={id}"),
@@ -334,6 +387,37 @@ fn clip(text: &str, limit: usize) -> String {
     let cut = &line[..end];
     let cut = cut.rsplit_once(' ').map_or(cut, |(before, _)| before);
     format!("{cut}…")
+}
+
+/// What a device no longer shows.
+#[derive(Debug, Deserialize)]
+pub(super) struct NotificationsClosed {
+    /// The browser's own push address, which says which device this is.
+    endpoint: String,
+    /// The one that was closed, or every one when absent.
+    #[serde(default)]
+    tag: Option<String>,
+}
+
+/// Records that a device took notifications down, so none of them is sent
+/// again or cleared a second time (ADR 0362).
+pub(super) async fn record_notifications_closed(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<NotificationsClosed>,
+) -> Result<StatusCode, ApiError> {
+    authorize(&state, &headers)?;
+    let subject = match request.tag.as_deref() {
+        Some(tag) => match tag.strip_prefix(TAG_PREFIX) {
+            Some(subject) => Some(subject),
+            None => return Ok(StatusCode::NO_CONTENT),
+        },
+        None => None,
+    };
+    task_store(&state)?
+        .record_notifications_closed(&request.endpoint, subject)
+        .map_err(|error| task_store_error(&error))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// An answer pressed or typed on a notification.
@@ -707,6 +791,58 @@ mod tests {
             subject_key: format!("decision:{decision_id}"),
             notice,
         }
+    }
+
+    #[tokio::test]
+    async fn a_device_reports_what_it_closed_by_tag_or_all_at_once() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt as _;
+
+        let app = crate::router(
+            AppState::default()
+                .with_terminal_host(
+                    swarm_terminal::HostClient::new("/unreachable/terminal.sock"),
+                    "secret",
+                )
+                .with_task_store(TaskStore::in_memory().unwrap()),
+        );
+        let report = |body: serde_json::Value, host: &str| {
+            let request = Request::post("/api/v1/notifications/closed")
+                .header("host", host)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+        let endpoint = "https://fcm.googleapis.com/fcm/send/phone";
+        for body in [
+            serde_json::json!({ "endpoint": endpoint }),
+            serde_json::json!({ "endpoint": endpoint, "tag": "swarm-decision:one" }),
+            serde_json::json!({ "endpoint": endpoint, "tag": "somebody-elses" }),
+        ] {
+            assert_eq!(
+                report(body, "127.0.0.1:8766").await.unwrap().status(),
+                StatusCode::NO_CONTENT
+            );
+        }
+        let refused = report(serde_json::json!({ "endpoint": endpoint }), "swarm.example");
+        assert_eq!(refused.await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn a_clear_names_the_tag_that_was_shown_and_nothing_else() {
+        let shown = delivery(asking(&["Yes", "No"]));
+        let clear = NotificationClear {
+            subscription_id: shown.subscription_id,
+            endpoint: shown.endpoint.clone(),
+            p256dh: shown.p256dh.clone(),
+            auth: shown.auth.clone(),
+            subject_key: shown.subject_key.clone(),
+        };
+        let sent: serde_json::Value = serde_json::from_slice(&clear_payload(&clear)).unwrap();
+        let shown: serde_json::Value =
+            serde_json::from_slice(&notification_payload(&shown)).unwrap();
+        assert_eq!(sent, serde_json::json!({ "clear": shown["tag"] }));
     }
 
     fn payload(notice: PushNotice) -> serde_json::Value {

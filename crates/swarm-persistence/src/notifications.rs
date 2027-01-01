@@ -546,6 +546,7 @@ impl TaskStore {
              WHERE n.id=?1 AND n.subscription_id=?2 AND n.state='dispatching'",
             params![delivery_id,subscription_id.to_string()],
         )?;
+        crate::notifications_shown::record_shown(&transaction, delivery_id, subscription_id)?;
         let removed = transaction.execute(
             "DELETE FROM notification_deliveries WHERE id = ?1 AND subscription_id=?2 AND state = 'dispatching'",
             params![delivery_id,subscription_id.to_string()],
@@ -717,6 +718,10 @@ pub(super) fn enqueue_pending_notifications(
              WHERE operator_id = ?1 AND NOT EXISTS (
                  SELECT 1 FROM decision_clarification_notification_receipts r
                  WHERE r.clarification_id=?8 AND r.subscription_id=s.device_id)
+               AND NOT EXISTS (
+                 SELECT 1 FROM notifications_shown n
+                 WHERE n.subject_key = ?3 AND n.subscription_id = s.device_id
+                   AND n.shown_at >= ?9)
              ORDER BY updated_at DESC
              LIMIT ?7",
             params![
@@ -728,6 +733,7 @@ pub(super) fn enqueue_pending_notifications(
                 now,
                 available,
                 subject.clarification_id(),
+                subject.created_at,
             ],
         )?;
         available -= i64::try_from(inserted).unwrap_or(0);
@@ -1190,6 +1196,125 @@ mod tests {
             0,
             "a push for handled work must be retracted rather than delivered"
         );
+    }
+
+    /// Two devices shown one decision while the operator is away.
+    fn shown_on_two_devices() -> (TaskStore, [PresenceDeviceId; 2], DecisionRequestId, i64) {
+        let store = TaskStore::in_memory().unwrap();
+        let queen = store.ensure_queen("/queen").unwrap();
+        let devices = [PresenceDeviceId::new(), PresenceDeviceId::new()];
+        for (device, name) in devices.iter().zip(["phone", "desk"]) {
+            let endpoint = format!("https://fcm.googleapis.com/fcm/send/{name}");
+            store
+                .save_notification_subscription(&subscription(*device, &endpoint), 10)
+                .unwrap();
+        }
+        let actions = vec!["Proceed".to_owned()];
+        let card = store
+            .create_decision_request(&decision(
+                queen.id,
+                DecisionUrgency::TimeSensitive,
+                &actions,
+            ))
+            .unwrap();
+        let now = card.created_at;
+        store
+            .set_manual_presence(Some(PresenceMode::Reachable), now)
+            .unwrap();
+        let sent = store.claim_notification_deliveries(now).unwrap();
+        assert_eq!(sent.len(), 2);
+        for delivery in sent {
+            store
+                .complete_notification_delivery(delivery.delivery_id, delivery.subscription_id)
+                .unwrap();
+        }
+        (store, devices, card.id, now)
+    }
+
+    #[test]
+    fn an_item_is_sent_once_and_closing_it_does_not_send_it_again() {
+        let (store, _, _, now) = shown_on_two_devices();
+        assert_eq!(store.sweep_attention_notifications(now + 1).unwrap(), 0);
+        assert_eq!(
+            store
+                .record_notifications_closed("https://fcm.googleapis.com/fcm/send/phone", None)
+                .unwrap(),
+            1
+        );
+        assert_eq!(store.sweep_attention_notifications(now + 2).unwrap(), 0);
+        assert!(
+            store.claim_notification_clears(now + 3).unwrap().is_empty(),
+            "the item still waits, so nothing is taken down"
+        );
+    }
+
+    #[test]
+    fn handling_an_item_takes_it_down_where_it_still_shows_even_at_the_desk() {
+        let (store, [phone, _], card, now) = shown_on_two_devices();
+        let key = format!("decision:{card}");
+        store
+            .record_notifications_closed("https://fcm.googleapis.com/fcm/send/desk", Some(&key))
+            .unwrap();
+        store
+            .set_manual_presence(Some(PresenceMode::AtHive), now + 1)
+            .unwrap();
+        store
+            .resolve_decision_request(card, "Proceed", "", "control-room")
+            .unwrap();
+
+        let clears = store.claim_notification_clears(now + 2).unwrap();
+        assert_eq!(clears.len(), 1, "the desk had already closed it");
+        assert_eq!(clears[0].subscription_id, phone);
+        assert_eq!(clears[0].subject_key, key);
+
+        // A push service that was busy is asked again later, not at once.
+        store
+            .finish_notification_clear(&clears[0], Some(NotificationDeliveryFailure::Retryable))
+            .unwrap();
+        assert!(store.claim_notification_clears(now + 3).unwrap().is_empty());
+        let again = store.claim_notification_clears(now + 100).unwrap();
+        assert_eq!(again, clears);
+        store.finish_notification_clear(&again[0], None).unwrap();
+        assert!(
+            store
+                .claim_notification_clears(now + 1_000)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_clear_nobody_can_receive_is_given_up_and_a_gone_device_is_forgotten() {
+        let (store, _, card, now) = shown_on_two_devices();
+        store
+            .resolve_decision_request(card, "Proceed", "", "control-room")
+            .unwrap();
+        let first = store.claim_notification_clears(now).unwrap();
+        assert_eq!(first.len(), 2);
+        store
+            .finish_notification_clear(&first[0], Some(NotificationDeliveryFailure::Gone))
+            .unwrap();
+        assert_eq!(store.notification_settings().unwrap().subscription_count, 1);
+        for attempt in 1..5 {
+            let claimed = store
+                .claim_notification_clears(now + attempt * 100)
+                .unwrap();
+            assert_eq!(claimed.len(), 1, "attempt {attempt}");
+        }
+        assert!(
+            store
+                .claim_notification_clears(now + 1_000)
+                .unwrap()
+                .is_empty()
+        );
+        let left: i64 = store
+            .connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM notifications_shown", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     /// Deliveries still sitting in the table, claimed or not.
