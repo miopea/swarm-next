@@ -17,6 +17,30 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## 1.43.1
+
+Needs you is easier to read, and the corner of the Control room dresses for the
+night while Night Watch is on. The worker engine is the same build as in 1.43.0
+and your database does not change. Install it with `swarm-package update`: the
+app moves and running workers keep running.
+
+### New features
+- Needs you has a History tab of its own. Finished cards no longer mix with the
+  ones that wait for you
+- Parked work is grouped by when it comes back: in the next 24 hours, 7 days or
+  30 days, later, or with no date set. Each task is one line that opens for the
+  rest, and you can show only what is back within a day, what is high priority,
+  or what mentions you
+- Each tab in Needs you says what it is for
+- On a computer, while Night Watch is on, the top left corner shows a night sky
+  and the bee wears a nightcap
+- On a computer, a Refresh everything button sits beside quick navigation. It is
+  the quick way to free a stuck terminal, and it is no longer inside Help
+
+### Fixes
+- A worker you had just put to sleep could say "Conversation history
+  unconfirmed" when nothing was wrong with its conversation. It no longer does
+
 ## 1.43.0
 
 The space above a worker's terminal is rebuilt, with the tools you use less in
