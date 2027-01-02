@@ -1356,7 +1356,9 @@ struct AgentMcp {
 /// 102: `swarm_list_ticket_replies` and `swarm_post_ticket_update` are gone, and
 /// `swarm_comment_jira_task` posts staff-only notes alone (ADR 0364). A session
 /// holding the older list is refused.
-pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 102;
+/// 103: `swarm_read_plan_usage` (ADR 0365). A session holding the older list
+/// cannot say how long the plan lasts.
+pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 103;
 
 /// The tool-surface revision has to move with the surface itself.
 ///
@@ -1376,7 +1378,7 @@ pub(crate) const AGENT_TOOL_SURFACE_REVISION: u32 = 102;
 /// through all of them. A revision bump with no fingerprint change means the
 /// wording moved; a fingerprint change always means the callable surface did.
 const TOOL_SURFACE_FINGERPRINT: &str =
-    "0c67f71c23122598ef956402e926abb8fffbb73b48c215539e66f33019d4045c";
+    "9958ecb4cf36af4cbeead97e56fcd83d57fe16572a282c523369aa02f9b5b2ba";
 
 /// A fingerprint of what the build actually SERVES, taken from the served list.
 ///
@@ -1770,6 +1772,7 @@ impl ServerHandler for AgentMcp {
             record_task_note_tool(),
             record_check_result_tool(),
             list_checks_tool(),
+            plan_usage_tool(),
             post_notice_tool(),
             file_order_card_tool(),
             propose_github_review_tool(),
@@ -1934,6 +1937,7 @@ impl AgentMcp {
             "swarm_record_task_note" => self.record_task_note(arguments),
             "swarm_record_check_result" => self.record_check_result(arguments),
             "swarm_list_checks" => self.list_checks(),
+            "swarm_read_plan_usage" => self.read_plan_usage(),
             "swarm_post_notice" => self.post_notice(arguments),
             "swarm_file_order_card" => self.file_order_card(arguments),
             "swarm_propose_github_review" => self.propose_github_review(arguments),
@@ -6824,6 +6828,19 @@ a task, hold them on its card with swarm_hold_release_for_card.",
 
     /// The checks still to be read: Queen's are the Hive's, a worker's its
     /// repository's (ADR 0324).
+    /// How much of the plan is used, hour by hour, and whether it lasts
+    /// (ADR 0365). It names no account.
+    fn read_plan_usage(&self) -> Result<CallToolResult, ApplicationError> {
+        let mut history = crate::plan_usage::history(self.tasks.store(), crate::unix_timestamp())?;
+        for window in [&mut history.seven_day, &mut history.five_hour]
+            .into_iter()
+            .flatten()
+        {
+            window.keep_last(24);
+        }
+        structured(Self::stamped(json!(history)))
+    }
+
     fn list_checks(&self) -> Result<CallToolResult, ApplicationError> {
         let store = self.tasks.store();
         let now = crate::unix_timestamp();
@@ -9903,6 +9920,15 @@ fn list_checks_tool() -> Tool {
     tool(
         "swarm_list_checks",
         "List the follow-up checks still to be read, soonest due first: a worker's are those of its repository, Queen's are the whole Hive's. Each names what to read, its bar, the finished task it is kept with, when it is due, and who has been given it. Swarm gives a due check to a free worker by itself, so nothing here needs routing, and none of these counts as open work. `only_for` names the one worker that can read it. A check that has been answered is on its task, in swarm_read_task_history.",
+        &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        true,
+    )
+}
+
+fn plan_usage_tool() -> Tool {
+    tool(
+        "swarm_read_plan_usage",
+        "Read how much of the operator's Claude plan is used, hour by hour, and roughly when it would run out. `seven_day` is the weekly limit and `five_hour` the 5-hour one; each is there only when the plan has it and a worker has read it since its last reset. `hours` is the last 24 clock hours there are readings for, in points of that limit: 2.0 is two percent of the whole allowance. `spread` marks an hour whose use fell in a silence and was shared out evenly over it. `outlook` is an ESTIMATE from the last five hours' pace (one hour's for the 5-hour limit), so call it one: `runs_out` with `at`, `lasts_until_reset`, `used_up`, `too_few_readings`, or `no_recent_reading`. The percentage covers everything on the account, other machines and the Claude app included; it does not say which worker used it. Times are Unix seconds.",
         &json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         true,
     )
@@ -18584,6 +18610,8 @@ prefix"
                 // ADR 0324: a check is read by whichever worker is free.
                 "swarm_record_check_result",
                 "swarm_list_checks",
+                // ADR 0365: anyone may say how long the plan lasts.
+                "swarm_read_plan_usage",
                 // ADR 0209: a notice for the operator to read, with nothing waiting on it.
                 "swarm_post_notice",
                 // ADR 0247: the card that records an order the operator gave
@@ -20955,6 +20983,34 @@ prefix"
     /// A handoff's Check line files nothing, its check is read by whoever
     /// Swarm gives it to, and what came of it is written on the finished task:
     /// a pass is all there is, and a fail files one task (ADR 0324).
+    #[tokio::test]
+    async fn a_worker_reads_how_long_the_plan_lasts_and_not_whose_it_is() {
+        let hive = proof_board(false);
+        let now = crate::unix_timestamp();
+        let none = hive.call("swarm_read_plan_usage", json!({})).await;
+        assert!(
+            none["result"]["structuredContent"]["seven_day"].is_null(),
+            "{none}"
+        );
+        for step in 0..=6u8 {
+            hive.store
+                .record_plan_usage(swarm_persistence::PlanUsageReading {
+                    window: swarm_domain::PlanWindow::SevenDay,
+                    account: Some("operator@example.com"),
+                    used_percent: 80 + step,
+                    resets_at: now + 3 * 86_400,
+                    read_at: now - i64::from(6 - step) * 1_800,
+                })
+                .unwrap();
+        }
+        let read = hive.call("swarm_read_plan_usage", json!({})).await;
+        let week = &read["result"]["structuredContent"]["seven_day"];
+        assert_eq!(week["used_percent"], 86, "{read}");
+        assert_eq!(week["outlook"]["state"], "runs_out");
+        assert_eq!(week["outlook"]["points_per_hour"], 2.0);
+        assert!(!read.to_string().contains("operator@example.com"));
+    }
+
     #[tokio::test]
     async fn a_check_is_given_out_answered_and_only_a_fail_files_a_task() {
         let bar = "fewer than 5 an hour";

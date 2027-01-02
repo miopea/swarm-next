@@ -1886,6 +1886,27 @@ a.primary-action:focus-visible { outline: 2px solid var(--focus); outline-offset
 .migration-section > p { margin: 0; color: var(--muted); line-height: 1.5; }
 .worker-settings { grid-column: 1 / -1; }
 
+/* The plan's use over time (ADR 0365). Every column carries its value, so there
+   is no axis; an hour shared out over a silence is paler. */
+.plan-history { grid-column: 1 / -1; }
+.plan-history-window { display: grid; gap: 10px; }
+.plan-history-window + .plan-history-window { padding-top: 16px; border-top: 1px solid var(--line); }
+.plan-history h4 { margin: 6px 0 0; color: var(--muted); font-size: var(--size-xs); font-weight: 650; }
+.plan-history p { margin: 0; }
+.plan-history-outlook { font-size: var(--size-sm); line-height: 1.5; }
+.plan-hours { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; margin: 0; padding: 0; gap: 2px; list-style: none; font-variant-numeric: tabular-nums; }
+.plan-hours li { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 4px; justify-items: center; }
+.plan-hour-plot { display: flex; width: 100%; height: 96px; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; border-bottom: 1px solid var(--edge); }
+.plan-hour-value { color: var(--text); font-size: var(--size-xs); line-height: 1.2; }
+.plan-hour-bar { width: min(24px, 70%); border-radius: 4px 4px 0 0; background: var(--action-strong); }
+.plan-hour-bar[data-spread] { opacity: .45; }
+.plan-hour-name { min-height: 1.3em; color: var(--muted); font-size: var(--size-xs); line-height: 1.3; white-space: nowrap; }
+.plan-days { display: grid; margin: 0; padding: 0; gap: 7px; list-style: none; font-size: var(--size-sm); font-variant-numeric: tabular-nums; }
+.plan-days li { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) 3.5em; align-items: center; gap: 10px; }
+.plan-days strong { text-align: right; }
+.plan-day-bar { display: block; overflow: hidden; height: 9px; border-radius: var(--radius-pill); background: var(--soft); }
+.plan-day-bar > span { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--action-strong); }
+
 /* Provider usage. The bar is the scan target and the number is the detail, in
    that order: a reader arrives at this panel asking "who", not "how many". */
 .usage-settings { grid-column: 1 / -1; }

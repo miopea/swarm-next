@@ -44,6 +44,7 @@ import SwitchboardSettings from "./SwitchboardSettings";
 import ConnectionsSettings from "./ConnectionsSettings";
 import JiraSettings from "./JiraSettings";
 import LegacyMigrationSettings from "./LegacyMigrationSettings";
+import PlanUsageHistory from "./PlanUsageHistory";
 import UsageSettings from "./UsageSettings";
 import WorkerAccessSettings from "./WorkerAccessSettings";
 import WorkerSettings, { workerRowId } from "./WorkerSettings";
@@ -491,6 +492,7 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
       {shows("settings-worker-model") && operatorToken && <WorkerModelSettings operatorToken={operatorToken} />}
       {shows("settings-worker-skills") && operatorToken && <WorkerSkillsSettings operatorToken={operatorToken} />}
       {shows("settings-worker-remote-control") && operatorToken && <WorkerRemoteControlSettings operatorToken={operatorToken} />}
+      {shows("settings-plan-usage") && operatorToken ? <PlanUsageHistory operatorToken={operatorToken} /> : null}
       {shows("settings-usage") && operatorToken ? (
         <UsageSettings operatorToken={operatorToken} visible={shows("settings-usage")} />
       ) : null}

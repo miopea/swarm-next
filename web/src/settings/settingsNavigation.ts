@@ -116,6 +116,8 @@ export const SETTINGS_CARDS: readonly SettingsCard[] = [
     keywords: ["email", "outlook", "microsoft", "mailbox", "reply", "oauth", "inbox"] },
   { id: "settings-switchboard", section: "settings-connections", title: "Agent switchboard",
     keywords: ["switchboard", "agent switchboard", "agents", "bridge", "thread", "public key", "client id", "other agents"] },
+  { id: "settings-plan-usage", section: "settings-workers", title: "Plan usage",
+    keywords: ["plan usage", "usage", "percent", "percentage", "weekly limit", "5-hour limit", "limit", "runs out", "run out", "reset", "pace", "per hour", "hourly", "history", "allowance"] },
   { id: "settings-usage", section: "settings-workers", title: "Provider usage",
     keywords: ["usage", "tokens", "token", "spend", "spending", "burn", "cost", "cache", "cached", "context", "budget", "quota", "provider usage"] },
   { id: "settings-runtime", section: "settings-updates", title: "App and API",

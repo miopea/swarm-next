@@ -6244,6 +6244,10 @@ fn api_router(state: AppState) -> Router {
         )
         .route("/api/v1/usage", get(provider_usage::usage_report))
         .route("/api/v1/usage/plan", get(plan_usage::plan_usage))
+        .route(
+            "/api/v1/usage/plan/history",
+            get(plan_usage::plan_usage_history),
+        )
         .route("/api/v1/providers", get(provider_activity::capabilities))
         .route(
             "/api/v1/integrations/switchboard",

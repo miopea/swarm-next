@@ -877,7 +877,16 @@ pub(super) async fn refresh(
     // What the header shows changing is published like a worker change: the
     // reading comes from the workers, and the page already follows that kind
     // (ADR 0238). A look with no reading keeps the one held.
-    let plan_changed = crate::plan_usage::record(&mut *state.plan_usage.write().await, plan);
+    let plan_changed = {
+        let mut held = state.plan_usage.write().await;
+        // Kept over time as well (ADR 0365), once for each new reading.
+        if let (Some(store), Some(plan)) = (&state.task_store, &plan)
+            && held.as_ref().is_none_or(|held| plan.read_at > held.read_at)
+        {
+            crate::plan_usage::keep(store, plan);
+        }
+        crate::plan_usage::record(&mut held, plan)
+    };
     let (changed, busy) = {
         let mut previous = state.provider_activity.write().await;
         // The time since the last look goes to whoever was busy AT that look.

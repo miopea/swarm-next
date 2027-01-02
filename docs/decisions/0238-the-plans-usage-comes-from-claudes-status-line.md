@@ -1,6 +1,6 @@
 # 0238 — The plan's usage comes from Claude's status line
 
-- Status: Accepted
+- Status: Accepted; decision 5 amended by ADR 0365 (the percentage is kept over time)
 - Date: 2026-12-09
 
 ## Context

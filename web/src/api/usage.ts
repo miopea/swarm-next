@@ -113,7 +113,80 @@ export type PlanReading = {
   account?: string;
   /** That account's plan, as Claude names it. */
   plan?: string;
+  /** Whether each window lasts until its reset (ADR 0365). */
+  outlook?: { five_hour?: PlanOutlook; seven_day?: PlanOutlook };
 };
+
+/** Whether a limit lasts at the recent pace. An estimate, never a promise. */
+export type PlanOutlook =
+  | { state: "runs_out"; at: number; points_per_hour: number; over_seconds: number }
+  | { state: "lasts_until_reset"; points_per_hour: number; over_seconds: number }
+  | { state: "used_up" | "too_few_readings" | "no_recent_reading" };
+
+/** One clock hour's use, in points of the limit. */
+export type PlanHour = {
+  starts_at: number;
+  points: number;
+  /** Used while nothing was being read, and shared out evenly over that time. */
+  spread: boolean;
+};
+
+/** One limit window's use since it began, or since Swarm first read it. */
+export type PlanWindowHistory = {
+  used_percent: number;
+  read_at: number;
+  resets_at: number;
+  recorded_from: number;
+  outlook: PlanOutlook;
+  hours: PlanHour[];
+};
+
+export type PlanHistory = { seven_day?: PlanWindowHistory; five_hour?: PlanWindowHistory };
+
+/** Reads the plan's use hour by hour. */
+export async function fetchPlanHistory(operatorToken: string, signal?: AbortSignal): Promise<PlanHistory> {
+  const response = await authenticatedFetch(operatorToken, "/api/v1/usage/plan/history", { signal });
+  return normalizePlanHistory(await response.json());
+}
+
+function normalizePlanOutlook(value: unknown): PlanOutlook | undefined {
+  const outlook = value as Partial<Record<string, unknown>> | null | undefined;
+  const paced = Number.isFinite(outlook?.points_per_hour) && Number.isFinite(outlook?.over_seconds);
+  switch (outlook?.state) {
+    case "runs_out":
+      return paced && Number.isFinite(outlook.at) ? (outlook as PlanOutlook) : undefined;
+    case "lasts_until_reset":
+      return paced ? (outlook as PlanOutlook) : undefined;
+    case "used_up":
+    case "too_few_readings":
+    case "no_recent_reading":
+      return { state: outlook.state };
+    default:
+      return undefined;
+  }
+}
+
+/** Held to the shape the card can draw, for the reason `normalizeUsage` gives. */
+export function normalizePlanHistory(body: unknown): PlanHistory {
+  const window = (value: unknown): PlanWindowHistory | undefined => {
+    const source = value as Partial<PlanWindowHistory> | null | undefined;
+    if (!source || ![source.used_percent, source.read_at, source.resets_at, source.recorded_from].every(Number.isFinite)) return undefined;
+    return {
+      ...(source as PlanWindowHistory),
+      outlook: normalizePlanOutlook(source.outlook) ?? { state: "too_few_readings" },
+      hours: Array.isArray(source.hours)
+        ? source.hours.filter((hour) => Number.isFinite(hour?.starts_at) && Number.isFinite(hour?.points))
+        : [],
+    };
+  };
+  const source = (body ?? {}) as Record<string, unknown>;
+  const history: PlanHistory = {};
+  const sevenDay = window(source.seven_day);
+  const fiveHour = window(source.five_hour);
+  if (sevenDay) history.seven_day = sevenDay;
+  if (fiveHour) history.five_hour = fiveHour;
+  return history;
+}
 
 /** Reads the plan's usage for the header, or null when no worker has read it. */
 export async function fetchPlanUsage(operatorToken: string, signal?: AbortSignal): Promise<PlanReading | null> {
@@ -147,5 +220,12 @@ export function normalizePlanUsage(body: unknown): PlanReading | null {
   const plan = text(reading.plan);
   if (account) normalized.account = account;
   if (plan) normalized.plan = plan;
+  const outlooks = (body as { outlook?: Record<string, unknown> | null }).outlook;
+  const outlook: NonNullable<PlanReading["outlook"]> = {};
+  const fiveHourOutlook = normalizePlanOutlook(outlooks?.five_hour);
+  const sevenDayOutlook = normalizePlanOutlook(outlooks?.seven_day);
+  if (fiveHourOutlook) outlook.five_hour = fiveHourOutlook;
+  if (sevenDayOutlook) outlook.seven_day = sevenDayOutlook;
+  if (fiveHourOutlook || sevenDayOutlook) normalized.outlook = outlook;
   return normalized;
 }

@@ -342,6 +342,8 @@ pub use notifications::{
     VapidKeyMaterial,
 };
 pub use notifications_shown::NotificationClear;
+mod plan_usage;
+pub use plan_usage::PlanUsageReading;
 pub use push_notices::{PushAnswer, PushNotice, PushReply, PushResolution};
 pub use terminal_control_projection::TerminalControlProjection;
 mod deployment_grants;
@@ -803,7 +805,9 @@ const OTHER_MCP_SCHEMA_MARKER: i64 = 289;
 /// Which Jira comments are notes for staff alone (ADR 0361).
 const STAFF_ONLY_COMMENTS_SCHEMA_MARKER: i64 = 290;
 const NOTIFICATIONS_SHOWN_SCHEMA_MARKER: i64 = 291;
-const CURRENT_SCHEMA_VERSION: i64 = NOTIFICATIONS_SHOWN_SCHEMA_MARKER;
+/// The plan's usage over time (ADR 0365).
+const PLAN_USAGE_MARKS_SCHEMA_MARKER: i64 = 292;
+const CURRENT_SCHEMA_VERSION: i64 = PLAN_USAGE_MARKS_SCHEMA_MARKER;
 
 /// How long a worker's terminal is left alone after coordination has written
 /// to it. Queen's terminal has no such gap (ADR 0202).
@@ -6192,6 +6196,9 @@ fn migrate_operators_choice_schema_steps(
             transaction,
             NOTIFICATIONS_SHOWN_SCHEMA_MARKER,
         )?;
+    }
+    if schema_version < PLAN_USAGE_MARKS_SCHEMA_MARKER {
+        plan_usage::migrate_plan_usage_marks(transaction, PLAN_USAGE_MARKS_SCHEMA_MARKER)?;
     }
     Ok(())
 }
@@ -13504,6 +13511,13 @@ mod tests {
             undo_sql: "DROP TABLE notifications_shown;",
             probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master
                 WHERE type = 'table' AND name = 'notifications_shown'",
+        },
+        SchemaStep {
+            table: "plan_usage_marks",
+            artifact: "plan_usage_marks",
+            undo_sql: "DROP TABLE plan_usage_marks;",
+            probe_sql: "SELECT COUNT(*) = 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'plan_usage_marks'",
         },
     ];
 
