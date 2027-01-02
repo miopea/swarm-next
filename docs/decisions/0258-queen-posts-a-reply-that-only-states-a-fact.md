@@ -1,6 +1,6 @@
 # 0258 — Queen posts a reply that only states a fact
 
-- Status: Accepted
+- Status: Superseded by ADR 0364
 - Date: 2026-12-12
 - Decided by: the operator, who confirmed the Queen scope spec
   (`docs/specs/queen-scope.md`) as written on 2026-12-11, and then ruled on the

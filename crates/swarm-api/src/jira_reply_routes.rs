@@ -61,7 +61,8 @@ pub(super) async fn post_jira_reply(
     Path(task_id): Path<String>,
     Json(request): Json<PostJiraReplyRequest>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &headers)?;
+    // Goes out in the operator's name: never on loopback trust (ADR 0364).
+    crate::auth::authorize_operator_credential(&state, &headers)?;
     let task_id = parse_task_id(&task_id)?;
     let store = task_store(&state)?;
     let posted = if request.staff_only {

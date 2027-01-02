@@ -16,9 +16,7 @@ use serde::{Deserialize, Serialize};
 use swarm_domain::{ControlRoomEventKind, TaskId, TaskSplitPiece, WorkerId};
 
 use crate::jira::{MAX_COMMENT_BYTES, queue_comment_in};
-use crate::{
-    TaskStore, TaskStoreError, TicketUpdateKind, insert_control_room_event, parse_domain_id,
-};
+use crate::{TaskStore, TaskStoreError, insert_control_room_event, parse_domain_id};
 
 /// Who drafted a reply Swarm wrote itself.
 const DRAFTED_BY_SWARM: &str = "swarm";
@@ -98,9 +96,11 @@ pub struct JiraReplyAwaiting {
     pub open_work: Vec<TaskSplitPiece>,
     /// Set once the operator pressed and Jira has not taken it yet.
     pub posted: Option<JiraReplyPosted>,
-    /// What Queen could post this draft as herself (ADR 0258). Empty while
-    /// the operator does not let her, and once somebody has posted it.
-    pub queen_may_post_as: Vec<TicketUpdateKind>,
+    /// COMPATIBILITY: always empty. Only the operator posts a reply (ADR
+    /// 0364), but a page opened before that reads this list and would fail
+    /// without it. Owner: Swarm. Goes in the release after the one that
+    /// carries ADR 0364.
+    pub queen_may_post_as: [(); 0],
 }
 
 /// What one press queued.
@@ -276,16 +276,12 @@ impl TaskStore {
                     resolution_waiting: row.get(12)?,
                     open_work: Vec::new(),
                     posted,
-                    queen_may_post_as: Vec::new(),
+                    queen_may_post_as: [],
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         for reply in &mut replies {
             reply.open_work = crate::ticket_work::open_work(&connection, reply.task_id)?;
-        }
-        for reply in replies.iter_mut().filter(|reply| reply.posted.is_none()) {
-            reply.queen_may_post_as =
-                crate::queen_ticket_updates::postable_as(&connection, reply.task_id, &reply.body)?;
         }
         Ok(replies)
     }

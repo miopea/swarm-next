@@ -1,6 +1,7 @@
 # 0361 — A Jira comment says who sees it, and can be for staff alone
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0364, which ends the exception in decision 2
+  and holds every project to it
 - Date: 2027-01-01
 - Decided by: the operator, in the Swarm Next worker's terminal, 2027-01-01,
   after words meant for staff reached the person who had raised a ticket: "it

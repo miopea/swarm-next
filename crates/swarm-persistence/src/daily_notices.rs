@@ -425,7 +425,7 @@ type Counted = (
     String,
 );
 
-fn counted() -> [Counted; 10] {
+fn counted() -> [Counted; 9] {
     const ACTIVITY: &str = "SELECT count(DISTINCT task_id) FROM task_activity
          WHERE actor_id = ?3 AND occurred_at >= ?1 AND occurred_at < ?2 AND ";
     // A GO she sent twice released one thing: 187 messages carried 183 merges
@@ -493,19 +493,6 @@ fn counted() -> [Counted; 10] {
             "deploys",
             "",
             go("deploy", "task_id || ' ' || command"),
-        ),
-        (
-            "posted",
-            "Jira update",
-            "Jira updates",
-            "",
-            // Only what Jira took: a reply it refused is back with the
-            // operator (ADR 0258).
-            "SELECT count(*) FROM queen_ticket_updates posted
-             JOIN jira_comment_deliveries comment ON comment.id = posted.comment_id
-             WHERE posted.posted_at >= ?1 AND posted.posted_at < ?2
-               AND comment.state = 'delivered'"
-                .to_owned(),
         ),
         (
             "woke",
@@ -1327,27 +1314,13 @@ mod tests {
         }
     }
 
-    fn undos_and_ticket_updates(hive: &Hive, task: TaskId) {
+    fn an_undo(hive: &Hive, task: TaskId) {
         sql(
             &hive.store,
             "INSERT INTO queen_undos (task_id, worker_id, undone, report, reported_at)
              VALUES (?1, ?2, 1, 'the last slot serves again', ?3)",
             rusqlite::params![task.to_string(), hive.worker.to_string(), morning() - 3600],
         );
-        for (id, state) in [("taken", "delivered"), ("refused", "conflict")] {
-            sql(
-                &hive.store,
-                "INSERT INTO jira_comment_deliveries (id, task_id, body, state)
-                 VALUES (?1, ?2, 'It is fixed.', ?3)",
-                rusqlite::params![id, task.to_string(), state],
-            );
-            sql(
-                &hive.store,
-                "INSERT INTO queen_ticket_updates (comment_id, task_id, kind, checked, posted_at)
-                 VALUES (?1, ?2, 'done', 'Read it.', ?3)",
-                rusqlite::params![id, task.to_string(), morning() - 3600],
-            );
-        }
     }
 
     /// Done Blocked work Queen completes on its evidence is counted in her
@@ -1450,7 +1423,7 @@ mod tests {
             );
         }
         failures_and_releases(&hive);
-        undos_and_ticket_updates(&hive, routed);
+        an_undo(&hive, routed);
 
         assert_eq!(hive.store.post_daily_notices(morning() + 60).unwrap(), 1);
         let posted = notices(&hive.store);
@@ -1459,10 +1432,10 @@ mod tests {
         assert_eq!(title, "What Queen did since yesterday morning");
         assert!(
             body.contains(
-                "Queen routed 1 task, released 1 merge, released 2 deploys, posted 1 Jira update, \
+                "Queen routed 1 task, released 1 merge, released 2 deploys, \
                  woke 1 sleeping worker.\n"
             ),
-            "hers only, since yesterday's morning; the update Jira refused is not counted, and \
+            "hers only, since yesterday's morning, and \
              two tasks with one deploy text are two deploys: {body}"
         );
         assert!(

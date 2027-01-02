@@ -108,7 +108,8 @@ pub(super) async fn press_outgoing_draft(
     Path(id): Path<String>,
     Json(request): Json<PressRequest>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &headers)?;
+    // Goes out in the operator's name: never on loopback trust (ADR 0364).
+    crate::auth::authorize_operator_credential(&state, &headers)?;
     let store = task_store(&state)?;
     if request.action == PressAction::SaveDraft && !request.content.is_email() {
         return Err(task_store_error(&TaskStoreError::InvalidOutgoingDraft(

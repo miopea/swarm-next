@@ -18,7 +18,6 @@ import PromptPassSettings from "./PromptPassSettings";
 import TaskReadsSettings from "./TaskReadsSettings";
 import WorkerSkillsSettings from "./WorkerSkillsSettings";
 import QueenGrantsSettings from "./QueenGrantsSettings";
-import QueenTicketUpdatesSettings from "./QueenTicketUpdatesSettings";
 import WorkerRemoteControlSettings from "./WorkerRemoteControlSettings";
 import TerminalHistorySettings from "./TerminalHistorySettings";
 import { deviceClass } from "../presence/PresenceController";
@@ -481,7 +480,6 @@ export default function SettingsWorkspace({ section, query = "", busy, workerEng
       )}
       {shows("settings-queen-releases") && operatorToken && <QueenReleasesSettings operatorToken={operatorToken} />}
       {shows("settings-queen-grants") && operatorToken && <QueenGrantsSettings operatorToken={operatorToken} />}
-      {shows("settings-queen-ticket-updates") && operatorToken && <QueenTicketUpdatesSettings operatorToken={operatorToken} />}
       {shows("settings-task-reads") && operatorToken && <TaskReadsSettings operatorToken={operatorToken} />}
       {shows("settings-prompt-passes") && operatorToken && <PromptPassSettings operatorToken={operatorToken} />}
       {shows("settings-check-gate") && operatorToken && <CheckGateSettings operatorToken={operatorToken} />}

@@ -18,18 +18,14 @@ const drafted: JiraReplyAwaiting = {
   resolution_held: false,
   resolution_waiting: false, open_work: [],
   posted: null,
-  queen_may_post_as: [],
 };
 
-/** ADR 0258: a reply that could reach the ticket without the operator's press says so. */
-test("a reply Queen may post herself says when she would", () => {
-  const { rerender } = render(<JiraReplyAttentionCard replies={[{ ...drafted, queen_may_post_as: ["done", "deployed"] }]} onPost={vi.fn()} onDiscard={vi.fn()} onOpenTask={vi.fn()} />);
+/** ADR 0364: no reply reaches the ticket without the operator's press, and every card says so. */
+test("a reply never says anybody else may post it", () => {
+  render(<JiraReplyAttentionCard replies={[drafted]} onPost={vi.fn()} onDiscard={vi.fn()} onOpenTask={vi.fn()} />);
   const said = screen.getByText(/Garden drafted this reply/);
-  expect(said).toHaveTextContent("Queen may post it as written if it only says that the work is done or that it is deployed. Otherwise it waits for you.");
-  expect(said).not.toHaveTextContent("Nothing is posted until you press");
-
-  rerender(<JiraReplyAttentionCard replies={[{ ...drafted, queen_may_post_as: [] }]} onPost={vi.fn()} onDiscard={vi.fn()} onOpenTask={vi.fn()} />);
-  expect(screen.getByText(/Garden drafted this reply/)).toHaveTextContent("Nothing is posted until you press.");
+  expect(said).toHaveTextContent("Nothing is posted until you press.");
+  expect(said).not.toHaveTextContent("Queen");
 });
 
 test("the operator edits the draft and one press posts their words", () => {

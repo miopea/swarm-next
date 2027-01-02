@@ -1160,14 +1160,37 @@ impl TaskStore {
             .map_err(Into::into)
     }
 
-    /// Queues one bounded Jira comment for durable delivery. `by` is the worker
-    /// that wrote it, or nobody when the operator did.
+    /// Queues the operator's own Jira comment for durable delivery.
     ///
     /// # Errors
     ///
     /// Returns an error when the comment is invalid, the task has no Jira issue
     /// link, or the database transaction cannot be completed.
     pub fn queue_jira_comment(
+        &self,
+        task_id: TaskId,
+        body: &str,
+        staff_only: bool,
+    ) -> Result<String, TaskStoreError> {
+        self.queue_comment_by(task_id, body, staff_only, None)
+    }
+
+    /// Queues an agent's staff-only note. ⚠️ THE ONLY WAY AN AGENT REACHES A
+    /// TICKET: words other people read are posted by the operator's press
+    /// (ADR 0364), so an agent has no call that takes them.
+    ///
+    /// # Errors
+    /// As [`Self::queue_jira_comment`].
+    pub fn queue_jira_staff_note(
+        &self,
+        task_id: TaskId,
+        body: &str,
+        by: swarm_domain::WorkerId,
+    ) -> Result<String, TaskStoreError> {
+        self.queue_comment_by(task_id, body, true, Some(by))
+    }
+
+    fn queue_comment_by(
         &self,
         task_id: TaskId,
         body: &str,
@@ -3050,7 +3073,7 @@ pub(crate) mod tests {
         assert_eq!(link.jira_status_name, "In Progress");
 
         let comment_id = store
-            .queue_jira_comment(task.id, "Verified on desktop and mobile", false, None)
+            .queue_jira_comment(task.id, "Verified on desktop and mobile", false)
             .unwrap();
         assert_eq!(
             store
@@ -3331,7 +3354,7 @@ pub(crate) mod tests {
         let store = TaskStore::in_memory().unwrap();
         let (_, task) = support_ticket_in_review(&store, true);
         store
-            .queue_jira_comment(task.id, "The account was locked.", true, None)
+            .queue_jira_comment(task.id, "The account was locked.", true)
             .unwrap();
         let note = store.claim_jira_comments(2_000_000_000).unwrap().remove(0);
         assert!(note.staff_only);

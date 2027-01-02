@@ -12,16 +12,6 @@ export type JiraReplyResult = JiraReplyPress & { task_id: string; issue_key: str
 /** A press still being carried out: the buttons wait for it. */
 const IN_FLIGHT = new Set(["queued", "dispatching"]);
 
-/** What Queen may post a reply as, in words (ADR 0258). */
-const QUEEN_FACTS = { done: "the work is done", deployed: "it is deployed", needs_information: "information is missing" } as const;
-
-/** Who can post this draft besides the operator: nobody, or Queen as a plain fact. */
-function postedBy(item: JiraReplyAwaiting): string {
-  if (item.posted || item.queen_may_post_as.length === 0) return "Nothing is posted until you press.";
-  const facts = item.queen_may_post_as.map((kind) => QUEEN_FACTS[kind]).join(" or that ");
-  return `Queen may post it as written if it only says that ${facts}. Otherwise it waits for you.`;
-}
-
 /** Where a task that carries the fix stands, in words. */
 const OPEN_WORK_STATE: Partial<Record<TaskState, string>> = {
   draft: "not started", ready: "not started", active: "in progress", blocked: "waiting", review: "in review", awaiting_release: "waiting for its release",
@@ -52,9 +42,7 @@ function describeJiraError(code: string | null): string {
  * decision and post it afterwards, and an approved reply sat off the ticket
  * for two minutes while that relay and the next Jira pass ran. The card shows
  * exactly what will be posted, lets the operator edit it, and one press sends
- * it before the card answers. Nothing else posts it, except Queen while the
- * operator lets her post one that only states a fact (ADR 0258); the card says
- * when she could.
+ * it before the card answers. Nothing else posts it (ADR 0364).
  *
  * When the ticket's resolution also waits on the operator, the card offers
  * both in one press. The ticket resolves only once Jira has the reply.
@@ -125,7 +113,7 @@ export default function JiraReplyAttentionCard({
               <p className="eyebrow">{item.project_name ? `${item.project_name} · Jira reply` : "Jira reply"}</p>
               <h3 id={heading}>Reply on {item.issue_key}</h3>
               <p>
-                “{item.title}”. {author} drafted this reply to {requester}. {postedBy(item)}
+                “{item.title}”. {author} drafted this reply to {requester}. Nothing is posted until you press.
               </p>
               <label className="jira-reply-body">
                 <span className="field-caption">Draft reply for {item.issue_key}</span>

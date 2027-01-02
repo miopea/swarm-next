@@ -111,8 +111,6 @@ export type JiraReplyAwaiting = {
   /** The tasks that carry the ticket's fix and are not live yet; the ticket cannot be resolved while there are any (ADR 0347). */
   open_work: TaskSplitPiece[];
   posted: JiraReplyPosted | null;
-  /** The facts Queen could post this draft as herself; empty leaves it to the operator (ADR 0258). */
-  queen_may_post_as: ("done" | "deployed" | "needs_information")[];
 };
 /** What one press did: Jira's answer, and the resolution when one follows the reply. */
 export type JiraReplyPress = {

@@ -283,7 +283,6 @@ pub use outgoing_drafts::{
     OutgoingAssignee, OutgoingContent, OutgoingDraft, OutgoingOutcome, OutgoingRecord,
     OutgoingThread,
 };
-pub use queen_ticket_updates::{TicketReplyDraft, TicketUpdateKind};
 mod conversation_recovery;
 mod dogfood_evidence;
 mod message_delivery;

@@ -3153,21 +3153,6 @@ pub(super) fn queen_review_focus_message(
         );
         message.bytes.splice(0..0, grants.bytes());
     }
-    // ADR 0258, for the same reason. Only a reply whose fact holds is worth
-    // her reading now; the operator has every one of them.
-    if store.queen_ticket_updates()? {
-        let drafts = store.ticket_reply_drafts()?;
-        let postable = drafts
-            .iter()
-            .filter(|draft| !draft.postable_as.is_empty())
-            .count();
-        let updates = format!(
-            "{} Drafted replies waiting now: {}, of which {postable} state a fact Swarm finds true.\n\n",
-            crate::agent::QUEEN_TICKET_UPDATE_GUIDANCE,
-            drafts.len()
-        );
-        message.bytes.splice(0..0, updates.bytes());
-    }
     // ADR 0272: who is stopped where only the operator can help, so a hold
     // names the real wait.
     let stopped = stopped_workers_section(store)?;
@@ -6722,18 +6707,6 @@ mod tests {
         assert!(granting.starts_with("CURRENT REVIEW FOCUS:"));
         assert!(granting.contains(crate::agent::QUEEN_GRANT_GUIDANCE));
         assert!(granting.contains("Command cards waiting for you now: 0."));
-        // ADR 0258: the same for "Queen posts ticket updates".
-        assert!(!granting.contains(crate::agent::QUEEN_TICKET_UPDATE_GUIDANCE));
-        store.set_queen_ticket_updates(true, 202).unwrap();
-        let posting = String::from_utf8(
-            queen_review_focus_message(&store, &delivery, ProceduresAt::ThisReview)
-                .unwrap()
-                .bytes,
-        )
-        .unwrap();
-        assert!(posting.starts_with("CURRENT REVIEW FOCUS:"));
-        assert!(posting.contains(crate::agent::QUEEN_TICKET_UPDATE_GUIDANCE));
-        assert!(posting.contains("Drafted replies waiting now: 0, of which 0"));
         let missing = QueenAutomationDelivery {
             worker_id: WorkerId::new(),
             ..delivery
