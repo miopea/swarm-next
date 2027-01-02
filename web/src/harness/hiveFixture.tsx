@@ -394,7 +394,26 @@ export function hiveFixture(path: string, query = new URLSearchParams()): unknow
         ...(plan === "five" ? { five_hour: { used_percent: 91, resets_at: now + 7_800 } } : {}),
         account: "you@example.com",
         plan: plan === "five" ? "Max" : "Ultra",
+      }, outlook: {
+        seven_day: { state: "lasts_until_reset", points_per_hour: 0.5, over_seconds: 18_000 },
+        ...(plan === "five" ? { five_hour: { state: "runs_out", at: now + 1_900, points_per_hour: 17.5, over_seconds: 3_600 } } : {}),
       } };
+    }
+    // Its use over time (ADR 0365), with a night nobody read and, by default,
+    // a week that runs out. ?plan=none is a Hive with no reading.
+    case "/api/v1/usage/plan/history": {
+      const plan = new URLSearchParams(window.location.search).get("plan");
+      if (plan === "none") return {};
+      const hour = Math.floor(now / 3600) * 3600;
+      const week = [3, 1.2, 0, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 2, 4.1, 3.3, 5, 2.6, 1, 2.2, 3.9, 2.4, 2, 1, 0, 0.3, 0.3, 0.3, 0.3, 0.3, 1.8, 3, 4, 2.7, 2.1, 3.4, 2.5, 1.1];
+      const hours = week.map((points, index) => ({ starts_at: hour - (week.length - 1 - index) * 3600, points, spread: points > 0 && points < 0.5 }));
+      return {
+        seven_day: { used_percent: 86, read_at: now - 180, resets_at: hour + 5 * 86_400, recorded_from: hours[0].starts_at + 900,
+          outlook: { state: "runs_out", at: now + 6.2 * 3600, points_per_hour: 2.3, over_seconds: 18_000 }, hours },
+        ...(plan === "five" ? { five_hour: { used_percent: 91, read_at: now - 180, resets_at: now + 7_800, recorded_from: now - 10_200,
+          outlook: { state: "lasts_until_reset", points_per_hour: 3, over_seconds: 3_600 },
+          hours: [41, 30, 20].map((points, index) => ({ starts_at: hour - (2 - index) * 3600, points, spread: false })) } } : {}),
+      };
     }
     case "/api/v1/workers/conversations":
       return { workers: new URLSearchParams(window.location.search).get("history") === "unknown"

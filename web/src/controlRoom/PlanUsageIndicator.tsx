@@ -1,12 +1,13 @@
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
 
-import type { PlanReading, PlanUsageWindow } from "../api/usage";
+import type { PlanOutlook, PlanReading, PlanUsageWindow } from "../api/usage";
+import { planOutlookText } from "../shared/planOutlook";
 
 type Props = {
   reading: PlanReading | null | undefined;
 };
 
-type Shown = { key: "seven_day" | "five_hour"; chip: string; name: string; window: PlanUsageWindow };
+type Shown = { key: "seven_day" | "five_hour"; chip: string; name: string; window: PlanUsageWindow; outlook?: PlanOutlook };
 
 /** The longest a browser timer can wait; a later reset re-arms on the next render. */
 const MAX_TIMER_MS = 2_147_483_647;
@@ -74,10 +75,11 @@ export default function PlanUsageIndicator({ reading }: Props) {
         ))}
       </button>
       <span role="tooltip" id={tooltipId} className="plan-usage-tooltip" hidden={!open}>
-        {shown.map(({ key, name, window }) => (
+        {shown.map(({ key, name, window, outlook }) => (
           <span key={key} className="plan-usage-detail">
             <strong>{name}: {window.used_percent}% used</strong>
             <span>Resets {resetTime(window.resets_at, now)} · {untilReset(window.resets_at, now)}</span>
+            {outlook ? <span>{planOutlookText(outlook, now)}</span> : null}
           </span>
         ))}
         {reading.account || reading.plan ? (
@@ -86,7 +88,7 @@ export default function PlanUsageIndicator({ reading }: Props) {
             {reading.plan ? <span>{reading.plan} plan</span> : null}
           </span>
         ) : null}
-        <span className="plan-usage-age">Updated {age(reading.read_at, now)}</span>
+        <span className="plan-usage-age">Updated {age(reading.read_at, now)}. Hour by hour: Settings, Plan usage.</span>
       </span>
     </span>
   );
@@ -112,10 +114,11 @@ export function PlanUsageSummary({ reading }: Props) {
   return (
     <section className="plan-usage-summary" aria-label="Plan usage">
       <p className="plan-usage-summary-title">Plan usage</p>
-      {shown.map(({ key, name, window }) => (
+      {shown.map(({ key, name, window, outlook }) => (
         <p key={key} className="plan-usage-detail" data-level={level(window.used_percent)}>
           <strong>{name}: {window.used_percent}% used</strong>
           <span>Resets {resetTime(window.resets_at, now)} · {untilReset(window.resets_at, now)}</span>
+          {outlook ? <span>{planOutlookText(outlook, now)}</span> : null}
         </p>
       ))}
       {reading.account || reading.plan ? (
@@ -134,10 +137,10 @@ export function currentWindows(reading: PlanReading | null | undefined, now: num
   if (!reading) return [];
   const shown: Shown[] = [];
   if (reading.seven_day && reading.seven_day.resets_at * 1000 > now) {
-    shown.push({ key: "seven_day", chip: "Week", name: "Weekly limit", window: reading.seven_day });
+    shown.push({ key: "seven_day", chip: "Week", name: "Weekly limit", window: reading.seven_day, outlook: reading.outlook?.seven_day });
   }
   if (reading.five_hour && reading.five_hour.resets_at * 1000 > now) {
-    shown.push({ key: "five_hour", chip: "5h", name: "5-hour limit", window: reading.five_hour });
+    shown.push({ key: "five_hour", chip: "5h", name: "5-hour limit", window: reading.five_hour, outlook: reading.outlook?.five_hour });
   }
   return shown;
 }
@@ -148,7 +151,7 @@ function level(percent: number) {
   return "normal";
 }
 
-function resetTime(resetsAt: number, now: number) {
+export function resetTime(resetsAt: number, now: number) {
   const at = new Date(resetsAt * 1000);
   const sameDay = at.toDateString() === new Date(now).toDateString();
   return at.toLocaleString(undefined, sameDay
