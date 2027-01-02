@@ -5988,11 +5988,6 @@ fn api_router(state: AppState) -> Router {
             get(provider_updates::queen_grants).put(provider_updates::set_queen_grants),
         )
         .route(
-            "/api/v1/runtime/queen-ticket-updates",
-            get(provider_updates::queen_ticket_updates)
-                .put(provider_updates::set_queen_ticket_updates),
-        )
-        .route(
             "/api/v1/runtime/terminal-history",
             get(terminal_history_routes::terminal_history)
                 .put(terminal_history_routes::set_terminal_history),
@@ -9535,11 +9530,12 @@ async fn create_jira_task_comment(
     Path(task_id): Path<String>,
     Json(request): Json<JiraCommentRequest>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &headers)?;
+    // Posts in the operator's name: never on loopback trust (ADR 0364).
+    crate::auth::authorize_operator_credential(&state, &headers)?;
     let task_id = parse_task_id(&task_id)?;
     let store = task_store(&state)?;
     let comment = store
-        .queue_jira_comment(task_id, &request.body, request.staff_only, None)
+        .queue_jira_comment(task_id, &request.body, request.staff_only)
         .map_err(|error| task_store_error(&error))?;
     state.control_room_notify.notify_waiters();
     state.deliver_jira_comments().await;
@@ -18079,11 +18075,58 @@ mod tests {
         only_the_operators_credential_turns_on("/api/v1/runtime/queen-grants").await;
     }
 
-    /// ADR 0258: no agent on this machine may let Queen write to people
-    /// outside it.
+    /// ADR 0364: a press that puts words on a ticket, or sends any waiting
+    /// draft, is the operator's. An agent on this machine reaches these routes
+    /// on loopback trust, and its request would be recorded as the operator's.
     #[tokio::test]
-    async fn only_the_operators_credential_turns_on_queen_ticket_updates() {
-        only_the_operators_credential_turns_on("/api/v1/runtime/queen-ticket-updates").await;
+    async fn only_the_operators_credential_posts_words_to_jira() {
+        let app = router(
+            AppState::default()
+                .with_terminal_host(HostClient::new("/unreachable/terminal.sock"), "secret")
+                .with_task_store(TaskStore::in_memory().unwrap()),
+        );
+        let task = TaskId::new();
+        let words =
+            serde_json::json!({ "body": "It is fixed.", "resolve": false, "staff_only": false });
+        for (path, body) in [
+            (
+                format!("/api/v1/integrations/jira/task-links/{task}/comments"),
+                words.clone(),
+            ),
+            (
+                format!("/api/v1/integrations/jira/replies/{task}/post"),
+                words,
+            ),
+            (
+                format!("/api/v1/outgoing-drafts/{task}/send"),
+                serde_json::json!({
+                    "revision": 1,
+                    "action": "send",
+                    "content": { "kind": "jira_comment", "issue_key": "WEB-42", "body": "It is fixed." },
+                }),
+            ),
+        ] {
+            let from_this_machine = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(&path)
+                        .header("host", "127.0.0.1:8420")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                from_this_machine.status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+            let signed_in = send_json(app.clone(), "POST", &path, body).await;
+            assert_ne!(signed_in.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
     }
 
     /// ⚠️ ADR 0156: a waiting engine update applies itself until the operator
