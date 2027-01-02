@@ -17,6 +17,24 @@ Notes are matched to a version by name, so that section reaches nobody until the
 release is cut and the releaser renames it to the version and adds whatever
 else the release carries.
 
+## 1.44.1
+
+Nothing other people can read goes on a Jira ticket until you press Post. The
+worker engine is the same build as in 1.44.0 and your database does not change.
+Install it with `swarm-package update`: the app moves and running workers keep
+running.
+
+### Fixes
+- Queen can no longer post a reply to a Jira ticket herself. The setting
+  "Queen posts ticket updates" is gone, and every drafted reply waits for you. A
+  ticket fixed overnight is answered when you next press Post
+- Agents can post only staff-only notes, in every Jira project. In a project
+  that is not a service desk they could still comment without asking. Those
+  comments are now drafts for you to post
+- Posting a reply, commenting on a ticket from a task, and sending a waiting
+  email or draft now need your own sign-in. Before, any program on the computer
+  that runs Swarm could do it in your name
+
 ## 1.44.0
 
 Notifications say who needs you and what for, and they go away once the item is
